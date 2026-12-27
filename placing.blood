@@ -31,6 +31,8 @@ pub enum Board {
     /// Puts it down here at once: what a click and a row drawn by the mouse do.
     Put(Placing)
     Leave
+    /// Pulled out of the tray by a finger that has it from then on, to here; and let go over the tray again.
+    Fetch(rules.Kind, (u64, u64)), PutBack
     /// Asks about taking down the building at this lowest tile, and gives the answer.
     Ask(u64, u64), Answer(bool)
     /// Takes back what was put down last.
@@ -90,7 +92,7 @@ fn lot_foot(f: Frame, lot: rules.Lot) -> (f32, f32) { f.place((lot.x0 + lot.x1).
 
 /// The lowest tile of the lot of a `kind` whose middle is nearest to the point `x`, `y` of the world, and how far the
 /// point may move, in points, before another is.
-priv fn lot_about(f: Frame, kind: rules.Kind, x: f32, y: f32) -> (Option<(u64, u64)>, f32) {
+fn lot_about(f: Frame, kind: rules.Kind, x: f32, y: f32) -> (Option<(u64, u64)>, f32) {
     let a = (x + f.left) / 24.0
     let b = (y + f.top) / 12.0
     let (wide, deep) = kind.cells()
@@ -165,13 +167,23 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
         }
         .Lift(k) => { s.on_board(.Moving(k), mut cmds); s.lifting = s.placing is .Some(_) }
         .Unhand => s.lifting = false
+        .Fetch(kind, at) => {
+            s.on_board(.Take(kind), mut cmds)
+            s.placing = .Some(Placing { kind, from: at, to: at })
+            s.fetching = true
+        }
+        .PutBack => { s.placing = .None; s.fetching = false; s.panel = .Build }
         .Drop(to) => {
             s.lifting = false
+            let pulled = s.fetching
+            s.fetching = false
             if s.placing is .Some(p) {
                 s.placing = .Some(to)
                 // Held and let go where it was: it waits to be told where.
                 let same = if to.moving is .Some(k) && k < s.kept.world.towns[0u64].buildings.len() { let b = s.kept.world.towns[0u64].buildings[k]; b.tx == to.from.0 && b.ty == to.from.1 } else { false }
                 if !same { s.put_down(to, mut cmds) }
+                // The tray is back for the next one.
+                if pulled && s.placing is .None { s.panel = .Build }
             }
         }
         .Move(to) => if s.placing is .Some(_) { s.placing = .Some(to) }
@@ -185,7 +197,7 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
         }
         .Build => if s.placing is .Some(p) { s.put_down(p, mut cmds) }
         .Put(p) => if s.placing is .Some(_) { s.placing = .Some(p); s.put_down(p, mut cmds) }
-        .Leave => { s.placing = .None; s.lifting = false; s.note = "" }
+        .Leave => { s.placing = .None; s.lifting = false; s.fetching = false; s.note = "" }
         .Ask(tx, ty) => s.asking = .Some((tx, ty))
         .Answer(on) => {
             let at = s.asking
@@ -472,7 +484,7 @@ fn App.board(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: Placing, calm: boo
 
 /// Where one of a kind goes that is pointed at `at`: there, or when something is just in the way on the nearest lot to
 /// `x`, `y` that will do, at most `far` tiles off. What is shown is what is built.
-priv fn App.eased(s: App, p: Placing, at: (u64, u64), x: f32, y: f32, far: i64) -> (u64, u64) {
+fn App.eased(s: App, p: Placing, at: (u64, u64), x: f32, y: f32, far: i64) -> (u64, u64) {
     if s.lot_good(p, at) { return at }
     let best = at
     let nearest = std.f32.MAX
@@ -589,7 +601,7 @@ priv fn Placing.moved(p: Placing, side: u64, at: (u64, u64)) -> Placing {
     Placing { from: ((fx + dx).to_u64(), (fy + dy).to_u64()), to: ((tx + dx).to_u64(), (ty + dy).to_u64()), ..p }
 }
 
-priv fn Placing.is_at(p: Placing, q: Placing) -> bool { p.from.0 == q.from.0 && p.from.1 == q.from.1 && p.to.0 == q.to.0 && p.to.1 == q.to.1 }
+fn Placing.is_at(p: Placing, q: Placing) -> bool { p.from.0 == q.from.0 && p.from.1 == q.from.1 && p.to.0 == q.to.0 && p.to.1 == q.to.1 }
 
 /// Points of the screen from its edge within which what is carried takes the land along, at the sides, the top and the foot.
 priv const BRINK: (f32, f32, f32) = (52.0f32, 120.0f32, 190.0f32)
@@ -602,8 +614,9 @@ fn App.carried(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, place: (f32, f32)) 
     s.carry(mut v, camera, heard, place)
 }
 
-/// The same for a finger that `heard` is of.
-priv fn App.carry(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, heard: Option<ui.PanEvent>, place: (f32, f32)) -> Option<(f32, f32)> {
+/// The same for a finger that `heard` is of. Without `foot` the land does not come along at the foot of the screen,
+/// where the tray is that it was pulled out of.
+fn App.carry(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, heard: Option<ui.PanEvent>, place: (f32, f32), foot: bool = true) -> Option<(f32, f32)> {
     let f = s.map.frame
     let ground = s.map.under.surface
     let all = ui.Rect { x: 0.0, y: 0.0, w: v.width(), h: v.height() }
@@ -624,7 +637,7 @@ priv fn App.carry(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, heard: Option<ui
     let (x, y) = (kept[3u64], kept[4u64])
     if kept[2u64] == 1.0 {
         let push_x = std.num.max<f32>(BRINK.0 - x, 0.0) + std.num.min<f32>(all.w - BRINK.0 - x, 0.0)
-        let push_y = std.num.max<f32>(BRINK.1 - y, 0.0) + std.num.min<f32>(all.h - BRINK.2 - y, 0.0)
+        let push_y = std.num.max<f32>(BRINK.1 - y, 0.0) + (if foot { std.num.min<f32>(all.h - BRINK.2 - y, 0.0) } else { 0.0 })
         if push_x != 0.0 || push_y != 0.0 {
             let secs = std.num.clamp<f32>(now - kept[5u64], 0.0, 0.05) * 9.0
             let (dx, dy) = life.Round.of(camera.turn.x).back(push_x * secs, push_y * secs)

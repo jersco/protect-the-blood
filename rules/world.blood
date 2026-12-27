@@ -22,7 +22,7 @@ pub enum Unit { Villager, Scout, Spearman, Archer, Rider, Cart }
 pub fn Unit.index(u: Unit) -> u64 { match u { .Villager => 0u64, .Scout => 1u64, .Spearman => 2u64, .Archer => 3u64, .Rider => 4u64, .Cart => 5u64 } }
 pub fn units() -> [Unit; 6] { [.Villager, .Scout, .Spearman, .Archer, .Rider, .Cart] }
 
-/// Whether a unit fights, and so eats.
+/// Whether a unit fights: it needs no bed and nothing of the store.
 pub fn Unit.soldier(u: Unit) -> bool { u == .Spearman || u == .Archer || u == .Rider }
 
 /// What something costs, in whole resources.
@@ -35,29 +35,30 @@ pub fn Price.of(p: Price, r: Res) -> u64 { match r { .Wood => p.wood, .Food => p
 pub fn building_price(k: Kind, level: u64) -> Price {
     match k {
         .Hall => match level {
-            1u64 => Price { wood: 500u64, stone: 250u64, secs: 2u64 * HOUR }
-            2u64 => Price { wood: 1500u64, stone: 750u64, secs: 5u64 * HOUR }
-            _ => Price { wood: 4000u64, stone: 2000u64, secs: 10u64 * HOUR }
+            1u64 => Price { wood: 500u64, stone: 250u64, secs: 5400u64 }
+            2u64 => Price { wood: 1500u64, stone: 750u64, secs: 3u64 * HOUR }
+            _ => Price { wood: 4000u64, stone: 2000u64, secs: 5u64 * HOUR }
         }
-        .House => Price { wood: 50u64, secs: 900u64 }
-        .Farm => Price { wood: 60u64, secs: 1200u64 }
-        .LumberCamp => Price { wood: 80u64, secs: 1200u64 }
-        .Quarry => Price { wood: 100u64, secs: 1800u64 }
-        .Storehouse => Price { wood: 120u64, stone: 60u64, secs: 1800u64 }
-        .Barracks => Price { wood: 200u64, stone: 100u64, secs: 2700u64 }
-        .Stable => Price { wood: 300u64, stone: 200u64, secs: 3600u64 }
-        .Tower => Price { wood: 90u64, stone: 60u64, secs: 1800u64 }
+        .House => Price { wood: 50u64, secs: 720u64 }
+        .Farm => Price { wood: 60u64, secs: 840u64 }
+        .LumberCamp => Price { wood: 80u64, secs: 840u64 }
+        .Quarry => Price { wood: 100u64, secs: 1200u64 }
+        .Storehouse => Price { wood: 120u64, stone: 60u64, secs: 1200u64 }
+        .Barracks => Price { wood: 200u64, stone: 100u64, secs: 1800u64 }
+        .Stable => Price { wood: 300u64, stone: 200u64, secs: 2400u64 }
+        .Tower => Price { wood: 90u64, stone: 60u64, secs: 1200u64 }
     }
 }
 
+/// What it costs to make one of those at the fire into something else. A villager is never made: see folk.blood.
 pub fn unit_price(u: Unit) -> Price {
     match u {
-        .Villager => Price { food: 50u64, secs: 400u64 }
-        .Scout => Price { food: 40u64, secs: 400u64 }
-        .Spearman => Price { food: 60u64, wood: 20u64, secs: 700u64 }
-        .Archer => Price { food: 30u64, wood: 40u64, secs: 800u64 }
-        .Rider => Price { food: 80u64, gold: 40u64, secs: 1500u64 }
-        .Cart => Price { wood: 80u64, secs: 900u64 }
+        .Villager => Price { secs: 1u64 }
+        .Scout => Price { food: 40u64, secs: 300u64 }
+        .Spearman => Price { food: 20u64, wood: 30u64, secs: 360u64 }
+        .Archer => Price { food: 20u64, wood: 45u64, secs: 420u64 }
+        .Rider => Price { food: 60u64, gold: 40u64, secs: 780u64 }
+        .Cart => Price { wood: 80u64, secs: 600u64 }
     }
 }
 
@@ -102,8 +103,16 @@ pub struct Town {
     pub drafted: u64 = 0
     pub buildings: Vec<Building>
     pub queue: Vec<Queued>
-    /// When the last soldier left for hunger.
-    pub left: u64 = 0
+    /// What its people get to eat, how glad they are in a hundred, when they last ate, when the last of them came or left,
+    /// and when each kind of food last came in: see folk.blood.
+    pub rations: Rations = .Normal
+    pub mood: u64 = GLAD
+    pub ate: u64 = 0
+    pub came: u64 = 0
+    pub fare: Vec<u64> = []
+    /// The fire before the hall.
+    pub fire_x: u64 = 0
+    pub fire_y: u64 = 0
     /// When the hall's next level is done, or 0.
     pub raising: u64 = 0
     /// Those who raise it, and those who set the pieces of a wall: see crews.blood.
@@ -235,7 +244,7 @@ pub struct World {
 
 pub const NEWS: u64 = 40u64
 /// Raised when a saved world can no longer be played.
-pub const RULES: u64 = 15u64
+pub const RULES: u64 = 16u64
 
 priv fn zeros(n: u64) -> Vec<u64> {
     let v: Vec<u64> = Vec.with_capacity<u64>(n)
@@ -247,14 +256,15 @@ priv const NAMES: [str; 16] = ["Eastford", "Ashby", "Brookmere", "Cray", "Dunhol
 
 /// A new town: a hall, eight villagers, a scout, and enough for a lumber camp, a house, a farm and a quarry. Nothing comes
 /// in until there is somewhere to work and somebody is sent there.
-priv fn new_town(i: u64, site: Site, bot: bool) -> Town {
+priv fn new_town(land: Land, i: u64, site: Site, bot: bool) -> Town {
     let stock: Vec<u64> = []
     for amount in [300u64, 250u64, 100u64, 50u64] { stock.push(amount * PART) }
     let work = zeros(4u64)
     let buildings: Vec<Building> = []
     let (tx, ty) = Kind.Hall.around(site.tx, site.ty)
     buildings.push(Building { kind: .Hall, tx, ty })
-    Town { name: NAMES[i].clone(), bot, tx: site.tx, ty: site.ty, stock, since: 0u64, villagers: 8u64, work, scouts: 1u64, buildings, queue: [] }
+    let (fire_x, fire_y) = fire_for(land, site.tx, site.ty, buildings)
+    Town { name: NAMES[i].clone(), bot, fire_x, fire_y, tx: site.tx, ty: site.ty, stock, since: 0u64, villagers: 8u64, work, scouts: 1u64, buildings, queue: [] }
 }
 
 /// The land a world stands on.
@@ -263,7 +273,7 @@ pub fn World.ground(w: World) -> Land { land_for(w.seed, w.towns.len(), w.stroke
 /// A world at its first second: the town at the first site is a person's, the others are computer neighbours.
 pub fn new_world(land: Land) -> World {
     let towns: Vec<Town> = []
-    for i in 0..land.sites.len() { towns.push(new_town(i, land.sites[i], i != 0u64)) }
+    for i in 0..land.sites.len() { towns.push(new_town(land, i, land.sites[i], i != 0u64)) }
     let shrines: Vec<Shrine> = []
     for (tx, ty) in land.shrines { shrines.push(Shrine { tx, ty }) }
     let kings: Vec<King> = []
@@ -291,12 +301,6 @@ pub fn Town.building(t: Town) -> u64 {
     n
 }
 
-/// How many people there is room for.
-pub fn Town.room(t: Town) -> u64 { 10u64 * t.level + 5u64 * t.standing(.House) }
-
-/// Everyone there is or is being trained.
-pub fn Town.people(t: Town) -> u64 { t.villagers + t.queue.len() + t.armed() + t.scouts + t.carts + t.carting }
-
 /// The soldiers at home, counted.
 pub fn Town.soldiers(t: Town) -> u64 { t.garrison().total() }
 
@@ -306,16 +310,14 @@ pub fn Town.idle(t: Town) -> u64 {
 }
 
 /// How fast a store grows, in parts a second: what is taken from the land and grown in the fields, less what the
-/// soldiers eat.
+/// people eat. Soldiers feed themselves.
 pub fn Town.rate(t: Town, r: Res) -> i64 {
     let taken = t.taken(r).to_i64()
     if r != .Food { return taken }
     let farmed = std.num.min<u64>(t.work[r.index()], FIELD * t.standing(.Farm))
-    // Nothing grows on a field in winter, and soldiers eat more in each than in the last.
-    let grown = if t.lean > 0u64 { 0u64 } else { farmed * a_second(FARM_AN_HOUR) * t.tools(.Food) / 100u64 }
-    let hunger = if t.lean > 1u64 { 100u64 + WINTER_HUNGER * (t.lean - 1u64) } else { 100u64 }
-    // Those away eat from home.
-    taken + grown.to_i64() - (t.armed() * 4u64 * hunger / 100u64).to_i64()
+    // Little grows on a field in winter, and less in each than in the last.
+    let grown = farmed * a_second(FARM_AN_HOUR) * t.tools(.Food) / (100u64 * (if t.lean > 0u64 { t.lean + 2u64 } else { 1u64 }))
+    taken + grown.to_i64() - t.eaten().to_i64()
 }
 
 /// What a town has of a resource at `at`, in whole ones.

@@ -1,0 +1,183 @@
+/// How a town's people come, live and go. Whoever has nothing to do is at the fire before the hall. New ones come there
+/// by themselves, while they are glad to and there is a bed for them: no order makes a villager. All but the soldiers
+/// eat, and what they are given, and how many kinds of it, makes them glad or drives them away.
+namespace realm.rules
+
+/// How many the hall gives a bed at each level, and one house; and the most a town ever has.
+pub const HALL_BEDS: u64 = 8u64
+pub const HOUSE_BEDS: u64 = 8u64
+pub const MOST_PEOPLE: u64 = 160u64
+/// Nobody more comes while so many are at the fire.
+pub const AT_FIRE: u64 = 24u64
+/// The most soldiers a town has.
+pub const MOST_ARMED: u64 = 200u64
+
+/// What everybody gets to eat.
+@derive(Copy, Eq, std.Json)
+pub enum Rations { None, Half, Normal, Extra, Double }
+
+pub fn all_rations() -> [Rations; 5] { [.None, .Half, .Normal, .Extra, .Double] }
+
+/// What one of the people eats, in parts a second: at the usual measure three an hour.
+priv fn Rations.eats(r: Rations) -> u64 { match r { .None => 0u64, .Half => 6u64, .Normal => 12u64, .Extra => 18u64, .Double => 24u64 } }
+
+/// What a measure does to how glad they are, each time they are asked.
+pub fn Rations.pleases(r: Rations) -> i64 { match r { .None => -8i64, .Half => -4i64, .Normal => 0i64, .Extra => 4i64, .Double => 8i64 } }
+
+/// How often what they eat changes how glad they are; how long a kind of food counts after it last came in.
+pub const MEAL: u64 = 1800u64
+priv const FRESH: u64 = 4u64 * HOUR
+/// How glad a new town is, in a hundred, and what it takes for more to come: under it they leave.
+pub const GLAD: u64 = 70u64
+pub const CONTENT: u64 = 50u64
+/// Those who never leave.
+priv const LOYAL: u64 = 4u64
+
+/// How many people there are beds for.
+pub fn Town.room(t: Town) -> u64 { std.num.min<u64>(8u64 + HALL_BEDS * t.level + HOUSE_BEDS * t.standing(.House), MOST_PEOPLE) }
+
+/// Everyone who needs a bed: all but the soldiers, and those who learn to be one.
+pub fn Town.people(t: Town) -> u64 {
+    let n = t.villagers + t.scouts + t.carts + t.carting
+    for q in t.queue { if !q.unit.soldier() { n += 1u64 } }
+    n
+}
+
+/// What the people eat, in parts a second.
+fn Town.eaten(t: Town) -> u64 { t.people() * t.rations.eats() }
+
+/// Whether they get nothing although they should: the store is empty and too little comes in.
+pub fn Town.starves(t: Town, at: u64) -> bool { t.rations != .None && t.rate(.Food) < 0i64 && t.parts(.Food, at) < PART }
+
+/// How many kinds of food there are to eat: bread, berries, game and fish.
+pub fn Town.kinds_eaten(t: Town, at: u64) -> u64 {
+    let n = 0u64
+    for last in t.fare { if last > 0u64 && at <= last + FRESH { n += 1u64 } }
+    n
+}
+
+/// By how much they will be gladder or sadder at the next meal.
+pub fn Town.mood_moves(t: Town, at: u64) -> i64 {
+    if t.rations == .None || t.starves(at) { return Rations.None.pleases() }
+    t.rations.pleases() + std.num.min<u64>(t.kinds_eaten(at).saturating_sub(1u64), 3u64).to_i64()
+}
+
+/// How long until the next comes to the fire, or leaves it: the gladder they are the sooner.
+priv fn Town.between(t: Town) -> u64 {
+    if t.mood < CONTENT { return 600u64 + 12u64 * t.mood }
+    900u64 - 12u64 * (t.mood - CONTENT)
+}
+
+/// Why nobody comes now.
+@derive(Copy, Eq)
+pub enum Stays { Unhappy, NoBeds, Crowd }
+
+pub fn Town.keeps_away(t: Town) -> Option<Stays> {
+    if t.mood < CONTENT { return .Some(.Unhappy) }
+    if t.people() >= t.room() { return .Some(.NoBeds) }
+    if t.idle() >= AT_FIRE { return .Some(.Crowd) }
+    .None
+}
+
+/// When the next comes; none while nobody does.
+pub fn Town.comes_at(t: Town) -> Option<u64> { if t.keeps_away() is .None { .Some(t.came + t.between()) } else { .None } }
+
+/// When the next leaves, if they are sad enough.
+fn Town.goes_at(t: Town) -> Option<u64> { if t.mood < CONTENT && t.villagers > LOYAL { .Some(t.came + t.between()) } else { .None } }
+
+/// Somebody new is there. They go to the fire, or to a site that waits for hands.
+fn World.settles_in(mut w: World, town: u64) {
+    w.towns[town].settle(w.now)
+    w.towns[town].villagers += 1u64
+    w.towns[town].came = w.now
+    w.man_waiting(town)
+}
+
+fn World.departs(mut w: World, land: Land, town: u64) {
+    w.towns[town].came = w.now
+    w.towns[town].settle(w.now)
+    if w.lose_villager(land, town) { w.tell(town, .Left(.Villager)) }
+}
+
+/// Everybody has eaten: what they had, and what they think of it.
+fn World.meal(mut w: World, land: Land, town: u64) {
+    let now = w.now
+    while w.towns[town].fare.len() < 4u64 { w.towns[town].fare.push(0u64) }
+    let t = w.towns[town]
+    let wild: Option<Patch> = .None
+    if t.hands(.Food) > 0u64 && t.digs.len() > 1u64 && t.digs[1u64].tile != NOWHERE { wild = w.thing(land, t.digs[1u64].tile % land.size, t.digs[1u64].tile / land.size) }
+    if t.lean == 0u64 && t.work[Res.Food.index()] > 0u64 && t.standing(.Farm) > 0u64 { w.towns[town].fare[0u64] = now }
+    if wild is .Some(p) {
+        match p.what { .Berries => w.towns[town].fare[1u64] = now, .Game => w.towns[town].fare[2u64] = now, .Fish => w.towns[town].fare[3u64] = now, _ => {} }
+    }
+    let to = w.towns[town].mood.to_i64() + w.towns[town].mood_moves(now)
+    let was = w.towns[town].mood
+    w.towns[town].mood = std.num.clamp<i64>(to, 0i64, 100i64).to_u64()
+    // From here they begin to leave, or to come again: not at once.
+    if (was < CONTENT) != (w.towns[town].mood < CONTENT) { w.towns[town].came = now }
+    w.towns[town].ate = now
+}
+
+/// Those a town can give a spear to: whoever has nothing to do, and at a neighbour's one of the largest gang.
+fn World.call_up(mut w: World, land: Land, town: u64) {
+    if w.towns[town].idle() > 0u64 { return }
+    let most = 0u64
+    for r in 1..4u64 { if w.towns[town].work[r] > w.towns[town].work[most] { most = r } }
+    if w.towns[town].work[most] > 0u64 { let _ = w.order(land, town, .Shift(most, 1u64, .Rest)) }
+}
+
+/// So far round the fire the ground is kept open.
+pub const YARD: u64 = 2u64
+
+/// Where the fire of a town at `tx`, `ty` is made: before the hall, or else at another corner of it where the ground is open.
+fn fire_for(land: Land, tx: u64, ty: u64, buildings: Vec<Building>) -> (u64, u64) {
+    let sides: [(i64, i64); 8] = [(5i64, 5i64), (5i64, 1i64), (1i64, 5i64), (-4i64, 5i64), (5i64, -4i64), (-4i64, 1i64), (1i64, -4i64), (-4i64, -4i64)]
+    let best = (tx + 5u64, ty + 5u64)
+    let most = 0u64
+    for (dx, dy) in sides {
+        let (x, y) = ((tx.to_i64() + dx).to_u64(), (ty.to_i64() + dy).to_u64())
+        let n = 0u64
+        for j in 0..=(2u64 * YARD) { for i in 0..=(2u64 * YARD) { if land.bears(x + i - YARD, y + j - YARD) && land.item_at(x + i - YARD, y + j - YARD) is .None { n += 1u64 } } }
+        for b in buildings { if b.lot().meets(Lot { x0: x - YARD, y0: y - YARD, x1: x + YARD, y1: y + YARD }, 0u64) { n = n / 4u64 } }
+        if n > most { most = n; best = (x, y) }
+    }
+    best
+}
+
+/// Brings a world of rules 15 up to these: it gets its fires, and its people begin to eat now.
+pub fn World.light_fires(mut w: World, land: Land) {
+    for i in 0..w.towns.len() {
+        if w.towns[i].fire_x > 0u64 { continue }
+        let (x, y) = fire_for(land, w.towns[i].tx, w.towns[i].ty, w.towns[i].buildings)
+        w.towns[i].fire_x = x
+        w.towns[i].fire_y = y
+        w.towns[i].ate = w.now
+        w.towns[i].came = w.now
+    }
+}
+
+/// The open ground about the fire, where nothing is built.
+pub fn Town.yard(t: Town) -> Lot { Lot { x0: t.fire_x - YARD, y0: t.fire_y - YARD, x1: t.fire_x + YARD, y1: t.fire_y + YARD } }
+
+pub fn Town.fire(t: Town) -> (u64, u64) { (t.fire_x, t.fire_y) }
+
+/// Takes a finished building down, the `k`th, and gives so many quarters of its price back. Whoever worked there and
+/// finds no other place for it is at the fire.
+fn World.pull_down(mut w: World, land: Land, town: u64, k: u64, quarters: u64) {
+    let now = w.now
+    let price = building_price(w.towns[town].buildings[k].kind, 1u64)
+    w.towns[town].settle(now)
+    for r in resources() { w.towns[town].stock[r.index()] += price.of(r) * PART * quarters / 4u64 }
+    for i in (k + 1u64)..w.towns[town].buildings.len() { w.towns[town].buildings[i - 1u64] = w.towns[town].buildings[i] }
+    w.towns[town].buildings.truncate(w.towns[town].buildings.len() - 1u64)
+    for r in [Res.Wood, Res.Food, Res.Gold, Res.Stone] {
+        let i = r.index()
+        let places = w.towns[town].places(r)
+        let others = if r == .Stone { w.towns[town].work[Res.Gold.index()] } else { 0u64 }
+        w.towns[town].work[i] = std.num.min<u64>(w.towns[town].work[i], places.saturating_sub(others))
+    }
+    w.tend(land, town)
+}
+
+/// What comes back for a building that is taken down, in quarters of its price.
+pub const TORN: u64 = 2u64

@@ -76,7 +76,7 @@ pub fn at_ease(cut: life.Cut) -> life.Cut {
 /// One villager to be put on the map: where they go from and to, what they do on the way out and on the way home, and
 /// whether they stay and work at `to` instead. Who does not stay is there for a while at `work`, and then goes home with it.
 @derive(Copy)
-priv struct Errand { from: (u64, u64), to: (u64, u64), out: Pose, home: Pose, stays: bool, work: Pose = IDLE }
+priv struct Errand { from: (u64, u64), to: (u64, u64), out: Pose, home: Pose, stays: bool, work: Pose = IDLE, seat: Option<(f32, f32, u64)> = .None }
 
 /// Where in `World.cuts` a pose's pictures for a side begin, in one layer.
 fn run(layer: u64, pose: Pose, dir: u64) -> u32 { (layer * LAYER + pose.at + dir / (8u64 / pose.sides) * pose.steps).to_u32() }
@@ -135,6 +135,14 @@ priv fn walk(mut world: life.World, l: rules.Land, t: Around, mut ways: Ways, e:
     let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
     let done = ((n >> 16u64) % 2000u64).to_f32() / 1000.0
     let tints = [ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, look.coat, look.hair]
+    if e.seat is .Some((x, y, dir)) {
+        for layer in 0..3u64 {
+            let first = run(layer, e.out, dir)
+            let body = life.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: tints[layer], seed: look.seed }
+            world.walks.push(life.Walk { sprite: body, to_x: x, to_y: y, secs: 1.0, done, first, steps: e.out.steps.to_u32(), beat: 0.17, back: .Some(first) })
+        }
+        return
+    }
     if e.stays && beside(t, e.to, lane, n) is .Some((x, y, side)) {
         let dir: u64 = if side < 0.0 { 2u64 } else { 4u64 }
         let dir = if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else if e.out == IDLE { (n >> 24u64) % 8u64 } else { dir }
@@ -188,6 +196,7 @@ priv fn walk(mut world: life.World, l: rules.Land, t: Around, mut ways: Ways, e:
 /// Where somebody goes to begin an errand, which side they turn there, and what they do then.
 priv fn begins(t: Around, e: Errand, n: u64) -> (f32, f32, u64, Pose) {
     let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
+    if e.seat is .Some((x, y, dir)) { return (x, y, dir, e.out) }
     if e.stays && beside(t, e.to, lane, n) is .Some((x, y, side)) { return (x, y, if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else if e.out == IDLE { (n >> 24u64) % 8u64 } else if side < 0.0 { 2u64 } else { 4u64 }, e.out) }
     // At the foot of the tree, turned to it.
     if e.work != IDLE && beside(t, e.to, lane, n) is .Some((x, y, side)) { return (x, y, if side < 0.0 { 2u64 } else { 4u64 }, e.work) }
@@ -387,12 +396,14 @@ pub fn add_people(mut world: life.World, mut people: Vec<Walker>, l: rules.Land,
     let walls = w.walls()
     ways.ready(l.seed, walls.clone())
     let around = Around { walls: walls.clone(), seen, frame: f }
-    let door = rules.door(l, walls.clone(), w.towns[0u64].hall())
+    // Who is new comes in by the road: from the gate below the hall, or out of the hall when it is shut in.
+    let gate = (w.towns[0u64].tx, w.towns[0u64].ty + rules.RING)
+    let door = if gate.1 < l.size && l.walkable(gate.0, gate.1) && !rules.among(walls, gate) { gate } else { rules.door(l, walls.clone(), w.towns[0u64].hall()) }
     let mine = Watchers { roll, was, clock, hall: f.place(door.0.to_f32(), door.1.to_f32()) }
     mine.roll.settle(w.towns[0u64])
     for i in 0..w.towns.len() {
         if around.seen[w.towns[i].ty * l.size + w.towns[i].tx] == 0u8 { continue }
-        let hall = (w.towns[i].tx, w.towns[i].ty)
+        let fire = w.towns[i].fire()
         let home_door = rules.door(l, walls, w.towns[i].hall())
         let farms: Vec<rules.Lot> = []
         for b in w.towns[i].buildings { if b.kind == .Farm && b.ready == 0u64 { farms.push(b.lot()) } }
@@ -411,11 +422,11 @@ pub fn add_people(mut world: life.World, mut people: Vec<Walker>, l: rules.Land,
                 let look = looks(i, n >> 3u64)
                 let e = if res is .Some(r) { errand(l, walls, w.towns[i], r, j, spots, farms, n) }
                     else if own && mine.roll.waits_at(who) is .Some(at) && !rules.among(walls, at) { Errand { from: at, to: at, out: IDLE, home: IDLE, stays: true } }
-                    else { Errand { from: nearby(l, walls, hall, 3u64, j), to: nearby(l, walls, hall, 4u64, j + 50u64), out: WALK, home: WALK, stays: false } }
+                    else { Errand { from: fire, to: fire, out: IDLE, home: IDLE, stays: true, seat: .Some(by_fire(f, fire, j)) } }
                 let one = Person { town: i, job: if res is .Some(r) { .Gathering(r) } else { .Resting }, who: if own { who } else { 0u64 } }
                 let there = 0.0f64
                 if own {
-                    let what = rules.mix(rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, e.out.at * 2u64 + (if e.stays { 1u64 } else { 0u64 })), g, 23u64)
+                    let what = rules.mix(rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, e.out.at * 2u64 + (if e.stays { 1u64 } else { 0u64 })), if e.seat is .Some(_) { g + 8u64 * (j + 1u64) } else { g }, 23u64)
                     if mine.bring(mut world, l, around, mut ways, who, what, begins(around, e, n), look, n, 0.0) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })); continue }
                     if mine.roll.way_of(who) is .Some(k) { there = mine.roll.ways[k].there }
                 }

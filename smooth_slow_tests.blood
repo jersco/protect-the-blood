@@ -1,0 +1,220 @@
+/// How smoothly the land moves: the game is played frame by frame, as a screen of 120 pictures a second shows it, and every
+/// jump is told: of the ground, of what is under the fingers, of the clock and of whoever walks. Run it after a change to
+/// the camera, the land or the people: `vein test . --slow -k smoothly`.
+namespace realm.app_tests
+
+/// What one picture shows: the camera, the clock, when that was drawn, and where people are.
+priv struct Shot {
+    x: f32 = 0.0, y: f32 = 0.0, k: f32 = 0.0, lean: f32 = 0.5
+    time: f64 = 0.0
+    since: f64 = 0.0
+    folk: Vec<(u64, f32, f32)> = []
+}
+
+/// Where a place of the world is on the screen, and the other way. The land is not turned.
+priv fn Shot.on(s: Shot, x: f32, y: f32) -> (f32, f32) { ((x - s.x) * s.k, (y - s.y) * s.k * s.lean) }
+priv fn Shot.of(s: Shot, px: f32, py: f32) -> (f32, f32) { (s.x + px / s.k, s.y + py / (s.k * s.lean)) }
+
+/// The game with somebody who looks on.
+priv struct Watched { game: realm.App, shot: Shot = Shot {} }
+
+impl ui.App<realm.Msg> for Watched {
+    fn draw(s: Self, mut v: ui.View<realm.Msg>) { s.game.screen(mut v) }
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { realm.painted(mut g, p) }
+    fn on(mut s: Self, msg: realm.Msg, mut cmds: ui.Cmds<realm.Msg>) { s.game.update(msg, mut cmds) }
+    fn frame(mut s: Self, mut f: ui.Frame) {
+        ui.App.frame(mut s.game, mut f)
+        for i in f.named("land") {
+            let .Some(view) = f.view(i) else { continue }
+            let out = Shot { x: view.x, y: view.y, k: view.zoom, lean: 874.0 / (view.high * view.zoom), time: f.time, since: f.since(i) }
+            let m = s.game.map
+            for k in 0..m.walkers.len() {
+                let who = match m.walkers[k] { .Villager(p) => p.who, .Builder(b) => b.who, _ => 0u64 }
+                if who == 0u64 { continue }
+                let at = life.walker(m.world.walks[k * 3u64], m.world, out.since, f.time)
+                out.folk.push((who, at.x, at.y))
+            }
+            s.shot = out
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<realm.Msg>, ev: ui.engine.HostEvent) { ui.App.system_event(mut s.game, mut w, ev) }
+}
+
+/// What is being watched while something is done.
+priv struct Meter {
+    last: Option<Shot> = .None
+    /// The place of the world that should stay under the hand, and where on the screen that is.
+    held: Option<(f32, f32, f32, f32)> = .None
+    went_x: f32 = 0.0
+    went_y: f32 = 0.0
+    first: bool = true
+    frames: u64 = 0
+    /// The farthest the held place went from the hand, in points; the largest change of pace from one picture to the next.
+    drift: f32 = 0.0
+    jerk: f32 = 0.0
+    jerk_at: u64 = 0
+    /// How many times somebody jumped on the ground, and the farthest, in points on the screen.
+    jumps: u64 = 0
+    jump: f32 = 0.0
+    /// Pictures in which the clock of the land stood still, and the longest it went on at once.
+    stood: u64 = 0
+    leap: f64 = 0.0
+    draws: u64 = 0
+}
+
+priv fn Meter.look(mut m: Meter, app: Watched) {
+    let now = Shot { folk: app.shot.folk.clone(), ..app.shot }
+    m.frames += 1u64
+    if m.held is .Some((wx, wy, px, py)) {
+        let (x, y) = now.on(wx, wy)
+        m.drift = std.num.max<f32>(m.drift, std.num.max<f32>(std.f32.abs(x - px), std.f32.abs(y - py)))
+    }
+    if m.last is .Some(was) {
+        // How far the ground in the middle of the screen has gone since the last picture.
+        let (wx, wy) = was.of(201.0, 437.0)
+        let (x, y) = now.on(wx, wy)
+        let (dx, dy) = (x - 201.0, y - 437.0)
+        if !m.first {
+            let by = std.num.max<f32>(std.f32.abs(dx - m.went_x), std.f32.abs(dy - m.went_y))
+            if by > m.jerk { m.jerk = by; m.jerk_at = m.frames }
+        }
+        m.first = false
+        m.went_x = dx
+        m.went_y = dy
+        for (who, fx, fy) in now.folk {
+            for (other, gx, gy) in was.folk {
+                if other != who { continue }
+                let far = std.num.max<f32>(std.f32.abs(fx - gx), std.f32.abs(fy - gy)) * now.k
+                m.jump = std.num.max<f32>(m.jump, far)
+                if far > 1.0 { m.jumps += 1u64 }
+            }
+        }
+        if now.time == was.time { m.stood += 1u64 }
+        m.leap = std.num.max<f64>(m.leap, now.time - was.time)
+        if now.since < was.since { m.draws += 1u64 }
+    }
+    m.last = .Some(now)
+}
+
+/// Plays `n` pictures and looks at each.
+priv fn Meter.run(mut m: Meter, mut p: testing.Phone<realm.Msg>, mut app: Watched, n: u64) { for _ in 0..n { p.frame(mut app); m.look(app) } }
+
+priv fn Meter.hold(mut m: Meter, app: Watched, x: f32, y: f32) {
+    let (wx, wy) = app.shot.of(x, y)
+    m.held = .Some((wx, wy, x, y))
+}
+
+/// Tenths, short enough for a mistake that shows all of them.
+priv fn tenths(x: f32) -> str { let n = std.f32.floor(x * 10.0 + 0.5).to_u64(); "${n / 10u64}.${n % 10u64}" }
+
+/// What was not smooth: the held place went astray, somebody jumped, or the clock stood still (a finger that lifts comes at the time of the last picture) or leapt; with `ALL`, every number.
+priv const ALL: bool = false
+priv fn Meter.say(m: Meter, what: str, mut told: str) {
+    if !ALL && m.drift < 0.5 && m.jumps == 0u64 && m.stood <= 2u64 && m.leap < 0.03 { return }
+    told = "$told $what: aside ${tenths(m.drift)}, jerk ${tenths(m.jerk)}, ${m.jumps} jumps to ${tenths(m.jump)}, stood ${m.stood}, leapt ${tenths((m.leap * 1000.0).to_f32())} ms;"
+}
+
+priv fn opened() -> (testing.Phone<realm.Msg>, Watched) {
+    let p = testing.phone<realm.Msg>()
+    p.animations()
+    let app = Watched { game: realm.App { system: p.system } }
+    p.show(mut app)
+    p.wait(mut app, 1.2)
+    (p, app)
+}
+
+test "smoothly zoomed" { provide { std.sys.Host } {
+    let (p, app) = opened()
+    let told: str = ""
+    // A wheel zooms in and out about a place off the middle.
+    for (name, by, x, y) in [("wheel in", 0.0f32 - 100.0, 300.0f32, 300.0f32), ("wheel out", 100.0f32, 110.0f32, 520.0f32)] {
+        let m = Meter {}
+        m.hold(app, x, y)
+        for _ in 0..4u64 {
+            p.wheel(mut app, x, y, by, 1u64, true)
+            m.look(app)
+            m.run(mut p, mut app, 7u64)
+        }
+        m.run(mut p, mut app, 50u64)
+        m.say(name, mut told)
+    }
+    // Two fingers spread and close about a place off the middle, and flick.
+    for (name, from, to) in [("pinch in", 40.0f32, 90.0f32), ("pinch out", 110.0f32, 40.0f32)] {
+        let (x, y) = (170.0f32, 380.0f32)
+        p.finger_down(mut app, x - from, y)
+        p.second_down(mut app, x + from, y)
+        let m = Meter {}
+        m.hold(app, x, y)
+        for k in 1..=20u64 {
+            let half = from + (to - from) * k.to_f32() / 20.0
+            p.both_to(mut app, x - half, y, x + half, y, 0.00834)
+            m.look(app)
+        }
+        p.second_lift(mut app)
+        m.look(app)
+        m.run(mut p, mut app, 3u64)
+        p.lift(mut app)
+        m.look(app)
+        m.run(mut p, mut app, 70u64)
+        m.say(name, mut told)
+    }
+    assert told == ""
+} }
+
+/// Two fingers about `x`, `y` go from so far apart to so far, are held a moment, and lift: what was between them is watched.
+priv fn pinched(mut p: testing.Phone<realm.Msg>, mut app: Watched, x: f32, y: f32, from: f32, to: f32, name: str, mut told: str) {
+    p.finger_down(mut app, x - from, y)
+    p.second_down(mut app, x + from, y)
+    let m = Meter {}
+    m.hold(app, x, y)
+    for k in 1..=30u64 {
+        let half = from + (to - from) * std.num.min<f32>(k.to_f32() / 20.0, 1.0)
+        p.both_to(mut app, x - half, y, x + half, y, 0.00834)
+        m.look(app)
+    }
+    p.second_lift(mut app)
+    p.lift(mut app)
+    m.run(mut p, mut app, 70u64)
+    m.say(name, mut told)
+}
+
+test "smoothly at its ends" { provide { std.sys.Host } {
+    let (p, app) = opened()
+    let told: str = ""
+    // As near as it goes and nearer, and then as far as it goes and farther.
+    for _ in 0..3u64 { pinched(mut p, mut app, 170.0, 380.0, 30.0, 95.0, "in", mut told) }
+    for _ in 0..5u64 { pinched(mut p, mut app, 230.0, 500.0, 95.0, 30.0, "out", mut told) }
+    pinched(mut p, mut app, 120.0, 300.0, 40.0, 90.0, "in again", mut told)
+    // Taken up while it still goes.
+    p.finger_down(mut app, 300.0, 500.0)
+    for k in 1..=8u64 { p.move_to(mut app, 300.0 - k.to_f32() * 14.0, 500.0, 0.00834) }
+    p.lift(mut app)
+    p.frame(mut app)
+    p.frame(mut app)
+    pinched(mut p, mut app, 200.0, 420.0, 40.0, 80.0, "taken up", mut told)
+    assert told == ""
+} }
+
+test "smoothly moved" { provide { std.sys.Host } {
+    let (p, app) = opened()
+    let told: str = ""
+    let m = Meter {}
+    m.run(mut p, mut app, 150u64)
+    m.say("nothing touched", mut told)
+    // One finger drags it far and flicks.
+    for (name, dx, dy) in [("drag left", 0.0f32 - 180.0, 0.0f32), ("drag down", 0.0f32, 240.0f32)] {
+        let m = Meter {}
+        let (x, y) = (201.0 - dx * 0.5, 437.0 - dy * 0.5)
+        p.finger_down(mut app, x, y)
+        for k in 1..=24u64 {
+            let f = k.to_f32() / 24.0
+            p.move_to(mut app, x + dx * f, y + dy * f, 0.00834)
+            m.look(app)
+        }
+        p.lift(mut app)
+        m.look(app)
+        m.run(mut p, mut app, 90u64)
+        m.say(name, mut told)
+    }
+    assert told == ""
+} }

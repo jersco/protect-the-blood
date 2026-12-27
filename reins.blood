@@ -1,0 +1,164 @@
+/// Sending by the hand: a finger, or a mouse, that begins on somebody chosen and is pulled away lays a trail of dots to
+/// where it is, with the word of what they will do there, and sends them when it lets go. Back on them it sends nobody.
+/// The dots and the word go with the finger by the painter alone; a draw comes only when it has gone some way.
+namespace realm
+
+/// What they would do where the finger is: go there, fight, work, or nothing, for the reason the words give.
+@derive(Copy, Eq)
+enum PullKind { Go, Fight, Work, No }
+struct Pull { words: str, kind: PullKind }
+
+priv const HOLD_WIDE: f32 = 50.0
+priv const HOLD_HIGH: f32 = 58.0
+/// So many have a hold on them at most, and so many dots a trail has.
+priv const HOLDS: u64 = 28u64
+priv const DOTS: u64 = 13u64
+/// The finger goes this far, in points of the screen, before what is under it is asked again; and this near to where it
+/// began nobody is sent.
+priv const ASKS: f32 = 18.0
+priv const BACK: f32 = 30.0
+
+/// Everybody chosen whom a finger can take hold of: a name that stays theirs, and where they stand.
+priv fn App.held_by(s: App, camera: ui.Zoom, wide: f32, high: f32) -> Vec<(str, f32, f32)> {
+    let out: Vec<(str, f32, f32)> = []
+    let all = ui.Rect { x: 0.0, y: 0.0, w: wide, h: high }
+    let (mx, my) = life.point(camera, all, wide / 2.0, high / 2.0)
+    let far = (wide + high) / std.num.max<f32>(camera.scale.x, 0.01)
+    if s.workers.len() > 0u64 {
+        for (who, x, y) in s.map.whereabouts(s.beat + 0.4) {
+            if out.len() < HOLDS && s.workers.contains(who) && std.f32.abs(x - mx) + std.f32.abs(y - my) < far && !s.behind(x, y, camera.turn.x) { out.push(("w$who", x, y)) }
+        }
+        return out
+    }
+    for m in s.map.files_at(s.beat + 0.4).men {
+        if out.len() >= HOLDS { break }
+        if m.town != 0u64 || !s.chosen.contains(m.group) || m.x == 0.0 && m.y == 0.0 || std.f32.abs(m.x - mx) + std.f32.abs(m.y - my) >= far || s.behind(m.x, m.y, camera.turn.x) { continue }
+        out.push(("m${m.who}", m.x, m.y))
+    }
+    out
+}
+
+/// Whether a building hides whoever stands there from the eye: a finger there moves the land, as it does beside them.
+priv fn App.behind(s: App, x: f32, y: f32, turn: f32) -> bool {
+    let r = life.Round.of(turn)
+    let (sx, sy) = r.on(x, y)
+    let (px, py) = r.back(sx, sy - s.map.under.surface.lift_at(s.map.frame, x, y) - scene.HEIGHT * 0.5)
+    let .Some(i) = s.under(px, py, turn).sprite else { return false }
+    let one = s.map.world.sprites[i]
+    s.map.stands[i - s.map.ground] is .Building(_, _) && r.on(one.x, one.y).1 > sy
+}
+
+/// What those chosen would do at `tap`.
+fn App.pull_at(s: App, tap: life.Tap) -> Pull {
+    let w = s.kept.world
+    if s.chosen.len() > 0u64 {
+        let .Some(goal) = s.goal_at(tap) else { return Pull { words: "No way there", kind: .No } }
+        return match goal {
+            .Horde(id) => {
+                for h in w.hordes { if h.id == id { return Pull { words: "Fight ${beast_low(h.beast)}", kind: .Fight } } }
+                Pull { words: "Fight", kind: .Fight }
+            }
+            .Group(t, _) => Pull { words: "Attack ${w.towns[t].name}", kind: .Fight }
+            .Town(t) => Pull { words: "Attack ${w.towns[t].name}", kind: .Fight }
+            .Shrine(_) => Pull { words: "Hold the shrine", kind: .Go }
+            .Home => Pull { words: "Go home", kind: .Go }
+            .Tile(x, y) => {
+                for l in w.lairs { if l.tx == x && l.ty == y { return Pull { words: "Clear the lair", kind: .Fight } } }
+                if w.standable(s.land, x, y) { Pull { words: "March here", kind: .Go } } else { Pull { words: "No way there", kind: .No } }
+            }
+        }
+    }
+    let town = w.towns[0u64]
+    if s.duty_at(tap) is .Some(duty) {
+        return match duty {
+            .Gang(r) => {
+                let already = 0u64
+                for who in s.workers { if s.map.roll.gang_of(who) == .Some(r.index()) { already += 1u64 } }
+                if town.places(r) == 0u64 { Pull { words: "Needs a ${kind_low(r.workplace())}", kind: .No } }
+                else if town.places_free(r) == 0u64 && already < s.workers.len() { Pull { words: "No room: ${town.work[r.index()]} work here", kind: .No } }
+                else { Pull { words: match r { .Wood => "Cut wood", .Food => "Gather food", .Stone => "Break stone", .Gold => "Dig gold" }, kind: .Work } }
+            }
+            .Site(x, y) => if town.crew_at(x, y) is .Some(c) && c.hands >= rules.CREW { Pull { words: "Five at it is the most", kind: .No } } else { Pull { words: "Build", kind: .Work } }
+            .Rest => Pull { words: "Rest", kind: .Go }
+        }
+    }
+    let .Some((x, y)) = s.map.under.surface.tapped(s.map.frame, tap) else { return Pull { words: "No way there", kind: .No } }
+    if rules.steps_apart(x, y, town.tx, town.ty) > FAR_OFF { return Pull { words: "Too far from home", kind: .No } }
+    if s.land.walkable(x, y) { Pull { words: "Wait here", kind: .Go } } else { Pull { words: "No way there", kind: .No } }
+}
+
+priv fn beast_low(b: rules.Beast) -> str { match b { .Wolf => "the werewolves", .Outlaw => "the outlaws", .Dead => "the dead", .Troll => "the trolls" } }
+
+/// The holds on those chosen, and the trail of the one that is pulled. In the box that `camera` moves.
+fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+    if s.chosen.len() == 0u64 && s.workers.len() == 0u64 { return }
+    let (wide, high) = (v.width(), v.height())
+    let across = v.live("rein_x", 0.0, motion.SNAP)
+    let down = v.live("rein_y", 0.0, motion.SNAP)
+    // Whether one is pulled, from where on the screen, and where it was last asked what lies under it.
+    let kept = v.kept("rein", 5u64)
+    let all = ui.Rect { x: 0.0, y: 0.0, w: wide, h: high }
+    let holds = s.held_by(camera, wide, high)
+    v.stack("holds", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        for (name, x, y) in holds {
+            v.col(name, ui.Box { w: .Fixed(HOLD_WIDE), h: .Fixed(HOLD_HIGH) }) { mut v =>
+                v.pin(camera, x, y * life.DEEP, s.map.under.surface.lift_at(s.map.frame, x, y) * life.STANDS, 0.5, 0.78)
+                if v.pan(.Any, .Some(across), .Some(down)) is .Some(ev) {
+                    if ev.kind is .Start {
+                        v.slide_set(across, ev.dx)
+                        v.slide_set(down, ev.dy)
+                        kept = [1.0, ev.x - ev.dx, ev.y - ev.dy, ev.x, ev.y]
+                        v.feel(.Tick)
+                    }
+                    kept[3u64] = ev.x; kept[4u64] = ev.y
+                    if ev.kind is .End || ev.kind is .Cancel {
+                        kept[0u64] = 0.0
+                        if ev.kind is .End && std.f32.abs(ev.dx) + std.f32.abs(ev.dy) > BACK {
+                            let (px, py) = life.point(camera, all, ev.x, ev.y)
+                            v.answer(.Troops(.Pulled(px, py, camera.turn.x)))
+                        }
+                    } else { v.quiet_within(ui.Rect { x: ev.x - ASKS, y: ev.y - ASKS, w: 2.0 * ASKS, h: 2.0 * ASKS }) }
+                }
+            }
+        }
+    }
+    if kept[0u64] == 1.0 {
+        let (px, py) = life.point(camera, all, kept[3u64], kept[4u64])
+        let back = std.f32.abs(kept[3u64] - kept[1u64]) + std.f32.abs(kept[4u64] - kept[2u64]) <= BACK
+        let one = if back { Pull { words: "Let go: nobody goes", kind: .No } } else { s.pull_at(s.under(px, py, camera.turn.x)) }
+        trail(mut v, e, (kept[1u64], kept[2u64]), across, down, one, kept[4u64] < 170.0)
+    }
+    v.keep("rein", move kept)
+}
+
+/// The dots from `from` to the finger, a ring under it, and the word over it, or under it near the top of the screen.
+priv fn trail(mut v: ui.View<Msg>, e: vein.Env, from: (f32, f32), across: ui.Slide, down: ui.Slide, one: Pull, low: bool) {
+    let light = match one.kind { .Go => GOAL_MARK, .Work => OWN_MARK, .Fight => FOE_MARK, .No => ui.Color { r: 0.62, g: 0.60, b: 0.60, a: 1.0 } }
+    v.stack("trail", ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), align: .Start, justify: .Start }) { mut v =>
+        v.place(from.0, from.1)
+        for i in 1u64..=DOTS {
+            let k = i.to_f32() / (DOTS + 1u64).to_f32()
+            let side = 7.0 + 4.0 * k
+            v.col("dot$i", ui.Box { w: .Fixed(side), h: .Fixed(side), style: v.style(ui.Style { bg: .Some(light), border_w: 1.0, border: .Some(ui.Color.from_rgb(DEEP, 0.55)), radius: side / 2.0, pad: ui.Insets.zero() }) }) { mut v =>
+                go_along(mut v, across, down, k, 0.0 - side / 2.0, 0.0 - side / 2.0)
+            }
+        }
+        let ring = 46.0
+        v.col("aim", ui.Box { w: .Fixed(ring), h: .Fixed(ring), style: v.style(ui.Style { border_w: 3.0, border: .Some(light), bg: .Some(ui.Color { a: 0.16, ..light }), radius: ring / 2.0, pad: ui.Insets.zero() }) }) { mut v =>
+            go_along(mut v, across, down, 1.0, 0.0 - ring / 2.0, 0.0 - ring / 2.0)
+        }
+        v.col("word", ui.Box { w: .Fixed(220.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+            go_along(mut v, across, down, 1.0, -110.0, if low { 52.0 } else { -92.0 })
+            v.row("plate", ui.Box { w: .Hug, h: .Fixed(34.0), align: .Center, justify: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DEEP, 0.90)), border_w: 1.5, border: .Some(light), radius: 5.0 }) }) { mut v =>
+                v.text("words", one.words, v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Title3), color: .Some(ink(BONE)) }))
+            }
+        }
+    }
+}
+
+/// Keeps the innermost container `k` of the way to the finger, `x` and `y` beside it.
+priv fn go_along(mut v: ui.View<Msg>, across: ui.Slide, down: ui.Slide, k: f32, x: f32, y: f32) {
+    v.place(x, y)
+    v.follow(across, [ui.Stop { at: -4000.0, x: -4000.0 * k }, ui.Stop { at: 0.0 }, ui.Stop { at: 4000.0, x: 4000.0 * k }])
+    v.follow(down, [ui.Stop { at: -4000.0, y: -4000.0 * k }, ui.Stop { at: 0.0 }, ui.Stop { at: 4000.0, y: 4000.0 * k }])
+}

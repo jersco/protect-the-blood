@@ -29,11 +29,11 @@ GRAIN = ('sprouts', 'wheat', 'wheat_green')
 # Stuffs first used by the farm: they go after the others so that their numbers stay.
 FRESH = ('furrow',) + GRAIN
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
-         'boulder', 'gold', 'stone')
+         'boulder', 'gold', 'stone', 'span')
 # How many triangles, near and from far.
 MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220),
         'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (900, 60),
-        'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80)}
+        'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140)}
 SIDE = 256          # of a texture, in pixels
 ROUND = 32          # from how many sides it is looked at
 FINE = 72.0         # pixels to a tile then

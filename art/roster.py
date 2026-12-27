@@ -15,6 +15,7 @@ import props as R
 import relics
 import scatter
 import sites
+import spans
 import walls
 import works
 from mesh import Model
@@ -139,6 +140,8 @@ def buildings(solid=False):
             out.append(Thing('wall.%d' % ((age - 1) * 5 + n), lambda age=age, n=n: walls.piece(age, n),
                              _reach(1, 3.2 if n >= 2 else 1.6), own=n >= 2))
     if solid:
+        for n in range(len(spans.KINDS)):
+            out.append(Thing('span.%d' % n, lambda n=n: spans.piece(n), _reach(1, 1.0)))
         for age in AGES:
             out.append(Thing('tower.%d' % age, lambda age=age: _collar(homes.tower(age), 900 + age), _reach(1, 3.2), own=True))
     return out

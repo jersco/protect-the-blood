@@ -55,7 +55,7 @@ fn wait_words(secs: u64) -> str {
     if minutes == 0u64 { "${secs / rules.HOUR} h" } else { "${secs / rules.HOUR} h $minutes min" }
 }
 
-priv fn cost_words(p: rules.Price) -> str {
+fn cost_words(p: rules.Price) -> str {
     let out = ""
     for r in rules.resources() {
         if p.of(r) == 0u64 { continue }
@@ -86,6 +86,10 @@ fn why_not(no: rules.Refused) -> str {
         .Over => "The season is over"
         .TooMuch => "Too much"
         .Crowded => "No more than five find room there"
+        .Making => "Something else is being made"
+        .HallFirst(level) => "Raise the hall to level $level first"
+        .NoSpan => "No shore on both sides near enough"
+        .Spanning => "Another crossing is being built"
         .Court(d) => d.words()
     }
 }
@@ -187,13 +191,14 @@ pub fn App.what(s: App, tap: life.Tap) -> Option<Picked> {
                 if t == 0u64 && s.kept.world.towns[0u64].crew_at(AT_WALLS.0, AT_WALLS.1) is .Some(_) { return .Some(Picked { title: "", detail: "", offer: .Site(AT_WALLS.0, AT_WALLS.1) }) }
                 let town = s.kept.world.towns[t]
                 let whose = if t == 0u64 { "Your town" } else { town.name.clone() }
-                return .Some(Picked { title: if town.guarded() == 0u64 { "A wall, still open" } else { wall_name(town.guarded()) }, detail: "$whose. It withstands ${town.wall_left(s.kept.world.now)} of ${rules.wall_health(town.guarded())}.", offer: if t == 0u64 { .Nothing } else { .Send(.Town(t)) } })
+                return .Some(Picked { title: if town.guarded() == 0u64 { "A wall, still open" } else { wall_name(town.guarded()) }, detail: "$whose. It withstands ${town.wall_left(s.kept.world.now)} of ${town.wall_whole()}.", offer: if t == 0u64 { .Nothing } else { .Send(.Town(t)) } })
             }
             .Air => {}
         }
     }
     let .Some((tx, ty)) = s.map.under.surface.tapped(s.map.frame, tap) else { return .None }
     if !s.all && s.land.seen(tx, ty) == 0u64 && !s.kept.world.watches(0u64, tx, ty) { return .Some(Picked { title: "Unknown", detail: "Nobody of yours has been here." }) }
+    if s.ring_tapped(tx, ty) is .Some(p) { return .Some(p) }
     // A field lies on the ground.
     for i in 0..s.kept.world.towns.len() {
         for k in 0..s.kept.world.towns[i].buildings.len() { if s.kept.world.towns[i].buildings[k].lot().off(tx, ty) == 0u64 { return .Some(s.what_building(i, k)) } }
@@ -311,6 +316,8 @@ priv fn App.picked_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked) {
     s.folder(mut v, e, "picked", picture, p.title.clone(), p.detail.clone(), .Close) { mut v =>
         if !any { return }
         if p.offer is .Stray(who) {
+            let ways = s.ring_keys(who)
+            if ways.len() > 0u64 { key_row(mut v, e, "ring", ways) }
             key_row(mut v, e, "leave", [Key { key: "home", words: "Home", said: "Home", tap: .Court(.Home(who)) }])
             key_row(mut v, e, "on", [
                 Key { key: "send", words: "Send", said: "Send", tap: .Roam(.Send(who)) },
@@ -369,6 +376,7 @@ fn App.card_show(s: App, mut v: ui.View<Msg>, e: vein.Env, shown: bool) {
         .None => {}
         .Season => s.season_card_out(mut v, e)
         .Studio => s.studio_card(mut v, e)
+        .Crossing => if s.card_crossing is .Some(c) { s.crossing_card(mut v, e, c, s.card_say.clone()) }
         .Sending(who) => s.sending_card_for(mut v, e, who, s.card_say.clone())
         .Chosen => s.chosen_card_for(mut v, e, s.card_chosen.clone(), s.card_say.clone())
         .Workers => s.workers_card_for(mut v, e, s.card_workers.clone(), s.card_say.clone())
@@ -395,6 +403,7 @@ fn App.card_live(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     else if s.fencing is .Some(f) { s.masonry_card(mut v, e, f) }
     else if s.kept.world.over() && !s.shut { s.season_card(mut v, e) }
     else if s.dev.brush is .Some(_) { s.studio_card(mut v, e) }
+    else if s.crossing is .Some(c) { s.crossing_card(mut v, e, c, s.refusal.clone()) }
     else if s.sending is .Some(who) { s.sending_card(mut v, e, who) }
     else if s.chosen.len() > 0u64 { s.chosen_card(mut v, e) }
     else if s.workers.len() > 0u64 { s.workers_card(mut v, e) }
@@ -534,7 +543,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
                     v.spacer("rest", .Fill, .Fill)
                     if s.mouse && s.placing is .None && s.fencing is .None && s.group_count() > 0u64 { s.group_chips(mut v, e) }
                     s.card_slot(mut v, e)
-                    let card = s.kept.world.over() && !s.shut || s.dev.brush is .Some(_) || s.sending is .Some(_) || s.chosen.len() > 0u64 || s.workers.len() > 0u64 || s.picked is .Some(_) || s.placing is .Some(_) || s.fencing is .Some(_)
+                    let card = s.kept.world.over() && !s.shut || s.dev.brush is .Some(_) || s.crossing is .Some(_) || s.sending is .Some(_) || s.chosen.len() > 0u64 || s.workers.len() > 0u64 || s.picked is .Some(_) || s.placing is .Some(_) || s.fencing is .Some(_)
                     if !card { s.foot_bar(mut v, e) }
                 }
             }
@@ -562,6 +571,8 @@ priv fn App.land_from_above(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, light:
         let marks = s.marks(mut v)
         if marks.sprites.len() + marks.walks.len() > 0u64 { layers.push(life.Layer { sheet: life.Sheet { px: 0.17, ..rooms_sheet() }, world: marks }) }
     }
+    let boats = s.hero_boats()
+    if boats.sprites.len() + boats.walks.len() > 0u64 { layers.push(life.Layer { sheet: sheet(), world: boats }) }
     let fires = s.campfires(0u64)
     if fires.sprites.len() > 0u64 { layers.push(life.Layer { sheet: sheet(), world: fires, sheer: true }) }
     let (rings, glows) = s.horde_glows(dark)
@@ -579,6 +590,7 @@ priv fn App.land_from_above(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, light:
     v.stack("hand", ui.Box.fill()) { mut v =>
         if s.placing is .Some(p) { s.board(mut v, camera, p, calm, mut layers) }
         else if s.fencing is .Some(f) { s.masonry(mut v, camera, f, mut layers) }
+        else if s.crossing is .Some(c) { s.cross_layers(mut v, c, mut layers) }
         // The ground is made where it is looked at.
         let from = if s.look is .Some(_) { 0u32 } else { s.map.under.land.from() }
         let seen = life.land_with(mut v, "land", ui.Box.fill(), s.map.under.land.mesh, sheet(), map, s.map.packed, camera

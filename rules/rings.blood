@@ -1,0 +1,108 @@
+/// Fairy rings: a handful of circles of pale mushrooms and leaning stones, hidden in the deep woods far from every town.
+/// A king or an assassin who steps into one comes out of another; an army cannot. Nobody knows where they are until they
+/// have come by one, or out of one. The first time a ring leads where it will; to a ring one knows, one may choose.
+namespace realm.rules
+
+/// A ring, and until when it sleeps after somebody went through it.
+@derive(Copy, Eq, std.Json)
+pub struct Ring { pub tx: u64, pub ty: u64, pub sleeps: u64 = 0 }
+
+/// How many there are on a land for ten.
+pub const RINGS: u64 = 6u64
+/// How long a ring sleeps, and how near one must be to find it and to step in, in tiles.
+pub const RING_SLEEP: u64 = 12u64 * HOUR
+pub const RING_FOUND: u64 = 6u64
+pub const RING_STEP: u64 = 2u64
+/// No ring is nearer to a hall than this.
+priv const RING_FAR: u64 = 34u64
+
+pub fn ring_name(k: u64) -> str {
+    match k % 8u64 { 0u64 => "Moth Ring", 1u64 => "Widow's Ring", 2u64 => "Hollow Ring", 3u64 => "Lantern Ring", 4u64 => "Raven Ring", 5u64 => "Drowned Ring", 6u64 => "Thorn Ring", _ => "Silent Ring" }
+}
+
+/// Where the rings of a land lie: in the thickest woods, where one can get to, as far from each other as from the towns.
+/// `shut` are lairs, which keep their distance too.
+pub fn rings(land: Land, shut: Vec<Lair>) -> Vec<Ring> {
+    let out: Vec<Ring> = []
+    let reached = land.strides([(s.tx, s.ty) for s in land.sites], land.size * land.size)
+    let apart = land.size / 4u64
+    // Three rounds, each content with less.
+    for round in 0..3u64 {
+        let room = apart * (4u64 - round) / 4u64
+        while out.len() < RINGS {
+            let best: Option<(u64, u64)> = .None
+            let most = 0u64
+            for k in 0..500u64 {
+                let tx = 10u64 + draw_of(land.seed, 510u64 + out.len(), k, land.size - 20u64)
+                let ty = 10u64 + draw_of(land.seed, 530u64 + out.len(), k, land.size - 20u64)
+                if land.at(tx, ty) != .Wood || reached[ty * land.size + tx] == 0u32 { continue }
+                let near = for s in land.sites { if far_sq(tx, ty, s.tx, s.ty) < RING_FAR * RING_FAR { break true } } else { false }
+                if near { continue }
+                let near = for r in out { if far_sq(tx, ty, r.tx, r.ty) < room * room { break true } } else { false }
+                if near { continue }
+                let near = for l in shut { if far_sq(tx, ty, l.tx, l.ty) < 100u64 { break true } } else { false }
+                if near { continue }
+                let near = for (x, y) in land.shrines { if far_sq(tx, ty, x, y) < 144u64 { break true } } else { false }
+                if near { continue }
+                let (woods, level) = land.thick(tx, ty)
+                if !level { continue }
+                if woods > most { most = woods; best = .Some((tx, ty)) }
+            }
+            let .Some((tx, ty)) = best else { break }
+            if most < 20u64 { break }
+            out.push(Ring { tx, ty })
+        }
+    }
+    out
+}
+
+/// How many tiles of wood lie within three steps, and whether the five by five in the middle can be walked and lie level.
+priv fn Land.thick(l: Land, tx: u64, ty: u64) -> (u64, bool) {
+    let (woods, level) = (0u64, true)
+    for y in ty - 3u64..ty + 4u64 {
+        for x in tx - 3u64..tx + 4u64 {
+            if l.at(x, y) == .Wood { woods += 1u64 }
+            if x + 2u64 >= tx && x <= tx + 2u64 && y + 2u64 >= ty && y <= ty + 2u64 && (!l.walkable(x, y) || apart(l.height(x, y), l.height(tx, ty)) > 1u64) { level = false }
+        }
+    }
+    (woods, level)
+}
+
+/// The rings a town knows.
+pub fn Town.knows_ring(t: Town, k: u64) -> bool { t.rings.contains(k) }
+
+pub fn Ring.awake(r: Ring, now: u64) -> bool { r.sleeps <= now }
+
+/// The ring somebody stands in, or right before.
+pub fn World.ring_at(w: World, tx: u64, ty: u64) -> Option<u64> {
+    for k in 0..w.rings.len() { if far_sq(tx, ty, w.rings[k].tx, w.rings[k].ty) <= RING_STEP * RING_STEP { return .Some(k) } }
+    .None
+}
+
+/// Whoever comes by a ring remembers it.
+fn World.finds_ring(mut w: World, town: u64, tx: u64, ty: u64) {
+    for k in 0..w.rings.len() {
+        if w.towns[town].rings.contains(k) || far_sq(tx, ty, w.rings[k].tx, w.rings[k].ty) > RING_FOUND * RING_FOUND { continue }
+        w.towns[town].rings.push(k)
+        w.tell(town, .Ring(k))
+    }
+}
+
+fn World.ring_refusal(w: World, town: u64, who: Hero, to: Option<u64>) -> Option<Refused> {
+    let .Some(at) = w.stray(town, who) else { return no(.NotOut) }
+    let .Some(k) = w.ring_at(at.tx, at.ty) else { return no(.NoRing) }
+    if !w.rings[k].awake(w.now) || w.rings.len() < 2u64 { return no(.Asleep) }
+    if to is .Some(n) && (n == k || n >= w.rings.len() || !w.towns[town].knows_ring(n)) { return no(.NoRing) }
+    .None
+}
+
+/// Into one ring and out of another. Both sleep then.
+fn World.through_ring(mut w: World, land: Land, town: u64, who: Hero, to: Option<u64>) {
+    let .Some(at) = w.stray(town, who) else { return }
+    let .Some(k) = w.ring_at(at.tx, at.ty) else { return }
+    let n = to ?? (k + 1u64 + w.roll(w.rings.len() - 1u64)) % w.rings.len()
+    w.rings[k].sleeps = w.now + RING_SLEEP
+    w.rings[n].sleeps = w.now + RING_SLEEP
+    let (tx, ty) = (w.rings[n].tx, w.rings[n].ty)
+    w.stands(land, town, who, tx, ty)
+}

@@ -277,7 +277,7 @@ fn World.blade_refusal(w: World, land: Land, town: u64, deed: Deed) -> Option<Re
             if mine is .Some(_) { return .Some(.Court(.Already)) }
             if w.now < HUSH { return .Some(.Court(.Peace)) }
             if w.plan_at(town, spot.tx, spot.ty) is .None { return .Some(.Court(.NotYours)) }
-            w.towns[town].lacks(Price { gold: ASSASSIN_GOLD, secs: 0u64 }, w.now)
+            w.towns[town].lacks(assassin_price(), w.now)
         }
         .Rout => {
             if w.kings[town].routed > 0u64 && w.now < w.kings[town].routed + ROUT_EVERY { return .Some(.Court(.Already)) }
@@ -321,7 +321,7 @@ fn World.blade_deed(mut w: World, land: Land, town: u64, deed: Deed) {
     let now = w.now
     match deed {
         .Raise(_) => {
-            w.towns[town].pay(Price { gold: ASSASSIN_GOLD, secs: 0u64 }, now)
+            w.towns[town].pay(assassin_price(), now)
             w.blades.push(Blade { owner: town, target: town, doing: .Raising(now + w.raising(town)) })
             for t in 0..w.towns.len() {
                 if t != town && w.towns[t].scouts > 0u64 && w.roll(100u64) < GOLD_SEEN { w.notice(t, .Gold(town), .None) }
@@ -342,7 +342,7 @@ fn World.blade_deed(mut w: World, land: Land, town: u64, deed: Deed) {
             match deed {
                 .Send(t, road) => {
                     let .Some(way) = w.way(land, town, .Town(t), PACE) else { return }
-                    let secs = if road == .Woods { way.secs * 3u64 / 2u64 } else { way.secs }
+                    let secs = (if road == .Woods { way.secs * 3u64 / 2u64 } else { way.secs }) * 100u64 / (100u64 + 12u64 * w.towns[town].craft(.Boots))
                     w.missions.push(Mission { owner: town, target: t })
                     w.blades[i] = Blade { owner: town, target: t, doing: .Travelling(now + secs), road, mission: w.missions.len() - 1u64 }
                 }
@@ -412,7 +412,7 @@ priv fn World.arrives_unseen(mut w: World, i: u64) {
     w.blades[i].doing = .Outside
     let chance = if w.blades[i].road == .Highway { ROAD_SEEN } else { WOODS_SEEN }
     let chance = chance + w.watchfulness(w.blades[i].target)
-    if w.roll(100u64) < chance { w.betray(i, .Tracks, .None) }
+    if w.roll(100u64) < w.towns[w.blades[i].owner].cloaked(chance) { w.betray(i, .Tracks, .None) }
 }
 
 priv fn World.slips_in(mut w: World, land: Land, i: u64, how: Sneak) {
@@ -420,11 +420,12 @@ priv fn World.slips_in(mut w: World, land: Land, i: u64, how: Sneak) {
     if how == .Gate && w.shut_gates(town) { w.blades[i].doing = .Outside; return }
     let chance = match how {
         .Gate => std.num.min<u64>(GATE + GATE_PER_SOLDIER * w.towns[town].soldiers(), GATE_MOST)
-        .Wall => CLIMB + CLIMB_PER_WALL * w.towns[town].guarded()
+        .Wall => (CLIMB + CLIMB_PER_WALL * w.towns[town].guarded()) * (4u64 - w.towns[w.blades[i].owner].craft(.Hooks)) / 4u64
     }
+    let chance = if how == .Gate { w.towns[w.blades[i].owner].cloaked(chance) } else { chance }
     w.blades[i].doing = .Inside
     if w.roll(100u64) < chance { let _ = w.seen_by_them(land, i); return }
-    if w.roll(100u64) < SIGN_ENTER {
+    if w.roll(100u64) < w.towns[w.blades[i].owner].cloaked(SIGN_ENTER) {
         let omen: Omen = if how == .Gate { .Stranger } else { .MissingKey }
         w.betray(i, omen, .None)
     }
@@ -446,7 +447,7 @@ priv fn World.looks_through(mut w: World, land: Land, i: u64, spot: Spot, haste:
         let way = plan.route(.Door, room) ?? [room]
         let step = plan.steps(.Door, way, plan.cell(room, plan.wide(room) / 2u64, DEEP / 2u64))
         let seen = watched(plan, rooms, spot, room, step[step.len() - 1u64])
-        if w.roll(100u64) < seen / risk { let _ = w.seen_by_them(land, i); return }
+        if w.roll(100u64) < w.towns[w.blades[i].owner].cloaked(seen) / risk { let _ = w.seen_by_them(land, i); return }
         // From outside a double is a king: only a blow tells them apart.
         let as_seen = rooms[room].clone()
         for f in 0..as_seen.faces.len() { if as_seen.faces[f].who == .Double { as_seen.faces[f] = Face { who: .King, ..as_seen.faces[f] } } }
@@ -514,7 +515,10 @@ priv fn World.duel_of(w: World, i: u64) -> Option<Duel> {
     if aim.spot.room >= plan.rooms().len() { return .None }
     let weak = if w.struck_at(i) is .Some(k) { w.kings[k].wounded > w.now } else { false }
     let seed = mix(w.seed, w.blades[i].mission, w.blades[i].warned)
-    .Some(duel_in(plan, w.house_of(town, aim.spot.tx, aim.spot.ty), aim, w.blades[i].struck || weak, weak, w.hides(w.blades[i].owner), seed))
+    let duel = duel_in(plan, w.house_of(town, aim.spot.tx, aim.spot.ty), aim, w.blades[i].struck || weak, weak, w.hides(w.blades[i].owner), seed)
+    duel.outfit(0u64, w.towns[w.blades[i].owner])
+    if duel.king() is .Some(k) { duel.outfit(k, w.towns[w.struck_at(i) ?? town]) }
+    .Some(duel)
 }
 
 /// The assassin whose fight a player has a hand in: their own, or the one who came for their king.
@@ -533,7 +537,7 @@ pub fn World.bout(w: World, me: u64) -> Option<Bout> {
     let .Some(aim) = w.blades[i].aim else { return .None }
     let .Some(duel) = w.duel_of(i) else { return .None }
     let assassin = w.blades[i].owner == me
-    if w.warden_of(i) is .Some(_) { let _ = duel.watch() }
+    if w.warden_of(i) is .Some(_) { let n = duel.watch(); duel.outfit(n, w.towns[w.blades[i].target]) }
     if assassin { duel.hands = [0u64] }
     else if duel.king() is .Some(k) {
         duel.hands = [k]
@@ -556,6 +560,8 @@ pub fn World.drill(w: World, me: u64, part: Part, turn: u64) -> Option<Bout> {
     let aim = Aim { spot: at, entry: ways[mix(w.seed, turn, 5u64) % ways.len()] }
     let duel = duel_in(plan, w.house_of(me, at.tx, at.ty), aim, false, false, false, mix(w.seed, turn, 9u64))
     let .Some(k) = duel.king() else { return .None }
+    duel.outfit(0u64, w.towns[me])
+    duel.outfit(k, w.towns[me])
     duel.hands = match part { .Assassin => [0u64], .King => [k], .Warden => [duel.watch()] }
     if part == .King { duel.rouse(k) }
     if part == .Warden { duel.rouse(duel.hands[0u64]) }

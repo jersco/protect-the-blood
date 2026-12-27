@@ -21,6 +21,8 @@ pub enum RoamMsg {
     Leave, Home, In(u64, u64), Lurk(u64)
     /// From above: the next tap says where they go by themselves; it is let be; they stand still.
     Send(rules.Hero), Unsend, Halt(rules.Hero)
+    /// Into the fairy ring they stand before, and out of this one, or of any.
+    Ring(rules.Hero, Option<u64>)
 }
 
 pub struct Roam {
@@ -75,7 +77,7 @@ priv fn App.flat(s: App, k: rules.Walk, x: i64, z: i64) -> (f32, f32) {
 }
 
 /// Where whoever of the walk is, on the map laid flat.
-priv fn App.stands(s: App, k: rules.Walk, i: u64) -> (f32, f32) { s.flat(k, k.duel.all[i].x, k.duel.all[i].z) }
+fn App.stands(s: App, k: rules.Walk, i: u64) -> (f32, f32) { s.flat(k, k.duel.all[i].x, k.duel.all[i].z) }
 
 /// The point of the walk that is drawn at a point of the map.
 priv fn App.trodden(s: App, k: rules.Walk, x: f32, y: f32, turn: f32) -> (i64, i64) {
@@ -99,6 +101,16 @@ pub fn App.on_roam(mut s: App, what: RoamMsg, mut cmds: ui.Cmds<Msg>) {
         .Unsend => s.sending = .None
         .Halt(who) => { let _ = s.give(.Court(.Halt(who))); s.picked = .None }
         .Leave => s.stop_walking()
+        .Ring(who, to) => {
+            let walking = s.roam is .Some(_)
+            s.hear_of()
+            if !s.give(.Court(.Ring(who, to))) { return }
+            s.roam = .None
+            s.picked = .None
+            if walking { s.set_out(who, mut cmds); return }
+            for (h, tx, ty) in s.strays() { if h == who { s.go_to((tx, ty), 2.2, mut cmds) } }
+            s.pick_stray(who)
+        }
         .Home => {
             let .Some(r) = s.roam else { return }
             let who = r.walk.who
@@ -201,9 +213,11 @@ priv fn App.hear_of(mut s: App) {
     let (tx, ty) = r.walk.tile()
     let far = rules.far(tx.to_i64(), ty.to_i64(), r.told.0.to_i64(), r.told.1.to_i64()).to_u64()
     if far > 0u64 && r.walk.duel.over is .None {
-        s.kept.world.advance(s.land, s.kept.world.now + far * rules.HERO_PACE)
+        s.kept.world.advance(s.land, s.kept.world.now + far * s.kept.world.towns[0u64].hero_pace(r.walk.who))
         s.kept.seen = s.kept.world.now
+        let known = s.kept.world.towns[0u64].rings.len()
         if s.give(.Court(.Walked(r.walk.who, tx, ty))) { r.told = (tx, ty) }
+        if s.kept.world.towns[0u64].rings.len() > known { r.word = "A fairy ring, close by! Walk into it and come out of another."; r.word_at = r.walk.duel.beat }
     }
     s.roam = .Some(move r)
 }
@@ -479,6 +493,7 @@ fn App.roam_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, r: Roam, light: lif
         let small_marks = small(marks_sheet())
         let layers: Vec<life.Layer> = [life.Layer { sheet: sheet(), world: s.people_by(x, y) }]
         layers.push(life.Layer { sheet: life.Sheet { px: 0.17, ..rooms_sheet() }, world: l.rings })
+        layers.push(life.Layer { sheet: sheet(), world: s.hero_boats() })
         layers.push(life.Layer { sheet: sheet(), world: l.folk })
         layers.push(life.Layer { sheet: sheet(), world: l.aim })
         layers.push(life.Layer { sheet: small_marks.clone(), world: s.prints() })
@@ -615,6 +630,8 @@ fn App.roam_card(s: App, mut v: ui.View<Msg>, e: vein.Env, r: Roam) {
                 let off = rules.far_sq(tx, ty, mx, my)
                 if off < least { least = off; house = .Some((b.tx, b.ty, b.kind)) }
             }
+            let ways = s.ring_keys(r.walk.who)
+            if ways.len() > 0u64 { key_row(mut v, e, "ring", ways) }
             if house is .Some((bx, by, kind)) { vein.button(mut v, e, "in", "Go into the ${kind_low(kind)}", .Roam(.In(bx, by)), bold) }
             if king && s.kept.world.refusal(s.land, 0u64, .Court(.Camp(true))) is .None { vein.button(mut v, e, "camp", "Hide here, by a fire", .Roam(.Camp(true)), bold) }
         }
@@ -776,7 +793,7 @@ fn App.wanderer(s: App) -> Vec<life.Figure> {
         let (from, to) = ((x, y), (x, y))
         for e in s.kept.world.errands_of(0u64, who) {
             let next = (e.way[0u64] % s.land.size, e.way[0u64] / s.land.size)
-            let whole = rules.stride((tx, ty), next).to_f32()
+            let whole = s.kept.world.towns[0u64].stride(who, (tx, ty), next).to_f32()
             let left = std.num.clamp<f32>(e.next.saturating_sub(s.kept.world.now).to_f32() / whole, 0.0, 1.0)
             to = f.place(next.0.to_f32(), next.1.to_f32())
             from = (to.0 + (x - to.0) * left, to.1 + (y - to.1) * left)
@@ -833,7 +850,7 @@ fn App.stray_words(s: App, who: rules.Hero) -> str {
     if who == .King && v.king is .Some(k) && k.hunted is .Some(_) { return "An assassin has found his fire! Play him now, or he fights alone." }
     if who == .King && v.king is .Some(k) && k.camp { return "Hiding by his fire. While he is away one house less is built at a time." }
     let .Some(e) = errand else { return "Out on the land, where you left them." }
-    let left = e.next.saturating_sub(s.kept.world.now) + (e.way.len() - 1u64) * rules.HERO_PACE
+    let left = e.next.saturating_sub(s.kept.world.now) + (e.way.len() - 1u64) * s.kept.world.towns[0u64].hero_pace(who)
     "On the way${if e.into is .Some(_) { " into a house of yours" } else { "" }}. There in ${wait_words(left / s.kept.speed)}."
 }
 

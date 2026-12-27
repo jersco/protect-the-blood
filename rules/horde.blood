@@ -33,6 +33,11 @@ pub struct Horde {
     /// Soldiers who fell to it, and what it carries off.
     pub felled: u64 = 0
     pub loot: Goods = Goods {}
+    /// The tile of the building it is at or on its way to, how many rounds it has beaten on them, how many fell, and the last of those.
+    pub prey: Option<u64> = .None
+    pub gnawed: u64 = 0
+    pub razed: u64 = 0
+    pub fell: Option<Kind> = .None
 }
 
 /// The hour at which they set out, and the hour they are gone by.
@@ -218,7 +223,8 @@ pub fn World.against(w: World, k: u64) -> Troops {
 /// The horde whose turn it is walks a tile, or deals and takes its blows.
 fn World.horde_acts(mut w: World, land: Land, id: u64) {
     let .Some(k) = w.horde_at(id) else { return }
-    if w.hordes[k].fighting > 0u64 { w.horde_round(land, k); return }
+    if w.hordes[k].fighting > 0u64 { w.horde_round(land, k); w.back_to_post(land); return }
+    let took = std.num.min<u64>(w.now.saturating_sub(w.hordes[k].since), BOUT)
     let n = w.hordes[k].way.len()
     if n > 0u64 {
         let tile = w.hordes[k].way[n - 1u64]
@@ -226,8 +232,11 @@ fn World.horde_acts(mut w: World, land: Land, id: u64) {
         w.hordes[k].tx = tile % land.size
         w.hordes[k].ty = tile / land.size
         w.chased(land, id)
+        w.alarm(land, id)
+        if w.volley(land, k, took) { w.back_to_post(land); return }
     }
     w.looks_about(land, k)
+    w.back_to_post(land)
 }
 
 /// What a horde does where it has got to.
@@ -253,9 +262,75 @@ priv fn World.looks_about(mut w: World, land: Land, k: u64) {
         let tile = w.hordes[k].way[n - 1u64]
         if w.barred(town, (tile % land.size, tile / land.size)) { w.falls_to(k, true); return }
     }
-    if n == 0u64 || there <= HEARTH { w.ravage(land, k); return }
+    // Inside, they go for what stands nearest before they take what they came for.
+    if w.hordes[k].prey is .Some(_) { if n == 0u64 { w.falls_to(k, false) } else { w.stride_on(land, k) }; return }
+    if n == 0u64 || there <= HEARTH {
+        if w.goes_for_house(land, k) { return }
+        w.ravage(land, k)
+        return
+    }
     w.stride_on(land, k)
 }
+
+/// How many buildings they bring down before they have had enough, and how many rounds they give it.
+priv fn Beast.wrecks(b: Beast) -> (u64, u64) { match b { .Wolf => (1u64, 10u64), .Outlaw => (1u64, 14u64), .Dead => (2u64, 30u64), .Troll => (3u64, 45u64) } }
+
+/// Turns a horde to the nearest building it can bring down. Answers whether there is one, and they have not had enough.
+priv fn World.goes_for_house(mut w: World, land: Land, k: u64) -> bool {
+    let (most, rounds) = w.hordes[k].beast.wrecks()
+    if w.hordes[k].razed >= most || w.hordes[k].gnawed >= rounds { return false }
+    let at = (w.hordes[k].tx, w.hordes[k].ty)
+    let town = w.hordes[k].town
+    let .Some(i) = w.nearest_frail(town, at, RING) else { return false }
+    let b = w.towns[town].buildings[i]
+    w.hordes[k].prey = .Some(b.ty * land.size + b.tx)
+    let to = door(land, w.walls(), b.lot())
+    w.hordes[k].way = if to == at || steps_apart(at.0, at.1, b.tx, b.ty) <= 1u64 { [] } else { w.horde_way(land, at, to) }
+    if w.hordes[k].way.len() == 0u64 { w.falls_to(k, false) } else { w.stride_on(land, k) }
+    true
+}
+
+/// A round of theirs on the building they are at.
+priv fn World.gnaw(mut w: World, land: Land, k: u64, at: (u64, u64)) {
+    let town = w.hordes[k].town
+    let (most, rounds) = w.hordes[k].beast.wrecks()
+    w.hordes[k].gnawed += 1u64
+    let gone = true
+    if w.towns[town].finished_at(at.0, at.1) is .Some(i) {
+        gone = false
+        if w.batter(land, town, i, w.hordes[k].many * w.hordes[k].beast.deals()) is .Some(kind) {
+            w.hordes[k].razed += 1u64
+            w.hordes[k].fell = .Some(kind)
+            gone = true
+        }
+    }
+    if !gone && w.hordes[k].gnawed < rounds { w.hordes[k].since = w.now; w.hordes[k].next = w.now + BOUT; return }
+    w.hordes[k].fighting = 0u64
+    w.hordes[k].prey = .None
+    if w.hordes[k].razed < most && w.goes_for_house(land, k) { return }
+    w.ravage(land, k)
+}
+
+/// The towers in reach shoot at them as they come, for so many seconds. Answers whether that was the last of them.
+priv fn World.volley(mut w: World, land: Land, k: u64, secs: u64) -> bool {
+    let (town, tx, ty) = (w.hordes[k].town, w.hordes[k].tx, w.hordes[k].ty)
+    if w.hordes[k].mood == .Den { return false }
+    let bows = w.towns[town].bows_on(tx, ty)
+    if bows == 0u64 { return false }
+    w.loose(town, tx, ty)
+    let luck = 80u64 + w.roll(41u64)
+    w.hordes[k].hurt += bows * 60u64 * w.hordes[k].beast.arrows() * w.towns[town].arms().bows / 10000u64 * luck / 16u64 * secs / BOUT
+    let one = w.hordes[k].beast.life() * 100u64
+    let gone = std.num.min<u64>(w.hordes[k].hurt / one, w.hordes[k].many)
+    w.hordes[k].hurt -= gone * one
+    w.hordes[k].many -= gone
+    if w.hordes[k].many > 0u64 { return false }
+    w.routed(land, k)
+    true
+}
+
+/// What an arrow does to them, in hundredths: little to those who are dead already.
+priv fn Beast.arrows(b: Beast) -> u64 { match b { .Dead => 60u64, .Wolf => 90u64, _ => 110u64 } }
 
 /// A fight begins.
 priv fn World.falls_to(mut w: World, k: u64, wall: bool) {
@@ -270,9 +345,15 @@ priv fn World.horde_round(mut w: World, land: Land, k: u64) {
     let (town, beast) = (w.hordes[k].town, w.hordes[k].beast)
     let foes = w.against(k)
     let home = w.hordes[k].mood != .Den && w.towns[town].steps(w.hordes[k].tx, w.hordes[k].ty) <= RING + 4u64
-    let bows = if home { w.towns[town].bows() } else { 0u64 }
+    let bows = if w.hordes[k].mood == .Den { 0u64 } else { w.towns[town].bows_on(w.hordes[k].tx, w.hordes[k].ty) }
+    if bows > 0u64 { w.loose(town, w.hordes[k].tx, w.hordes[k].ty) }
     let left = if home && w.hordes[k].wall { w.towns[town].wall_left(w.now) } else { 0u64 }
     if left == 0u64 { w.hordes[k].wall = false }
+    if foes.total() == 0u64 && left == 0u64 && w.hordes[k].prey is .Some(tile) {
+        if w.volley(land, k, BOUT) { return }
+        w.gnaw(land, k, (tile % land.size, tile / land.size))
+        return
+    }
     if foes.total() == 0u64 && left == 0u64 {
         // Nobody left to fight.
         w.hordes[k].fighting = 0u64
@@ -282,9 +363,9 @@ priv fn World.horde_round(mut w: World, land: Land, k: u64) {
     }
     let luck = 80u64 + w.roll(41u64)
     let theirs = 80u64 + w.roll(41u64)
-    // Spears stop what leaps; arrows do little to those who are dead already.
+    // Spears stop what leaps.
     let spear: u64 = match beast { .Wolf => 125u64, _ => 100u64 }
-    let arrow: u64 = match beast { .Dead => 60u64, .Wolf => 90u64, _ => 110u64 }
+    let arrow = beast.arrows()
     let arms = w.towns[town].arms()
     let hands = (foes.spearmen * 60u64 * spear / 100u64 + foes.riders * 90u64) * arms.spears / 100u64
     let shots = (foes.archers * (if left > 0u64 { 5u64 } else { 4u64 }) / 4u64 + bows) * 60u64 * arrow * arms.bows / 10000u64
@@ -398,9 +479,7 @@ priv fn World.ravage(mut w: World, land: Land, k: u64) {
         w.towns[town].stock[r.index()] -= some * PART
     }
     w.hordes[k].loot = loot
-    let fell: Option<Kind> = .None
-    if beast == .Troll || beast == .Dead && many >= 6u64 { fell = w.topple(land, k) }
-    w.tell(town, .Ravaged(beast, killed, loot.total(), fell))
+    w.tell(town, .Ravaged(beast, killed, loot.total(), w.hordes[k].fell))
     w.slinks_off(land, k)
 }
 
@@ -416,21 +495,6 @@ fn World.lose_villager(mut w: World, land: Land, town: u64) -> bool {
     }
     w.towns[town].villagers -= 1u64
     true
-}
-
-/// The nearest building to a horde comes down, but for the hall and the house a king is in.
-priv fn World.topple(mut w: World, land: Land, k: u64) -> Option<Kind> {
-    let town = w.hordes[k].town
-    let least = 0xFFFFFFFFu64
-    let found: Option<(Kind, u64, u64)> = .None
-    for b in w.towns[town].buildings {
-        if b.kind == .Hall || b.ready > 0u64 || w.refusal(land, town, .Raze(b.tx, b.ty)) is .Some(_) { continue }
-        let off = far_sq(b.tx, b.ty, w.hordes[k].tx, w.hordes[k].ty)
-        if off < least { least = off; found = .Some((b.kind, b.tx, b.ty)) }
-    }
-    let .Some((kind, tx, ty)) = found else { return .None }
-    for i in 0..w.towns[town].buildings.len() { if w.towns[town].buildings[i].tx == tx && w.towns[town].buildings[i].ty == ty { w.pull_down(land, town, i, 0u64); return .Some(kind) } }
-    .None
 }
 
 /// Those sent after a horde look for it again as it goes.

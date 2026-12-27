@@ -1,0 +1,190 @@
+/// What buildings withstand, who brings them down, what the towers shoot at, and soldiers who go for whoever comes too near
+/// without being told.
+namespace realm.rules
+
+/// How far a tower shoots, in tiles as a square is measured.
+pub const TOWER_REACH: u64 = 8u64
+/// How near a foe must come for soldiers who stand about to go for it, and how far from their post they follow.
+pub const WATCHFUL: u64 = 7u64
+priv const FOLLOWS: u64 = 12u64
+/// How long a building is left alone before its people mend it, and how long all of it takes them.
+priv const LET_BE: u64 = 10u64 * 60u64
+priv const MENDED: u64 = 4u64 * HOUR
+/// The shots that are kept to be seen.
+priv const VOLLEYS: u64 = 16u64
+
+/// Arrows from a tower: when, whose, from its tile, and to where.
+@derive(Copy, Eq, std.Json)
+pub struct Loosed { pub at: u64, pub town: u64, pub tx: u64, pub ty: u64, pub to_x: u64, pub to_y: u64 }
+
+/// What a building of this kind withstands, in points.
+pub fn Kind.toughness(k: Kind) -> u64 {
+    match k { .Hall => 4000u64, .Barracks | .Tower => 900u64, .Stable => 700u64, .Storehouse => 650u64, .House => 480u64, .Quarry => 420u64, .LumberCamp => 340u64, .Farm => 220u64 }
+}
+
+/// What it has been dealt and not had mended at a second.
+pub fn Building.harm(b: Building, at: u64) -> u64 {
+    if b.hurt == 0u64 { return 0u64 }
+    b.hurt.saturating_sub(b.kind.toughness() * at.saturating_sub(b.hurt_at + LET_BE) / MENDED)
+}
+
+/// What it still withstands, in hundredths of the whole.
+pub fn Building.health(b: Building, at: u64) -> u64 {
+    let all = b.kind.toughness()
+    std.num.max<u64>(all.saturating_sub(b.harm(at)) * 100u64 / all, 1u64)
+}
+
+/// Whether a building can be brought down by those who come: all that stand but the hall and the house a king is in.
+priv fn World.frail(w: World, town: u64, b: Building) -> bool {
+    if b.kind == .Hall || b.ready > 0u64 { return false }
+    for k in w.kings { if k.host == town && (k.at.tx, k.at.ty) == (b.tx, b.ty) { return false } }
+    true
+}
+
+/// The nearest building to a tile that can be brought down, no farther than `most`.
+fn World.nearest_frail(w: World, town: u64, at: (u64, u64), most: u64) -> Option<u64> {
+    let least = 0xFFFFFFFFu64
+    let found: Option<u64> = .None
+    for i in 0..w.towns[town].buildings.len() {
+        let b = w.towns[town].buildings[i]
+        if !w.frail(town, b) || steps_apart(b.tx, b.ty, at.0, at.1) > most { continue }
+        let off = far_sq(b.tx, b.ty, at.0, at.1)
+        if off < least { least = off; found = .Some(i) }
+    }
+    found
+}
+
+/// So many points off building `i` of a town. Answers its kind when that brings it down: nothing of its price comes back.
+fn World.batter(mut w: World, land: Land, town: u64, i: u64, points: u64) -> Option<Kind> {
+    let b = w.towns[town].buildings[i]
+    let harm = b.harm(w.now) + points
+    if harm >= b.kind.toughness() && w.frail(town, b) {
+        w.pull_down(land, town, i, 0u64)
+        return .Some(b.kind)
+    }
+    w.towns[town].buildings[i].hurt = std.num.min<u64>(harm, b.kind.toughness() - 1u64)
+    w.towns[town].buildings[i].hurt_at = w.now
+    .None
+}
+
+/// An army that has broken in sets fire to what is nearest: so many points, and no more than two buildings fall.
+fn World.torch(mut w: World, land: Land, town: u64, at: (u64, u64), points: u64) {
+    let left = points
+    for _ in 0..2u64 {
+        let .Some(i) = w.nearest_frail(town, at, RING + OUTLYING) else { return }
+        let b = w.towns[town].buildings[i]
+        let need = b.kind.toughness().saturating_sub(b.harm(w.now))
+        let part = std.num.min<u64>(left, need)
+        if part == 0u64 { return }
+        let _ = w.batter(land, town, i, part)
+        left -= part
+    }
+}
+
+/// How many bows of a town's towers reach a tile.
+pub fn Town.bows_on(t: Town, tx: u64, ty: u64) -> u64 {
+    let n = 0u64
+    for b in t.buildings { if b.kind == .Tower && b.ready == 0u64 && steps_apart(b.tx, b.ty, tx, ty) <= TOWER_REACH { n += 1u64 } }
+    TOWER_BOWS * std.num.min<u64>(n, TOWERS)
+}
+
+/// The towers that reach a tile let fly at it: kept so that it is seen.
+fn World.loose(mut w: World, town: u64, tx: u64, ty: u64) {
+    for i in 0..w.towns[town].buildings.len() {
+        let b = w.towns[town].buildings[i]
+        if b.kind != .Tower || b.ready > 0u64 || steps_apart(b.tx, b.ty, tx, ty) > TOWER_REACH { continue }
+        w.volleys.push(Loosed { at: w.now, town, tx: b.tx, ty: b.ty, to_x: tx, to_y: ty })
+    }
+    while w.volleys.len() > VOLLEYS { let _ = (try w.volleys.remove(0u64)).ok() }
+}
+
+/// What the towers of others do to a group that walks by, out against them or at war with them: `secs` are those of the
+/// step it has taken. The last of them always gets through, for the fight to end.
+fn World.shot_at(mut w: World, town: u64, id: u64, secs: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].beaten { return }
+    let (tx, ty, goal) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, w.towns[town].groups[i].goal)
+    for t in 0..w.towns.len() {
+        if t == town || !(goal == .Town(t) || w.at_war(town, t)) { continue }
+        let bows = w.towns[t].bows_on(tx, ty)
+        if bows == 0u64 { continue }
+        w.loose(t, tx, ty)
+        // As many as those bows fell in a round of a fight, by the time they had.
+        let chance = bows * 10u64 * w.towns[t].arms().bows * (80u64 + w.roll(41u64)) / 100u64 * secs / ROUND
+        let fallen = chance / 4000u64 + (if w.roll(4000u64) < chance % 4000u64 { 1u64 } else { 0u64 })
+        let gone = Troops {}
+        for _ in 0..fallen {
+            let left = w.towns[town].groups[i].troops.less(gone)
+            if left.total() <= 1u64 { break }
+            for u in [Unit.Spearman, .Rider, .Archer] { if left.of(u) > 0u64 { gone = gone.with(u, gone.of(u) + 1u64); break } }
+        }
+        if gone.total() == 0u64 { continue }
+        w.towns[town].settle(w.now)
+        w.towns[town].groups[i].troops = w.towns[town].groups[i].troops.less(gone)
+    }
+}
+
+/// Whether a group stands about with nothing to do, and so has an eye on what comes near.
+priv fn World.watches_out(w: World, town: u64, i: u64) -> bool {
+    let g = w.towns[town].groups[i]
+    if g.battle != 0u64 || g.beaten || g.next != 0u64 || g.way.len() > 0u64 || g.troops.total() == 0u64 || w.led(town, g.id) { return false }
+    match g.goal {
+        // Behind a wall they wait for whoever comes.
+        .Home => w.towns[town].wall_left(w.now) == 0u64
+        .Tile(x, y) => w.towns[town].wall_left(w.now) == 0u64 || w.towns[town].steps(x, y) > RING
+        _ => false
+    }
+}
+
+priv fn World.goes_for(mut w: World, land: Land, town: u64, i: u64, goal: Goal) {
+    w.towns[town].groups[i].post = .Some(w.towns[town].groups[i].goal)
+    w.towns[town].groups[i].goal = goal
+    w.aim(land, town, w.towns[town].groups[i].id)
+}
+
+/// A horde has come to a tile: whoever stands near enough goes for it.
+fn World.alarm(mut w: World, land: Land, id: u64) {
+    let .Some(k) = w.horde_at(id) else { return }
+    if w.hordes[k].mood == .Den { return }
+    let (town, tx, ty) = (w.hordes[k].town, w.hordes[k].tx, w.hordes[k].ty)
+    for i in 0..w.towns[town].groups.len() {
+        if !w.watches_out(town, i) || steps_apart(w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, tx, ty) > WATCHFUL { continue }
+        w.goes_for(land, town, i, .Horde(id))
+    }
+}
+
+/// Soldiers of `town` have come to a tile: those they are out against, or at war with, go for them from near by.
+fn World.alarm_at(mut w: World, land: Land, town: u64, id: u64) {
+    let .Some(k) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[k].battle != 0u64 || w.towns[town].groups[k].beaten { return }
+    let (tx, ty) = (w.towns[town].groups[k].tx, w.towns[town].groups[k].ty)
+    for t in 0..w.towns.len() {
+        if t == town { continue }
+        for i in 0..w.towns[t].groups.len() {
+            if steps_apart(w.towns[t].groups[i].tx, w.towns[t].groups[i].ty, tx, ty) > WATCHFUL || !w.watches_out(t, i) || !w.quarrel(town, k, t, i) { continue }
+            w.goes_for(land, t, i, .Group(town, id))
+        }
+    }
+}
+
+/// Those who went for somebody by themselves go back to where they stood once it is done, or when it leads them too far.
+fn World.back_to_post(mut w: World, land: Land) {
+    for t in 0..w.towns.len() {
+        let ids: Vec<u64> = [g.id for g in w.towns[t].groups if g.post is .Some(_) && g.battle == 0u64]
+        for id in ids {
+            let .Some(i) = w.group_at(t, id) else { continue }
+            let .Some(post) = w.towns[t].groups[i].post else { continue }
+            let at = match post { .Tile(x, y) => (x, y), _ => (w.towns[t].tx, w.towns[t].ty) }
+            let after = match w.towns[t].groups[i].goal {
+                .Horde(h) => w.horde_at(h) is .Some(k) && w.hordes[k].mood != .Goes
+                .Group(o, h) => w.group_at(o, h) is .Some(j) && !w.towns[o].groups[j].beaten
+                _ => false
+            }
+            if after && steps_apart(w.towns[t].groups[i].tx, w.towns[t].groups[i].ty, at.0, at.1) <= FOLLOWS { continue }
+            w.towns[t].groups[i].post = .None
+            w.towns[t].groups[i].goal = post
+            w.aim(land, t, id)
+            w.settle_in(t, id)
+        }
+    }
+}

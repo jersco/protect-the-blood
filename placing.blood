@@ -538,8 +538,8 @@ fn App.board_tapped(s: App, mut v: ui.View<Msg>, p: Placing, tap: life.Tap) {
 }
 
 /// A finger held still on one of your finished buildings, with nothing else chosen, takes it up; it then goes with the
-/// finger, and is put down where that lets it go.
-fn App.hold_move(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
+/// finger, and is put down where that lets it go. Held anywhere else it draws a frame over whom to choose, as a mouse does.
+fn App.hold_move(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, across: ui.Slide, down: ui.Slide) {
     if s.lifting {
         let .Some(p) = s.placing else { v.answer(.Board(.Unhand)); return }
         let heard = v.pan(.Hold)
@@ -555,8 +555,10 @@ fn App.hold_move(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
     }
     if s.mouse || s.placing is .Some(_) || s.fencing is .Some(_) || s.watching is .Some(_) { return }
     if s.inside is .Some(_) || s.fray is .Some(_) || s.roam is .Some(_) || s.panel != .Closed { return }
-    if s.picked is .Some(_) || s.chosen.len() > 0u64 || s.workers.len() > 0u64 || s.sending is .Some(_) || s.crossing is .Some(_) || s.dev.brush is .Some(_) || s.hand is .Some(_) { return }
-    if v.pan(.Hold) is .Some(ev) && ev.kind is .Start {
+    if s.sending is .Some(_) || s.crossing is .Some(_) || s.dev.brush is .Some(_) || s.hand is .Some(_) { return }
+    let .Some(ev) = v.pan(.Hold, .Some(across), .Some(down)) else { return }
+    let busy = s.picked is .Some(_) || s.chosen.len() > 0u64 || s.workers.len() > 0u64
+    if ev.kind is .Start && !busy {
         let (px, py) = life.point(camera, ev.rect, ev.x, ev.y)
         let tap = s.under(px, py, camera.turn.x)
         if tap.sprite is .Some(i) && i >= s.map.ground && i - s.map.ground < s.map.stands.len() {
@@ -565,10 +567,14 @@ fn App.hold_move(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
                 if s.moving_at(b.tx, b.ty) is .Some(_) {
                     let _ = s.carry(mut v, camera, .Some(ev), lot_foot(s.map.frame, b.lot()))
                     v.answer(.Board(.Lift(k)))
+                    return
                 }
             }
         }
     }
+    if ev.kind is .Start { v.feel(.Tick); v.slide_set(across, 0.0); v.slide_set(down, 0.0) } else if s.corner is .None { return }
+    v.quiet_within(ui.Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 })
+    v.answer(.Troops(.Frame { kind: ev.kind, a: life.point(camera, ev.rect, ev.x - ev.dx, ev.y - ev.dy), b: life.point(camera, ev.rect, ev.x, ev.y), turn: camera.turn.x, more: false }))
 }
 
 priv fn Placing.is_one(p: Placing) -> bool { p.from.0 == p.to.0 && p.from.1 == p.to.1 }
@@ -753,6 +759,16 @@ fn App.holds(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, p: Placi
                 round_key(mut v, e, "more", "+", "One more ${lower(p.kind)}. Pull it for a row", .Board(.More))
             }
         }
+        // Yes and no right under it, where the thumb and the eye are already.
+        let foot = lot_foot(f, lots[lots.len() - 1u64])
+        v.col("answer", ui.Box { w: .Fixed(150.0), h: .Fixed(KEY_H), align: .Center }) { mut v =>
+            v.pin(camera, foot.0, foot.1 * life.DEEP, ground.lift_at(f, foot.0, foot.1) * life.STANDS, 0.5, 0.0 - (across * 0.25 + 12.0) / KEY_H)
+            let (words, ready, why) = s.placing_says(p)
+            key_row(mut v, e, "do", [
+                Key { key: "leave", words: "×", said: "Leave it", tap: .Board(.Leave), grow: false, min_w: 48.0 },
+                Key { key: "put", words: words.clone(), said: words, tap: .Board(.Build), strong: true, off: p.moving is .Some(_) && ready == 0u64, refused: p.moving is .None && (why != "" || s.short_pay(p.kind) is .Some(_)), grow: false, min_w: 88.0 },
+            ], false)
+        }
     }
     held
 }
@@ -836,8 +852,8 @@ priv fn many(kind: rules.Kind, n: u64) -> str {
     "$n $name"
 }
 
-/// What is being placed: what it takes from the stores, why it may not go here, and what to do about it.
-fn App.placing_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Placing) {
+/// The word that puts it down, how many of its lots will do, and why the first that will not does not.
+priv fn App.placing_says(s: App, p: Placing) -> (str, u64, str) {
     let spots = p.spots()
     let refused = s.refusals(p)
     let ready = 0u64
@@ -851,8 +867,16 @@ fn App.placing_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Placing) {
             }
         } else { ready += 1u64 }
     }
+    (if p.moving is .Some(_) { "Put here" } else { "Build" }, ready, why)
+}
+
+/// What is being placed: what it takes from the stores, why it may not go here, and with a mouse the keys for it: a finger
+/// has them right under what it places.
+fn App.placing_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Placing) {
+    let (_, ready, why) = s.placing_says(p)
     if p.moving is .Some(_) {
         slim(mut v, e, "placing", kind_picture(p.kind), "Move the ${kind_low(p.kind)}", if why == "" { "Free, and done at once." } else { why }, why != "") { mut v =>
+            if !s.mouse { return }
             key_row(mut v, e, "do", [
                 Key { key: "leave", words: "×", said: "Leave it", tap: .Board(.Leave), grow: false },
                 Key { key: "put", words: "Put here", said: "Put here", tap: .Board(.Build), strong: true, off: ready == 0u64, grow: false, min_w: 88.0 },
@@ -872,6 +896,7 @@ fn App.placing_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Placing) {
     let title = many(p.kind, std.num.max<u64>(ready, 1u64))
     let short = s.short_pay(p.kind) is .Some(_)
     slim(mut v, e, "placing", kind_picture(p.kind), title, detail, why != "") { mut v =>
+        if !s.mouse { return }
         key_row(mut v, e, "do", [
             Key { key: "leave", words: "×", said: "Leave it", tap: .Board(.Leave), grow: false },
             Key { key: "put", words: "Build", said: "Build", tap: .Board(.Build), strong: true, refused: why != "" || short, grow: false, min_w: 88.0 },

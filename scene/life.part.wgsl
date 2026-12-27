@@ -48,6 +48,9 @@ fn bowed(p: vec2<f32>, at: vec2<f32>, a: f32) -> vec2<f32> {
 
 @vertex
 fn vs(s: Roamer, shape: Corner) -> Varying {
+    var none_: Varying;
+    let far_ = s.home.w * 1.4 + abs(s.home.x) + abs(s.home.y) + s.more.w * 1.2 + 120.0;
+    if (beside(on_screen(s.place.xy) - vec2<f32>(0.0, s.place.z * door.zoom), far_)) { none_.position = nowhere(); return none_; }
     var p = vec3<f32>(shape.p.xyz) / 8192.0;
     let q = vec4<f32>(shape.q) / 8192.0;
     var n = shape.n.xyz;
@@ -137,6 +140,7 @@ fn vs(s: Roamer, shape: Corner) -> Varying {
         return out;
     }
     let place = herd_place(s, r, p, lift);
+    if (beside(place.xy, 60.0)) { none_.position = nowhere(); return none_; }
     out.position = door_place(place.xy);
     out.position.z = place.z;
     out.c = lit(shape.c.rgb) * lit(s.tint.rgb) * 4.0;

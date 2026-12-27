@@ -476,7 +476,7 @@ fn vs(s: Person, shape: Corner) -> Varying {
     let t = s.how.y;
     let ahead = vec2<f32>(cos(way), sin(way));
     let piece = shape.b.w;
-    if (piece != ALWAYS && ((s.wears >> piece) & 1u) == 0u) {
+    if ((piece != ALWAYS && ((s.wears >> piece) & 1u) == 0u) || beside(on_screen(s.place.xy) - vec2<f32>(0.0, s.place.z * door.zoom), 5.0 * s.place.w)) {
         out.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         return out;
     }

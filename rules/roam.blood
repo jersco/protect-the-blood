@@ -49,46 +49,112 @@ pub fn Lair.hoard(l: Lair) -> [u64; 4] {
     }
 }
 
-/// The lairs of a land. By a grid, so that there are as many to a stretch of it whatever its size.
+/// What lives on a land, and where. Nothing by a town's own fields; then the same for every town: a wolf alone at the edge
+/// of the wilds, and two outlaws by the first gold a walk away. The dead lie by the shrines, trolls and bands of outlaws
+/// sit on the rich veins between the towns, and the wilds fill up with what the ground there suits, the more and the worse
+/// the farther it is from every hall.
 pub fn lairs(land: Land) -> Vec<Lair> {
     let out: Vec<Lair> = []
-    let step = 15u64
-    for gy in 0..land.size / step {
-        for gx in 0..land.size / step {
+    let far = land.strides([(s.tx, s.ty) for s in land.sites], land.size * land.size)
+    for k in 0..land.claims.len() { land.den(mut out, far, land.claims[k], (2u64, 8u64), .Outlaw, 2u64, 100u64 + k) }
+    for k in 0..land.sites.len() { land.den(mut out, far, (land.sites[k].tx, land.sites[k].ty), (27u64, 38u64), .Wolf, 1u64, 200u64 + k) }
+    for k in 0..land.shrines.len() { land.den(mut out, far, land.shrines[k], (7u64, 12u64), .Dead, 2u64 + (k % 2u64), 300u64 + k) }
+    for k in 0..land.prizes.len() {
+        let troll = k % 2u64 == 0u64
+        land.den(mut out, far, land.prizes[k], (4u64, 9u64), if troll { .Troll } else { .Outlaw }, if troll { 1u64 } else { 4u64 }, 400u64 + k)
+    }
+    let side = 22u64
+    for gy in 0..land.size / side {
+        for gx in 0..land.size / side {
             let n = mix(gx, gy, land.seed + 77u64)
-            if n % 10u64 >= 7u64 { continue }
-            // A few places in each square are tried for one with room round it.
-            for k in 0..6u64 {
-                let m = mix(n, k, 31u64)
-                let (tx, ty) = (gx * step + 1u64 + m % (step - 2u64), gy * step + 1u64 + (m >> 20u64) % (step - 2u64))
-                if !roomy(land, tx, ty) { continue }
-                let ground = land.at(tx, ty)
-                let dice = (n >> 24u64) % 100u64
-                let beast: Beast = if dice < 9u64 { .Troll }
-                    else if ground == .Wood { if dice < 75u64 { .Wolf } else { .Outlaw } }
-                    else if ground == .Hills || ground == .Dry { if dice < 55u64 { .Outlaw } else { .Dead } }
-                    else if dice < 40u64 { .Wolf } else if dice < 70u64 { .Outlaw } else { .Dead }
-                let many = match beast { .Wolf => 2u64 + (n >> 40u64) % 2u64, .Outlaw => 2u64 + (n >> 40u64) % 3u64, .Dead => 2u64 + (n >> 40u64) % 2u64, .Troll => 1u64 }
-                out.push(if land.tame(tx, ty) { Lair { tx, ty, beast: if beast == .Wolf || ground == .Wood { .Wolf } else { .Outlaw }, many: 1u64 + (n >> 40u64) % 2u64 } } else { Lair { tx, ty, beast, many } })
-                break
-            }
+            let (mx, my) = (gx * side + side / 2u64, gy * side + side / 2u64)
+            let deep = far[my * land.size + mx].to_u64()
+            // The middle of the square may be water or rock: then its corner toward the land's middle is asked.
+            if n % 10u64 >= 6u64 || deep > 0u64 && deep < 40u64 { continue }
+            let (wood, rock) = land.about(mx, my, 7u64)
+            let dice = (n >> 24u64) % 100u64
+            let beast: Beast = if rock > 24u64 && deep > 55u64 && dice < 45u64 { .Troll } else if wood > 90u64 { .Wolf } else if dice < 50u64 { .Outlaw } else { .Dead }
+            let worse: u64 = if deep > 60u64 { 1u64 } else { 0u64 }
+            let many = match beast { .Wolf => 2u64 + worse, .Outlaw => 2u64 + (n >> 40u64) % 2u64 + worse, .Dead => 2u64 + worse, .Troll => 1u64 }
+            land.den(mut out, far, (mx, my), (0u64, 10u64), beast, many, 1000u64 + gy * 64u64 + gx)
         }
     }
     out
 }
 
-/// Whether a town lies near a tile: what lives there is few and not the worst.
-priv fn Land.tame(land: Land, tx: u64, ty: u64) -> bool {
-    for s in land.sites { if far_sq(tx, ty, s.tx, s.ty) < 30u64 * 30u64 { return true } }
-    false
+/// How many tiles of wood and of rock or hills lie within `reach` steps.
+priv fn Land.about(land: Land, tx: u64, ty: u64, reach: u64) -> (u64, u64) {
+    let (wood, rock) = (0u64, 0u64)
+    for y in ty.saturating_sub(reach)..std.num.min<u64>(ty + reach + 1u64, land.size) {
+        for x in tx.saturating_sub(reach)..std.num.min<u64>(tx + reach + 1u64, land.size) {
+            match land.at(x, y) { .Wood => wood += 1u64, .Rock | .Hills => rock += 1u64, _ => {} }
+        }
+    }
+    (wood, rock)
 }
+
+/// Puts a lair between `ring.0` and `ring.1` tiles from a spot, where the ground suits the beast best of the places tried:
+/// wolves among trees, outlaws at the edge of a wood, the dead in the open, a troll under rock. None if nowhere will do.
+priv fn Land.den(land: Land, mut out: Vec<Lair>, far: Vec<u32>, about: (u64, u64), ring: (u64, u64), beast: Beast, many: u64, salt: u64) {
+    let best: Option<(u64, u64)> = .None
+    let most = 0u64
+    for k in 0..40u64 {
+        let (fx, fy) = turn(draw_of(land.seed, 70u64 + salt * 8u64, k, 3600u64))
+        let d = (ring.0 + draw_of(land.seed, 71u64 + salt * 8u64, k, ring.1 - ring.0 + 1u64)).to_i64()
+        let (x, y) = (about.0.to_i64() + fx * d / 1024i64, about.1.to_i64() + fy * d / 1024i64)
+        if x < 8i64 || y < 8i64 || x >= land.size.to_i64() - 8i64 || y >= land.size.to_i64() - 8i64 { continue }
+        let (tx, ty) = (x.to_u64(), y.to_u64())
+        if far[ty * land.size + tx] == 0u32 || !roomy(land, tx, ty) { continue }
+        let crowded = for l in out { if far_sq(l.tx, l.ty, tx, ty) < 12u64 * 12u64 { break true } } else { false }
+        if crowded { continue }
+        let (wood, rock) = land.about(tx, ty, 4u64)
+        let edge = std.num.min<u64>(wood, 28u64) - std.num.min<u64>(std.num.min<u64>(wood, 28u64), wood.saturating_sub(44u64))
+        let worth = 1u64 + draw_of(land.seed, 72u64 + salt * 8u64, k, 12u64) + match beast { .Wolf => wood, .Outlaw => edge * 2u64, .Dead => 81u64 - std.num.min<u64>(wood, 81u64), .Troll => std.num.min<u64>(rock, 40u64) * 2u64 }
+        if worth > most && !land.shuts(tx, ty) { most = worth; best = .Some((tx, ty)) }
+    }
+    if best is .Some((tx, ty)) { out.push(Lair { tx, ty, beast, many }) }
+}
+
+/// No lair is nearer to a hall than this, as a square is measured: past the farthest camp a town may set up, and as far as
+/// its villagers walk from there without losing pace.
+const DOORSTEP: u64 = RING + OUTLYING + 6u64
 
 /// Whether a lair can lie on a tile: open ground round it, away from every town and shrine.
 priv fn roomy(land: Land, tx: u64, ty: u64) -> bool {
     for y in ty - 1u64..ty + 2u64 { for x in tx - 1u64..tx + 2u64 { if !land.walkable(x, y) || land.at(x, y) == .Ford { return false } } }
-    for s in land.sites { if far_sq(tx, ty, s.tx, s.ty) < 18u64 * 18u64 { return false } }
+    for s in land.sites { if steps_apart(tx, ty, s.tx, s.ty) < DOORSTEP { return false } }
     for (x, y) in land.shrines { if far_sq(tx, ty, x, y) < 7u64 * 7u64 { return false } }
     true
+}
+
+/// Whether a lair on a tile would shut a pass, a ford or a neck of land: those who travel go round it at five tiles, and
+/// must still get from every side of it to every other.
+priv fn Land.shuts(land: Land, tx: u64, ty: u64) -> bool {
+    // A square of 15 tiles with the 9 in its middle taken out.
+    let open: Vec<bool> = Vec.filled<bool>(225u64, false)
+    let (first, all) = (225u64, 0u64)
+    for i in 0..225u64 {
+        let (dx, dy) = (i % 15u64, i / 15u64)
+        if dx >= 3u64 && dx < 12u64 && dy >= 3u64 && dy < 12u64 || !land.walkable(tx + dx - 7u64, ty + dy - 7u64) { continue }
+        open[i] = true
+        all += 1u64
+        if first == 225u64 { first = i }
+    }
+    if first == 225u64 { return true }
+    let queue: Vec<u64> = [first]
+    open[first] = false
+    let head = 0u64
+    while head < queue.len() {
+        let (x, y) = (queue[head] % 15u64, queue[head] / 15u64)
+        head += 1u64
+        for (a, b) in [(x + 1u64, y), (x, y + 1u64), (x.saturating_sub(1u64), y), (x, y.saturating_sub(1u64))] {
+            if a >= 15u64 || b >= 15u64 || !open[b * 15u64 + a] { continue }
+            open[b * 15u64 + a] = false
+            queue.push(b * 15u64 + a)
+        }
+    }
+    // A few tiles cut off, a nook between trees and rock, are no way anybody takes.
+    queue.len() + 8u64 < all
 }
 
 /// Where a town's king is out on the land, if he is.

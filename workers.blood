@@ -1,5 +1,5 @@
 /// Your villagers in the hand: a tap on one chooses them, a frame drawn over several chooses them all, and the next tap is
-/// what they go to do. They walk there from where they are.
+/// what they go to do, or where they go to wait. They walk there from where they are, whatever they were at, a site too.
 namespace realm
 
 /// How far from a villager a tap still means them, in points of the map.
@@ -18,15 +18,18 @@ pub enum WorkersMsg {
 /// The villager of yours that a tap fell on, or close by when there is nothing else under it.
 fn App.worker_tapped(s: App, tap: scene.Tap, close: bool) -> Option<u64> {
     if tap.walk is .Some(k) {
-        if k / 3u64 < s.map.walkers.len() && s.map.walkers[k / 3u64] is .Villager(p) && p.town == 0u64 && p.who != 0u64 { return .Some(p.who) }
-        return .None
+        if k / 3u64 >= s.map.walkers.len() { return .None }
+        return match s.map.walkers[k / 3u64] {
+            .Villager(p) => if p.town == 0u64 && p.who != 0u64 { .Some(p.who) } else { .None }
+            .Builder(b) => if b.town == 0u64 && b.who != 0u64 { .Some(b.who) } else { .None }
+            _ => .None
+        }
     }
     if !close || tap.sprite is .Some(_) { return .None }
     let r = scene.Round.of(tap.turn)
     let found: Option<u64> = .None
     let nearest = NEAR * NEAR
     for (who, x, y) in s.map.whereabouts(s.beat) {
-        if s.map.roll.gang_of(who) is .None { continue }
         let (dx, dy) = r.on(x - tap.x, y - tap.y)
         let dy = dy - s.map.under.surface.lift_at(s.map.frame, x, y) - 5.0
         if dx * dx + dy * dy < nearest { nearest = dx * dx + dy * dy; found = .Some(who) }
@@ -85,6 +88,8 @@ fn App.tap_workers(mut s: App, tap: scene.Tap) -> bool {
         if s.map.roll.gang_of(who) == .Some(rules.FREE) { s.workers.push(who); s.refusal = ""; return true }
     }
     if s.duty_at(tap) is .Some(duty) { s.send_workers(duty); return true }
+    // A finger has no other button: its tap on open ground sends them there. A mouse's right one does.
+    if !s.mouse && s.place_workers(tap) { return true }
     s.workers = []
     s.refusal = ""
     false
@@ -151,6 +156,8 @@ fn App.next_idle(mut s: App, mut cmds: ui.Cmds<Msg>) {
 /// Sends everybody chosen to other work, as many of them as find room there.
 fn App.send_workers(mut s: App, duty: rules.Duty) {
     s.refusal = ""
+    // Who was told to wait somewhere is about the hall again, and who builds and is to do something else leaves the site.
+    if duty == .Rest { s.map.roll.waits = [w for w in s.map.roll.waits if !s.workers.contains(w.0)] }
     let room = if duty is .Site(tx, ty) && s.kept.world.towns[0u64].crew_at(tx, ty) is .Some(c) { rules.CREW - std.num.min<u64>(c.hands, rules.CREW) } else if duty is .Gang(r) {
         // Those at the quarries keep their places when they go from stone to gold.
         let free = s.kept.world.towns[0u64].places_free(r)
@@ -166,6 +173,16 @@ fn App.send_workers(mut s: App, duty: rules.Duty) {
     }
     let aim: Option<u64> = match duty { .Gang(r) => .Some(r.index()), .Rest => .Some(rules.FREE), .Site(_, _) => .None }
     let gone = 0u64
+    for (at, hands) in [(p.at, p.who.clone()) for p in s.map.roll.posts] {
+        if duty is .Site(tx, ty) && at == (tx, ty) { continue }
+        let go: Vec<u64> = []
+        for who in s.workers { if hands.contains(who) && go.len() < room { go.push(who) } }
+        if go.len() == 0u64 { continue }
+        if s.kept.world.order(s.land, 0u64, .Leave(at.0, at.1, go.len())) is .Some(_) { s.refusal = "The last one stays until the wall stands"; continue }
+        for who in go { s.map.roll.move_to(who, .Rest) }
+        if duty == .Rest { gone += go.len() }
+        s.dirty = true
+    }
     for g in 0..=rules.FREE {
         if aim == .Some(g) { continue }
         let go: Vec<u64> = []
@@ -178,6 +195,34 @@ fn App.send_workers(mut s: App, duty: rules.Duty) {
     }
     // Some went: that another gang found no room is no refusal.
     if gone > 0u64 { s.refusal = "" }
+}
+
+/// How far from the hall somebody is sent to wait, in tiles.
+priv const FAR_OFF: u64 = 26u64
+
+/// Sends everybody chosen to wait where the tap fell: two to a tile, on the open tiles nearest to it. Says whether that
+/// is a place at all.
+fn App.place_workers(mut s: App, tap: scene.Tap) -> bool {
+    let .Some((tx, ty)) = s.map.under.surface.tapped(s.map.frame, tap) else { return false }
+    let town = s.kept.world.towns[0u64]
+    if rules.steps_apart(tx, ty, town.tx, town.ty) > FAR_OFF { s.refusal = "Too far from home"; return true }
+    let walls = s.kept.world.walls()
+    let open: Vec<(u64, u64)> = []
+    for far in 0..5u64 {
+        for y in ty.saturating_sub(far)..=(ty + far) {
+            for x in tx.saturating_sub(far)..=(tx + far) {
+                if rules.steps_apart(x, y, tx, ty) == far && s.land.walkable(x, y) && !rules.among(walls, (x, y)) { open.push((x, y)) }
+            }
+        }
+        if open.len() * 2u64 >= s.workers.len() { break }
+    }
+    if open.len() == 0u64 { return false }
+    s.send_workers(.Rest)
+    for i in 0..s.workers.len() {
+        let who = s.workers[i]
+        if s.map.roll.gang_of(who) == .Some(rules.FREE) { s.map.roll.wait(who, open[std.num.min<u64>(i / 2u64, open.len() - 1u64)]) }
+    }
+    true
 }
 
 fn App.on_workers(mut s: App, msg: WorkersMsg) {
@@ -214,7 +259,7 @@ fn App.workers_framed(s: App, a: (f32, f32), b: (f32, f32), turn: f32) -> Vec<u6
     for (who, x, y) in s.map.whereabouts(s.beat) {
         let (sx, sy) = r.on(x, y)
         let sy = sy - s.map.under.surface.lift_at(s.map.frame, x, y)
-        if sx >= left && sx <= right && sy >= top && sy <= foot && s.map.roll.gang_of(who) is .Some(_) { out.push(who) }
+        if sx >= left && sx <= right && sy >= top && sy <= foot { out.push(who) }
     }
     out
 }
@@ -237,18 +282,24 @@ fn App.workers_card_for(s: App, mut v: ui.View<Msg>, e: vein.Env, who: Vec<u64>,
         if some { gangs.push(g); for one in s.map.roll.gangs[g] { if one != 0u64 { same += 1u64 } } }
     }
     let n = who.len()
-    let doing = if gangs.len() == 1u64 { gang_words(gangs[0u64]) } else { "At different work." }
-    let next = if say != "" { "${say}." } else { "Tap a tree, a field, a rock or a site." }
+    let (building, waiting) = (0u64, 0u64)
+    for one in who {
+        if s.map.roll.post_of(one) is .Some(_) { building += 1u64 }
+        if s.map.roll.waits_at(one) is .Some(_) { waiting += 1u64 }
+    }
+    let doing = if building == n { "Building." } else if waiting == n { "Waiting where you sent them." } else if gangs.len() == 1u64 && building == 0u64 { gang_words(gangs[0u64]) } else { "At different work." }
+    let next = if say != "" { "${say}." } else if s.mouse { "Right click work or open ground." } else { "Tap work, or open ground." }
     s.folder(mut v, e, "workers", "villager", if n == 1u64 { "A villager" } else { "$n villagers" }, "$doing $next", .Workers(.LetGo)) { mut v =>
         let town = s.kept.world.towns[0u64]
         let keys: Vec<Key> = []
         for r in rules.resources() {
-            let here = gangs.len() == 1u64 && gangs[0u64] == r.index()
+            let here = gangs.len() == 1u64 && building == 0u64 && gangs[0u64] == r.index()
             let at = town.work[r.index()]
             let places = town.places(r)
             let full = places > 0u64 && at >= places
             keys.push(Key { key: "to${r.index()}", words: "$at/$places", said: "To ${res_name(r)}", tap: .Workers(.To(.Gang(r))), strong: here, bad: full, picture: res_name(r), side: 28.0 })
         }
+        keys.push(Key { key: "rest", words: "Rest", said: "Nothing to do", tap: .Workers(.To(.Rest)), side: 28.0 })
         key_row(mut v, e, "work", keys)
         if same > n {
             key_row(mut v, e, "end", [Key { key: "same", words: if gangs.len() == 1u64 { "All $same of them" } else { "All $same" }, said: if gangs.len() == 1u64 { "All $same of them" } else { "All $same" }, tap: .Workers(.Same) }])
@@ -260,8 +311,8 @@ fn App.workers_card_for(s: App, mut v: ui.View<Msg>, e: vein.Env, who: Vec<u64>,
 fn App.worker_marks(s: App, mut out: scene.World, came: f32) {
     if s.workers.len() == 0u64 { return }
     for k in 0..s.map.walkers.len() {
-        let .Villager(p) = s.map.walkers[k] else { continue }
-        if p.who == 0u64 || !s.workers.contains(p.who) { continue }
+        let (who, secs) = match s.map.walkers[k] { .Villager(p) => (p.who, p.secs), .Builder(b) => (b.who, b.secs), _ => (0u64, 0.0f32) }
+        if who == 0u64 || !s.workers.contains(who) { continue }
         let walk = s.map.world.walks[k * 3u64]
         let there: Option<u32> = if walk.back is .Some(_) { .Some(0u32) } else { .None }
         for kind in [scene.Mark.Ring, .Arrow] {
@@ -271,6 +322,6 @@ fn App.worker_marks(s: App, mut out: scene.World, came: f32) {
             for b in walk.bend..(walk.bend + walk.bends) { let one = s.map.world.bends[b.to_u64()]; out.bends.push(scene.Bend { first: cut, back: cut, lift: one.lift + over, ..one }) }
             out.walks.push(scene.Walk { sprite: scene.mark(kind, MARK_PX, walk.sprite.x, walk.sprite.y, walk.sprite.lift + over, if kind == .Arrow { 7.0 } else { RING_WIDE }, OWN_MARK, came), to_lift: walk.to_lift + over, first: cut, steps: 1u32, bend, back: if there is .Some(_) { .Some(cut) } else { .None }, ..walk })
         }
-        if p.secs > 0.0 { out.sprites.push(scene.mark(.Goal, MARK_PX, walk.to_x, walk.to_y, walk.to_lift, 34.0, GOAL_MARK)) }
+        if secs > 0.0 { out.sprites.push(scene.mark(.Goal, MARK_PX, walk.to_x, walk.to_y, walk.to_lift, 34.0, GOAL_MARK)) }
     }
 }

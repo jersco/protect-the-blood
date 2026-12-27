@@ -140,6 +140,9 @@ function attach() {
             gauge.parts[kind] = (gauge.parts[kind] ?? 0) + ms
         }
     }
+    // What is moved here is not in the frame's own bytes.
+    const redo = view.redraw.bind(view)
+    view.redraw = (...all) => { doors.fresh = true; return redo(...all) }
     view.timed = (ms, drawing, kind) => { if (performance.now() - beaten > 200) gauge.add(16, ms); gauge.spent += ms; if (ms > gauge.long) hitch(ms, `${{ 1: 'a frame', 2: 'the whole view again', 264: 'a finger', 265: 'a wheel', 280: 'vein do' }[kind] ?? `event ${kind}`}, ${Math.round(drawing)} of it drawing`) }
     seen = view.code
     reach()

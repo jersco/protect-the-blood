@@ -1,5 +1,18 @@
 # The land
 
+## Since 2026-12-27 (this holds over all below)
+- ONE map is played and made beautiful: seed 66, ten towns. `rules/hand.blood` shapes it (`by_hand`) and says where its
+  shrines stand (`shrines_by_hand`): the Old Tower in the Gate, a pass through the great range; the Hot Springs in the
+  Hollow; the Great Tree in a meadow of the northern woods; the Long Cut, a gorge in the south; the Lone Peak and a mere
+  by the first village. Other seeds only have to work.
+- What lies where (`stock.blood`): `HOME` by every hall, the first gold and stone in reach of one quarry; `OUTER` at 29
+  to 31 steps; rich veins between towns. `Land.nook` looks all round a hall for the best spot: room, fitting ground,
+  a straight walk, clear of the rest. The wilds get whole veins, bushes, herds and shoals (`strew`), nothing alone.
+- What lives where (`roam.blood`, `lairs`): none within `DOORSTEP` of a hall; one wolf by every town; two outlaws by its
+  outer gold; the dead by shrines; trolls and four outlaws on the rich veins; the wilds by their ground, worse the
+  farther out. No lair shuts a pass (`Land.shuts`). `RULES` 14.
+- `land-tool/run.sh WORKTREE/BloodApp OUTFOLDER` draws 16 lands with all that lies on them and judges them (`judge.py`).
+
 ## Since 2026-12-26, evening (what is below is older; where they differ this holds)
 - 280 x 280 tiles, 10 towns: a little more than twice the land of before. `RULES` 10: older saves start anew.
 - Two great lakes, rivers that wind, forests over most of what is not town, dry or high. Ranges are broad, fork, and
@@ -88,13 +101,13 @@ Branch `t3/realm-kinds`, commit 38f63a6ab (check ✓, land tests 40/40, app test
   a run on GitHub).
 - Look at a seed: `new_land(seed)` then `Land.at(tx, ty)`, `Land.height(tx, ty)`, `sites`, `shrines`, `lair`.
   In the game, `realm.SEED` (app.blood) is the world shown; `rules.world_shape(seed)` says its kind.
-- Draw twenty lands as a shaded map in seconds: the tool in `land-tool/` beside this file:
-  `sh land-tool/run.sh WORKTREE/BloodApp OUT.png` (needs Python with PIL; edit the seed loop in `main.blood.txt`).
-  `python3 land-tool/big.py OUT.png 1 7 10` draws chosen seeds larger. `sh land-tool/run-times.sh BloodApp`
-  prints the times above.
 - Far pictures of five kinds, Mac and phone size: `vein test --slow --pictures -k "land from far"`.
 
 ## Needed from Vein, life, osmosis
 - Vein: keep drawn ground per chunk (not every sprite copied each draw) before maps larger than 192.
   `Sprite.lift` (height under a sprite) is merged.
 - life / osmosis: nothing.
+
+## Names
+
+`named_places` in `rules/hand.blood` names the parts of the land shaped by hand; `names.blood` shows them from high up, with the towns that are known and the shrines with what each gives. Only what has been seen is named.

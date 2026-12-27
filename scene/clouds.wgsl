@@ -88,7 +88,7 @@ fn how_deep(p: vec2<f32>, lift: f32) -> f32 {
 const MIST_FROM: f32 = 0.45; // 0..1.5 mist: how low land must lie to have it
 const MIST_TORN: f32 = 0.55; // 0..2 mist: how torn it is
 const MIST_FAR: f32 = 0.50; // 0..1 mist: how thick from afar
-const CLOUDS_FROM: f32 = 0.50; // 0..1 how few clouds drift over the land
+const CLOUDS_FROM: f32 = 0.56; // 0..1 how few clouds drift over the land
 
 @vertex
 fn vs(shape: Corner) -> Varying {
@@ -124,7 +124,7 @@ fn heads(q: vec2<f32>, wind: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f3
 fn drifting(q: vec2<f32>, go: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
     // By a reckoning, not from the picture: that has a seam, and a cloud must not end at a ruler's edge.
     let at = q / 1500.0 - go * 0.77;
-    let there = smoothstep(CLOUDS_FROM, CLOUDS_FROM + 0.30, 0.5 + 0.5 * (swell(at * vec2<f32>(0.62, 1.10) + 1.3) * 0.62 + swell(at.yx * vec2<f32>(1.70, 0.93) + 4.1) * 0.38));
+    let there = smoothstep(CLOUDS_FROM, CLOUDS_FROM + 0.30, 0.5 + 0.5 * (swell(at * vec2<f32>(1.75, 3.10) + 1.3) * 0.62 + swell(at.yx * vec2<f32>(4.80, 2.60) + 4.1) * 0.38));
     if (there <= 0.0) { return vec2<f32>(0.0); }
     let k = heads(q * 0.55, -go * 0.42, dx * 0.55, dy * 0.55);
     return vec2<f32>(k.r, smoothstep(0.02, 0.85, there * 1.6 - (1.0 - k.g) * 0.95));
@@ -170,7 +170,7 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
         let up = smoothstep(0.42, 0.14, door.zoom) * numbers.drift.x * open;
         if (up > 0.0) {
             let k = drifting(q, go, dx, dy);
-            let w = k.y * up * 0.92;
+            let w = k.y * up * 0.55;
             let cc = as_seen(dim_ * 0.85 + sunny * 0.62 * smoothstep(0.10, 0.90, k.x + (1.0 - k.y) * 0.3));
             out = vec4<f32>(cc * w + out.rgb * (1.0 - w), w + out.a * (1.0 - w));
         }

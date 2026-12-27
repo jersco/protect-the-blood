@@ -127,7 +127,7 @@ def buildings(solid=False):
             add('%s.%d' % (name, age), lambda age=age, fn=fn: fn(age), 2, high, own=True)
         add('mill.%d' % age, lambda age=age: works.mill(age), 2, 2.2, own=True)
     for stage in range(4):
-        add('farm.%d' % stage, lambda stage=stage: works.farm(stage), 3, 0.6)
+        add('farm.%d' % stage, lambda stage=stage: works.farm(stage), 3, 0.67)
     add('shrine', lambda: works.shrine(2), 3, 1.9, night=True, own=True)
     for cells in (1, 2, 3, 4):
         for stage in range(sites.STAGES):

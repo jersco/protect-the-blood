@@ -138,23 +138,28 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
     let dy = dpdy(q) / 1500.0;
     // From high up the heads are larger, or they would be gravel.
     let far_ = smoothstep(0.62, 0.22, door.zoom);
-    var h = vec3<f32>(0.0);
-    if (far_ < 1.0) { h += heads(q, wind, dx, dy) * (1.0 - far_); }
-    if (far_ > 0.0) { h += heads(q * 0.36, wind * 0.5, dx * 0.36, dy * 0.36) * far_; }
-    let torn = textureSampleBias(noise, door_round, q / 610.0 + wind * 5.0, 0, 0.0).b - 0.5;
-    // Heads that stand high come first as the cover closes, and their rims are torn to wisps.
-    let full = v.cover * 1.62 - (1.0 - h.g) * 0.80 + torn * 0.30 * (1.0 - v.cover);
-    let a = smoothstep(0.02, 0.42, full) * smoothstep(0.0, 0.12, v.cover);
-    // Light comes through where it is thin.
-    let bright = clamp(h.r + (1.0 - a) * 0.30, 0.0, 1.0);
     // Sun on their heads, sky in their folds.
     let sunny = numbers.sun.rgb * (0.35 + 0.65 * smoothstep(0.0, 0.5, numbers.sun.w));
     let dim_ = numbers.sky.rgb * 0.55 + vec3<f32>(0.006, 0.008, 0.014);
-    let c = as_seen(dim_ * mix(0.35, 1.0, smoothstep(0.0, 0.52, bright)) + sunny * 0.62 * smoothstep(0.34, 1.0, bright));
-    // The bank's shadow on the land in front of it; who walks under it still sees.
-    let shade = smoothstep(0.02, 0.55, v.cover) * mix(0.38, 0.06, smoothstep(1.8, 3.0, door.zoom));
-    var out = vec4<f32>(c * a, a);
-    out = vec4<f32>(out.rgb + vec3<f32>(0.006, 0.008, 0.016) * shade * (1.0 - a), a + shade * (1.0 - a));
+    var out = vec4<f32>(0.0);
+    // Over open land there is no head to look for, and most of the screen is that: nothing of the cloud is read.
+    if (v.cover > 0.0) {
+        var h = vec3<f32>(0.0);
+        let covered = v.cover > 0.001;
+        if (covered && far_ < 1.0) { h += heads(q, wind, dx, dy) * (1.0 - far_); }
+        if (covered && far_ > 0.0) { h += heads(q * 0.36, wind * 0.5, dx * 0.36, dy * 0.36) * far_; }
+        let torn = textureSampleBias(noise, door_round, q / 610.0 + wind * 5.0, 0, 0.0).b - 0.5;
+        // Heads that stand high come first as the cover closes, and their rims are torn to wisps.
+        let full = v.cover * 1.62 - (1.0 - h.g) * 0.80 + torn * 0.30 * (1.0 - v.cover);
+        let a = smoothstep(0.02, 0.42, full) * smoothstep(0.0, 0.12, v.cover);
+        // Light comes through where it is thin.
+        let bright = clamp(h.r + (1.0 - a) * 0.30, 0.0, 1.0);
+        let c = as_seen(dim_ * mix(0.35, 1.0, smoothstep(0.0, 0.52, bright)) + sunny * 0.62 * smoothstep(0.34, 1.0, bright));
+        // The bank's shadow on the land in front of it; who walks under it still sees.
+        let shade = smoothstep(0.02, 0.55, v.cover) * mix(0.38, 0.06, smoothstep(1.8, 3.0, door.zoom));
+        out = vec4<f32>(c * a, a);
+        out = vec4<f32>(out.rgb + vec3<f32>(0.006, 0.008, 0.016) * shade * (1.0 - a), a + shade * (1.0 - a));
+    }
 
     let open = 1.0 - smoothstep(0.0, 0.4, v.cover);
     if (numbers.drift.x > 0.0 && open > 0.0) {
@@ -181,14 +186,22 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
         let wisp = textureSampleBias(noise, door_round, q * vec2<f32>(0.62, 1.55) / 1500.0 + vec2<f32>(-t * 0.0013, t * 0.0011) + 0.37, 0, 2.0).g;
         let lies = v.low * (0.80 + 0.40 * creep) + (veil + wisp - 1.0) * MIST_TORN;
         let thick = smoothstep(MIST_FROM, MIST_FROM + 1.15, lies) * numbers.haze.w * mix(MIST_FAR, 0.38, near_) * open;
-        // Shafts: where the light is low it comes in beams between what stands in its way.
-        let ray = q.y * 0.5 + q.x * 0.36;
-        let beam = smoothstep(0.12, 0.95, sin(ray * 0.0105 + 1.3 * sin(ray * 0.0037 + t * 0.021)) * 0.5 + 0.35 * sin(ray * 0.027 - t * 0.03 + 0.8) + 0.20);
-        let shaft = beam * (0.55 + 0.45 * swell(q * 0.0031 + vec2<f32>(t * 0.02, 0.0))) * numbers.how.z * open;
-        let air = numbers.haze.rgb * (0.80 + 0.35 * creep) + numbers.sun.rgb * beam * numbers.how.z * 0.22;
-        out = vec4<f32>(as_seen(air) * thick + out.rgb * (1.0 - thick), thick + out.a * (1.0 - thick));
+        // Shafts: where the light is low it comes in beams between what stands in its way. Without shafts none is worked out.
+        var beam = 0.0;
+        var shaft = 0.0;
+        if (numbers.how.z > 0.0) {
+            let ray = q.y * 0.5 + q.x * 0.36;
+            beam = smoothstep(0.12, 0.95, sin(ray * 0.0105 + 1.3 * sin(ray * 0.0037 + t * 0.021)) * 0.5 + 0.35 * sin(ray * 0.027 - t * 0.03 + 0.8) + 0.20);
+            shaft = beam * (0.55 + 0.45 * swell(q * 0.0031 + vec2<f32>(t * 0.02, 0.0))) * numbers.how.z * open;
+        }
+        if (thick > 0.0) {
+            let air = numbers.haze.rgb * (0.80 + 0.35 * creep) + numbers.sun.rgb * beam * numbers.how.z * 0.22;
+            out = vec4<f32>(as_seen(air) * thick + out.rgb * (1.0 - thick), thick + out.a * (1.0 - thick));
+        }
         // A beam is light added, not a cloth hung before the land.
-        out = vec4<f32>(out.rgb + pow(max(numbers.sun.rgb, vec3<f32>(0.0)), vec3<f32>(0.6)) * shaft * 0.115 * (1.0 - out.a * 0.5), out.a);
+        if (shaft > 0.0) {
+            out = vec4<f32>(out.rgb + pow(max(numbers.sun.rgb, vec3<f32>(0.0)), vec3<f32>(0.6)) * shaft * 0.115 * (1.0 - out.a * 0.5), out.a);
+        }
     }
     return out * door_cover(v.at);
 }

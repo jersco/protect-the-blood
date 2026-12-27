@@ -685,7 +685,8 @@ def main():
         for level, f in enumerate(build(name)):
             out, t = f.packed()
             out.tofile(os.path.join(folder, f'{name}.{level}.v'))
-            t.tofile(os.path.join(folder, f'{name}.{level}.i'))
+            t[:6].tofile(os.path.join(folder, f'{name}.{level}.s.i'))
+            t[6:].tofile(os.path.join(folder, f'{name}.{level}.b.i'))
             print(name, level, len(out), len(t))
     if len(sys.argv) > 2:
         picture(sys.argv[2])

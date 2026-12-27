@@ -24,6 +24,9 @@ def rng(*seed):
 class Model:
     def __init__(self):
         self.parts = {}
+        # A mark for the corners added while it is set, such as the loose stalks of a crop.
+        self.tag = 0
+        self.tags = {}
 
     def _part(self, mat):
         if mat not in self.parts:
@@ -35,6 +38,7 @@ class Model:
         p[0].append(np.hstack([pos, nrm, uv]).astype(np.float32))
         p[1].append(np.asarray(tri, np.int64).reshape(-1, 3) + p[2])
         p[2] += len(pos)
+        self.tags.setdefault(mat, []).append(np.full(len(pos), self.tag, np.uint8))
 
     def merge(self, other, at=(0, 0, 0), yaw=0.0, scale=1.0, rename=None):
         """Adds another model, turned about y by `yaw` radians, scaled and moved."""

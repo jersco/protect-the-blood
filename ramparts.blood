@@ -77,24 +77,29 @@ fn App.masonry(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, f: Fencing, mut lay
     v.key(.Escape, ui.Mods {}, .Masonry(.Leave))
     v.key(.Enter, ui.Mods {}, .Masonry(.Build))
     let plan: Option<rules.Drawn> = if f.at is .Some(_) { .Some(s.kept.world.line_of(s.land, 0u64, f.asked())) } else { .None }
-    s.trowel(mut v, camera, f)
     layers.push(scene.Layer { sheet: board_sheet(), world: s.lines(f, plan), lit: false })
     layers.push(scene.Layer { sheet: sheet(), world: s.pieces_to_be(f, plan), sheer: true, over: true })
 }
 
-/// The finger that draws: from the tile it came down on to the one it is over.
-priv fn App.trowel(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, was: Fencing) {
+/// A peg at either end of the line, to take hold of and pull; elsewhere a finger moves the land.
+fn App.pegs(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, was: Fencing) {
+    let .Some((from, to)) = was.at else { return }
     let f = s.map.frame
-    if v.pan(.Any) is .Some(ev) {
-        let (ax, ay) = scene.point(camera, ev.rect, ev.x - ev.dx, ev.y - ev.dy)
-        let (bx, by) = scene.point(camera, ev.rect, ev.x, ev.y)
-        let turn = camera.turn.x
-        let ground = s.map.under.surface
-        if ground.tile(f, ax, ay, turn) is .Some(from) && ground.tile(f, bx, by, turn) is .Some(to) {
-            let same = was.at is .Some((a, b)) && a.0 == from.0 && a.1 == from.1 && b.0 == to.0 && b.1 == to.1
-            if !same {
-                v.feel(.Tick)
-                v.answer(.Masonry(.Draw(from, to)))
+    let ground = s.map.under.surface
+    let same = from.0 == to.0 && from.1 == to.1
+    v.stack("pegs", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        // The one that was drawn to lies over the other.
+        for last in [false, true] {
+            if !last && same { continue }
+            let at = if last { to } else { from }
+            let foot = f.place(at.0.to_f32(), at.1.to_f32())
+            v.col(if last { "to" } else { "from" }, ui.Box { w: .Fixed(56.0), h: .Fixed(56.0) }) { mut v =>
+                v.pin(camera, foot.0, foot.1 * scene.DEEP, ground.lift_at(f, foot.0, foot.1) * scene.STANDS, 0.5, 0.5)
+                v.painted(ui.Painted { painter: PEG })
+                if s.carried(mut v, camera, foot) is .Some((x, y)) && f.tile(x, y) is .Some(there) && (there.0 != at.0 || there.1 != at.1) {
+                    v.feel(.Tick)
+                    v.answer(.Masonry(if last { .Draw(from, there) } else { .Draw(there, to) }))
+                }
             }
         }
     }
@@ -151,14 +156,16 @@ fn App.masonry_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fencing) {
     let w = s.kept.world
     let town = w.towns[0u64]
     let title = "Draw your walls"
-    let detail = if town.guarded() > 0u64 { "They close round your town." } else if town.pieces.len() > 0u64 { "Still open: raiders walk round them." } else { "Draw a line over the land, or tap from corner to corner." }
+    let detail = if town.guarded() > 0u64 { "They close round your town." } else if town.pieces.len() > 0u64 { "Still open: raiders walk round them." } else { "Tap where it begins and where it turns, or pull its end." }
     let ready = false
+    let no_cell: Option<rules.Refused> = .None
     if f.at is .Some(_) {
         let plan = w.line_of(s.land, 0u64, f.asked())
         let many = [l for l in plan.laid if l == .Piece || l == .Gate].len()
         let gated = f.what != .Gate && f.what != .Nothing && [l for l in plan.laid if l == .Gate].len() > 0u64
         let no = w.refusal(s.land, 0u64, .Fence(f.asked()))
         ready = no is .None
+        if no is .Some(why) && refused_cell(why) is .Some(_) { no_cell = no }
         if f.what == .Nothing { detail = if ready { "${pieces_words(many)} to take down. Half of it comes back." } else { "Nothing of yours stands there." } }
         else if many == 0u64 { if f.at is .Some((a, b)) && (a.0 != b.0 || a.1 != b.1) { detail = "Nothing can stand there, or it stands already." } }
         else {
@@ -171,10 +178,11 @@ fn App.masonry_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fencing) {
         let at = 0u64
         for i in 0..MASONS.len() { if MASONS[i] == f.what { at = i } }
         vein.picker(mut v, e, "mason", ["Wood", "Stone", "Gate", "Remove"], at, { i => .Masonry(.With(MASONS[i])) })
-        abreast(mut v, e, "do") { mut v =>
-            vein.button(mut v, e, "leave", "Done", .Masonry(.Leave), vein.ButtonSpec { style: .Bordered, fill: true })
-            vein.button(mut v, e, "put", if f.what == .Nothing { "Take down" } else { "Build" }, .Masonry(.Build), vein.ButtonSpec { style: .Prominent, fill: true, disabled: !ready })
-        }
+        let go: Msg = match no_cell { .Some(why) => .Refuse(why), .None => .Masonry(.Build) }
+        key_row(mut v, e, "do", [
+            Key { key: "leave", words: "Done", said: "Done", tap: .Masonry(.Leave) },
+            Key { key: "put", words: if f.what == .Nothing { "Take down" } else { "Build" }, said: if f.what == .Nothing { "Take down" } else { "Build" }, tap: go, strong: true, off: !ready && no_cell is .None },
+        ])
     }
 }
 

@@ -395,7 +395,8 @@ def main():
     for name, make in BEASTS:
         out, t = make().packed()
         out.tofile(os.path.join(folder, name + '.v'))
-        t.tofile(os.path.join(folder, name + '.i'))
+        t[:6].tofile(os.path.join(folder, name + '.s.i'))
+        t[6:].tofile(os.path.join(folder, name + '.b.i'))
         print(name, len(out), len(t))
     if len(sys.argv) > 2:
         picture(sys.argv[2])

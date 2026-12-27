@@ -16,7 +16,7 @@ SIZE = 768
 
 def main():
     work, name, out = sys.argv[1:4]
-    pos, nrm, uv, mat, tri = solid.gather(solid.THINGS[name])
+    pos, nrm, uv, mat, tri, _tag = solid.gather(solid.THINGS[name])
     toward = np.array([0.7071 * 0.8660254, 0.5, 0.7071 * 0.8660254])
     fine = SIZE * 0.94 / max(np.ptp(pos[:, 1]) * 0.8660254 + 1.0, 1.0)
     _, who, at = solid.seen(pos, tri, toward, fine)

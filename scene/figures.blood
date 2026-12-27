@@ -3,32 +3,32 @@
 /// the fingers. `realm.scene.frame` moves them between two draws.
 namespace realm.scene
 
-/// A model: its corners, its triangles and its paint. Keep it in your state; the screen has it once.
+/// A model: the files of its corners and its triangles, and its paint. Keep it in your state; the screen reads the files.
 pub struct Shape { points: ui.Kept, indices: ui.Kept, source: str, side: u32 }
 
-/// A model whose bytes are given as base64, and whose paint is a square picture of `side` pixels.
-pub fn Shape.of(points: str, indices: str, source: str, side: u32) -> realm.scene.Shape {
-    realm.scene.Shape { points: ui.Kept.of(realm.scene.bytes_of(points).view_of()), indices: ui.Kept.of(realm.scene.bytes_of(indices).view_of()), source: source.clone(), side }
+/// The models in their order, as `art/models.py` names them, and the side of each paint.
+const MODELS: [str; 9] = ["assassin", "wolf", "king", "guard", "archer", "servant", "outlaw", "dead", "troll"]
+const SIDES: [u32; 9] = [2048u32, 2048u32, 2048u32, 1024u32, 1024u32, 1024u32, 1024u32, 1024u32, 1024u32]
+
+pub fn Shape.file(name: str, side: u32) -> realm.scene.Shape {
+    realm.scene.Shape { points: ui.Kept.asset("models/$name.v"), indices: ui.Kept.asset("models/$name.i"), source: "asset:$name.webp", side }
 }
 
-priv fn six(c: u8) -> u32 {
-    let x = c.to_u32()
-    if x >= 97u32 { x - 71u32 } else if x >= 65u32 { x - 65u32 } else if x >= 48u32 { x + 4u32 } else if x == 43u32 { 62u32 } else { 63u32 }
+/// The shapes of all the models, each read from its files only when a figure of it is drawn.
+pub fn models() -> Vec<realm.scene.Shape> {
+    let out: Vec<realm.scene.Shape> = []
+    for i in 0..MODELS.len() { out.push(Shape.file(MODELS[i], SIDES[i])) }
+    out
 }
 
-priv fn bytes_of(text: str) -> Vec<u8> {
-    let n = text.len()
-    let out: Vec<u8> = Vec.with_capacity<u8>(n / 4u64 * 3u64 + 3u64)
-    let i = 0u64
-    while i + 3u64 < n {
-        let (c, d) = (text.byte(i + 2u64), text.byte(i + 3u64))
-        let four = (realm.scene.six(text.byte(i)) << 18u32) | (realm.scene.six(text.byte(i + 1u64)) << 12u32)
-        if c != 61u8 { four = four | (realm.scene.six(c) << 6u32) }
-        if d != 61u8 { four = four | realm.scene.six(d) }
-        out.push((four >> 16u32).to_u8())
-        if c != 61u8 { out.push(((four >> 8u32) & 255u32).to_u8()) }
-        if d != 61u8 { out.push((four & 255u32).to_u8()) }
-        i += 4u64
+/// Which shapes have a figure in `note`, in the order the draws are made.
+pub fn shapes_of(note: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let n = realm.scene.word(note, 1u64).to_u64()
+    for k in 0..SHAPES {
+        for i in 0..n {
+            if realm.scene.number(note, 2u64 + i * WORDS + 19u64).to_u32() == k { out.push(k); break }
+        }
     }
     out
 }
@@ -93,10 +93,10 @@ priv fn Figure.words(f: realm.scene.Figure) -> [f32; 21] {
 }
 
 /// The records of all of one shape, `since` seconds after they were declared: their shadows, and then themselves.
-fn posed(note: [u8], shape: u32, since: f32, from: u64 = 0) -> Vec<u8> {
+fn posed(note: [u8], shape: u32, since: f32, from: u64 = 0, to: u64 = 2u64) -> Vec<u8> {
     let out: Vec<u8> = []
     let n = realm.scene.word(note, 1u64).to_u64()
-    for pass in from..2u64 {
+    for pass in from..to {
         for i in 0..n {
             let at = 2u64 + i * WORDS
             let w: Vec<f32> = [realm.scene.number(note, at + k) for k in 0..WORDS]
@@ -127,31 +127,45 @@ fn note_of_figures(list: Vec<realm.scene.Figure>) -> Vec<u8> {
     note
 }
 
-/// One draw for each of `shapes`. With `shades` each throws its own shadow, on a flat floor.
+fn figure_numbers(shine: realm.scene.Shine) -> Vec<f32> {
+    let numbers: Vec<f32> = []
+    for x in shine.light { numbers.push(x) }
+    for x in shine.key { numbers.push(x) }
+    for x in shine.toward { numbers.push(x) }
+    for x in [0.0f32, 0.0f32, 0.0f32, 0.0f32] { numbers.push(x) }
+    numbers
+}
+
+/// One draw for each of `shapes` that has a figure in `list`. With `shades` each throws its own shadow, on a flat floor, as
+/// a draw of its own before its body; the bodies at full alpha use a shader whose only `discard` is the cut-out edge.
 fn figure_draws<Msg>(v: ui.View<Msg>, mut draws: Vec<ui.Draw>, shapes: Vec<realm.scene.Shape>, list: Vec<realm.scene.Figure>, note: [u8], shine: realm.scene.Shine, shades: bool) {
     for k in 0..shapes.len() {
-        let numbers: Vec<f32> = []
-        for x in shine.light { numbers.push(x) }
-        for x in shine.key { numbers.push(x) }
-        for x in shine.toward { numbers.push(x) }
-        for x in [0.0f32, 0.0f32, 0.0f32, 0.0f32] { numbers.push(x) }
         let here = false
         for f in list { if f.shape == k.to_u32() { here = true } }
-        // A shape nobody has now is still named, so that the screen keeps it for the next.
+        if !here { continue }
+        if shades {
+            draws.push(ui.Draw {
+                shader: realm.scene.figures_cut_shader(), records: ui.Kept.of(realm.scene.posed(note, k.to_u32(), 0.0, 0u64, 1u64).view_of())
+                vertices: ui.View.held(v, shapes[k].points), indices: ui.View.held(v, shapes[k].indices)
+                textures: [ui.Texture { source: shapes[k].source.clone(), wide: shapes[k].side, high: shapes[k].side, across: 1u32, down: 1u32 }], numbers: realm.scene.figure_numbers(shine), written: true
+            })
+        }
+        let faded = false
+        for f in list { if f.shape == k.to_u32() && realm.scene.byte_of(f.tint.a, 255.0) < 253u32 { faded = true } }
         draws.push(ui.Draw {
-            shader: realm.scene.figures_shader(), records: ui.Kept.of((if here { realm.scene.posed(note, k.to_u32(), 0.0, if shades { 0u64 } else { 1u64 }) } else { [] }).view_of())
+            shader: if faded { realm.scene.figures_cut_shader() } else { realm.scene.figures_shader() }, records: ui.Kept.of(realm.scene.posed(note, k.to_u32(), 0.0, 1u64).view_of())
             vertices: ui.View.held(v, shapes[k].points), indices: ui.View.held(v, shapes[k].indices)
-            textures: [ui.Texture { source: shapes[k].source.clone(), wide: shapes[k].side, high: shapes[k].side, across: 1u32, down: 1u32 }], numbers, written: true
+            textures: [ui.Texture { source: shapes[k].source.clone(), wide: shapes[k].side, high: shapes[k].side, across: 1u32, down: 1u32 }], numbers: realm.scene.figure_numbers(shine), written: true
         })
     }
 }
 
 /// A box that shows `list` in a world `wide` by `high` under `camera`. It takes no taps.
-pub fn figures<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, shapes: Vec<realm.scene.Shape>, list: Vec<realm.scene.Figure>, wide: f32, high: f32, camera: ui.Zoom, shine: realm.scene.Shine) {
+pub fn figures<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, shapes: Vec<realm.scene.Shape>, list: Vec<realm.scene.Figure>, wide: f32, high: f32, camera: ui.Zoom, shine: realm.scene.Shine, tilted: bool = false) {
     let note = realm.scene.note_of_figures(list)
     let draws: Vec<ui.Draw> = []
     realm.scene.figure_draws(v, mut draws, shapes, list, note.view_of(), shine, true)
-    let _ = ui.View.door(mut v, key, b, ui.Door { draws: move draws, camera: .Some(camera), wide, high, moving: 60u32, taps: false, depth: true, note })
+    let _ = ui.View.door(mut v, key, b, ui.Door { draws: move draws, camera: .Some(camera), wide, high: if tilted { high * realm.scene.DEEP } else { high }, moving: 60u32, taps: false, depth: true, note })
 }
 
 /// Where each of `list` stands `since` seconds after they were declared, for their shadows in a land's door: how large they
@@ -172,8 +186,12 @@ fn shaded(note: [u8], since: f32) -> Vec<(f32, f32, f32, f32, f32)> {
 fn frame_figures(mut f: ui.Frame, i: u64) {
     let since = ui.Frame.since(f, i).to_f32()
     if ui.Frame.note(f, i).len() < 8u64 || realm.scene.word(ui.Frame.note(f, i), 0u64) != FIGURES { return }
-    for k in 0..SHAPES {
-        let records = realm.scene.posed(ui.Frame.note(f, i), k, since)
-        ui.Frame.write(mut f, i, k.to_u64(), records.view_of())
+    let shapes = realm.scene.shapes_of(ui.Frame.note(f, i))
+    for idx in 0..shapes.len() {
+        // Each present shape has its shadow draw and then its body draw: see `figure_draws`.
+        let shadow = realm.scene.posed(ui.Frame.note(f, i), shapes[idx], since, 0u64, 1u64)
+        ui.Frame.write(mut f, i, idx * 2u64, shadow.view_of())
+        let body = realm.scene.posed(ui.Frame.note(f, i), shapes[idx], since, 1u64, 2u64)
+        ui.Frame.write(mut f, i, idx * 2u64 + 1u64, body.view_of())
     }
 }

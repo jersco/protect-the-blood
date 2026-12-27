@@ -24,12 +24,16 @@ np.seterr(all='ignore')
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Left out: grass and what is painted on the ground.
 NOT = ('tuft', 'worn', 'ground_catch', 'reed', 'wheat', 'wheat_green', 'sprouts')
-KINDS = ('hall', 'house', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
+# Allowed for the farm alone: its grain is grown as shapes.
+GRAIN = ('sprouts', 'wheat', 'wheat_green')
+# Stuffs first used by the farm: they go after the others so that their numbers stay.
+FRESH = ('furrow',) + GRAIN
+KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
          'boulder', 'gold', 'stone')
 # How many triangles, near and from far.
-MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220), 'quarry': (3000, 240),
-        'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (900, 60), 'tower': (2600, 220), 'relic': (700, 100),
-        'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80)}
+MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220),
+        'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (900, 60),
+        'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80)}
 SIDE = 256          # of a texture, in pixels
 ROUND = 32          # from how many sides it is looked at
 FINE = 72.0         # pixels to a tile then
@@ -112,16 +116,22 @@ def pebble(pts, rows=5):
     return p, n, uv, np.array(t)
 
 
+def left_out(thing_name, name):
+    """Grass and what is painted on the ground, but grain in a farm's shapes."""
+    return name in NOT and not (thing_name.startswith('farm') and name in GRAIN)
+
+
 def gather(thing):
-    pos, nrm, uv, mat, tri = [], [], [], [], []
+    pos, nrm, uv, mat, tri, tag = [], [], [], [], [], []
     count = 0
     model = thing.make()
     for name, v, t in model.meshes():
-        if name in NOT:
+        if left_out(thing.name, name):
             continue
         v = np.nan_to_num(v.astype(np.float64))
         dense = mats.MATERIALS[name]['dense']
         p, n, w = v[:, :3], v[:, 3:6], v[:, 6:8] * dense
+        marks = np.concatenate(model.tags[name]) if name in model.tags else np.zeros(len(p), np.uint8)
         part = together(p, t)
         keep = []
         for k in range(part.max() + 1):
@@ -137,13 +147,13 @@ def gather(thing):
             if max(size) < 0.035:
                 continue
             a, b, c, d = pebble(p[used])
-            pos.append(a); nrm.append(b); uv.append(c * dense); mat += [name] * len(a); tri.append(d + count); count += len(a)
+            pos.append(a); nrm.append(b); uv.append(c * dense); mat += [name] * len(a); tag.append(np.zeros(len(a), np.uint8)); tri.append(d + count); count += len(a)
         if keep:
             t = np.concatenate(keep)
             used, back = np.unique(t, return_inverse=True)
-            pos.append(p[used]); nrm.append(n[used]); uv.append(w[used]); mat += [name] * len(used)
+            pos.append(p[used]); nrm.append(n[used]); uv.append(w[used]); mat += [name] * len(used); tag.append(marks[used])
             tri.append(back.reshape(-1, 3) + count); count += len(used)
-    return np.concatenate(pos), np.concatenate(nrm), np.concatenate(uv), np.array(mat), np.concatenate(tri)
+    return np.concatenate(pos), np.concatenate(nrm), np.concatenate(uv), np.array(mat), np.concatenate(tri), np.concatenate(tag)
 
 
 def shown(pos, tri):
@@ -190,8 +200,10 @@ def lit(pos, nrm, tri, whole):
     return got / all_, ends
 
 
-def split(pos, nrm, uv, mat, part, tri, whole, room):
+def split(pos, nrm, uv, mat, part, tri, whole, room, tag=None):
     """Cuts large faces in two where light changes along them more than their corners tell."""
+    if tag is None:
+        tag = np.zeros(len(pos), np.uint8)
     for _ in range(5):
         sky, sun = lit(pos, nrm, tri, whole)
         a = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
@@ -216,14 +228,14 @@ def split(pos, nrm, uv, mat, part, tri, whole, room):
         m = len(pos) + np.arange(len(pick))
         pos, nrm = np.concatenate([pos, mid[pick]]), np.concatenate([nrm, mn[pick]])
         uv = np.concatenate([uv, (uv[x] + uv[y]) / 2])
-        mat, part = np.concatenate([mat, mat[x]]), np.concatenate([part, part[x]])
+        mat, part, tag = np.concatenate([mat, mat[x]]), np.concatenate([part, part[x]]), np.concatenate([tag, tag[x]])
         tri = tri.copy()
         tri[pick] = np.stack([x, m, other], 1)
         tri = np.concatenate([tri, np.stack([m, y, other], 1)])
-    return pos, nrm, uv, mat, part, tri
+    return pos, nrm, uv, mat, part, tri, tag
 
 
-def packed(pos, nrm, uv, mat, part, tri, sky, sun, names):
+def packed(pos, nrm, uv, mat, part, tri, sky, sun, names, tag=None):
     """Corners and triangles as the shader takes them."""
     # Whole copies of the texture are left out, face by face of what holds together.
     out = np.zeros(len(pos), np.dtype([('p', '<i2', 4), ('n', 'i1', 4), ('uv', '<i2', 2), ('b', 'u1', 4)]))
@@ -234,9 +246,14 @@ def packed(pos, nrm, uv, mat, part, tri, sky, sun, names):
     out['n'][:, 3] = np.round(np.clip(sky, 0, 1) * 127)
     out['uv'] = np.clip(np.round(uv * 2048), -32767, 32767)
     out['b'][:, 0] = [names.index(m) for m in mat]
-    flag = {m: (1 if m == 'window' else 2 if m == 'own' else 4 if m in ('fire', 'flame', 'lit') else 8 if m in METAL else 0) for m in names}
+    crop = {'wheat': 32, 'wheat_green': 64, 'sprouts': 128}
+    flag = {m: (1 if m == 'window' else 2 if m == 'own' else 4 if m in ('fire', 'flame', 'lit') else 8 if m in METAL else 0) | crop.get(m, 0) for m in names}
     out['b'][:, 2] = [flag[m] for m in mat]
     out['b'][:, 1] = np.round(np.clip(sun / 2.5, 0, 1) * 255)
+    # A stalk's random number stays in the last byte; 16 marks a real grain corner (not the dark row inside).
+    out['b'][:, 3] = np.zeros(len(pos), np.uint8) if tag is None else np.asarray(tag, np.uint8)
+    if tag is not None:
+        out['b'][:, 2] |= np.where(tag > 0, 16, 0).astype(np.uint8)
     same, first, back = np.unique(out, return_index=True, return_inverse=True)
     t = back.reshape(-1)[tri]
     t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 2] != t[:, 0])]
@@ -254,7 +271,7 @@ def one(job):
     thing_name, names = job
     thing = THINGS[thing_name]
     kind = thing_name.split('.')[0]
-    pos, nrm, uv, mat, tri = gather(thing)
+    pos, nrm, uv, mat, tri, tag = gather(thing)
     # A triangle's corners go round anticlockwise before whoever sees its face.
     face = np.cross(pos[tri[:, 1]] - pos[tri[:, 0]], pos[tri[:, 2]] - pos[tri[:, 0]])
     wrong = (face * (nrm[tri[:, 0]] + nrm[tri[:, 1]] + nrm[tri[:, 2]])).sum(1) < 0
@@ -275,11 +292,18 @@ def one(job):
     for level, room in enumerate((near, far)):
         least = 3 if level == 0 else 14
         pick = np.nonzero(most >= least)[0]
+        # Every near triangle of a farm is kept: the stalks' thin halves are sub-pixel at the fine scale but real.
+        if kind == 'farm' and level == 0:
+            pick = np.arange(len(tri))
         pick = pick[np.argsort(-most[pick])][:int(room * (0.86 if level == 0 else 1.0))]
         t = tri[np.sort(pick)]
         used, back = np.unique(t, return_inverse=True)
         a = (pos[used].copy(), nrm[used], uv[used].copy(), mat[used], part[used], back.reshape(-1, 3))
-        p, n, w, m, q, t = split(*a, whole, room) if level == 0 else a
+        if level == 0:
+            cut = min(room, len(pick) + 900) if kind == 'farm' else room
+            p, n, w, m, q, t, tg = split(*a, whole, cut, tag=tag[used])
+        else:
+            p, n, w, m, q, t, tg = a + (tag[used],)
         sky, sun = lit(p, n, t, whole)
         # What stands on the ground goes a little into it: slopes show no gap.
         p[:, 1] = np.where(p[:, 1] < 0.012, -0.30, p[:, 1])
@@ -287,13 +311,13 @@ def one(job):
         for k in np.unique(q):
             at = q == k
             w[at] -= np.floor(w[at].min(0))
-        out.append(packed(p, n, w, m, q, t, sky, sun, names))
+        out.append(packed(p, n, w, m, q, t, sky, sun, names, tg))
     lo, hi = pos.min(0), pos.max(0)
     return thing_name, out, len(tri), hi[1], max(abs(lo[0]), hi[0], abs(lo[2]), hi[2])
 
 
 def stuffs(name):
-    return {m for m, _, _ in THINGS[name].make().meshes()}
+    return {m for m, _, _ in THINGS[name].make().meshes() if not left_out(name, m)}
 
 
 def picture(names, folder):
@@ -337,16 +361,19 @@ def main():
     things = [n for n in THINGS if n.startswith(only)]
     # Materials by their first use, and those of the red stone in the places of the pale one's.
     known = os.path.join(work, 'names.json')
-    if only and os.path.exists(known):
-        names = json.load(open(known))
-    else:
+    base = json.load(open(known)) if only and os.path.exists(known) else []
+    if not set(FRESH) <= set(base):
         with ProcessPoolExecutor(6) as pool:
-            names = sorted(set().union(*pool.map(stuffs, THINGS)) - set(NOT))
-        json.dump(names, open(known, 'w'))
-    sand = [m for m in names if m.endswith('_lime')]
+            found = sorted(set().union(*pool.map(stuffs, THINGS)))
+        # What the farm first brings goes after the stuffs the other shapes had, so their numbers stay.
+        fresh = [m for m in sorted(FRESH) if m in found]
+        old = [m for m in found if m not in fresh]
+        sand = [m for m in old if m.endswith('_lime')]
+        base = sand + [m for m in old if m not in sand] + fresh
+        json.dump(base, open(known, 'w'))
+    sand = [m for m in base if m.endswith('_lime')]
     # The pale stone first and the red last, as the shader finds them.
-    names = sand + [m for m in names if m not in sand]
-    names += [m[:-5] + '_sand' for m in sand]
+    names = base + [m[:-5] + '_sand' for m in sand]
     done = {}
     with ProcessPoolExecutor(4) as pool:
         for name, levels, was, high, wide in pool.map(one, [(n, names) for n in things]):

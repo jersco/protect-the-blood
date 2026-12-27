@@ -11,7 +11,8 @@ async function z(ms) {
     let last = 0
     while (performance.now() < until) { await turn(); const now = performance.now(); if (now - beaten > 200 && now - last > 16) { last = now; view?.tock() } }
 }
-const KINDS = { 0: 'clouds', 24: 'land', 36: 'sprites', 52: 'figures' }
+const KINDS = { clouds: 'clouds', surface: 'land', sprites: 'sprites', solids: 'solids', folk: 'folk', life: 'life', figures: 'figures' }
+const kind_of = (name) => KINDS[name?.split('_')[0]] ?? 'other'
 
 let known = await (await fetch('/studio/knobs')).json(), codes = known.codes
 /** What sliders were moved to and is not in the source yet: by the knob's name. */
@@ -89,26 +90,35 @@ function attach() {
     view = win.blood
     const gl = view.renderer.gl
     doors.dials = new Map()
+    // Here a shader is ready as soon as it is asked for: its dials are looked up at once.
+    for (const [id, run] of [...doors.pending ?? []]) { doors.pending.delete(id); doors.finish(id, run) }
+    doors.parallel = null
+    doors.poll?.()
     const compile = doors.compile.bind(doors), one = doors.one.bind(doors), wrongs = []
     doors.compile = (id, code) => {
-        const size = code.split('\n', 1)[0].split(' ')[1], said = win.console.error
+        const name = doors.names.get(id) ?? Object.keys(codes).find((n) => codes[n] === code), said = win.console.error
         wrongs.length = 0
         win.console.error = (...w) => { wrongs.push(w.join(' ')); said(...w) }
-        try { compile(id, dialled(codes[size] ?? code)) } finally { win.console.error = said }
+        try { compile(id, dialled(codes[name] ?? code)) } finally { win.console.error = said }
         $('wrong').textContent = wrongs.join('\n').slice(0, 2000)
         const p = doors.programs.get(id), dials = new Map()
         if (p) for (const k of known.shaders) { const at = gl.getUniformLocation(p.program, k.name); if (at) { dials.set(k.name, at); gl.uniform1f(at, moved.get(k.name) ?? k.value) } }
         doors.dials.set(id, dials)
-        doors.sizes.set(id, size)
+        doors.names.set(id, name)
     }
-    doors.sizes = new Map()
-    for (const [id, p] of [...doors.programs]) if (p) doors.compile(id, `record ${p.record}\n`)
+    doors.names = new Map()
+    // Which shader each is that was there before: the one whose words the chip was given.
+    for (const [id, p] of [...doors.programs]) if (p) {
+        const words = gl.getAttachedShaders(p.program).map((x) => gl.getShaderSource(x).trim())
+        const name = Object.keys(codes).find((n) => words.every((w) => codes[n].includes(w)))
+        if (name) { doors.names.set(id, name); doors.compile(id, codes[name]) }
+    }
     const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2')
     const waiting = []
-    doors.one = (draw) => {
-        const kind = KINDS[doors.programs.get(draw.shader)?.record] ?? 'other'
+    doors.one = (draw, state) => {
+        const kind = kind_of(doors.names.get(draw.shader))
         if (off.has(kind)) return
-        one(draw)
+        one(draw, state)
     }
     // One clock over the whole frame: a chip that works in tiles cannot tell its draws apart (`cost` can).
     const renderer = view.renderer, present = renderer.present.bind(renderer)
@@ -254,7 +264,7 @@ events.onmessage = async ({ data }) => {
     if (kind === 'shaders') {
         codes = what.codes; known.shaders = what.knobs.shaders
         const doors = view?.renderer.doors
-        if (doors) for (const [id, size] of [...doors.sizes]) if (codes[size]) doors.compile(id, `record ${size}\n`)
+        if (doors) for (const [id, name] of [...doors.names]) if (codes[name]) doors.compile(id, codes[name])
         view?.redraw()
         draw()
     }

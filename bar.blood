@@ -1,0 +1,116 @@
+/// The stores across the top: how much of each, and how fast it grows. Folded, one row; opened, the rates and the day.
+namespace realm
+
+/// A count as it is read: plain under ten thousand, and with a tenth of a thousand from there on.
+priv fn bar_number(n: u64) -> str {
+    if n < 10000u64 { return "${n}" }
+    "${n / 1000u64}.${(n % 1000u64) / 100u64}k"
+}
+
+/// A rate under a store: a dash when nothing changes, and the pace when it does.
+priv fn bar_rate(per_hour: i64, speed: u64) -> str {
+    if per_hour == 0i64 { "—" } else { rate_words(per_hour, speed) }
+}
+
+/// The stores across the top: how much of each, and how fast it grows.
+fn App.strip(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let town = s.kept.world.towns[0u64]
+    let open = s.told(.Bar)
+    v.col("stores", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 4.0, bottom: if open { 8.0 } else { 0.0 } } }) { mut v =>
+        v.painted(ui.Painted { painter: SLAB, index: 1u64 })
+        v.row("cells", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center, gap: 2.0 }) { mut v =>
+            for r in rules.resources() {
+                let per_hour = town.rate(r) * rules.HOUR.to_i64() / rules.PART.to_i64()
+                let hands = town.work[r.index()]
+                let shrinks = per_hour < 0i64
+                vein.pressable(mut v, e, "tap${r.index()}", "${res_name(r)}, ${town.has(r, s.kept.world.now)}, $hands villagers at it", ui.Box { w: .Fill, h: .Fill }, .Hands(r)) { mut v, _ =>
+                    cell(s, mut v, e, res_name(r), r.index(), res_name(r), bar_number(town.has(r, s.kept.world.now)), bar_rate(per_hour, s.kept.speed), shrinks, shrinks, open)
+                }
+            }
+            // Soldiers take room too: when nobody is free it says how many of them there are.
+            let under = if town.idle() == 0u64 && town.soldiers() > 0u64 { "${town.soldiers()} armed" } else { "${town.idle()} free" }
+            let full = town.people() >= town.room()
+            vein.pressable(mut v, e, "people", "People, ${town.people()} of ${town.room()}, $under", ui.Box { w: .Fill, h: .Fill }, .Open(.People)) { mut v, _ =>
+                cell(s, mut v, e, "people", CELL_PEOPLE, "villager", "${bar_number(town.people())}/${bar_number(town.room())}", under, full, false, open)
+            }
+            vein.pressable(mut v, e, "fold", if open { "Show less about your stores" } else { "Show more about your stores" }, ui.Box { w: .Fixed(44.0), h: .Fill }, .Fold(.Bar)) { mut v, _ =>
+                v.row("sign", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    vein.span(mut v, e, "mark", if open { "⌃" } else { "⌄" }, .Title3, .Secondary)
+                }
+            }
+        }
+        if open {
+            v.row("day", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("before", ui.Box { w: .Fill, h: .Fixed(6.0) }) { mut v => v.painted(ui.Painted { painter: RULE, index: 0u64 }) }
+                v.text("season", s.season_words(), v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Callout), color: .Some(e.of(vein.same(GILT))) }))
+                v.col("after", ui.Box { w: .Fill, h: .Fixed(6.0) }) { mut v => v.painted(ui.Painted { painter: RULE, index: 1u64 }) }
+            }
+        }
+    }
+}
+
+/// One line of the rolling figure, in points.
+const FIG_LINE: f32 = 22.0;
+
+/// One store in the row: its picture, its figure, and under that how fast it changes when the bar is open. `idx` is
+/// the cell of the bar: 0 to 3 for wood, food, stone and gold, and `CELL_PEOPLE` for the people.
+/// When the stores answer the player, or a homecoming, the figure rolls to the new number in 0.25 s and the picture hops
+/// to 1.18 and back; spending flashes it ember red, gaining gold. A slow steady income just shows. A refusal shakes the
+/// cell and flashes it. All of it runs on live numbers at paint time; with the eye calm it is a plain quick fade.
+priv fn cell(s: App, mut v: ui.View<Msg>, e: vein.Env, key: str, idx: u64, picture: str, figure: str, under: str, bad: bool, under_bad: bool, open: bool) {
+    let calm = e.look.calm
+    let n = s.answer_n[idx]
+    let sh_n = s.cell_shake[idx]
+    let up = s.answer_up[idx] != 0u64
+    let old = bar_number(s.answer_was[idx])
+    let dye = if up { GOLD_HOT } else { EMBER }
+    v.row(key, ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 3.0 }) { mut v =>
+        let seen = v.kept("say", 1u64)
+        let fresh = seen[0u64] != n.to_f32()
+        if fresh { seen[0u64] = n.to_f32() }
+        v.keep("say", move seen)
+        let shook = v.kept("shook", 1u64)
+        let shaken = shook[0u64] != sh_n.to_f32()
+        if shaken { shook[0u64] = sh_n.to_f32() }
+        v.keep("shook", move shook)
+        // Alive in every draw: the number that rolls and hops the cell, and the one that shakes it. The reel and the
+        // hop stand while their number is still on its way; a spring rests at 1 exactly once it has arrived.
+        let at = v.live("roll${n}", 1.0, ANSWER, 0.0, true)
+        let sh = v.live("bad${sh_n}", 1.0, RATTLE, 0.0, true)
+        let lit = v.live("lit${sh_n}", 1.0, FLASH, 0.0, true)
+        let rolling = fresh || at.x != 1.0
+        let shaking = shaken || sh.x != 1.0
+        let flashing = shaken || lit.x != 1.0
+        if shaking && !calm { v.follow(sh, [ui.Stop { at: 0.0, x: 6.0 }, ui.Stop { at: 1.0, x: 0.0 }]) }
+        v.col("pic", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+            if rolling && !calm { v.follow(at, [ui.Stop { at: 0.0, scale: 1.0 }, ui.Stop { at: 0.45, scale: 1.18 }, ui.Stop { at: 1.0, scale: 1.0 }]) }
+            icon(mut v, "picture", picture, 24.0)
+        }
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            if rolling && !calm {
+                // The reel: the figure it was above, the figure it is below, rolled up over the line in 0.25 s.
+                v.col("reel", ui.Box { w: .Fill, h: .Fixed(FIG_LINE), align: .Start, justify: .Start, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    v.col("strip", ui.Box { w: .Fill }) { mut v =>
+                        v.follow(at, [ui.Stop { at: 0.0, y: 0.0 }, ui.Stop { at: 1.0, y: 0.0 - FIG_LINE }])
+                        v.col("was", ui.Box { w: .Fill, h: .Fixed(FIG_LINE), justify: .Center }) { mut v =>
+                            vein.span(mut v, e, "figure", old, .Headline, if bad { .Red } else { .Primary }, 0.75)
+                            if flashing { v.follow_last(lit, [ui.Stop { at: 0.0, ink: .Some(ink(EMBER)) }, ui.Stop { at: 0.45, ink: .Some(ink(EMBER)) }, ui.Stop { at: 1.0, ink: .None }]) }
+                            else { v.follow_last(at, [ui.Stop { at: 0.0, ink: .Some(ink(dye)) }, ui.Stop { at: 0.45, ink: .Some(ink(dye)) }, ui.Stop { at: 1.0, ink: .None }]) }
+                            v.decorative()
+                        }
+                        v.col("now", ui.Box { w: .Fill, h: .Fixed(FIG_LINE), justify: .Center }) { mut v =>
+                            vein.span(mut v, e, "figure", figure, .Headline, if bad { .Red } else { .Primary }, 0.75)
+                            if flashing { v.follow_last(lit, [ui.Stop { at: 0.0, ink: .Some(ink(EMBER)) }, ui.Stop { at: 0.45, ink: .Some(ink(EMBER)) }, ui.Stop { at: 1.0, ink: .None }]) }
+                            else { v.follow_last(at, [ui.Stop { at: 0.0, ink: .Some(ink(dye)) }, ui.Stop { at: 0.45, ink: .Some(ink(dye)) }, ui.Stop { at: 1.0, ink: .None }]) }
+                        }
+                    }
+                }
+            } else {
+                vein.span(mut v, e, "figure", figure, .Headline, if bad { .Red } else { .Primary }, 0.75)
+                if flashing { v.follow_last(lit, [ui.Stop { at: 0.0, ink: .Some(ink(EMBER)) }, ui.Stop { at: 0.45, ink: .Some(ink(EMBER)) }, ui.Stop { at: 1.0, ink: .None }]) }
+                else if rolling { v.follow_last(at, [ui.Stop { at: 0.0, ink: .Some(ink(dye)) }, ui.Stop { at: 0.45, ink: .Some(ink(dye)) }, ui.Stop { at: 1.0, ink: .None }]) }
+            }
+            if open { vein.span(mut v, e, "under", under, .Caption2, if under_bad { .Red } else { .Secondary }, 0.75) }
+        }
+    }
+}

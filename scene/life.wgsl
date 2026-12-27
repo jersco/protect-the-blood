@@ -1,3 +1,4 @@
+// ---- The life: the same in every life shader. Change it in life.part.wgsl.txt and run `node realm/scene/parts.mjs`.
 // The beasts and birds of the open land. One record is one of them; its shape comes from realm/art/life.py. Where it goes is
 // told by the clock alone: from place to place about its home, grazing between, or round and round in the air. It keeps away
 // from whoever is among `spots`. It needs a depth buffer.
@@ -296,7 +297,8 @@ fn vs(s: Beast, shape: Corner) -> Varying {
     let high = ground + lift + p.y * size * 29.394;
     let screen = on_screen(g) - vec2<f32>(0.0, high * door.zoom);
     out.position = door_place(screen);
-    out.position.z = how_deep(g, high);
+    // A little in front of the ground it stands on, so that a foot level with it is not hidden when the ground is drawn after.
+    out.position.z = how_deep(g, high + 0.3);
     out.c = lit(shape.c.rgb) * lit(s.tint.rgb) * 4.0;
     out.n = vec4<f32>(m, shape.n.w);
     out.at = vec4<f32>(screen, 0.0, s.tint.a);
@@ -320,30 +322,31 @@ fn grain(p: vec3<f32>) -> f32 {
     let b = mix(mix(speck(i + vec3<f32>(0.0, 0.0, 1.0)), speck(i + vec3<f32>(1.0, 0.0, 1.0)), u.x), mix(speck(i + vec3<f32>(0.0, 1.0, 1.0)), speck(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
     return mix(a, b, u.z);
 }
+// ---- End of the life.
 
+// The beasts' bodies: the shadow triangles are their own draw, so nothing here is `discard`ed.
 @fragment
 fn fs(v: Varying) -> @location(0) vec4<f32> {
     let fine = length(fwidth(v.own));
     let cover = min(v.at.w, 1.0) * door_cover(v.at.xy);
-    if (v.at.z > 0.5) {
-        let d = length(v.n.xy);
-        let a = (1.0 - smoothstep(0.25, 1.0, d)) * mix(0.26, 0.56, v.sun * smoothstep(0.0, 0.2, numbers.sun.w)) * cover;
-        if (a < 0.004) { discard; }
-        return vec4<f32>(0.0, 0.0, 0.0, a);
-    }
+    // Without a sky it is shown as it was painted: none of the light and none of the grain is worked out.
+    if (numbers.how.w < 0.5) { return vec4<f32>(v.c, 1.0) * cover; }
     var own = v.c;
     // Hair lies back along it; seen from far it is one colour.
-    let hair = grain(v.own * vec3<f32>(120.0, 120.0, 34.0)) * 0.6 + grain(v.own * vec3<f32>(260.0, 260.0, 60.0)) * 0.4;
-    own *= mix(1.0, 0.62 + 0.76 * hair, 1.0 - smoothstep(0.012, 0.05, fine));
+    let hide = 1.0 - smoothstep(0.012, 0.05, fine);
+    if (hide > 0.0) {
+        let hair = grain(v.own * vec3<f32>(120.0, 120.0, 34.0)) * 0.6 + grain(v.own * vec3<f32>(260.0, 260.0, 60.0)) * 0.4;
+        own *= mix(1.0, 0.62 + 0.76 * hair, hide);
+    }
     own *= 0.86 + 0.28 * grain(v.own * 9.0);
     let n = normalize(v.n.xyz);
     let open = clamp(v.n.w, 0.0, 1.0);
     let face = max(dot(n, to_sun()) * 0.88 + 0.12, 0.0);
     let bright = numbers.sun.rgb * v.sun * face;
     let around = numbers.sky.rgb * (0.50 + 0.50 * n.z) * open * 1.15 + numbers.ground.rgb * (0.35 + 0.65 * (1.0 - n.z)) * (0.25 + 0.75 * open);
-    let turned = pow(1.0 - max(dot(n, to_eye()), 0.0), 3.0);
+    let away = 1.0 - max(dot(n, to_eye()), 0.0);
+    let turned = away * away * away;
     var light = own * (bright + around + v.lamp * (0.40 + 0.60 * open));
     light += (numbers.sun.rgb * v.sun * 0.05 + numbers.sky.rgb * 0.05) * turned * open;
-    if (numbers.how.w < 0.5) { return vec4<f32>(v.c, 1.0) * cover; }
     return vec4<f32>(as_seen(light), 1.0) * cover;
 }

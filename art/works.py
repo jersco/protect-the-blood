@@ -493,44 +493,295 @@ def shrine(age=2):
     return m
 
 
+def _wattle(m, a, b, seed, h=0.28, step=0.46):
+    """A low woven fence: stakes with four rods woven between each pair."""
+    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    g = rng(seed, 51)
+    d = b - a
+    length = np.linalg.norm(d)
+    d = d / max(length, 1e-6)
+    side = v(-d[2], 0.0, d[0])
+    n = max(1, int(round(length / step)))
+    tops = []
+    for i in range(n + 1):
+        p = a + d * (length * i / n) + side * g.uniform(-0.008, 0.008)
+        tall = h * g.uniform(0.92, 1.10)
+        m.beam('timber', p, p + v(g.uniform(-0.012, 0.012), tall, g.uniform(-0.012, 0.012)), 0.032)
+        tops.append(tall)
+    for i in range(n):
+        p = a + d * (length * i / n)
+        q = a + d * (length * (i + 1) / n)
+        for k, frac in enumerate((0.24, 0.47, 0.70, 0.92)):
+            off = 0.016 if (i + k) % 2 == 0 else -0.016
+            lift = min(tops[i], tops[i + 1]) * frac
+            m.beam('timber_pale', p + UP * lift + side * off + d * 0.02, q + UP * lift - side * off - d * 0.02, 0.014, 0.02)
+
+
+def _gate(m, hinge, along, width=0.44, h=0.27):
+    """A small hurdle gate swung open on its hinge post."""
+    hinge = np.asarray(hinge, np.float64)
+    d = unit(np.asarray(along, np.float64))
+    side = v(-d[2], 0.0, d[0])
+    for p in (hinge, hinge + d * width):
+        m.beam('timber_pale', p, p + UP * h, 0.026)
+    for frac in (0.24, 0.52, 0.80):
+        m.beam('timber_pale', hinge + UP * h * frac + side * 0.018, hinge + d * width + UP * h * (frac + 0.02) - side * 0.018, 0.016, 0.022)
+    m.beam('timber', hinge + d * 0.03 + UP * 0.06, hinge + d * (width - 0.03) + UP * (h - 0.05), 0.013, 0.018)
+
+
+def _soil(m):
+    """The whole lot ploughed: a closed sheet of dark earth with furrows and a skirt into the ground."""
+    h = 1.475
+    nx, nz = 24, 4
+    def at(i, j):
+        x, z = -h + 2 * h * i / nx, -h + 2 * h * j / nz
+        turn = np.pi * i + 0.55 * np.sin(z * 1.25 + i * 0.33)
+        rise = 0.048 + 0.004 * np.sin(z * 2.1 + i * 0.7)
+        return v(x, 0.032 + rise * (0.5 + 0.5 * np.cos(turn)), z)
+    pts = [[at(i, j) for j in range(nz + 1)] for i in range(nx + 1)]
+    for i in range(nx):
+        for j in range(nz):
+            # The slope turned from the sun is the darker furrow, the one toward it the lighter ridge.
+            m.poly('furrow' if i % 2 == 0 else 'soil', [pts[i][j], pts[i + 1][j], pts[i + 1][j + 1], pts[i][j + 1]], out=(0, 1, 0))
+    low = -0.15
+    def skirt(p, q, out):
+        m.poly('soil', [p, q, v(q[0], low, q[2]), v(p[0], low, p[2])], out=out)
+    for i in range(nx):
+        skirt(pts[i][0], pts[i + 1][0], (0, 0, -1))
+        skirt(pts[i + 1][nz], pts[i][nz], (0, 0, 1))
+    for j in range(nz):
+        skirt(pts[nx][j + 1], pts[nx][j], (1, 0, 0))
+        skirt(pts[0][j], pts[0][j + 1], (-1, 0, 0))
+
+
+# The foot of a crop row, and its low dark inside: five faces across, six corners.
+HEDGE_BASE = 0.066
+HEDGE_X = (-1.0, -0.62, -0.22, 0.22, 0.62, 1.0)
+HEDGE_Y = (0.0, 0.62, 0.96, 0.96, 0.62, 0.0)
+
+
+def _row_beds():
+    """The eight long rows of a farm, across the four ploughed strips."""
+    rows = []
+    for x0, x1 in ((-1.42, -1.07), (-0.93, -0.07), (0.07, 0.93), (1.07, 1.42)):
+        if x1 - x0 > 0.55:
+            for off in (0.16, 0.42, 0.68):
+                c = x0 + off
+                rows.append((c - 0.09, c + 0.09))
+        else:
+            c = (x0 + x1) / 2
+            rows.append((c - 0.12, c + 0.12))
+    return rows
+
+
+def _row_wave(z, seed):
+    return 0.62 * np.sin(z * 2.3 + seed * 1.7) + 0.38 * np.sin(z * 5.7 - seed * 0.9)
+
+
+def _hedge(m, x0, x1, z0, z1, top, bump, mat, seed, nz=6):
+    """One long low row: five faces across, six segments along it, smooth normals and a little uneven height."""
+    mid, half = (x0 + x1) / 2, (x1 - x0) / 2
+    grid = []
+    for j in range(nz + 1):
+        z = z0 + (z1 - z0) * j / nz
+        high = top + bump * _row_wave(z, seed)
+        grid.append([v(mid + half * u, HEDGE_BASE + (high - HEDGE_BASE) * f, z) for u, f in zip(HEDGE_X, HEDGE_Y)])
+    pos, nrm, uv, tri = [], [], [], []
+    for j in range(nz + 1):
+        for i in range(len(HEDGE_X)):
+            p = grid[j][i]
+            i0, i1 = max(i - 1, 0), min(i + 1, len(HEDGE_X) - 1)
+            j0, j1 = max(j - 1, 0), min(j + 1, nz)
+            ti = grid[j][i1] - grid[j][i0]
+            tj = grid[j1][i] - grid[j0][i]
+            n = unit(np.cross(tj, ti))
+            pos.append(p); nrm.append(n)
+            uv.append((0.10 + 0.05 * i, 0.10 + 0.05 * j / nz))
+    cols = len(HEDGE_X)
+    for j in range(nz):
+        for i in range(cols - 1):
+            a = j * cols + i
+            b, c, d = a + 1, (j + 1) * cols + i + 1, (j + 1) * cols + i
+            tri.extend(((a, d, c), (a, c, b)))
+    m.add(mat, np.array(pos), np.array(nrm), np.array(uv), np.array(tri, np.int64))
+    for j, out in ((0, (0, 0, -1)), (nz, (0, 0, 1))):
+        centre = v(mid, HEDGE_BASE, grid[j][0][2])
+        for i in range(cols - 1):
+            m.poly(mat, [centre, grid[j][i], grid[j][i + 1]], out=out)
+
+
+def _crop_beds(m, rows, z0, z1, top, bump, mat, seed):
+    for k, (x0, x1) in enumerate(rows):
+        _hedge(m, x0, x1, z0, z1, HEDGE_BASE + 0.80 * (top - HEDGE_BASE), bump * 0.80, mat, seed + k)
+
+
+def _furrows(m, rows, z0, z1):
+    """A dark furrow in the gap between each two rows of a bed."""
+    for (ax0, ax1), (bx0, bx1) in zip(rows, rows[1:]):
+        if 0.02 < bx0 - ax1 < 0.11:
+            m.poly('furrow', [v(ax1, 0.087, z0), v(bx0, 0.087, z0), v(bx0, 0.087, z1), v(ax1, 0.087, z1)], out=(0, 1, 0))
+
+
+def _standing(m, rows, z0, z1, top, bump, mat, seed, g):
+    """Dense standing stalks: five lines across each row, each an upright diamond of two triangles, seen from both
+    sides. The middle line is tallest, the lines either side lean out more and get shorter, so a row's outline is round."""
+    across = (-0.78, -0.38, 0.0, 0.38, 0.78)
+    leans = (-25.0, -12.0, 0.0, 12.0, 25.0)
+    shorter = (0.78, 0.91, 1.0, 0.91, 0.78)
+    counts = [int(g.integers(34, 45)) for _ in range(len(rows) * len(across))]
+    while sum(counts) > 1750:
+        i = int(g.integers(0, len(counts)))
+        if counts[i] > 34:
+            counts[i] -= 1
+    base_dir = unit(v(1.0, 0.0, -1.0))  # across a stalk, facing the camera's usual +x +z side
+    cam = unit(v(1.0, 0.0, 1.0))
+    at = 0
+    for k, (x0, x1) in enumerate(rows):
+        mid, half = (x0 + x1) / 2, (x1 - x0) / 2
+        for li, u in enumerate(across):
+            n = counts[at]; at += 1
+            spacing = (z1 - z0) / n
+            for t in range(n):
+                z = z0 + (t + 0.5 + g.uniform(-0.5, 0.5)) * spacing
+                x = mid + half * u + g.uniform(-0.15, 0.15) * (x1 - x0)
+                high = top + bump * _row_wave(z, seed + k)
+                h = (high - HEDGE_BASE) * shorter[li] * g.uniform(0.88, 1.12)
+                yaw = g.uniform(-np.radians(35.0), np.radians(35.0))
+                c, s = np.cos(yaw), np.sin(yaw)
+                d = v(c * base_dir[0] + s * base_dir[2], 0.0, -s * base_dir[0] + c * base_dir[2])
+                extra = np.tan(np.radians(g.uniform(0.0, 8.0))) * h
+                a = g.uniform(0.0, 2.0 * PI)
+                lean = v(np.tan(np.radians(leans[li])) * h + np.cos(a) * extra, 0.0, np.sin(a) * extra)
+                foot = v(x, HEDGE_BASE, z)
+                axis72 = foot + lean * 0.72 + UP * (h * 0.72)
+                tip = foot + lean + UP * h
+                halfw = g.uniform(0.010, 0.014)
+                pos = np.array([foot, axis72 - d * halfw, axis72 + d * halfw, tip])
+                side = unit(np.cross(d, UP))
+                if np.dot(side, cam) < 0.0:
+                    side = -side
+                pos = np.concatenate([pos, pos])
+                nrm = np.concatenate([np.tile(unit(UP * 0.72 + side * 0.35), (4, 1)),
+                                      np.tile(unit(UP * 0.72 - side * 0.35), (4, 1))])
+                uv = np.array([(0.5, 0.0), (0.5, 0.72), (0.5, 0.72), (0.5, 1.0)] * 2)
+                tri = np.array([(0, 1, 3), (0, 3, 2), (4, 5, 7), (4, 7, 6)], np.int64)
+                m.tag = int(g.integers(1, 256))
+                m.add(mat, pos, nrm, uv, tri)
+    m.tag = 0
+
+
+def _sprout_tufts(m, rows, z0, z1, top, bump, mat, seed, g):
+    """Three lines across each sprouting row of small two-triangle tufts, twenty a line."""
+    across = (-0.55, 0.0, 0.55)
+    leans = (-12.0, 0.0, 12.0)
+    shorter = (0.92, 1.0, 0.92)
+    base_dir = unit(v(1.0, 0.0, -1.0))
+    cam = unit(v(1.0, 0.0, 1.0))
+    for k, (x0, x1) in enumerate(rows):
+        mid, half = (x0 + x1) / 2, (x1 - x0) / 2
+        for li, u in enumerate(across):
+            for t in range(20):
+                z = z0 + (t + 0.5 + g.uniform(-0.5, 0.5)) * ((z1 - z0) / 20.0)
+                x = mid + half * u + g.uniform(-0.08, 0.08) * (x1 - x0)
+                high = top + bump * _row_wave(z, seed + k)
+                h = (high - HEDGE_BASE) * shorter[li] * g.uniform(0.94, 1.12)
+                yaw = g.uniform(-np.radians(35.0), np.radians(35.0))
+                c, s = np.cos(yaw), np.sin(yaw)
+                d = v(c * base_dir[0] + s * base_dir[2], 0.0, -s * base_dir[0] + c * base_dir[2])
+                lean = v(np.tan(np.radians(leans[li])) * h, 0.0, 0.0)
+                foot = v(x, HEDGE_BASE, z)
+                halfw = g.uniform(0.014, 0.019)
+                pos = np.array([foot - d * halfw, foot + d * halfw, foot + lean + UP * h])
+                side = unit(np.cross(d, UP))
+                if np.dot(side, cam) < 0.0:
+                    side = -side
+                pos = np.concatenate([pos, pos])
+                nrm = np.concatenate([np.tile(unit(UP * 0.78 + side * 0.28), (3, 1)),
+                                      np.tile(unit(UP * 0.78 - side * 0.28), (3, 1))])
+                uv = np.array([(0.5, 0.0), (0.5, 0.0), (0.5, 1.0)] * 2)
+                tri = np.array([(0, 1, 2), (3, 4, 5)], np.int64)
+                m.tag = int(g.integers(1, 256))
+                m.add(mat, pos, nrm, uv, tri)
+    m.tag = 0
+
+
+def _sheaf(m, at, seed, h=0.31):
+    """A sheaf of wheat stood on its cut ends and tied about the waist."""
+    at = np.asarray(at, np.float64)
+    k = h / 0.31
+    prof = [(0.11, 0.0), (0.078, 0.24), (0.045, 0.50), (0.062, 0.66), (0.090, 0.84), (0.0, 1.0)]
+    m.tag = 190
+    before = len(m.parts['wheat'][0])
+    m.lathe('wheat', at, [(r * k, y * h) for r, y in prof], 9, True, seed * 0.7, lumpy=0.08, seed=seed)
+    # The grain shader wants how high up the stalk a corner is in the second texture place.
+    chunks = m.parts['wheat'][0][before:]
+    ys = np.concatenate([c[:, 1] for c in chunks])
+    lo, hi = float(ys.min()), float(ys.max())
+    for c in chunks:
+        c[:, 7] = (c[:, 1] - lo) / max(hi - lo, 1e-6)
+    m.tag = 0
+    m.lathe('leather', at + UP * h * 0.50, [(0.052 * k, 0.0), (0.054 * k, 0.024 * k)], 9, True, seed * 0.7)
+
+
+def _scarecrow(m, at, seed=0):
+    """A post with a straw-stuffed coat, a sack head and a straw hat."""
+    at = np.asarray(at, np.float64)
+    g = rng(seed, 52)
+    m.beam('timber_pale', at, at + UP * 0.50, 0.032)
+    m.beam('timber_pale', at + v(-0.24, 0.40, 0), at + v(0.24, 0.39, 0), 0.026)
+    m.lathe('wool_dark', at + UP * 0.19, [(0.105, 0.0), (0.095, 0.10), (0.070, 0.19), (0.028, 0.25)], 8, True, 0.2, lumpy=0.06, seed=seed)
+    for s in (-1, 1):
+        m.lathe('wool_dark', at + v(s * 0.22, 0.33, 0), [(0.055, 0.0), (0.060, 0.07), (0.015, 0.12)], 6, True)
+        m.cone('hay', at + v(s * 0.275, 0.385, 0), 0.034, 0.065, 6)
+    m.lathe('hay', at + UP * 0.43, [(0.060, 0.0), (0.095, 0.03), (0.035, 0.06)], 8, True, 0.3, lumpy=0.1, seed=seed + 1)
+    m.ball('sack', at + UP * 0.50 + v(g.uniform(-0.008, 0.008), 0, g.uniform(-0.008, 0.008)), 0.062, 0.068, 0.062, 8, 5)
+    m.lathe('hay', at + UP * 0.545, [(0.145, 0.0), (0.110, 0.018), (0.0, 0.026)], 8, False)
+    m.lathe('hay', at + UP * 0.560, [(0.080, 0.0), (0.055, 0.065), (0.0, 0.085)], 8, False)
+
+
 def farm(stage):
-    """3 by 3: a field of furrows. Stage 0 ploughed, 1 sprouting, 2 green, 3 ripe."""
+    """3 by 3: the whole lot ploughed, three narrow paths along z, low blocks of grain, a low wattle fence, a scarecrow
+    and, when ripe, sheaves. Stage 0 ploughed, 1 sprouting, 2 green, 3 ripe."""
     m = Model()
     seed = 1500 + stage
     g = rng(1500)
-    half = 1.36
-    rows = 11
-    for i in range(rows):
-        z = -half + 0.08 + i * (2 * half - 0.16) / (rows - 1)
-        n = 14
-        for k in range(n):
-            x0, x1 = -half + k * 2 * half / n, -half + (k + 1) * 2 * half / n
-            wob = lambda x: 0.012 * np.sin(x * 7 + i)
-            top = 0.045
-            a, b = v(x0, 0.002, z - 0.09 + wob(x0)), v(x1, 0.002, z - 0.09 + wob(x1))
-            c, d = v(x1, top, z + wob(x1)), v(x0, top, z + wob(x0))
-            e, f = v(x1, 0.002, z + 0.09 + wob(x1)), v(x0, 0.002, z + 0.09 + wob(x0))
-            m.poly('furrow', [a, b, c, d], out=(0, 1, -0.4))
-            m.poly('soil', [d, c, e, f], out=(0, 1, 0.4))
-        if stage:
-            count = {1: 22, 2: 30, 3: 34}[stage]
-            for k in range(count):
-                x = -half + 0.08 + k * (2 * half - 0.16) / (count - 1) + g.uniform(-0.02, 0.02)
-                mat, size = {1: ('sprouts', 0.08), 2: ('wheat_green', 0.16), 3: ('wheat', 0.21)}[stage]
-                size *= g.uniform(0.85, 1.15)
-                turn = g.uniform(-0.3, 0.3)
-                for a in (turn, turn + PI / 2):
-                    m.card(mat, (x, 0.03 + size * 0.45, z + g.uniform(-0.02, 0.02)), size * 1.1, size, (np.cos(a), 0, np.sin(a)), shade=(0.1, 1, 0.35))
-    for a, b in (((-1.45, -1.45), (1.45, -1.45)), ((-1.45, -1.45), (-1.45, 1.45)), ((1.45, -1.45), (1.45, 0.3))):
-        R.fence(m, (a[0], 0, a[1]), (b[0], 0, b[1]), 0.13, seed=seed + int(a[0] * 3 + b[1] * 5) + 20)
-    # a scarecrow
-    m.beam('timber_pale', v(0.55, 0, -0.45), v(0.55, 0.44, -0.45), 0.026)
-    m.beam('timber_pale', v(0.4, 0.34, -0.45), v(0.7, 0.33, -0.45), 0.02)
-    m.lathe('wool_dark', v(0.55, 0.19, -0.45), [(0.07, 0), (0.05, 0.14), (0.02, 0.18)], 8)
-    m.ball('sack', v(0.55, 0.46, -0.45), 0.05)
-    m.cone('hay', (0.55, 0.49, -0.45), 0.09, 0.07, 10)
+    _soil(m)
+    z0, z1 = -1.42, 1.42
+    rows = _row_beds()
+    if stage > 0:
+        _furrows(m, rows, z0, z1)
     if stage == 3:
-        for i, (x, z) in enumerate(((-1.2, 1.3), (-0.95, 1.36), (-0.68, 1.3))):
-            R.haystack(m, (x, 0, z), 0.09, 0.17, i)
-    _tufts(m, g, 1.55, seed, 30, lambda x, z: max(abs(x), abs(z)) > 1.42)
+        top, bump = 0.205, 0.0164
+        _crop_beds(m, rows, z0, z1, top, bump, 'wheat', seed)
+        _standing(m, rows, z0, z1, top, bump, 'wheat', seed, g)
+    elif stage == 2:
+        top, bump = 0.165, 0.0132
+        _crop_beds(m, rows, z0, z1, top, bump, 'wheat_green', seed)
+        _standing(m, rows, z0, z1, top, bump, 'wheat_green', seed, g)
+    elif stage == 1:
+        top, bump = 0.108, 0.0086
+        _crop_beds(m, rows, z0, z1, top, bump, 'sprouts', seed)
+        _sprout_tufts(m, rows, z0, z1, top, bump, 'sprouts', seed, g)
+    else:
+        for i in range(14):
+            x = g.uniform(-1.25, 1.25)
+            if min(abs(x + 1), abs(x), abs(x - 1)) < 0.11:
+                x += 0.22 if x >= 0 else -0.22
+            z = g.uniform(-1.25, 1.25)
+            r = g.uniform(0.020, 0.036)
+            m.rock('soil' if i % 3 else 'furrow', v(x, 0.060 + r * 0.3, z), r, r * 0.55, r, seed * 31 + i, 0.25, 2)
+    h = 1.45
+    runs = [
+        ((-h, h), (-0.97, h)), ((-0.64, h), (-0.24, h)), ((0.24, h), (h, h)),
+        ((h, -h), (h, 0.20)), ((h, 0.58), (h, h)),
+        ((-h, -h), (-0.66, -h)), ((-0.28, -h), (h, -h)),
+        ((-h, -h), (-h, -0.80)), ((-h, -0.42), (-h, h)),
+    ]
+    for i, (a, b) in enumerate(runs):
+        _wattle(m, v(a[0], 0.015, a[1]), v(b[0], 0.015, b[1]), seed + i * 7)
+    _gate(m, v(-0.22, 0.015, h - 0.035), v(0.62, 0, -0.78))
+    _scarecrow(m, v(1.0, 0.015, 0.42), seed)
+    if stage == 3:
+        for i, (x, z) in enumerate(((0.0, 0.72), (1.0, -0.42), (-1.0, 0.86))):
+            _sheaf(m, (x, 0.015, z), seed + i, 0.33 + 0.025 * (i % 2))
     return m

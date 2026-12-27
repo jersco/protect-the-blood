@@ -1,37 +1,54 @@
-/// Placing a building: the lot lit on the land tile by tile, the building seen through over it, moved by a finger beside
-/// it or by the mouse, drawn out into a row, and put down with a drop and a little dust. The board and the building are
-/// sprites under the map's own camera, and go from tile to tile as walks, so nothing is drawn anew while they glide or
-/// the map moves.
+/// Placing a building: the lot lit on the land tile by tile, and the building itself held over it, exactly where the
+/// mouse or the finger has it whatever the camera does meanwhile, drawn out into a row, and put down with a drop and a
+/// little dust. What is held is a shape as those that stand; the graphics chip takes it from tile to tile.
 namespace realm
 
 /// The buildings being placed: a row from the lot whose lowest tile is `from` to the one at `to`; one when the same.
+/// `moving` is the number of one of your finished buildings being put somewhere else, if one is.
 @derive(Copy)
-pub struct Placing { pub kind: rules.Kind, pub from: (u64, u64), pub to: (u64, u64) }
+pub struct Placing { pub kind: rules.Kind, pub from: (u64, u64), pub to: (u64, u64), pub moving: Option<u64> = .None }
 
 /// What is done with the board.
 pub enum Board {
     /// A building is chosen to be placed.
     Take(rules.Kind)
+    /// A building of this kind is built at once on the tile given.
+    BuildAt(rules.Kind, u64, u64)
+    /// One of your finished buildings is taken up to be put somewhere else.
+    Moving(u64)
+    /// The same, by a finger that holds it from then on; and that finger lets it go here, or is taken away.
+    Lift(u64), Drop(Placing), Unhand
     /// The lots go here.
     Move(Placing)
     /// A tile further on, by the arrow keys.
     Nudge(i64, i64)
+    /// One more beside the last.
+    More
     /// To the nearest lot that will do.
     Find
     /// Puts down what can be put down.
     Build
+    /// Puts it down here at once: what a click and a row drawn by the mouse do.
+    Put(Placing)
     Leave
+    /// Asks about taking down the building at this lowest tile, and gives the answer.
+    Ask(u64, u64), Answer(bool)
     /// Takes back what was put down last.
     Undo
     /// Something has come together; and the time in which the put-down of this number can be taken back is over.
     Landed, Past(u64)
 }
 
-/// Seconds a lot takes to go to another, and the time in which what was put down can be taken back.
-priv const GLIDE: f32 = 0.09f32
-/// And to shake its head where it may not go.
-priv const SHAKE: f32 = 0.26f32
+/// Seconds what is held takes from one lot to another (as in solids.part.wgsl.txt), how high over the ground it is, and
+/// how long it shakes where it may not go; and the time in which what was put down can be taken back.
+priv const GLIDE: f32 = 0.085f32
+priv const HELD_UP: f32 = 5.0f32
+priv const SHAKE: f32 = 0.30f32
 priv const TAKE_BACK: i64 = 8000i64
+
+/// What lies on the ground counts as near enough for no hill to cut it: a lot does so much less, so that what is held
+/// over it hides it.
+priv const UNDERFOOT: f32 = -26.0f32
 
 /// The pieces of assets/board.png, as art/board.py draws them.
 fn board_sheet() -> scene.Sheet { scene.Sheet { source: "asset:board.png", wide: 1200u32, high: 208u32, px: 0.125f32 } }
@@ -69,7 +86,7 @@ priv fn on_lots(lots: Vec<rules.Lot>, x: u64, y: u64) -> bool {
 }
 
 /// Where the middle of what stands on a lot is in the world.
-priv fn lot_foot(f: Frame, lot: rules.Lot) -> (f32, f32) { f.place((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0) }
+fn lot_foot(f: Frame, lot: rules.Lot) -> (f32, f32) { f.place((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0) }
 
 /// The lowest tile of the lot of a `kind` whose middle is nearest to the point `x`, `y` of the world, and how far the
 /// point may move, in points, before another is.
@@ -88,9 +105,20 @@ priv fn lot_about(f: Frame, kind: rules.Kind, x: f32, y: f32) -> (Option<(u64, u
 
 priv fn off_whole(x: f32) -> f32 { std.f32.abs(x - std.f32.floor(x + 0.5)) }
 
-/// Says that the finger may go `h` points any way before it matters.
-priv fn still_until<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, h: f32) {
-    if h > 1.0 { v.quiet_within(ui.Rect { x: x - h, y: y - h, w: h * 2.0, h: h * 2.0 }) }
+/// The finished building of yours whose lowest tile is `tx`, `ty`, if it may be moved. The hall stays where it is.
+fn App.moving_at(s: App, tx: u64, ty: u64) -> Option<u64> {
+    let town = s.kept.world.towns[0u64]
+    for k in 0..town.buildings.len() {
+        let b = town.buildings[k]
+        if b.tx == tx && b.ty == ty && b.ready == 0u64 && b.kind != .Hall { return .Some(k) }
+    }
+    .None
+}
+
+/// The same for what is picked on the map.
+fn App.moving_of(s: App, p: Picked) -> Option<u64> {
+    if p.at is .Lot(lot, t, _) && t == 0u64 { return s.moving_at(lot.x0, lot.y0) }
+    .None
 }
 
 fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
@@ -98,48 +126,164 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
         .Take(kind) => {
             let town = s.kept.world.towns[0u64]
             let at = if s.plot is .Some((tx, ty)) { kind.around(tx, ty) }
-                else { s.kept.world.free_plot(s.land, 0u64, kind) ?? kind.around(town.tx, town.ty) }
+                else { s.kept.world.best_plot(s.land, 0u64, kind) ?? kind.around(town.tx, town.ty) }
             s.placing = .Some(Placing { kind, from: at, to: at })
             s.panel = .Closed
             s.picked = .None
             s.plot = .None
             s.stamped = []
+            s.note = ""
+            s.done = .None
+        }
+        .BuildAt(kind, tx, ty) => {
+            let at = kind.around(tx, ty)
+            let p = Placing { kind, from: at, to: at }
+            s.placing = .Some(p)
+            s.panel = .Closed
+            s.picked = .None
+            s.plot = .None
+            s.stamped = []
+            s.note = ""
+            s.put_down(p, mut cmds)
+            if s.stamped.len() > 0u64 { s.placing = .None }
+        }
+        .Moving(k) => {
+            let town = s.kept.world.towns[0u64]
+            if k < town.buildings.len() {
+                let b = town.buildings[k]
+                if b.ready == 0u64 && b.kind != .Hall {
+                    s.placing = .Some(Placing { kind: b.kind, from: (b.tx, b.ty), to: (b.tx, b.ty), moving: .Some(k) })
+                    s.panel = .Closed
+                    s.picked = .None
+                    s.plot = .None
+                    s.stamped = []
+                    s.note = ""
+                    s.done = .None
+                    s.hand = .None
+                }
+            }
+        }
+        .Lift(k) => { s.on_board(.Moving(k), mut cmds); s.lifting = s.placing is .Some(_) }
+        .Unhand => s.lifting = false
+        .Drop(to) => {
+            s.lifting = false
+            if s.placing is .Some(p) {
+                s.placing = .Some(to)
+                // Held and let go where it was: it waits to be told where.
+                let same = if to.moving is .Some(k) && k < s.kept.world.towns[0u64].buildings.len() { let b = s.kept.world.towns[0u64].buildings[k]; b.tx == to.from.0 && b.ty == to.from.1 } else { false }
+                if !same { s.put_down(to, mut cmds) }
+            }
         }
         .Move(to) => if s.placing is .Some(_) { s.placing = .Some(to) }
         .Nudge(dx, dy) => if s.placing is .Some(p) {
             let at = shifted(s.map.frame.size, p.from, dx, dy)
             s.placing = .Some(Placing { from: at, to: at, ..p })
         }
-        .Find => if s.placing is .Some(p) && s.kept.world.free_plot(s.land, 0u64, p.kind) is .Some(at) {
+        .More => if s.placing is .Some(p) && p.moving is .None { s.placing = .Some(s.longer(p)) }
+        .Find => if s.placing is .Some(p) && p.moving is .None && s.kept.world.next_plot(s.land, 0u64, p.kind, p.from) is .Some(at) {
             s.placing = .Some(Placing { from: at, to: at, ..p })
         }
         .Build => if s.placing is .Some(p) { s.put_down(p, mut cmds) }
-        .Leave => s.placing = .None
+        .Put(p) => if s.placing is .Some(_) { s.placing = .Some(p); s.put_down(p, mut cmds) }
+        .Leave => { s.placing = .None; s.lifting = false; s.note = "" }
+        .Ask(tx, ty) => s.asking = .Some((tx, ty))
+        .Answer(on) => {
+            let at = s.asking
+            s.asking = .None
+            if on {
+                if at is .Some((tx, ty)) {
+                    let waiting = s.kept.world.towns[0u64].crew_at(tx, ty) is .Some(_)
+                    let kind = s.built_kind(tx, ty)
+                    let before = s.town_parts()
+                    if waiting {
+                        if s.give(.Cancel(tx, ty)) {
+                            if kind is .Some(k) { s.float_gain(before, k, (tx, ty), 0.0, cmds.now()) }
+                            s.picked = .None
+                        }
+                    } else if s.give(.Raze(tx, ty)) { s.picked = .None }
+                }
+            }
+        }
         .Undo => {
             for i in 0..s.stamped.len() {
                 let at = s.stamped[i]
-                let _ = s.give(.Cancel(at.0, at.1))
+                let before = s.town_parts()
+                if s.give(.Cancel(at.0, at.1)) { s.float_gain(before, s.stamp_kind, at, 0.0, cmds.now()) }
             }
             s.stamped = []
+            s.note = ""
         }
         .Landed => {}
-        .Past(n) => if n == s.stamp_run { s.stamped = [] }
+        .Past(n) => if n == s.stamp_run { s.stamped = []; s.note = "" }
     }
 }
 
+/// The row with one more at its end: on as it goes, and from a single one to the first side that will take it.
+priv fn App.longer(s: App, p: Placing) -> Placing {
+    let side = s.map.frame.size
+    let (sx, sy) = p.kind.step()
+    let (dx, dy) = (p.to.0.to_i64() - p.from.0.to_i64(), p.to.1.to_i64() - p.from.1.to_i64())
+    let n = p.spots().len()
+    if dx != 0i64 || dy != 0i64 {
+        let along = (if dx < 0i64 { -dx } else { dx }) >= (if dy < 0i64 { -dy } else { dy })
+        let on = if along { (if dx < 0i64 { -sx } else { sx }, 0i64) } else { (0i64, if dy < 0i64 { -sy } else { sy }) }
+        return Placing { to: shifted(side, p.to, on.0, on.1), ..p }
+    }
+    let ways: [(i64, i64); 4] = [(sx, 0i64), (0i64, sy), (-sx, 0i64), (0i64, -sy)]
+    for way in ways {
+        let next = Placing { to: shifted(side, p.to, way.0, way.1), ..p }
+        let spots = next.spots()
+        if spots.len() == n + 1u64 && s.kept.world.row(s.land, 0u64, p.kind, spots)[n] is .None { return next }
+    }
+    Placing { to: shifted(side, p.to, sx, 0i64), ..p }
+}
+
 priv fn App.put_down(mut s: App, p: Placing, mut cmds: ui.Cmds<Msg>) {
+    if p.moving is .Some(k) {
+        let at = p.from
+        let trees = s.trees_on(p.lots())
+        if s.give(.Move(k, at.0, at.1)) {
+            s.waves = p.lots()
+            s.begun += 1u64
+            s.placing = .None
+            s.stamped = []
+            if trees.len() > 0u64 {
+                let had = s.felled.len()
+                s.fell(trees, p.kind, [at], mut cmds)
+                let wall = cmds.now()
+                for i in had..s.felled.len() { let f = s.felled[i]; s.float_at(f.sprite.x, f.sprite.y, 6.0, .Wood, rules.CLEARED_WOOD.to_i64(), wall) }
+            }
+        } else { s.shakes += 1u64 }
+        return
+    }
     let built: Vec<(u64, u64)> = []
     let trees = s.trees_on(p.lots())
     for at in p.spots() { if s.give(.Build(p.kind, at.0, at.1)) { built.push(at) } }
     if built.len() == 0u64 { s.shakes += 1u64; return }
-    s.placing = .None
+    s.remember(p.kind)
+    s.begun += 1u64
+    s.waves = [p.kind.lot(at.0, at.1) for at in built]
+    s.note = ""
     s.stamped = built.clone()
     s.stamp_kind = p.kind
     s.stamp_run += 1u64
+    let wall = cmds.now()
+    let price = rules.building_price(p.kind, 1u64)
+    for at in built {
+        let (x, y) = lot_foot(s.map.frame, p.kind.lot(at.0, at.1))
+        let slot = 0u64
+        for r in rules.resources() {
+            let n = price.of(r)
+            if n > 0u64 { s.float_at(x, y, 26.0 * slot.to_f32(), r, 0i64 - n.to_i64(), wall); slot += 1u64 }
+        }
+    }
+    let had = s.felled.len()
     s.fell(trees, p.kind, built, mut cmds)
+    for i in had..s.felled.len() { let f = s.felled[i]; s.float_at(f.sprite.x, f.sprite.y, 6.0, .Wood, rules.CLEARED_WOOD.to_i64(), wall) }
     let late: f32 = if s.felled.len() > 0u64 { 0.75 } else { 0.0 }
     for i in 0..built.len() { s.raise(built[i], p.kind, 0u64, 1u64, late + 0.09 * i.to_f32(), mut cmds) }
     cmds.after(std.time.millis(TAKE_BACK), .Board(.Past(s.stamp_run)))
+    s.carry_on(p.kind, built)
 }
 
 /// The map's sprites with the board on it: what stands before a lot is seen through, and what is coming together does so.
@@ -165,6 +309,11 @@ fn App.stepped_back(s: App, mut v: ui.View<Msg>, calm: bool) -> (scene.World, Ve
             if !calm && s.map.stands[i - s.map.ground] is .Building(t, k) && s.is_raising(t, k) { faint.push((i, 0.0)); continue }
             let sp = w.sprites[i]
             let (sx, sy) = turn.on(sp.x, sp.y)
+            // What will be felled for it, and what is held itself, do not stand there meanwhile.
+            if s.placing is .Some(p) {
+                if s.map.stands[i - s.map.ground] is .Wild(tile) && on_lots(lots, tile % s.map.frame.size, tile / s.map.frame.size) { faint.push((i, 0.0)); continue }
+                if p.moving is .Some(k) && s.map.stands[i - s.map.ground] is .Building(t, n) && t == 0u64 && n == k { faint.push((i, 0.0)); continue }
+            }
             for r in before { if r.contains(sx, sy) { faint.push((i, 0.3)); break } }
         }
     }
@@ -176,35 +325,73 @@ fn App.stepped_back(s: App, mut v: ui.View<Msg>, calm: bool) -> (scene.World, Ve
     for x in w.bends { bends.push(x) }
     let out = scene.World { wide: w.wide, high: w.high, walks, cuts, bends }
     if !calm { s.raise_in(mut v, mut out) }
+    if s.placing is .Some(p) { s.hold_in(mut v, mut out, p, lots, calm) }
     (out, faint)
 }
 
-/// How far the lots have still to glide: from where they were, and the share of the way gone.
+/// What is held as the graphics chip has it: when it set off for the lot it is over, how far from there, and whether it
+/// shakes since.
 @derive(Copy)
-priv struct Glide { x: f32 = 0.0, y: f32 = 0.0, done: f32 = 1.0 }
+priv struct InHand { begun: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0, shaking: bool = false }
 
-/// Asked for in each draw with a board: it remembers where the lots were.
-priv fn App.glide<Msg>(s: App, mut v: ui.View<Msg>, p: Placing, calm: bool) -> Glide {
-    let kept = v.kept("glide", 6u64)
-    // A clock that fits the number's precision, and comes round after a quarter of an hour.
-    let now = (v.now() % 1000.0).to_f32()
+/// Asked for once in each draw with a board: it remembers where the lots were, so that what is held sets off from where
+/// it is seen, however quickly it is told to go on.
+priv fn App.held<Msg>(s: App, mut v: ui.View<Msg>, p: Placing, calm: bool) -> InHand {
+    let kept = v.kept("glide", 8u64)
+    // As the door's clock has it.
+    let now = (v.now() % 3600.0).to_f32()
     let (tx, ty) = (p.from.0.to_f32(), p.from.1.to_f32())
+    let shakes = s.shakes.to_f32()
     if kept[5u64] == 0.0 {
-        kept[0u64] = tx; kept[1u64] = ty; kept[2u64] = tx; kept[3u64] = ty; kept[4u64] = now - GLIDE; kept[5u64] = 1.0
+        kept[0u64] = tx; kept[1u64] = ty; kept[2u64] = 0.0; kept[3u64] = 0.0; kept[4u64] = now - 1.0; kept[5u64] = 1.0
+        kept[6u64] = shakes; kept[7u64] = now - 1.0
     } else if kept[0u64] != tx || kept[1u64] != ty {
-        kept[2u64] = kept[0u64]; kept[3u64] = kept[1u64]; kept[4u64] = now
+        let left = 1.0 - ui.clamp01((now - kept[4u64]) / GLIDE)
+        let rest = left * left * left
+        let (ax, ay) = s.map.frame.place(kept[0u64], kept[1u64])
+        let (bx, by) = s.map.frame.place(tx, ty)
+        kept[2u64] = kept[2u64] * rest + ax - bx; kept[3u64] = kept[3u64] * rest + ay - by; kept[4u64] = now
         kept[0u64] = tx; kept[1u64] = ty
     }
-    let (wx, wy) = s.map.frame.place(kept[2u64], kept[3u64])
-    let (nx, ny) = s.map.frame.place(tx, ty)
-    let done = ui.clamp01((now - kept[4u64]) / GLIDE)
+    if kept[6u64] != shakes { kept[6u64] = shakes; kept[7u64] = now }
+    let shaking = !calm && now >= kept[7u64] && now - kept[7u64] < SHAKE
+    let held = if shaking { InHand { begun: kept[7u64], shaking } } else if calm { InHand {} } else { InHand { begun: kept[4u64], x: kept[2u64], y: kept[3u64] } }
+    // The land rests at half the pace; not while something is on its way under the hand.
+    if shaking || !calm && now - kept[4u64] < GLIDE + 0.02 { v.keep_drawing() }
     v.keep("glide", move kept)
-    if calm || done >= 1.0 { Glide {} } else { Glide { x: wx - nx, y: wy - ny, done } }
+    held
 }
 
-priv fn gliding(sprite: scene.Sprite, cut: u64, g: Glide) -> scene.Walk {
-    let at = scene.Sprite { x: sprite.x + g.x, y: sprite.y + g.y, ..sprite }
-    scene.Walk { sprite: at, to_x: sprite.x, to_y: sprite.y, secs: GLIDE, done: g.done, first: cut.to_u32(), steps: 1u32 }
+/// Why each of the lots will not do.
+priv fn App.refusals(s: App, p: Placing) -> Vec<Option<rules.Refused>> {
+    if p.moving is .Some(k) { return [s.kept.world.move_refusal(s.land, 0u64, k, p.from.0, p.from.1)] }
+    s.kept.world.row(s.land, 0u64, p.kind, p.spots())
+}
+
+/// The buildings held, among what stands: whole, the right way round for the eye wherever it is, and red where they may
+/// not go. Each as it will stand there: of the town's age, with the look it is going to have.
+priv fn App.hold_in(s: App, mut v: ui.View<Msg>, mut out: scene.World, p: Placing, lots: Vec<rules.Lot>, calm: bool) {
+    let town = s.kept.world.towns[0u64]
+    let f = s.map.frame
+    let g = s.held(mut v, p, calm)
+    let refused = s.refusals(p)
+    let good = 0u64
+    for i in 0..lots.len() {
+        let look = if p.moving is .Some(k) && k < town.buildings.len() { town.buildings[k].face() } else { rules.next_look(town.buildings.len() + good) }
+        let fine = refused[i] is .None
+        if fine { good += 1u64 }
+        let Pieces { cut, own, shadow, .. } = pieces(rules.Building { kind: p.kind, tx: lots[i].x0, ty: lots[i].y0 }, town.level, look, 3u64)
+        let (x, y) = lot_foot(f, lots[i])
+        let one = s.map.under.surface.stood(f, scene.Sprite { cut, x, y, lift: HELD_UP, tint: if fine { ui.Color { r: 1.14, g: 1.14, b: 1.10, a: 1.0 } } else { ui.Color { r: 1.5, g: 0.42, b: 0.36, a: 1.0 } }
+            begun: g.begun, turn: g.x, spread: g.y, seed: if g.shaking { 103u16 } else { 104u16 } })
+        out.sprites.push(one)
+        if shadow is .Some(cast) {
+            let under: Vec<scene.Sprite> = []
+            cast_shadow(mut under, cast, x, y)
+            for one in under { out.sprites.push(s.map.under.surface.stood(f, one)) }
+        }
+        if own is .Some(coat) { out.sprites.push(scene.Sprite { cut: coat, x, y, lift: one.lift, tint: if fine { colour(0u64) } else { ui.Color { r: 0.7, g: 0.12, b: 0.10, a: 1.0 } } }) }
+    }
 }
 
 /// How far from the lots a tile of the board still shows, and how clearly at each step.
@@ -214,10 +401,9 @@ priv const SHUT: [f32; 3] = [0.24, 0.14, 0.06]
 
 priv fn off(a: u64, lo: u64, hi: u64) -> u64 { if a < lo { lo - a } else if a > hi { a - hi } else { 0u64 } }
 
-priv fn App.board_world(s: App, p: Placing, lots: Vec<rules.Lot>, refused: Vec<Option<rules.Refused>>, g: Glide) -> scene.World {
+priv fn App.board_world(s: App, p: Placing, lots: Vec<rules.Lot>, refused: Vec<Option<rules.Refused>>) -> scene.World {
     let f = s.map.frame
     let sprites: Vec<scene.Sprite> = []
-    let walks: Vec<scene.Walk> = []
     let (x0, y0, x1, y1) = (f.size, f.size, 0u64, 0u64)
     for l in lots {
         x0 = std.num.min<u64>(x0, l.x0.saturating_sub(ROUND)); y0 = std.num.min<u64>(y0, l.y0.saturating_sub(ROUND))
@@ -237,8 +423,10 @@ priv fn App.board_world(s: App, p: Placing, lots: Vec<rules.Lot>, refused: Vec<O
             }
             if far > ROUND { continue }
             let (x, y) = f.place(tx.to_f32(), ty.to_f32())
-            let shut = s.kept.world.blocked(s.land, 0u64, p.kind, rules.Lot { x0: tx, y0: ty, x1: tx, y1: ty }) is .Some(_)
-            let plain = scene.Sprite { cut: board_cut(PLATE.to_u16()), x, y, flat: true }
+            let lot = rules.Lot { x0: tx, y0: ty, x1: tx, y1: ty }
+            let shut = if p.moving is .Some(k) { s.kept.world.blocked_moving(s.land, 0u64, p.kind, lot, k) is .Some(_) }
+                else { s.kept.world.blocked(s.land, 0u64, p.kind, lot) is .Some(_) }
+            let plain = scene.Sprite { cut: board_cut(PLATE.to_u16()), x, y, flat: true, ahead: UNDERFOOT }
             if far > 0u64 {
                 if shut { sprites.push(scene.Sprite { tint: faded(NO, SHUT[far - 1u64]), ..plain }) }
                 sprites.push(scene.Sprite { cut: board_cut(RIM.to_u16()), tint: faded(WHITE, RIMS[far - 1u64]), ..plain })
@@ -249,67 +437,19 @@ priv fn App.board_world(s: App, p: Placing, lots: Vec<rules.Lot>, refused: Vec<O
             let good = refused[at] is .None
             let ground = good || !shut && refused[at] is .Some(.NoPlot)
             let plate = if good { faded(mine, 0.78) } else if ground { faded(mine, 0.4) } else { faded(NO, 0.78) }
-            walks.push(gliding(scene.Sprite { tint: plate, ..plain }, PLATE, g))
-            walks.push(gliding(scene.Sprite { cut: board_cut(RIM.to_u16()), tint: WHITE, ..plain }, RIM, g))
-            if !ground { walks.push(gliding(scene.Sprite { cut: board_cut(CROSS.to_u16()), ..plain }, CROSS, g)) }
+            sprites.push(scene.Sprite { tint: plate, ..plain })
+            sprites.push(scene.Sprite { cut: board_cut(RIM.to_u16()), tint: WHITE, ..plain })
+            if !ground { sprites.push(scene.Sprite { cut: board_cut(CROSS.to_u16()), ..plain }) }
         }
     }
-    s.map.under.surface.stand(f, scene.World { wide: f.wide, high: f.high, sprites, walks, cuts: [board_cut(PLATE.to_u16()), board_cut(RIM.to_u16()), board_cut(CROSS.to_u16())] })
-}
-
-/// The pictures of a `kind` standing on a lot, as walks that glide with it.
-priv fn App.ghost_pieces(s: App, mut walks: Vec<scene.Walk>, mut cuts: Vec<scene.Cut>, kind: rules.Kind, lot: rules.Lot, tint: ui.Color, g: Glide) {
-    // As it will stand there: the town's age, and the house this place gets.
-    let Pieces { cut, own, .. } = pieces(rules.Building { kind, tx: lot.x0, ty: lot.y0 }, s.kept.world.towns[0u64].level, rules.mix(lot.x0, lot.y0, 5u64))
-    let (x, y) = lot_foot(s.map.frame, lot)
-    walks.push(gliding(scene.Sprite { cut, x, y, tint }, cuts.len(), g))
-    cuts.push(cut)
-    if own is .Some(coat) {
-        walks.push(gliding(scene.Sprite { cut: coat, x, y, ahead: onto(cut), tint: faded(colour(0u64), tint.a) }, cuts.len(), g))
-        cuts.push(coat)
-    }
-}
-
-/// The share of a shake of the head still to go: 1 when there is none.
-priv fn App.shaken<Msg>(s: App, mut v: ui.View<Msg>, calm: bool) -> f32 {
-    let kept = v.kept("shake", 3u64)
-    let now = (v.now() % 1000.0).to_f32()
-    let n = s.shakes.to_f32()
-    if kept[2u64] == 0.0 { kept[0u64] = n; kept[1u64] = now - SHAKE; kept[2u64] = 1.0 }
-    else if kept[0u64] != n { kept[0u64] = n; kept[1u64] = now }
-    let done = ui.clamp01((now - kept[1u64]) / SHAKE)
-    v.keep("shake", move kept)
-    if calm { 1.0 } else { done }
-}
-
-priv fn App.ghost_world(s: App, p: Placing, lots: Vec<rules.Lot>, refused: Vec<Option<rules.Refused>>, g: Glide, shake: f32) -> scene.World {
-    let walks: Vec<scene.Walk> = []
-    let cuts: Vec<scene.Cut> = []
-    // A field covers the whole of its lot, so it is thinner: the lit ground shows through.
-    let thin = if p.kind == .Farm { 0.6 } else { 1.0 }
-    for i in 0..lots.len() {
-        let tint = if refused[i] is .None { faded(WHITE, 0.72 * thin) } else { ui.Color { r: 1.0, g: 0.5, b: 0.45, a: 0.66 * thin } }
-        s.ghost_pieces(mut walks, mut cuts, p.kind, lots[i], tint, g)
-    }
-    let bends: Vec<scene.Bend> = []
-    // Side to side and back, where it stands.
-    if shake < 1.0 {
-        for i in 0..walks.len() {
-            let w = walks[i]
-            let (x, y, cut) = (w.to_x, w.to_y, w.first)
-            walks[i] = scene.Walk { sprite: scene.Sprite { x, y, ..w.sprite }, secs: SHAKE, done: shake, bend: bends.len().to_u32(), bends: 3u32, ..w }
-            bends.push(scene.Bend { x: x - 6.0, y, first: cut })
-            bends.push(scene.Bend { x: x + 5.0, y, first: cut })
-            bends.push(scene.Bend { x: x - 3.0, y, first: cut })
-        }
-    }
-    s.map.under.surface.stand(s.map.frame, scene.World { wide: s.map.frame.wide, high: s.map.frame.high, walks, cuts, bends })
+    s.map.under.surface.stand(f, scene.World { wide: f.wide, high: f.high, sprites })
 }
 
 /// What lies over the map while something is placed, and the hand that places it.
 fn App.board(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: Placing, calm: bool, mut layers: Vec<scene.Layer>) {
     v.key(.Escape, ui.Mods {}, .Board(.Leave))
     v.key(.Enter, ui.Mods {}, .Board(.Build))
+    if v.tap(.All) is .Some(t) && t.button == .Right && !t.mods.cmd && !t.mods.ctrl && !t.mods.opt && !t.mods.shift { v.answer(.Board(.Leave)) }
     // The arrows go as the eye sees the land.
     let quarter = std.f32.floor(camera.turn.x / 90.0 + 0.5)
     let q = (quarter - std.f32.floor(quarter / 4.0) * 4.0).to_u64()
@@ -323,86 +463,322 @@ fn App.board(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: Placing, calm: boo
     v.key(.Up, ui.Mods {}, .Board(.Nudge(up.0, up.1)))
     v.key(.Down, ui.Mods {}, .Board(.Nudge(down.0, down.1)))
     let lots = p.lots()
-    let refused = s.kept.world.row(s.land, 0u64, p.kind, p.spots())
-    s.hand(mut v, camera, p)
-    let g = s.glide(mut v, p, calm)
-    let shake = s.shaken(mut v, calm)
-    layers.push(scene.Layer { sheet: board_sheet(), world: s.board_world(p, lots, refused, g), lit: false })
-    layers.push(scene.Layer { sheet: sheet(), world: s.ghost_world(p, lots, refused, g, shake), sheer: true, over: true, hears: true })
+    let refused = s.refusals(p)
+    let board = s.board_world(p, lots, refused)
+    for one in s.waves_now(mut v, board_sheet().px) { board.sprites.push(one) }
+    layers.push(scene.Layer { sheet: board_sheet(), world: move board, lit: false })
 }
 
-/// A tap while something is placed: on what is lit, or on the building over it, it puts it down; anywhere else it takes
-/// it there.
+/// Where one of a kind goes that is pointed at `at`: there, or when something is just in the way on the nearest lot to
+/// `x`, `y` that will do, at most `far` tiles off. What is shown is what is built.
+priv fn App.eased(s: App, p: Placing, at: (u64, u64), x: f32, y: f32, far: i64) -> (u64, u64) {
+    if s.lot_good(p, at) { return at }
+    let best = at
+    let nearest = std.f32.MAX
+    for dy in 0i64 - far..far + 1i64 {
+        for dx in 0i64 - far..far + 1i64 {
+            let one = shifted(s.map.frame.size, at, dx, dy)
+            let (fx, fy) = lot_foot(s.map.frame, p.kind.lot(one.0, one.1))
+            let off = (fx - x) * (fx - x) + 4.0 * (fy - y) * (fy - y)
+            if off < nearest && s.lot_good(p, one) { nearest = off; best = one }
+        }
+    }
+    best
+}
+
+priv fn App.lot_good(s: App, p: Placing, at: (u64, u64)) -> bool {
+    let lot = p.kind.lot(at.0, at.1)
+    if p.moving is .Some(k) { return s.kept.world.blocked_moving(s.land, 0u64, p.kind, lot, k) is .None }
+    s.kept.world.blocked(s.land, 0u64, p.kind, lot) is .None
+}
+
+/// A tap while something is placed takes it there. Twice quickly on the building held, it is built.
 fn App.board_tapped(s: App, mut v: ui.View<Msg>, p: Placing, tap: scene.Tap) {
     let ground = s.map.under.surface
-    if tap.layer is .Some(_) || ground.tapped(s.map.frame, tap) is .Some((tx, ty)) && on_lots(p.lots(), tx, ty) { v.answer(.Board(.Build)); return }
     let (x, y) = ground.under(s.map.frame, tap.x, tap.y, tap.turn)
-    if lot_about(s.map.frame, p.kind, x, y).0 is .Some(at) { v.answer(.Board(.Move(Placing { from: at, to: at, ..p }))) }
+    let at = lot_about(s.map.frame, p.kind, x, y).0
+    // A click builds what the mouse holds, where that is shown.
+    if s.mouse {
+        let .Some((tx, ty)) = at else { return }
+        let (sx, sy) = p.kind.step()
+        let near = off(tx, p.from.0.saturating_sub(sx.to_u64()), p.from.0 + sx.to_u64()) + off(ty, p.from.1.saturating_sub(sy.to_u64()), p.from.1 + sy.to_u64()) == 0u64
+        if near { v.answer(.Board(.Build)) } else { let to = s.eased(p, (tx, ty), x, y, 1i64); v.answer(.Board(.Put(Placing { from: to, to, ..p }))) }
+        return
+    }
+    // On its walls and its roof too, which stand higher on the screen than its lot.
+    let r = scene.Round.of(tap.turn)
+    let on = ground.tapped(s.map.frame, tap) is .Some((tx, ty)) && on_lots(p.lots(), tx, ty)
+    let half = p.kind.cells().0.to_f32() * 20.0
+    for lot in p.lots() {
+        let (fx, fy) = lot_foot(s.map.frame, lot)
+        let (dx, dy) = r.on(tap.x - fx, tap.y - fy)
+        let up = 0.0 - dy - ground.lift_at(s.map.frame, fx, fy)
+        if std.f32.abs(dx) < half && up > 0.0 && up < high_of(rules.Building { kind: p.kind, tx: lot.x0, ty: lot.y0 }) * 0.8 { on = true }
+    }
+    if on {
+        let taps = v.kept("doubletap", 4u64)
+        let now = (tap.time % 60.0).to_f32()
+        let gap = now - taps[2u64]
+        if gap < 0.0 { gap += 60.0 }
+        let again = taps[3u64] != 0.0 && gap < 0.35 && std.f32.abs(tap.x - taps[0u64]) < 40.0 && std.f32.abs(tap.y - taps[1u64]) < 40.0
+        if again {
+            taps[3u64] = 0.0
+            v.keep("doubletap", move taps)
+            v.answer(.Board(.Build))
+        } else {
+            taps[0u64] = tap.x; taps[1u64] = tap.y; taps[2u64] = now; taps[3u64] = 1.0
+            v.keep("doubletap", move taps)
+        }
+        return
+    }
+    if at is .Some(there) {
+        let to = if p.is_one() { s.eased(p, there, x, y, 2i64) } else { there }
+        v.answer(.Board(.Move(p.moved(s.map.frame.size, to))))
+    }
 }
 
-/// The finger and the mouse on the board. A finger that comes down on a lot draws a row out from it; anywhere else it
-/// moves the lots as far as it goes, so that it never has to lie on them. A mouse's pointer carries them.
-priv fn App.hand(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: Placing) {
+/// A finger held still on one of your finished buildings, with nothing else chosen, takes it up; it then goes with the
+/// finger, and is put down where that lets it go.
+fn App.hold_move(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
+    if s.lifting {
+        let .Some(p) = s.placing else { v.answer(.Board(.Unhand)); return }
+        let heard = v.pan(.Hold)
+        let foot = lot_foot(s.map.frame, p.kind.lot(p.from.0, p.from.1))
+        let over = heard is .Some(ev) && ev.kind is .End
+        if heard is .Some(ev) && ev.kind is .Cancel { v.answer(.Board(.Unhand)); return }
+        let .Some((x, y)) = s.carry(mut v, camera, heard, foot) else { return }
+        let next = p
+        if lot_about(s.map.frame, p.kind, x, y).0 is .Some(at) { let to = if over { s.eased(p, at, x, y, 2i64) } else { at }; next = Placing { from: to, to, ..p } }
+        if over { v.answer(.Board(.Drop(next))) }
+        else if !next.is_at(p) { v.feel(.Tick); v.answer(.Board(.Move(next))) }
+        return
+    }
+    if s.mouse || s.placing is .Some(_) || s.fencing is .Some(_) || s.watching is .Some(_) { return }
+    if s.inside is .Some(_) || s.fray is .Some(_) || s.roam is .Some(_) || s.panel != .Closed { return }
+    if s.picked is .Some(_) || s.chosen.len() > 0u64 || s.workers.len() > 0u64 || s.sending is .Some(_) || s.dev.brush is .Some(_) || s.hand is .Some(_) { return }
+    if v.pan(.Hold) is .Some(ev) && ev.kind is .Start {
+        let (px, py) = scene.point(camera, ev.rect, ev.x, ev.y)
+        let tap = s.under(px, py, camera.turn.x)
+        if tap.sprite is .Some(i) && i >= s.map.ground && i - s.map.ground < s.map.stands.len() {
+            if s.map.stands[i - s.map.ground] is .Building(t, k) && t == 0u64 && k < s.kept.world.towns[0u64].buildings.len() {
+                let b = s.kept.world.towns[0u64].buildings[k]
+                if s.moving_at(b.tx, b.ty) is .Some(_) {
+                    let _ = s.carry(mut v, camera, .Some(ev), lot_foot(s.map.frame, b.lot()))
+                    v.answer(.Board(.Lift(k)))
+                }
+            }
+        }
+    }
+}
+
+priv fn Placing.is_one(p: Placing) -> bool { p.from.0 == p.to.0 && p.from.1 == p.to.1 }
+
+/// The same row from another lot on, moved as far as the land takes it whole: no lot falls off at the edge.
+priv fn Placing.moved(p: Placing, side: u64, at: (u64, u64)) -> Placing {
+    let most = side.to_i64() - 1i64
+    let (fx, fy, tx, ty) = (p.from.0.to_i64(), p.from.1.to_i64(), p.to.0.to_i64(), p.to.1.to_i64())
+    let dx = std.num.clamp<i64>(at.0.to_i64() - fx, 0i64 - std.num.min<i64>(fx, tx), most - std.num.max<i64>(fx, tx))
+    let dy = std.num.clamp<i64>(at.1.to_i64() - fy, 0i64 - std.num.min<i64>(fy, ty), most - std.num.max<i64>(fy, ty))
+    Placing { from: ((fx + dx).to_u64(), (fy + dy).to_u64()), to: ((tx + dx).to_u64(), (ty + dy).to_u64()), ..p }
+}
+
+priv fn Placing.is_at(p: Placing, q: Placing) -> bool { p.from.0 == q.from.0 && p.from.1 == q.from.1 && p.to.0 == q.to.0 && p.to.1 == q.to.1 }
+
+/// Points of the screen from its edge within which what is carried takes the land along, at the sides, the top and the foot.
+priv const BRINK: (f32, f32, f32) = (52.0f32, 120.0f32, 190.0f32)
+
+/// The finger that carries what the innermost open container is held over: where in the world the thing is now, `place`
+/// being where it was. It keeps the distance it was taken at, so nothing jumps under the finger, and whatever the camera
+/// does meanwhile. Near the edge of the screen the land comes along.
+fn App.carried(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, place: (f32, f32)) -> Option<(f32, f32)> {
+    let heard = v.pan(.Any)
+    s.carry(mut v, camera, heard, place)
+}
+
+/// The same for a finger that `heard` is of.
+priv fn App.carry(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, heard: Option<ui.PanEvent>, place: (f32, f32)) -> Option<(f32, f32)> {
+    let f = s.map.frame
+    let ground = s.map.under.surface
+    let all = ui.Rect { x: 0.0, y: 0.0, w: v.width(), h: v.height() }
+    // How far from it the finger is in the world, whether it is down, and where on the screen; and when that was.
+    let kept = v.kept("carry", 6u64)
+    let now = (v.now() % 1000.0).to_f32()
+    if heard is .Some(ev) {
+        if ev.kind is .Start {
+            let (sx, sy) = scene.point(camera, all, ev.x - ev.dx, ev.y - ev.dy)
+            let (wx, wy) = ground.under(f, sx, sy, camera.turn.x)
+            kept[0u64] = wx - place.0; kept[1u64] = wy - place.1; kept[2u64] = 1.0; kept[5u64] = now
+            v.feel(.Tick)
+        }
+        kept[3u64] = ev.x; kept[4u64] = ev.y
+        if ev.kind is .End || ev.kind is .Cancel { kept[2u64] = 0.0 }
+    }
+    if kept[2u64] == 0.0 && heard is .None { return .None }
+    let (x, y) = (kept[3u64], kept[4u64])
+    if kept[2u64] == 1.0 {
+        let push_x = std.num.max<f32>(BRINK.0 - x, 0.0) + std.num.min<f32>(all.w - BRINK.0 - x, 0.0)
+        let push_y = std.num.max<f32>(BRINK.1 - y, 0.0) + std.num.min<f32>(all.h - BRINK.2 - y, 0.0)
+        if push_x != 0.0 || push_y != 0.0 {
+            let secs = std.num.clamp<f32>(now - kept[5u64], 0.0, 0.05) * 9.0
+            let (dx, dy) = scene.Round.of(camera.turn.x).back(push_x * secs, push_y * secs)
+            v.slide_to(camera.x, camera.x.to + dx, motion.SNAP)
+            v.slide_to(camera.y, camera.y.to + dy * scene.DEEP, motion.SNAP)
+            v.keep_drawing()
+        }
+    }
+    kept[5u64] = now
+    let (sx, sy) = scene.point(camera, all, x, y)
+    let (wx, wy) = ground.under(f, sx, sy, camera.turn.x)
+    let out = (wx - kept[0u64], wy - kept[1u64])
+    v.keep("carry", move kept)
+    .Some(out)
+}
+
+/// The mouse while something is placed: what it holds is where it points, also while the land moves under it by a wheel,
+/// a key or an edge; a drag draws a row from where it began and builds it when let go, and a click builds one
+/// (`board_tapped`). True once the mouse has pointed: the camera then keeps still.
+fn App.points(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: Placing) -> bool {
+    let f = s.map.frame
+    let ground = s.map.under.surface
+    let all = ui.Rect { x: 0.0, y: 0.0, w: v.width(), h: v.height() }
+    // The tile the row began at, and whether one is drawn; the tile pointed at last, and whether there is one; where on
+    // the screen that was, and which of all put down was the last by then.
+    let kept = v.kept("points", 9u64)
+    let aimed = kept[5u64] == 1.0
+    let begun = (s.begun % 16777213u64).to_f32()
+    v.col("points", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let drag = v.pan(.Any, .None, .None, true)
+        let over = v.hover(.None, .None, true)
+        let spot: Option<(f32, f32)> = .None
+        if drag is .Some(ev) { spot = .Some((ev.x, ev.y)) }
+        else if over is .Some(ev) && kept[2u64] == 0.0 { if !(ev.kind is .End) { spot = .Some((ev.rect.x + ev.x, ev.rect.y + ev.y)) } }
+        if spot is .None && aimed && kept[2u64] == 0.0 && kept[8u64] != begun {
+            // Something was just built: the next goes to where the mouse still points, if it will do there.
+            let (sx, sy) = scene.point(camera, all, kept[6u64], kept[7u64])
+            let (wx, wy) = ground.under(f, sx, sy, camera.turn.x)
+            if lot_about(f, p.kind, wx, wy).0 is .Some(at) && s.lot_good(p, at) {
+                let next = Placing { from: at, to: at, ..p }
+                if !next.is_at(p) { v.answer(.Board(.Move(next))) }
+            }
+        }
+        kept[8u64] = begun
+        if spot is .Some((x, y)) {
+            kept[6u64] = x; kept[7u64] = y
+            let (sx, sy) = scene.point(camera, all, x, y)
+            let (wx, wy) = ground.under(f, sx, sy, camera.turn.x)
+            let (there, room) = lot_about(f, p.kind, wx, wy)
+            if there is .Some(at) {
+                let next = p
+                // The next one waits beside what was just built until the mouse goes on to another tile.
+                let still = aimed && kept[3u64] == at.0.to_f32() && kept[4u64] == at.1.to_f32()
+                if drag is .Some(ev) {
+                    if ev.kind is .Start {
+                        let (ax, ay) = scene.point(camera, all, ev.x - ev.dx, ev.y - ev.dy)
+                        let (bx, by) = ground.under(f, ax, ay, camera.turn.x)
+                        // From what it holds, where that is.
+                        let first = lot_about(f, p.kind, bx, by).0 ?? at
+                        if aimed && kept[3u64] == first.0.to_f32() && kept[4u64] == first.1.to_f32() { first = p.from }
+                        kept[0u64] = first.0.to_f32(); kept[1u64] = first.1.to_f32(); kept[2u64] = 1.0
+                    }
+                    // What is moved stays one.
+                    next = Placing { from: if p.moving is .None { (kept[0u64].to_u64(), kept[1u64].to_u64()) } else { at }, to: at, ..p }
+                    // No nearer to a second one than half the way: still one.
+                    if next.spots().len() < 2u64 { next = Placing { to: next.from, ..next } }
+                } else if !still {
+                    let to = s.eased(p, at, wx, wy, 1i64)
+                    next = Placing { from: to, to, ..p }
+                }
+                kept[3u64] = at.0.to_f32(); kept[4u64] = at.1.to_f32(); kept[5u64] = 1.0
+                aimed = true
+                // Nothing to say before it is over another tile.
+                let r = room * camera.scale.x * 0.6
+                if room > 0.5 {
+                    if drag is .Some(ev) { v.quiet_within(ui.Rect { x: ev.x - r, y: ev.y - r, w: r * 2.0, h: r * 2.0 }) }
+                    else if over is .Some(ev) { v.quiet_within(ui.Rect { x: ev.x - r, y: ev.y - r, w: r * 2.0, h: r * 2.0 }) }
+                }
+                if drag is .Some(ev) && ev.kind is .End { v.answer(.Board(.Put(next))) }
+                else if !next.is_at(p) { v.answer(.Board(.Move(next))) }
+            }
+        }
+        if drag is .Some(ev) && (ev.kind is .End || ev.kind is .Cancel) { kept[2u64] = 0.0 }
+    }
+    v.keep("points", move kept)
+    aimed
+}
+
+/// What a finger takes hold of while something is placed: each building, to move it, and a handle beside the last of
+/// them, which draws out a row; pressed, it adds one. Everywhere else a finger moves the land, as always. True while a
+/// finger carries a lot or the handle.
+fn App.holds(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, p: Placing) -> bool {
+    if s.mouse { return s.points(mut v, camera, p) }
+    // Somebody may open what to build before their mouse has been over the land.
+    v.col("mouse", ui.Box { w: .Fill, h: .Fill }) { mut v => if v.hover() is .Some(_) { v.answer(.Troops(.Mouse)) } }
     let f = s.map.frame
     let k = camera.scale.x
-    let turn = camera.turn.x
     let ground = s.map.under.surface
-    // Where the lots were when the finger came down, and whether it draws a row.
-    let grab = v.kept("grab", 5u64)
-    if v.pan(.Any) is .Some(ev) {
-        if ev.kind is .Start {
-            let (wx, wy) = scene.point(camera, ev.rect, ev.x - ev.dx, ev.y - ev.dy)
-            let row = if ground.tile(f, wx, wy, turn) is .Some((tx, ty)) { on_lots(p.lots(), tx, ty) } else { false }
-            grab[0u64] = p.from.0.to_f32(); grab[1u64] = p.from.1.to_f32()
-            grab[2u64] = p.to.0.to_f32(); grab[3u64] = p.to.1.to_f32()
-            grab[4u64] = if row { 1.0 } else { 0.0 }
+    let (wide, deep) = p.kind.cells()
+    let across = (wide + deep).to_f32() * 24.0 * k
+    let w = std.num.clamp<f32>(across, 104.0, std.num.max<f32>(v.width() * 0.62, 104.0))
+    let h = std.num.clamp<f32>(across * 0.5 + 40.0 * k, 104.0, std.num.max<f32>(v.height() * 0.42, 104.0))
+    let lots = p.lots()
+    let held = false
+    v.stack("holds", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        for i in 0..lots.len() {
+            let foot = lot_foot(f, lots[i])
+            v.col("hold$i", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+                v.pin(camera, foot.0, foot.1 * scene.DEEP, ground.lift_at(f, foot.0, foot.1) * scene.STANDS, 0.5, 1.0 - std.num.min<f32>(across * 0.25 / h, 0.5))
+                if s.carried(mut v, camera, foot) is .Some((x, y)) {
+                    held = true
+                    if lot_about(f, p.kind, x, y).0 is .Some(at) {
+                        let at = if p.is_one() && v.finger() is .Some(ev) && ev.kind is .End { s.eased(p, at, x, y, 2i64) } else { at }
+                        // The row goes as a whole: by as much as the one that is held.
+                        let next = p.moved(f.size, shifted(f.size, p.from, at.0.to_i64() - lots[i].x0.to_i64(), at.1.to_i64() - lots[i].y0.to_i64()))
+                        if !next.is_at(p) { v.feel(.Tick); v.answer(.Board(.Move(next))) }
+                    }
+                }
+            }
         }
-        let from = (grab[0u64].to_u64(), grab[1u64].to_u64())
-        let to = (grab[2u64].to_u64(), grab[3u64].to_u64())
-        let next = if grab[4u64] == 1.0 {
-            // The last of the row is a little above the finger, which would hide it.
-            let (sx, sy) = scene.point(camera, ev.rect, ev.x, ev.y - 40.0)
-            let (wx, wy) = ground.under(f, sx, sy, turn)
-            let (to, room) = lot_about(f, p.kind, wx, wy)
-            still_until(mut v, ev.x, ev.y, room * k)
-            if to is .Some(end) { Placing { from, to: end, ..p } } else { p }
-        } else {
-            let (gx, gy) = scene.Round.of(turn).back(ev.dx / k, ev.dy / k)
-            let (a, b) = (gx / 24.0, gy / 12.0)
-            let (u, w) = ((a + b) / 2.0, (b - a) / 2.0)
-            still_until(mut v, ev.x, ev.y, (0.5 - std.num.max<f32>(off_whole(u), off_whole(w))) * 15.0 * k)
-            let (dx, dy) = (std.f32.floor(u + 0.5).to_i64(), std.f32.floor(w + 0.5).to_i64())
-            Placing { from: shifted(f.size, from, dx, dy), to: shifted(f.size, to, dx, dy), ..p }
+        if p.moving is .None {
+            let last = lots[lots.len() - 1u64]
+            let foot = lot_foot(f, last)
+            v.col("handle", ui.Box { w: .Fixed(56.0), h: .Fixed(56.0) }) { mut v =>
+                v.pin(camera, foot.0, foot.1 * scene.DEEP, ground.lift_at(f, foot.0, foot.1) * scene.STANDS, 0.0 - std.num.min<f32>(across * 0.42, v.width() * 0.30) / 56.0, 0.5)
+                if s.carried(mut v, camera, foot) is .Some((x, y)) {
+                    held = true
+                    if lot_about(f, p.kind, x, y).0 is .Some(at) {
+                        let next = Placing { to: at, ..p }
+                        if !next.is_at(p) { v.feel(.Tick); v.answer(.Board(.Move(next))) }
+                    }
+                }
+                round_key(mut v, e, "more", "+", "One more ${lower(p.kind)}. Pull it for a row", .Board(.More))
+            }
         }
-        if next.from.0 != p.from.0 || next.from.1 != p.from.1 || next.to.0 != p.to.0 || next.to.1 != p.to.1 {
-            v.feel(.Tick)
-            v.answer(.Board(.Move(next)))
-        }
-        // Lots that go near the edge of what can be seen take the map with them.
-        s.keep_in_sight(mut v, camera, next)
-    } else {
-        s.keep_in_sight(mut v, camera, p)
     }
-    v.keep("grab", move grab)
-    if v.hover() is .Some(ev) && ev.kind is .Move && p.from.0 == p.to.0 && p.from.1 == p.to.1 {
-        let (sx, sy) = scene.point(camera, ev.rect, ev.rect.x + ev.x, ev.rect.y + ev.y)
-        let (wx, wy) = ground.under(f, sx, sy, turn)
-        if lot_about(f, p.kind, wx, wy).0 is .Some(at) && (at.0 != p.from.0 || at.1 != p.from.1) {
-            v.answer(.Board(.Move(Placing { from: at, to: at, ..p })))
+    held
+}
+
+/// A round key that lies over the land.
+fn round_key(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, said: str, move tap: Msg) {
+    key_press(mut v, e, key, said, ui.Box { w: .Fill, h: .Fill }, move tap, KeyLook { painter: ORB }) { mut v =>
+        v.stack("plate", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "words", words, .Title, .Primary) }
         }
     }
 }
 
-/// Brings the lot chosen to the middle of the screen, and then sends the map after the far end of the row when it has
-/// gone where the cards are, or off the screen. Only as it gets there: a map moved by two fingers stays where it was put.
-priv fn App.keep_in_sight<Msg>(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: Placing) {
+/// Brings the lot chosen to the middle of the screen, and then sends the map after the far end of the row when a key or
+/// a tap has taken it where the cards are, or off the screen; a finger that carries it does so itself (`carried`). Only
+/// as it gets there: a map moved by two fingers stays where it was put. Never while a finger is down.
+fn App.keep_in_sight<Msg>(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: Placing, held: bool) {
     let kept = v.kept("sight", 3u64)
     let (tx, ty) = (p.to.0.to_f32(), p.to.1.to_f32())
     let first = kept[2u64] == 0.0
     let moved = first || kept[0u64] != tx || kept[1u64] != ty
     kept[0u64] = tx; kept[1u64] = ty; kept[2u64] = 1.0
     v.keep("sight", move kept)
-    if !moved || camera.x.held || camera.y.held || camera.scale.held { return }
+    // A mouse has it where it points from the start: the land keeps still.
+    if first && s.mouse { return }
+    if !moved || held || camera.x.held || camera.y.held || camera.scale.held || camera.turn.held { return }
     let (px, py) = lot_foot(s.map.frame, p.kind.lot(p.to.0, p.to.1))
     let (wide, high, k) = (v.width(), v.height(), camera.scale.x)
     let r = scene.Round.of(camera.turn.x)
@@ -417,10 +793,7 @@ priv fn App.keep_in_sight<Msg>(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: 
     v.slide_to(camera.y, camera.y.to + dy * scene.DEEP, motion.SETTLE)
 }
 
-/// Why a lot of `kind` will not do, in words.
-priv fn App.blocked_words(s: App, kind: rules.Kind, at: (u64, u64)) -> str {
-    let lot = kind.lot(at.0, at.1)
-    let .Some(why) = s.kept.world.blocked(s.land, 0u64, kind, lot) else { return "Too close to the one before" }
+priv fn blocked_said(s: App, why: rules.Block, lot: rules.Lot) -> str {
     match why {
         .Far => "Too far from the hall"
         .Ground => {
@@ -440,6 +813,20 @@ priv fn App.blocked_words(s: App, kind: rules.Kind, at: (u64, u64)) -> str {
     }
 }
 
+/// Why a lot of `kind` will not do, in words.
+priv fn App.blocked_words(s: App, kind: rules.Kind, at: (u64, u64)) -> str {
+    let lot = kind.lot(at.0, at.1)
+    let .Some(why) = s.kept.world.blocked(s.land, 0u64, kind, lot) else { return "Too close to the one before" }
+    blocked_said(s, why, lot)
+}
+
+/// Why a lot will not take building `k` of yours moved there, in words.
+priv fn App.blocked_moving_words(s: App, kind: rules.Kind, at: (u64, u64), k: u64) -> str {
+    let lot = kind.lot(at.0, at.1)
+    let .Some(why) = s.kept.world.blocked_moving(s.land, 0u64, kind, lot, k) else { return "Too close to the one before" }
+    blocked_said(s, why, lot)
+}
+
 priv fn many(kind: rules.Kind, n: u64) -> str {
     if n == 1u64 { return kind_name(kind) }
     let name = match kind {
@@ -452,42 +839,57 @@ priv fn many(kind: rules.Kind, n: u64) -> str {
 /// What is being placed: what it takes from the stores, why it may not go here, and what to do about it.
 fn App.placing_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Placing) {
     let spots = p.spots()
-    let refused = s.kept.world.row(s.land, 0u64, p.kind, spots)
+    let refused = s.refusals(p)
     let ready = 0u64
     let why = ""
     for i in 0..spots.len() {
         if refused[i] is .Some(no) {
-            if why == "" { why = if no == .NoPlot { s.blocked_words(p.kind, spots[i]) } else if no == .NoSlots && p.kind == .Tower { "${rules.TOWERS} watchtowers stand already" } else { why_not(no) } }
+            if why == "" {
+                if no == .NoPlot { why = if p.moving is .Some(k) { s.blocked_moving_words(p.kind, spots[i], k) } else { s.blocked_words(p.kind, spots[i]) } }
+                else if no == .NoSlots && p.kind == .Tower { why = "${rules.TOWERS} watchtowers stand already" }
+                else { why = why_not(no) }
+            }
         } else { ready += 1u64 }
     }
+    if p.moving is .Some(_) {
+        slim(mut v, e, "placing", kind_picture(p.kind), "Move the ${kind_low(p.kind)}", if why == "" { "Free, and done at once." } else { why }, why != "") { mut v =>
+            key_row(mut v, e, "do", [
+                Key { key: "leave", words: "×", said: "Leave it", tap: .Board(.Leave), grow: false },
+                Key { key: "put", words: "Put here", said: "Put here", tap: .Board(.Build), strong: true, off: ready == 0u64, grow: false, min_w: 88.0 },
+            ], false)
+        }
+        return
+    }
     let price = rules.building_price(p.kind, 1u64)
-    let town = s.kept.world.towns[0u64]
     let costs = ""
     for r in rules.resources() {
         if price.of(r) == 0u64 { continue }
-        let has = town.has(r, s.kept.world.now)
-        let name = match r { .Wood => "Wood", .Food => "Food", .Stone => "Stone", .Gold => "Gold" }
-        let one = "$name $has → ${has.saturating_sub(price.of(r) * ready)}"
+        let one = "${price.of(r) * std.num.max<u64>(ready, 1u64)} ${res_name(r)}"
         costs = if costs == "" { one } else { "$costs, $one" }
     }
-    let wait = "${wait_words(price.secs / s.kept.speed)}${if ready > 1u64 { " each" } else { "" }}"
-    let detail = if why == "" { "$costs · $wait" } else if ready == 0u64 { why } else { "$costs · $wait\n$why" }
+    let wait = wait_words(price.secs / s.kept.speed)
+    let detail = if why != "" { why } else if s.mouse { "$costs · $wait. Click, or drag a row." } else { "$costs · $wait" }
     let title = many(p.kind, std.num.max<u64>(ready, 1u64))
-    slab(mut v, e, "placing", title, detail) { mut v =>
-        vein.buttons(mut v, e, "do") { mut v =>
-            vein.button(mut v, e, "leave", "Cancel", .Board(.Leave), vein.ButtonSpec { style: .Bordered, fill: true })
-            if ready == 0u64 { vein.button(mut v, e, "find", "Find room", .Board(.Find), vein.ButtonSpec { style: .Bordered, fill: true }) }
-            vein.button(mut v, e, "put", "Build", .Board(.Build), vein.ButtonSpec { style: .Prominent, fill: true, disabled: ready == 0u64 }, "hammer.fill")
-        }
+    let short = s.short_pay(p.kind) is .Some(_)
+    slim(mut v, e, "placing", kind_picture(p.kind), title, detail, why != "") { mut v =>
+        key_row(mut v, e, "do", [
+            Key { key: "leave", words: "×", said: "Leave it", tap: .Board(.Leave), grow: false },
+            Key { key: "put", words: "Build", said: "Build", tap: .Board(.Build), strong: true, refused: why != "" || short, grow: false, min_w: 88.0 },
+        ], false)
     }
 }
 
 /// What was just put down, while it can still be taken back.
 fn App.stamped_card(s: App, mut v: ui.View<Msg>, e: vein.Env) {
-    slab(mut v, e, "stamped", "${many(s.stamp_kind, s.stamped.len())} begun", "") { mut v =>
-        vein.buttons(mut v, e, "do") { mut v =>
-            vein.button(mut v, e, "undo", "Undo", .Board(.Undo), vein.ButtonSpec { style: .Bordered, fill: true })
-            vein.button(mut v, e, "again", "Another", .Board(.Take(s.stamp_kind)), vein.ButtonSpec { style: .Bordered, fill: true })
-        }
+    s.stamped_card_for(mut v, e, s.stamp_kind, s.stamped.len(), s.note.clone())
+}
+
+/// What was put down, with what and how many kept, for the card that leaves.
+fn App.stamped_card_for(s: App, mut v: ui.View<Msg>, e: vein.Env, kind: rules.Kind, n: u64, note: str) {
+    slim(mut v, e, "stamped", kind_picture(kind), "${many(kind, n)} begun", note, note != "") { mut v =>
+        key_row(mut v, e, "do", [
+            Key { key: "undo", words: "Undo", said: "Undo", tap: .Board(.Undo), grow: false },
+            Key { key: "again", words: "Another", said: "Another", tap: .Board(.Take(kind)), grow: false },
+        ], false)
     }
 }

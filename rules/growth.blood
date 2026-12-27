@@ -12,7 +12,7 @@ namespace realm.rules
 
 /// How many whole units of its resource a thing holds when it is full.
 pub fn Wild.holds(w: Wild) -> u64 {
-    match w { .Tree => 40u64, .Berries => 60u64, .Game => 100u64, .Fish => 150u64, .Gold => 100u64, .Stone => 140u64 }
+    match w { .Tree => 90u64, .Berries => 120u64, .Game => 200u64, .Fish => 300u64, .Gold => 300u64, .Stone => 350u64 }
 }
 
 pub fn Wild.res(w: Wild) -> Res {
@@ -26,10 +26,11 @@ pub const YOUNG_DAYS: u64 = 2u64
 pub const BERRY_DAYS: u64 = 2u64
 pub const HERD_DAYS: u64 = 2u64
 pub const VEIN_DAYS: u64 = 1u64
-/// Work is at full pace up to this many tiles from the hall, loses `FARTHER` in a hundred for each tile more, and
-/// never falls under `LEAST`.
-pub const NEAR: u64 = 20u64
-pub const FARTHER: u64 = 2u64
+/// Work is at full pace up to this many tiles from the camp, or from the hall for food, loses `FARTHER` in a hundred for
+/// each tile more, and never falls under `LEAST`.
+pub const NEAR: u64 = 7u64
+pub const NEAR_HALL: u64 = 20u64
+pub const FARTHER: u64 = 4u64
 pub const LEAST: u64 = 40u64
 /// Nobody walks farther than this for anything.
 pub const RANGE: u64 = 72u64
@@ -57,7 +58,35 @@ pub struct Dig { pub tile: u64 = NOWHERE, pub left: u64 = 0, pub pace: u64 = 100
 /// The villagers at a resource who take it from the land: for food, those that no farm has room for.
 pub fn Town.hands(t: Town, r: Res) -> u64 {
     let n = t.work[r.index()]
-    if r == .Food { n - std.num.min<u64>(n, 5u64 * t.standing(.Farm)) } else { n }
+    if r == .Food { n - std.num.min<u64>(n, FIELD * t.standing(.Farm)) } else { n }
+}
+
+/// The building a resource is worked from; food is also found without one.
+pub fn Res.workplace(r: Res) -> Kind { match r { .Wood => .LumberCamp, .Food => .Farm, _ => .Quarry } }
+
+/// How many find work at a resource. Stone and gold share the places of the quarries.
+pub fn Town.places(t: Town, r: Res) -> u64 {
+    match r { .Food => FIELD * t.standing(.Farm) + FORAGERS, _ => PLACES * t.standing(r.workplace()) }
+}
+
+/// How many more would find work there.
+pub fn Town.places_free(t: Town, r: Res) -> u64 {
+    let taken = match r { .Stone | .Gold => t.work[Res.Stone.index()] + t.work[Res.Gold.index()], _ => t.work[r.index()] }
+    t.places(r).saturating_sub(taken)
+}
+
+/// Why `more` villagers would not find work at a resource, `from` there being those who leave the same places for it.
+fn Town.no_place(t: Town, r: Res, more: u64, from: u64) -> Option<Refused> {
+    if t.places(r) == 0u64 { return .Some(.Needs(r.workplace())) }
+    if more > t.places_free(r) + from { .Some(.Full) } else { .None }
+}
+
+/// Where they set out from: every camp of theirs, or the hall.
+pub fn Town.bases(t: Town, r: Res) -> Vec<(u64, u64)> {
+    if r == .Food { return [(t.tx, t.ty)] }
+    let out: Vec<(u64, u64)> = []
+    for b in t.buildings { if b.kind == r.workplace() && b.ready == 0u64 { out.push(b.lot().middle()) } }
+    out
 }
 
 pub fn Town.pace(t: Town, r: Res) -> u64 { if r.index() < t.digs.len() { t.digs[r.index()].pace } else { 100u64 } }
@@ -65,9 +94,9 @@ pub fn Town.pace(t: Town, r: Res) -> u64 { if r.index() < t.digs.len() { t.digs[
 /// How fast the villagers take a resource from the land, in parts a second.
 pub fn Town.taken(t: Town, r: Res) -> u64 {
     let each = match r {
-        .Wood => a_second(WOOD_AN_HOUR) * (if t.standing(.LumberCamp) > 0u64 { 5u64 } else { 4u64 }) / 4u64
-        .Stone => a_second(STONE_AN_HOUR) * (if t.standing(.Quarry) > 0u64 { 5u64 } else { 4u64 }) / 4u64
-        .Gold => a_second(GOLD_AN_HOUR) * (if t.standing(.Quarry) > 0u64 { 5u64 } else { 4u64 }) / 4u64
+        .Wood => a_second(WOOD_AN_HOUR)
+        .Stone => a_second(STONE_AN_HOUR)
+        .Gold => a_second(GOLD_AN_HOUR)
         // What grows wild is gathered at half the pace of a field.
         .Food => a_second(FARM_AN_HOUR) / 2u64
     }
@@ -143,15 +172,22 @@ priv fn World.claimed(w: World, tile: u64) -> bool {
     false
 }
 
-/// The nearest thing that yields `r`, stands, is within reach of a town's hall and is nobody's dig.
+priv fn nearest_sq(bases: Vec<(u64, u64)>, tx: u64, ty: u64) -> u64 {
+    let least = RANGE * RANGE + 1u64
+    for b in bases { least = std.num.min<u64>(least, far_sq(tx, ty, b.0, b.1)) }
+    least
+}
+
+/// The nearest thing to a town's camps, or to its hall, that yields `r`, stands, is within reach and is nobody's dig.
 priv fn World.seek(w: World, land: Land, town: u64, r: Res) -> Option<u64> {
-    let (hx, hy) = (w.towns[town].tx, w.towns[town].ty)
+    let bases = w.towns[town].bases(r)
     let best = NOWHERE
     let least = RANGE * RANGE + 1u64
+    if bases.len() == 0u64 { return .None }
     for it in land.items {
         if it.what.res() != r { continue }
         let tile = it.ty * land.size + it.tx
-        let d = far_sq(it.tx, it.ty, hx, hy)
+        let d = nearest_sq(bases, it.tx, it.ty)
         if d > least || d == least && tile > best { continue }
         if w.patch_at(tile) is .Some(_) || w.claimed(tile) { continue }
         best = tile
@@ -159,7 +195,7 @@ priv fn World.seek(w: World, land: Land, town: u64, r: Res) -> Option<u64> {
     }
     for p in w.patches {
         if p.stage != .Stands || p.what.res() != r { continue }
-        let d = far_sq(p.tile % land.size, p.tile / land.size, hx, hy)
+        let d = nearest_sq(bases, p.tile % land.size, p.tile / land.size)
         if d > least || d == least && p.tile > best { continue }
         if w.claimed(p.tile) { continue }
         best = p.tile
@@ -168,8 +204,10 @@ priv fn World.seek(w: World, land: Land, town: u64, r: Res) -> Option<u64> {
     if best == NOWHERE { .None } else { .Some(best) }
 }
 
-priv fn pace_to(land: Land, t: Town, tile: u64) -> u64 {
-    let far = steps_apart(t.tx, t.ty, tile % land.size, tile / land.size).saturating_sub(NEAR)
+priv fn pace_to(land: Land, t: Town, r: Res, tile: u64) -> u64 {
+    let far = RANGE
+    for b in t.bases(r) { far = std.num.min<u64>(far, steps_apart(b.0, b.1, tile % land.size, tile / land.size)) }
+    far = far.saturating_sub(if r == .Food { NEAR_HALL } else { NEAR })
     std.num.max<u64>(100u64.saturating_sub(far * FARTHER), LEAST)
 }
 
@@ -181,6 +219,17 @@ priv fn World.leave(mut w: World, land: Land, town: u64, i: u64) {
     let .Some(was) = w.thing(land, d.tile % land.size, d.tile / land.size) else { return }
     let stage: Stage = if d.left == 0u64 { .Spent } else { .Stands }
     w.mark(land, Patch { stage, left: d.left, since: w.now, ..was })
+}
+
+/// A new camp stands: those who work from it look for what is nearest to it.
+fn World.look_again(mut w: World, land: Land, town: u64, made: Kind) {
+    let now = w.now
+    for r in resources() {
+        let i = r.index()
+        if r == .Food || r.workplace() != made || i >= w.towns[town].digs.len() { continue }
+        w.towns[town].settle(now)
+        w.leave(land, town, i)
+    }
 }
 
 /// Sees that a town's villagers have something to be at, for every resource they are sent to.
@@ -199,7 +248,7 @@ pub fn World.tend(mut w: World, land: Land, town: u64) {
         match w.seek(land, town, r) {
             .Some(tile) => {
                 let .Some(found) = w.thing(land, tile % land.size, tile / land.size) else { continue }
-                w.towns[town].digs[i] = Dig { tile, left: found.left, pace: pace_to(land, w.towns[town], tile) }
+                w.towns[town].digs[i] = Dig { tile, left: found.left, pace: pace_to(land, w.towns[town], r, tile) }
             }
             .None => w.towns[town].digs[i] = Dig { pace: SCRAPE }
         }

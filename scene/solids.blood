@@ -71,20 +71,33 @@ fn solid_record(mut out: Vec<u8>, s: realm.scene.Sprite, own: ui.Color, red: boo
     out.push_u32_le(realm.scene.bytes_of_color(ui.Color { r: realm.scene.half(t.r), g: realm.scene.half(t.g), b: realm.scene.half(t.b), a: t.a * left }))
     out.push_u32_le(realm.scene.bytes_of_color(ui.Color { a: std.num.min<f32>(s.dark / 2.5, 1.0), ..own }))
     out.push_u32_le((if red { 1.0f32 } else { 0.0f32 }).to_bits())
+    // How a shape answers: a seed from 101 on says which, and begun when on the door's clock; and its angle.
+    let play = if s.seed >= 100u16 { (s.seed - 100u16).to_f32() } else { 0.0f32 }
+    for x in [play, s.begun, s.turn, s.spread] { out.push_u32_le(x.to_bits()) }
 }
 
-/// The records of what is to be drawn, by shape.
-struct Piles { of: Vec<Vec<u8>> = [], has: Vec<bool> = [] }
+/// The records of what is to be drawn, by shape: those clear of every spot in `of`, and those in the squares a spot
+/// touches in `cut`. Each has whether any of them is faded, so that its draw must blend.
+struct Piles { of: Vec<Vec<u8>> = [], cut: Vec<Vec<u8>> = [], has: Vec<bool> = [], faded: Vec<bool> = [], faded_cut: Vec<bool> = [] }
 
 fn Piles.new(s: Solids) -> Piles {
     let p = Piles {}
-    for _ in 0..s.names.len() { p.of.push([]); p.has.push(false) }
+    for _ in 0..s.names.len() { p.of.push([]); p.cut.push([]); p.has.push(false); p.faded.push(false); p.faded_cut.push(false) }
     p
 }
 
-fn Piles.put(mut p: Piles, w: realm.scene.World, one: Stands, left: f32) {
+fn Piles.put(mut p: Piles, w: realm.scene.World, one: Stands, left: f32, cut: bool) {
     if left <= 0.0 { return }
-    realm.scene.solid_record(mut p.of[(one.shape & 0xFFFFu32).to_u64()], w.sprites[one.sprite.to_u64()], one.own, one.shape >= RED, left)
+    let shape = (one.shape & 0xFFFFu32).to_u64()
+    let sprite = w.sprites[one.sprite.to_u64()]
+    let faded = realm.scene.byte_of(sprite.tint.a * left, 255.0) < 255u32
+    if cut {
+        realm.scene.solid_record(mut p.cut[shape], sprite, one.own, one.shape >= RED, left)
+        if faded { p.faded_cut[shape] = true }
+    } else {
+        realm.scene.solid_record(mut p.of[shape], sprite, one.own, one.shape >= RED, left)
+        if faded { p.faded[shape] = true }
+    }
 }
 
 /// What a sprite that stands is drawn as: a shape, only the cloth of the shape before it, nothing, or its picture.
@@ -101,22 +114,32 @@ fn stands_for(s: Solids, sp: realm.scene.Sprite, i: u64) -> As {
 
 /// One draw for each shape that somebody has, as large as `scale` shows them. The others are named too, without anybody, so
 /// that they are there when somebody builds them or comes nearer: those that stand anywhere on the land (`has`) both ways.
-fn solid_draws(mut draws: Vec<ui.Draw>, s: Solids, p: Piles, scale: f32, numbers: Vec<f32>) {
+/// Shapes clear of every spot go to `plain`, no `discard`; those whose squares a spot touches go to `cut`. Faded ones go
+/// to `soft` or `soft_cut` and blend, drawn after what is solid.
+fn solid_draws(mut plain: Vec<ui.Draw>, mut cut: Vec<ui.Draw>, mut soft: Vec<ui.Draw>, mut soft_cut: Vec<ui.Draw>, s: Solids, p: Piles, scale: f32, numbers: Vec<f32>) {
     for i in 0..p.of.len() {
-        let near = scale >= NEAR && p.of[i].len() > 0u64
+        let any = p.of[i].len() > 0u64 || p.cut[i].len() > 0u64
+        let near = scale >= NEAR && any
         // A file that no draw names is forgotten, and has to come again.
-        if near || p.has[i] { draws.push(solid_draw(s, i, !near, ui.Kept {}, numbers)) }
-        draws.push(solid_draw(s, i, near, ui.Kept.of(p.of[i].view_of()), numbers))
+        if near || p.has[i] { plain.push(solid_draw(s, i, !near, ui.Kept {}, numbers, false, false)) }
+        if p.of[i].len() > 0u64 {
+            let one = solid_draw(s, i, near, ui.Kept.of(p.of[i].view_of()), numbers, false, p.faded[i])
+            if p.faded[i] { soft.push(one) } else { plain.push(one) }
+        }
+        if p.cut[i].len() > 0u64 {
+            let one = solid_draw(s, i, near, ui.Kept.of(p.cut[i].view_of()), numbers, true, p.faded_cut[i])
+            if p.faded_cut[i] { soft_cut.push(one) } else { cut.push(one) }
+        }
+        if !any { plain.push(solid_draw(s, i, false, ui.Kept {}, numbers, false, false)) }
     }
 }
 
-priv fn solid_draw(s: Solids, i: u64, near: bool, move records: ui.Kept, numbers: Vec<f32>) -> ui.Draw {
-    let own: Vec<f32> = Vec.with_capacity<f32>(numbers.len())
-    own.append_copy(numbers)
-    own[20u64] = s.stuffs.to_f32()
+priv fn solid_draw(s: Solids, i: u64, near: bool, move records: ui.Kept, numbers: Vec<f32>, cut: bool, blend: bool) -> ui.Draw {
+    let own = realm.scene.own_numbers(numbers, records.len() > 0u64)
+    if own.len() > 20u64 { own[20u64] = s.stuffs.to_f32() }
     let file = "${s.names[i]}.${if near { 0u64 } else { 1u64 }}"
     ui.Draw {
-        shader: realm.scene.solids_shader(), records, vertices: ui.Kept.asset("$file.v"), indices: ui.Kept.asset("$file.i")
-        textures: [ui.Texture { source: s.source.clone(), wide: s.side * s.across, high: s.side * s.down, across: s.across, down: s.down }], numbers: own, cull_back: true
+        shader: if cut { realm.scene.solids_cut_shader() } else { realm.scene.solids_shader() }, records, vertices: ui.Kept.asset("$file.v"), indices: ui.Kept.asset("$file.i")
+        textures: [ui.Texture { source: s.source.clone(), wide: s.side * s.across, high: s.side * s.down, across: s.across, down: s.down }], numbers: own, cull_back: true, blend
     }
 }

@@ -14,6 +14,8 @@ pub enum Order {
     /// This many villagers at this resource.
     Work(Res, u64)
     Build(Kind, u64, u64)
+    /// A finished building put at the lot whose lowest tile is `tx`, `ty`: building `k` of the town's buildings.
+    Move(u64, u64, u64)
     /// The hall's next level.
     Upgrade
     Train(Unit)
@@ -30,6 +32,8 @@ pub enum Order {
     /// The building not yet finished whose lowest tile this is, taken back: whole within `UNDO`, later for three
     /// quarters of what it cost.
     Cancel(u64, u64)
+    /// The finished building of the town whose lowest tile is `tx`, `ty`, taken down.
+    Raze(u64, u64)
     /// So many at the site whose lowest tile this is, and at the walls: see crews.blood.
     Crew(u64, u64, u64)
     Masons(u64)
@@ -69,6 +73,8 @@ pub enum Refused {
     Court(Denied)
     /// As many work at the site as find room there.
     Crowded
+    /// Every place at the camps, or on the fields, is taken.
+    Full
 }
 
 /// No order names more of anything than this.
@@ -96,7 +102,16 @@ priv fn Order.most(o: Order) -> u64 {
 @derive(Copy)
 pub struct Sent { pub id: u64, pub town: u64, pub order: Order }
 
+/// Whether a town has no lumber camp, standing or begun.
+pub fn Town.campless(t: Town) -> bool {
+    for b in t.buildings { if b.kind == .LumberCamp { return false } }
+    true
+}
+
 fn Town.lacks(t: Town, p: Price, at: u64) -> Option<Refused> {
+    // The wood of the first lumber camp is not spent on anything else: without it no more would ever come in.
+    let camp = building_price(.LumberCamp, 1u64)
+    if p.wood > 0u64 && p != camp && t.campless() && t.parts(.Wood, at) >= p.wood * PART && t.parts(.Wood, at) < (p.wood + camp.wood) * PART { return .Some(.Needs(.LumberCamp)) }
     for r in resources() { if t.parts(r, at) < p.of(r) * PART { return .Some(.Short(r)) } }
     .None
 }
@@ -121,8 +136,11 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
     if order.most() > MUCH { return .Some(.TooMuch) }
     match order {
         .Work(res, count) => {
-            if count > w.towns[town].idle() + w.towns[town].work[res.index()] { return .Some(.NoHands) }
-            .None
+            let more = count.saturating_sub(w.towns[town].work[res.index()])
+            if more == 0u64 { return .None }
+            if w.towns[town].no_place(res, 0u64, 0u64) is .Some(no) { return .Some(no) }
+            if more > w.towns[town].idle() { return .Some(.NoHands) }
+            w.towns[town].no_place(res, more, 0u64)
         }
         .Build(kind, tx, ty) => {
             if kind == .Hall || !w.plot(land, town, kind, tx, ty) { return .Some(.NoPlot) }
@@ -130,6 +148,7 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
             if w.busy(town) >= QUEUE { return .Some(.BuildersBusy) }
             w.towns[town].lacks(building_price(kind, 1u64), w.now)
         }
+        .Move(k, tx, ty) => w.move_refusal(land, town, k, tx, ty)
         .Upgrade => {
             if w.towns[town].level >= TOP_LEVEL || w.towns[town].raising > 0u64 { return .Some(.Top) }
             if w.busy(town) >= QUEUE { return .Some(.BuildersBusy) }
@@ -151,6 +170,7 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
         .Trade(to, give, _) => {
             if to == town || to >= w.towns.len() { return .Some(.NoRoad) }
             if give.total() == 0u64 { return .Some(.Nobody) }
+            if give.wood > 0u64 && w.towns[town].campless() { return .Some(.Needs(.LumberCamp)) }
             if carts_for(give) > w.towns[town].carts { return .Some(.NoCart) }
             for r in resources() { if w.towns[town].has(r, w.now) < give.of(r) { return .Some(.Short(r)) } }
             if w.way(land, town, .Town(to), CART_PACE) is .None { return .Some(.NoRoad) }
@@ -162,6 +182,7 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
         .Shift(from, many, duty) => w.shift_refusal(town, from, many, duty)
         .Untrain(k) => if k >= w.towns[town].queue.len() { .Some(.Gone) } else { .None }
         .Cancel(tx, ty) => if w.towns[town].unfinished(tx, ty) is .None { .Some(.Gone) } else { .None }
+        .Raze(tx, ty) => if w.towns[town].finished_at(tx, ty) is .None { .Some(.Gone) } else { .None }
     }
 }
 
@@ -170,6 +191,15 @@ priv fn Town.unfinished(t: Town, tx: u64, ty: u64) -> Option<u64> {
     for k in 0..t.buildings.len() {
         let b = t.buildings[k]
         if b.ready > 0u64 && b.tx == tx && b.ty == ty { return .Some(k) }
+    }
+    .None
+}
+
+/// The finished building of this town other than the hall whose lowest tile is `tx`, `ty`.
+priv fn Town.finished_at(t: Town, tx: u64, ty: u64) -> Option<u64> {
+    for k in 0..t.buildings.len() {
+        let b = t.buildings[k]
+        if b.ready == 0u64 && b.kind != .Hall && b.tx == tx && b.ty == ty { return .Some(k) }
     }
     .None
 }
@@ -225,8 +255,10 @@ pub fn World.order(mut w: World, land: Land, town: u64, order: Order) -> Option<
             w.towns[town].pay(price, now)
             w.clear(land, town, kind.lot(tx, ty))
             let crew = w.crew_for(land, town, price.secs, tx, ty)
-            w.towns[town].buildings.push(Building { kind, tx, ty, ready: crew.ends(), asked: now, crew })
+            let look = next_look(w.towns[town].buildings.len())
+            w.towns[town].buildings.push(Building { kind, tx, ty, ready: crew.ends(), asked: now, crew, look: .Some(look) })
         }
+        .Move(k, tx, ty) => w.move_building(land, town, k, tx, ty)
         .Upgrade => {
             let price = building_price(.Hall, w.towns[town].level)
             w.towns[town].pay(price, now)
@@ -286,12 +318,19 @@ pub fn World.order(mut w: World, land: Land, town: u64, order: Order) -> Option<
             let .Some(k) = w.towns[town].unfinished(tx, ty) else { return .Some(.Gone) }
             let b = w.towns[town].buildings[k]
             let price = building_price(b.kind, 1u64)
-            let quarters: u64 = if now <= b.asked + UNDO && !w.raided_since(town, b.asked) { 4u64 } else { 3u64 }
+            // A first camp taken back can always be put up again.
+            let quarters: u64 = if b.kind == .LumberCamp || now <= b.asked + UNDO && !w.raided_since(town, b.asked) { 4u64 } else { 3u64 }
             w.towns[town].settle(now)
             for r in resources() { w.towns[town].stock[r.index()] += price.of(r) * PART * quarters / 4u64 }
             for i in (k + 1u64)..w.towns[town].buildings.len() { w.towns[town].buildings[i - 1u64] = w.towns[town].buildings[i] }
             w.towns[town].buildings.truncate(w.towns[town].buildings.len() - 1u64)
-            w.pass_on(land, town, b.crew, .None)
+            w.pass_on(land, town, b.crew)
+        }
+        .Raze(tx, ty) => {
+            let .Some(k) = w.towns[town].finished_at(tx, ty) else { return .Some(.Gone) }
+            w.towns[town].settle(now)
+            for i in (k + 1u64)..w.towns[town].buildings.len() { w.towns[town].buildings[i - 1u64] = w.towns[town].buildings[i] }
+            w.towns[town].buildings.truncate(w.towns[town].buildings.len() - 1u64)
         }
     }
     .None

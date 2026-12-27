@@ -20,65 +20,199 @@ pub struct Raising {
     pub run: u64
     /// It comes apart instead, from the roof down, for those who look inside.
     pub opens: bool = false
+    /// It is taken down: what was there flies apart, and nothing comes up in its place.
+    pub raze: bool = false
+    /// A finished building that gives under a finger (or as it is put down moved), and stands still again.
+    pub give: bool = false
+    /// The number its look goes by.
+    pub look: Option<u64> = .None
+}
+
+/// A building or thing as it was before a change of the world, by its lowest tile and how far it had got.
+@derive(Copy)
+pub struct Snapshot { pub kind: rules.Kind, pub tx: u64, pub ty: u64, pub stage: u64, pub look: u64 = 0 }
+
+/// Something wild that answers a tap: a tree or rock that shakes.
+@derive(Copy)
+pub struct Poke {
+    pub tree: bool = false
+    pub tile: u64 = 0
+    pub since: f64 = 0.0
+    /// The engine's clock when the finger fell, so that a tree's swing starts at once.
+    pub clock: f64 = 0.0
+    pub run: u64 = 0
+    pub secs: f32 = 0.30
 }
 
 /// A tree on its way down, as it stood on the map, and to which side it falls.
 @derive(Copy)
 pub struct Fallen { pub sprite: scene.Sprite, pub tile: u64, pub right: bool = false, pub late: f32 = 0.0, pub since: f64 = 0.0, pub run: u64 = 0 }
 
-/// Seconds a stone falls, a tree takes to fall and be gone, and a cloud of dust hangs.
-priv const COMES_DOWN: f32 = 0.42
+/// Seconds a piece falls, a shape gives, pops or shakes, and a cloud of dust hangs.
+priv const COMES_DOWN: f32 = 0.14
+priv const GIVE_SECS: f32 = 0.52
+priv const POP_SECS: f32 = 0.52
+priv const APART_SECS: f32 = 0.40
+priv const DOWN_SECS: f32 = 0.22
+priv const SHAKE_SECS: f32 = 0.25
+priv const LEAF_SECS: f32 = 0.30
+priv const HANGS: f32 = 0.24
 priv const TOPPLES: f32 = 2.1
-priv const HANGS: f32 = 0.95
 
 /// The number from which on the openings of houses are counted.
 const OPENINGS: u64 = 1000000u64
 
-/// Seconds from the first stone to the last.
+/// Whether it is a finished house coming up in place of its scaffold (or coming back after a look inside).
+priv fn Raising.finish(r: Raising) -> bool { !r.raze && !r.give && !r.opens && r.to == 4u64 }
+
+/// Seconds from the first piece to the last: for a wall coming together, how far the pieces are staggered.
 priv fn Raising.spread(r: Raising) -> f32 {
+    if r.give { return GIVE_SECS }
+    if r.raze || r.opens { return APART_SECS }
+    if r.finish() { return POP_SECS }
     let (cells, _) = r.kind.cells()
-    (if r.to == 1u64 { 0.22 } else if r.to == 4u64 { 0.55 } else { 0.4 }) + 0.12 * cells.to_f32()
+    0.06 + 0.007 * cells.to_f32()
 }
 
-priv fn Raising.secs(r: Raising) -> f32 { r.late + r.spread() + COMES_DOWN + 0.25 }
+priv fn Raising.secs(r: Raising) -> f32 {
+    if r.give { return r.late + GIVE_SECS + 0.03 }
+    if r.raze { return r.late + std.num.max<f32>(APART_SECS, HANGS + 0.04) + 0.03 }
+    if r.opens { return r.late + APART_SECS + 0.03 }
+    if r.finish() { return r.late + POP_SECS + 0.03 }
+    let land = r.spread() + COMES_DOWN
+    r.late + std.num.max<f32>(land + GIVE_SECS, land + HANGS) + 0.02
+}
 
 /// The lowest tile of each of your buildings and how far it has got.
-fn App.stages(s: App) -> Vec<(u64, u64, u64)> {
-    let out: Vec<(u64, u64, u64)> = []
-    for b in s.kept.world.towns[0u64].buildings { out.push((b.tx, b.ty, stage_of(b, s.kept.world.now))) }
+fn App.stages(s: App) -> Vec<Snapshot> {
+    let out: Vec<Snapshot> = []
+    for b in s.kept.world.towns[0u64].buildings { out.push(Snapshot { kind: b.kind, tx: b.tx, ty: b.ty, stage: stage_of(b, s.kept.world.now), look: b.face() }) }
     out
 }
 
+/// The map sprite of the thing on a wild tile, if it stands on the map now.
+priv fn wild_index(s: App, tile: u64) -> Option<u64> {
+    for i in 0..s.map.stands.len() {
+        if s.map.stands[i] is .Wild(n) && n == tile { return .Some(s.map.ground + i) }
+    }
+    .None
+}
+
+/// What answers a finger on the map: a building gives, or a tree or rock shakes. Nothing for what is only passed over.
+fn App.respond(mut s: App, tap: scene.Tap, mut cmds: ui.Cmds<Msg>) {
+    if s.watching is .Some(_) || s.fray is .Some(_) || s.hidden { return }
+    let .Some(p) = s.what(tap) else { return }
+    match p.at {
+        .Thing(tile) => {
+            let .Some(thing) = s.kept.world.thing(s.land, tile % s.land.size, tile / s.land.size) else { return }
+            if thing.what == .Tree && thing.stage != .Spent {
+                s.poke(Poke { tree: true, tile, clock: tap.time, secs: LEAF_SECS + 0.03 }, mut cmds)
+            } else if thing.what == .Stone || thing.what == .Gold {
+                s.poke(Poke { tree: false, tile, clock: tap.time, secs: SHAKE_SECS + 0.03 }, mut cmds)
+            }
+        }
+        .Lot(lot, t, _) => {
+            if t >= s.kept.world.towns.len() { return }
+            for k in 0..s.kept.world.towns[t].buildings.len() {
+                let b = s.kept.world.towns[t].buildings[k]
+                if b.tx != lot.x0 || b.ty != lot.y0 || b.ready > 0u64 { continue }
+                if s.is_raising(t, k) { continue }
+                s.give_at(t, (b.tx, b.ty), b.kind, mut cmds)
+                return
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn App.give_at(mut s: App, town: u64, at: (u64, u64), kind: rules.Kind, mut cmds: ui.Cmds<Msg>) {
+    for r in s.raising { if r.give && r.town == town && r.at.0 == at.0 && r.at.1 == at.1 { return } }
+    s.raisings += 1u64
+    let r = Raising { town, at, kind, from: 0u64, to: 0u64, late: 0.0, since: cmds.now(), run: s.raisings, give: true }
+    s.start(r, mut cmds)
+}
+
+priv fn App.poke(mut s: App, p: Poke, mut cmds: ui.Cmds<Msg>) {
+    for q in s.pokes { if q.tile == p.tile { return } }
+    s.pokes_run += 1u64
+    let run = s.pokes_run
+    s.pokes.push(Poke { since: cmds.now(), run, ..p })
+    cmds.after(std.time.millis((p.secs * 1000.0).to_i64() + 90i64), .Board(.Landed))
+}
+
+/// Starts what is left of a building flying apart, when it was finished and is now gone.
+priv fn App.raze_at(mut s: App, old: Snapshot, mut cmds: ui.Cmds<Msg>) {
+    if old.stage < 3u64 { return }
+    for r in s.raising { if r.raze && r.at.0 == old.tx && r.at.1 == old.ty { return } }
+    s.raising = [r for r in s.raising if r.raze || r.at.0 != old.tx || r.at.1 != old.ty]
+    s.raisings += 1u64
+    let r = Raising { at: (old.tx, old.ty), kind: old.kind, from: 0u64, to: 0u64, late: 0.0, since: cmds.now(), run: s.raisings, raze: true, look: .Some(old.look) }
+    s.start(r, mut cmds)
+}
+
 /// Raises before the player's eyes what has got further since `before`, and puts away what has come together.
-fn App.see_built(mut s: App, before: Vec<(u64, u64, u64)>, mut cmds: ui.Cmds<Msg>) {
+fn App.see_built(mut s: App, before: Vec<Snapshot>, mut cmds: ui.Cmds<Msg>) {
     let now = cmds.now()
     if s.raising.len() + s.felled.len() > 0u64 {
         let still: Vec<Raising> = []
         for r in s.raising {
-            let stands = for b in s.kept.world.towns[r.town].buildings { if b.tx == r.at.0 && b.ty == r.at.1 { break true } } else { false }
-            if stands && now - r.since < r.secs().to_f64() { still.push(r) }
+            let stays = r.raze || r.give || (for b in s.kept.world.towns[r.town].buildings { if b.tx == r.at.0 && b.ty == r.at.1 { break true } } else { false })
+            if stays && now - r.since < r.secs().to_f64() { still.push(r) }
         }
         s.raising = still
         let trees: Vec<Fallen> = []
         for f in s.felled { if now - f.since < (f.late + TOPPLES).to_f64() { trees.push(f) } }
         s.felled = trees
     }
+    if s.pokes.len() > 0u64 {
+        let still: Vec<Poke> = []
+        for p in s.pokes { if now - p.since < p.secs.to_f64() { still.push(p) } }
+        s.pokes = still
+    }
     // What was built while nobody looked is not acted out.
     if s.hidden || s.fray is .Some(_) || s.inside is .Some(_) || s.watching is .Some(_) { return }
+    // What time took away falls apart where it stood.
+    let current = s.stages()
+    for old in before {
+        let stands_now = for c in current { if c.tx == old.tx && c.ty == old.ty { break true } } else { false }
+        if !stands_now { s.raze_at(old, mut cmds) }
+    }
     let news: Vec<(u64, rules.Kind, u64, u64)> = []
     let all = s.kept.world.towns[0u64].buildings.len()
     for i in 0..all {
         let b = s.kept.world.towns[0u64].buildings[i]
         let stage = stage_of(b, s.kept.world.now)
-        for (tx, ty, was) in before { if tx == b.tx && ty == b.ty && was < stage { news.push((i, b.kind, was, stage)) } }
+        for was in before { if was.tx == b.tx && was.ty == b.ty && was.stage < stage { news.push((i, b.kind, was.stage, stage)) } }
     }
     if news.len() > 4u64 { return }
     for (i, kind, was, stage) in news {
         let at = (s.kept.world.towns[0u64].buildings[i].tx, s.kept.world.towns[0u64].buildings[i].ty)
-        let busy = for r in s.raising { if r.at.0 == at.0 && r.at.1 == at.1 { break true } } else { false }
+        let busy = for r in s.raising { if !r.raze && r.at.0 == at.0 && r.at.1 == at.1 { break true } } else { false }
         if busy && stage < 3u64 { continue }
-        if busy { s.raising = [r for r in s.raising if r.at.0 != at.0 || r.at.1 != at.1] }
+        if busy { s.raising = [r for r in s.raising if r.raze || r.at.0 != at.0 || r.at.1 != at.1] }
         s.raise(at, kind, was + 1u64, stage + 1u64, 0.0, mut cmds)
+    }
+}
+
+/// What a message just did to the buildings of your town: one moved gives as it lands, one taken down falls apart.
+fn App.see_changed(mut s: App, before: Vec<Snapshot>, mut cmds: ui.Cmds<Msg>) {
+    let after = s.stages()
+    let moved: Vec<(u64, u64)> = []
+    if after.len() == before.len() {
+        for i in 0..after.len() {
+            let a = before[i]
+            let b = after[i]
+            if a.kind != b.kind || (a.tx == b.tx && a.ty == b.ty) { continue }
+            moved.push((a.tx, a.ty))
+            s.raising = [r for r in s.raising if !r.give || r.at.0 != a.tx || r.at.1 != a.ty]
+            s.give_at(0u64, (b.tx, b.ty), b.kind, mut cmds)
+        }
+    }
+    for old in before {
+        let gone_up = for m in moved { if m.0 == old.tx && m.1 == old.ty { break true } } else { false }
+        if gone_up { continue }
+        let there = for c in after { if c.tx == old.tx && c.ty == old.ty && c.kind == old.kind { break true } } else { false }
+        if !there { s.raze_at(old, mut cmds) }
     }
 }
 
@@ -93,23 +227,25 @@ fn App.unroof(mut s: App, town: u64, at: (u64, u64), opens: bool, mut cmds: ui.C
     for b in s.kept.world.towns[town].buildings {
         if b.tx != at.0 || b.ty != at.1 || b.ready > 0u64 { continue }
         s.raisings += 1u64
-        s.raising = [r for r in s.raising if r.at.0 != at.0 || r.at.1 != at.1]
+        s.raising = [r for r in s.raising if r.raze || r.at.0 != at.0 || r.at.1 != at.1]
         s.start(Raising { town, at, kind: b.kind, from: 0u64, to: 4u64, late: 0.0, since: cmds.now(), run: s.raisings, opens }, mut cmds)
         break
     }
 }
 
 priv fn App.start(mut s: App, r: Raising, mut cmds: ui.Cmds<Msg>) {
-    s.raising.push(r)
+    let look = r.look
+    if look is .None { for b in s.kept.world.towns[r.town].buildings { if b.tx == r.at.0 && b.ty == r.at.1 { look = .Some(b.face()) } } }
+    s.raising.push(Raising { look, ..r })
     cmds.after(std.time.millis((r.secs() * 1000.0).to_i64() + 90i64), .Board(.Landed))
 }
 
-/// Whether the `k`th building of a town is one that comes together, or stands open.
+/// Whether the `k`th building of a town is one that comes together, stands open, or is giving under a tap.
 fn App.is_raising(s: App, town: u64, k: u64) -> bool {
     if k >= s.kept.world.towns[town].buildings.len() { return false }
     let b = s.kept.world.towns[town].buildings[k]
     if s.inside is .Some(at) && at.town == town && at.tx == b.tx && at.ty == b.ty { return true }
-    for r in s.raising { if r.town == town && r.at.0 == b.tx && r.at.1 == b.ty { return true } }
+    for r in s.raising { if !r.raze && r.town == town && r.at.0 == b.tx && r.at.1 == b.ty { return true } }
     false
 }
 
@@ -170,6 +306,18 @@ priv fn puff(mut w: scene.World, x: f32, y: f32, dx: f32, dy: f32, late: f32, go
     w.walks.push(scene.Walk { to_x: x + dx, to_y: y + dy, wait: std.num.max<f32>(late / secs, 0.001), fade: 0.12, swell: 3.0, ..walk })
 }
 
+/// A ring of dust about a lot, beginning at `late` on the door's clock.
+priv fn dust_ring(mut w: scene.World, lot: rules.Lot, x: f32, y: f32, late: f32, gone: f32, seed: u64, alpha: f32) {
+    let across = (lot.x1 - lot.x0 + lot.y1 - lot.y0 + 2u64).to_f32() * 12.0
+    let many = 3u64 + (lot.x1 - lot.x0) * 2u64
+    for k in 0..=many * 2u64 {
+        let t = k.to_f32() / many.to_f32() - 1.0
+        let some = (rules.mix(k, seed, 53u64) % 256u64).to_f32() / 256.0
+        let (px, py) = (t * across * 0.8, (1.0 - std.f32.abs(t)) * across * 0.42)
+        puff(mut w, x + px, y + py + 2.0, t * 14.0 + (some - 0.5) * 12.0, 1.0 - 9.0 * some, late, gone, 0.8 + 0.5 * some, ui.Color { r: 1.0, g: 1.0, b: 1.0, a: alpha })
+    }
+}
+
 /// Seconds since the draw that first showed the raising or the felling `run`. The state knows the wall clock alone, and
 /// what moves goes by the engine's.
 fn gone_since<Msg>(mut v: ui.View<Msg>, run: u64) -> f32 {
@@ -183,27 +331,65 @@ fn gone_since<Msg>(mut v: ui.View<Msg>, run: u64) -> f32 {
     gone
 }
 
+/// The same for a poke of a thing that stands: seconds since the draw that first showed `run`.
+fn poke_since<Msg>(mut v: ui.View<Msg>, run: u64) -> f32 {
+    let now = (v.now() % 1000.0).to_f32()
+    let slot = (run % 20u64) * 2u64
+    let kept = v.kept("pokes", 40u64)
+    if kept[slot] != run.to_f32() { kept[slot] = run.to_f32(); kept[slot + 1u64] = now }
+    let gone = std.num.max<f32>(now - kept[slot + 1u64], 0.0)
+    v.keep("pokes", move kept)
+    gone
+}
+
 priv fn Raising.stones(r: Raising, mut w: scene.World, f: Frame, level: u64, gone: f32, now: f32, shapes: scene.Solids) {
     let lot = r.kind.lot(r.at.0, r.at.1)
     let (x, y) = lot_foot(f, lot)
-    let n = rules.mix(lot.x0, lot.y0, 5u64)
-    let look = pieces(rules.Building { kind: r.kind, tx: r.at.0, ty: r.at.1, ready: if r.to == 4u64 { 0u64 } else { 1u64 } }, level, n, r.to - 1u64)
+    let n = r.look ?? rules.mix(lot.x0, lot.y0, 5u64)
+    let begun = std.num.max<f32>(now - gone + r.late, 0.01)
     let spread = r.spread()
+    // A tap (or being put down moved): the finished building gives once where it stands.
+    if r.give {
+        let look = pieces(rules.Building { kind: r.kind, tx: r.at.0, ty: r.at.1, ready: 0u64 }, level, n, 3u64)
+        if shapes.of(look.cut) is .Some(_) {
+            w.sprites.push(scene.Sprite { cut: look.cut, x, y, begun, moves: .Not, seed: 101u16 })
+            if look.own is .Some(own) { w.sprites.push(scene.Sprite { cut: own, x, y, tint: colour(r.town) }) }
+        }
+        return
+    }
+    // What is taken down: the finished building does not stand any more, so draw it apart.
+    if r.raze {
+        let old = pieces(rules.Building { kind: r.kind, tx: r.at.0, ty: r.at.1, ready: 0u64 }, level, n, 3u64)
+        if shapes.of(old.cut) is .Some(_) {
+            w.sprites.push(scene.Sprite { cut: old.cut, x, y, begun, spread: APART_SECS, moves: .Apart })
+            if old.own is .Some(own) { w.sprites.push(scene.Sprite { cut: own, x, y, tint: colour(r.town) }) }
+        }
+        dust_ring(mut w, lot, x, y, r.late + 0.02, gone, r.run, 0.6)
+        return
+    }
+    let look = pieces(rules.Building { kind: r.kind, tx: r.at.0, ty: r.at.1, ready: if r.to == 4u64 { 0u64 } else { 1u64 } }, level, n, r.to - 1u64)
     let old = pieces(rules.Building { kind: r.kind, tx: r.at.0, ty: r.at.1, ready: 1u64 }, level, n, std.num.max<u64>(r.from, 1u64) - 1u64).cut
     let solid = shapes.of(look.cut) is .Some(_)
-    let begun = std.num.max<f32>(now - gone + r.late, 0.01)
+    let finish = r.finish()
     // What stood there until now goes into the ground while the new comes down, or only when it is covered.
     if r.from > 0u64 && solid {
-        w.sprites.push(scene.Sprite { cut: old, x, y, begun: begun + spread * 0.3, spread: spread * 0.8 + 0.2, moves: .Down })
+        if shapes.of(old) is .Some(_) {
+            w.sprites.push(scene.Sprite { cut: old, x, y, begun: begun + (if finish { 0.02 } else { 0.0 }), spread: DOWN_SECS, moves: .Down })
+        }
     } else if r.from > 0u64 {
-        let secs = r.late + spread + COMES_DOWN
+        let secs = r.late + DOWN_SECS
         let walk = whole_walk(mut w, scene.Sprite { cut: old, x, y, ahead: -0.6 }, secs, gone)
         w.walks.push(scene.Walk { fade: (secs - 0.3) / secs, ..walk })
     }
     let flat = r.kind == .Farm && r.to == 4u64
     if solid {
-        let moves: scene.Moves = if r.opens { .Apart } else { .Together }
-        w.sprites.push(scene.Sprite { cut: look.cut, x, y, begun, spread, moves })
+        if r.opens {
+            w.sprites.push(scene.Sprite { cut: look.cut, x, y, begun, spread: APART_SECS, moves: .Apart })
+        } else if finish {
+            w.sprites.push(scene.Sprite { cut: look.cut, x, y, begun, moves: .Not, seed: 102u16 })
+        } else {
+            w.sprites.push(scene.Sprite { cut: look.cut, x, y, begun, spread, moves: .Together })
+        }
         if look.own is .Some(own) { w.sprites.push(scene.Sprite { cut: own, x, y, tint: colour(r.town) }) }
     }
     let c = look.cut
@@ -234,7 +420,7 @@ priv fn Raising.stones(r: Raising, mut w: scene.World, f: Frame, level: u64, gon
                     if r.opens {
                         // The highest first, each when its turn comes.
                         let turn = 0.6 * spread * (0.75 * row.to_f32() / rows.to_f32() + 0.25 * some)
-                        let walk = whole_walk(mut w, scene.Sprite { cut: stone, x, y, ahead, tint }, COMES_DOWN + 0.1, gone - turn)
+                        let walk = whole_walk(mut w, scene.Sprite { cut: stone, x, y, ahead, tint }, APART_SECS, gone - turn)
                         w.walks.push(scene.Walk { drop: 0.0 - 90.0 - 70.0 * some, spin: spin * 0.7, ..walk })
                         continue
                     }
@@ -245,20 +431,58 @@ priv fn Raising.stones(r: Raising, mut w: scene.World, f: Frame, level: u64, gon
         }
     }
     if r.opens { return }
-    // Along the two sides that look down the land.
-    let across = (lot.x1 - lot.x0 + lot.y1 - lot.y0 + 2u64).to_f32() * 12.0
-    let many = 3u64 + (lot.x1 - lot.x0) * 2u64
-    for k in 0..=many * 2u64 {
-        let t = k.to_f32() / many.to_f32() - 1.0
-        let some = (rules.mix(k, r.run, 53u64) % 256u64).to_f32() / 256.0
-        let (px, py) = (t * across * 0.8, (1.0 - std.f32.abs(t)) * across * 0.42)
-        puff(mut w, x + px, y + py + 2.0, t * 14.0 + (some - 0.5) * 12.0, 1.0 - 9.0 * some, r.late + COMES_DOWN * 0.6 + spread * 0.55 * some, gone, 0.8 + 0.5 * some, ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.62 })
+    if finish {
+        // The scaffold has gone and the house is up: a soft breath under it.
+        dust_ring(mut w, lot, x, y, r.late + POP_SECS * 0.2, gone, r.run, 0.40)
+        return
     }
-    if r.to != 4u64 { return }
-    // And a last breath of it when the roof is on.
-    for k in 0..5u64 {
-        let t = k.to_f32() / 2.0 - 1.0
-        puff(mut w, x + t * across * 0.7, y + (1.0 - std.f32.abs(t)) * across * 0.4 + 3.0, t * 24.0, -6.0, r.late + spread + COMES_DOWN * 0.6, gone, 1.1, ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.55 })
+    // The dust ring goes out at the very moment the last piece lands.
+    dust_ring(mut w, lot, x, y, r.late + spread + COMES_DOWN, gone, r.run, 0.62)
+}
+
+/// Mark a tree: a walk whose foot stays put while its top swings twice, and a few leaves that drift down.
+priv fn tree_poke(p: Poke, sp: scene.Sprite, mut w: scene.World, gone: f32) {
+    w.cuts.push(sp.cut)
+    let first = (w.cuts.len() - 1u64).to_u32()
+    let swing: f32 = 0.0625
+    let turn = (0.0 - p.clock / swing.to_f64()).to_f32()
+    w.walks.push(scene.Walk { sprite: sp, to_x: sp.x, to_y: sp.y, secs: swing, done: turn, first, steps: 1u32, back: .Some(first), topple: 0.008333333 })
+    let leaves = 5u64
+    for i in 0..leaves {
+        let n = rules.mix(p.tile, i, 71u64)
+        let cut = grass_cut(i % 5u64)
+        let a = (n % 360u64).to_f32() / 360.0 * 6.2831853
+        let rad = 9.0 + ((n >> 9u64) % 15u64).to_f32()
+        let sx = sp.x + ((n % 13u64).to_f32() - 6.0)
+        let sy = sp.y - 3.0 + (((n >> 4u64) % 11u64).to_f32() - 5.0)
+        let lift0 = 22.0 + ((n >> 8u64) % 20u64).to_f32()
+        let late = 0.02 * i.to_f32()
+        let secs = late + LEAF_SECS
+        w.cuts.push(cut)
+        let leaf = scene.Sprite { cut, x: sx, y: sy, lift: lift0, size: 0.40 + ((n >> 14u64) % 3u64).to_f32() * 0.06, tint: ui.Color { r: sp.tint.r, g: sp.tint.g, b: sp.tint.b, a: 0.92 } }
+        let walk = whole_walk(mut w, leaf, secs, gone)
+        w.walks.push(scene.Walk {
+            to_x: sx + std.f32.cos(a) * rad, to_y: sy + std.f32.sin(a) * rad * 0.45 + 7.0, to_lift: 3.0, wait: late / secs, fade: 0.35, ..walk
+        })
+    }
+}
+
+/// What a poke of a wild thing draws over the map while it lasts.
+priv fn Poke.show(p: Poke, s: App, mut w: scene.World, gone: f32, now: f32) {
+    let begun = std.num.max<f32>(now - gone, 0.01)
+    let .Some(idx) = wild_index(s, p.tile) else { return }
+    let sp = s.map.world.sprites[idx]
+    if p.tree {
+        tree_poke(p, sp, mut w, gone)
+    } else {
+        w.sprites.push(scene.Sprite { seed: 103u16, begun, moves: .Not, ..sp })
+    }
+}
+
+/// What stands on a wild tile that answers a tap is drawn apart, not in its packed square, for as long as it moves.
+fn App.poke_faint(s: App, mut faint: Vec<(u64, f32)>) {
+    for p in s.pokes {
+        if wild_index(s, p.tile) is .Some(i) { faint.push((i, 0.0)) }
     }
 }
 
@@ -266,7 +490,9 @@ priv fn Raising.stones(r: Raising, mut w: scene.World, f: Frame, level: u64, gon
 fn App.raise_in(s: App, mut v: ui.View<Msg>, mut out: scene.World) {
     let f = s.map.frame
     let new = scene.World { wide: f.wide, high: f.high }
-    for r in s.raising { r.stones(mut new, f, s.kept.world.towns[r.town].level, gone_since(mut v, r.run), (v.now() % 3600.0).to_f32(), s.map.packed.solids) }
+    let now = (v.now() % 3600.0).to_f32()
+    for r in s.raising { r.stones(mut new, f, s.kept.world.towns[r.town].level, gone_since(mut v, r.run), now, s.map.packed.solids) }
+    for p in s.pokes { p.show(s, mut new, poke_since(mut v, p.run), now) }
     for t in s.felled {
         let gone = gone_since(mut v, t.run)
         let long = t.sprite.cut.foot_y.to_f32() * SHEET_PX

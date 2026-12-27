@@ -130,14 +130,6 @@ priv fn Ground.holds(g: Ground, level: u64, across: u64, down: u64) -> Option<u6
     .None
 }
 
-/// Whether a coarser piece lies under all of this one.
-priv fn Ground.covered(g: Ground, level: u64, across: u64, down: u64) -> bool {
-    for up in 1..(COARSEST + 1u64 - std.num.min<u64>(level, COARSEST)) {
-        if g.holds(level + up, across >> up, down >> up) is .Some(_) { return true }
-    }
-    false
-}
-
 /// Whether something that `view` shows is still to be made.
 pub fn Ground.lacks(g: Ground, view: scene.MeshView) -> bool {
     if g.surface.size == 0u64 || g.mesh.paints.len() == 0u64 { return false }
@@ -147,25 +139,26 @@ pub fn Ground.lacks(g: Ground, view: scene.MeshView) -> bool {
     false
 }
 
-/// Makes the pieces that `view` shows and that are not there: at once where nothing lies under them, else a few at a time. Once
-/// all are there, those left far behind, and those of another size, are let go.
-pub fn Ground.look(mut g: Ground, view: scene.MeshView) {
+/// Makes the pieces that `view` shows and that are not there, a few at a time and what shows first: the sheet of the
+/// whole land lies under them until they are. Once all are there, those left far behind, and those of another size, are
+/// let go. Says how many it made.
+pub fn Ground.look(mut g: Ground, view: scene.MeshView) -> u64 {
     g.view = .Some(view)
-    if g.surface.size == 0u64 || g.mesh.paints.len() == 0u64 { return }
+    if g.surface.size == 0u64 || g.mesh.paints.len() == 0u64 { return 0u64 }
     let level = level_for(view.scale)
     let made = 0u64
     let all = true
-    let shown = g.wanted(view, level, 0.0)
-    for (across, down) in g.wanted(view, level, 0.25) {
-        if g.holds(level, across, down) is .Some(_) { continue }
-        // Where nothing lies under it the sea would show through: that cannot wait.
-        let bare = rules.among(shown, (across, down)) && !g.covered(level, across, down)
-        if !bare && made >= (if level == 0u64 { AT_ONCE } else { 2u64 * AT_ONCE }) { all = false; continue }
-        g.make(level, across, down)
-        made += 1u64
+    let most = if level == 0u64 { AT_ONCE } else { 2u64 * AT_ONCE }
+    for grow in [0.0f32, 0.25f32] {
+        for (across, down) in g.wanted(view, level, grow) {
+            if g.holds(level, across, down) is .Some(_) { continue }
+            if made >= most { all = false; break }
+            g.make(level, across, down)
+            made += 1u64
+        }
     }
     g.whole = all
-    if !all { return }
+    if !all { return made }
     let kept = g.wanted(view, level, 1.0)
     let held: Vec<Held> = []
     for h in g.held {
@@ -173,6 +166,7 @@ pub fn Ground.look(mut g: Ground, view: scene.MeshView) {
         else { g.mesh.remove(numbered(h.level, h.across, h.down)) }
     }
     g.held = held
+    made
 }
 
 /// A number for what a piece is made of that may change: what is seen of it, and what is worn on it.
@@ -225,13 +219,15 @@ pub fn Ground.follow(mut g: Ground, f: Frame, seen: Vec<u8>, move worn: Vec<Worn
     g.held.clear()
     g.mesh = scene.Mesh.new(f.wide, f.high)
     g.mesh.textures = scene.Textures { source: "asset:ground.webp", side: 512u32, across: 3u32, down: 3u32 }
+    // Each layer has a second paint with `band` 1 for its squares under a covering layer above, where only a light read is needed.
+    for layer in 0..LAYERS { g.mesh.paints.push(scene.Paint { texture: TEXTURE[layer] }) }
     for layer in 0..LAYERS { g.mesh.paints.push(scene.Paint { texture: TEXTURE[layer] }) }
     season(mut g.mesh, year)
     // The open sea to the edges of the world, under the clouds that end it.
     g.mesh.put(0u32, [open_water(f, L_WATER)], 9u32)
     let n = (g.surface.size + 2u64 * MARGIN + span(UNDER) - 1u64) / span(UNDER)
     for down in 0..n { for across in 0..n { g.mesh.put((1024u64 + down * n + across).to_u32(), g.piece(UNDER, across, down), 6u32) } }
-    if view is .Some(v) { g.look(v) }
+    if view is .Some(v) { let _ = g.look(v) }
 }
 
 /// A sheet over the whole world, far from any land. Its places in the texture are those of the tiles under it on flat
@@ -481,37 +477,49 @@ priv fn Ground.piece(g: Ground, level: u64, across: u64, down: u64) -> Vec<scene
         }
     }
     for layer in 0..LAYERS {
-        // What a layer needs to show at all: the edge of one with an edge of its own is at a half.
-        let least: f32 = if layer == L_WATER { 0.4 } else { 0.02 }
-        let points: Vec<scene.Point> = []
-        let triangles: Vec<u16> = []
-        places.clear()
-        for _ in 0..(row * (high + 1u64)) { places.push(65535u16) }
-        for j in 0..high {
-            for i in 0..wide {
-                let at = j * row + i
-                let square = [at, at + 1u64, at + row, at + row + 1u64]
-                let most: f32 = 0.0
-                let deep = true
-                for c in square {
-                    most = std.num.max<f32>(most, if layer == L_GRASS { 1.0 } else { p.cover[layer][c] })
-                    if p.cover[L_WATER][c] < 0.85 || p.out[c] < 1.0 { deep = false }
-                }
-                // Nothing under open water but water.
-                if most <= least || (deep && layer < L_WATER) || layer < over[j * wide + i] { continue }
-                let here: [u16; 4] = [0u16, 0u16, 0u16, 0u16]
-                for k in 0..4u64 {
-                    let c = square[k]
-                    if places[c] == 65535u16 {
-                        places[c] = points.len().to_u16()
-                        points.push(g.point(p, layer, c))
+        // Two patches at most: one plain, and one for the squares under a covering layer above (`band` 1).
+        for sheltered in 0..2u64 {
+            // What a layer needs to show at all: the edge of one with an edge of its own is at a half.
+            let least: f32 = if layer == L_WATER { 0.4 } else { 0.02 }
+            let points: Vec<scene.Point> = []
+            let triangles: Vec<u16> = []
+            places.clear()
+            for _ in 0..(row * (high + 1u64)) { places.push(65535u16) }
+            for j in 0..high {
+                for i in 0..wide {
+                    let at = j * row + i
+                    let square = [at, at + 1u64, at + row, at + row + 1u64]
+                    let most: f32 = 0.0
+                    let deep = true
+                    for c in square {
+                        most = std.num.max<f32>(most, if layer == L_GRASS { 1.0 } else { p.cover[layer][c] })
+                        if p.cover[L_WATER][c] < 0.85 || p.out[c] < 1.0 { deep = false }
                     }
-                    here[k] = places[c]
+                    // Nothing under open water but water.
+                    if most <= least || (deep && layer < L_WATER) || layer < over[j * wide + i] { continue }
+                    // A covering layer above (an opaque one, all over this square) leaves only a light read of what is below.
+                    let under = false
+                    for top in [L_WOOD, L_SOIL, L_SAND, L_ROCK] {
+                        if top > layer {
+                            let c = p.cover[top]
+                            if c[at] >= 0.5 && c[at + 1u64] >= 0.5 && c[at + row] >= 0.5 && c[at + row + 1u64] >= 0.5 { under = true }
+                        }
+                    }
+                    if (if under { 1u64 } else { 0u64 }) != sheltered { continue }
+                    let here: [u16; 4] = [0u16, 0u16, 0u16, 0u16]
+                    for k in 0..4u64 {
+                        let c = square[k]
+                        if places[c] == 65535u16 {
+                            places[c] = points.len().to_u16()
+                            points.push(g.point(p, layer, c))
+                        }
+                        here[k] = places[c]
+                    }
+                    for k in [here[0u64], here[1u64], here[2u64], here[2u64], here[1u64], here[3u64]] { triangles.push(k) }
                 }
-                for k in [here[0u64], here[1u64], here[2u64], here[2u64], here[1u64], here[3u64]] { triangles.push(k) }
             }
+            if triangles.len() > 0u64 { patches.push(scene.Patch { paint: (layer + sheltered * LAYERS).to_u32(), points: move points, triangles: move triangles }) }
         }
-        if triangles.len() > 0u64 { patches.push(scene.Patch { paint: layer.to_u32(), points: move points, triangles: move triangles }) }
     }
     patches
 }
@@ -535,4 +543,5 @@ priv fn season(mut m: scene.Mesh, year: u64) {
     m.paints[L_SAND] = scene.Paint { tint: ui.Color { r: 0.74, g: 0.70, b: 0.70, a: 1.0 }, soft: 0.07, ragged: 0.45, vary: 0.3, ..paint_of(L_SAND) }
     m.paints[L_ROCK] = scene.Paint { tint: ui.Color { r: 0.78, g: 0.77, b: 0.84, a: 1.0 }, soft: 0.1, ragged: 0.8, vary: 0.4, rock: true, ..paint_of(L_ROCK) }
     m.paints[L_WATER] = scene.Paint { soft: 0.025, ragged: 0.09, cover: -0.02, drift_x: -0.008, drift_y: 0.006, vary: 0.35, water: true, ..paint_of(L_WATER) }
+    for layer in 0..LAYERS { m.paints[layer + LAYERS] = scene.Paint { band: 1.0, ..m.paints[layer] } }
 }

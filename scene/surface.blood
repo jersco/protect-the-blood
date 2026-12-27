@@ -92,7 +92,7 @@ pub fn Mesh.new(wide: f32, high: f32) -> realm.scene.Mesh { realm.scene.Mesh { w
 /// does not have.
 /// In a door with depth a piece that is `coarser` than another lies under it wherever both are.
 pub fn Mesh.put(mut m: realm.scene.Mesh, piece: u32, patches: Vec<realm.scene.Patch>, coarser: u32 = 0) {
-    let .Some(packed) = realm.scene.pack(piece, patches, coarser) else { m.remove(piece); return }
+    let .Some(packed) = realm.scene.pack(piece, patches, coarser, m.paints) else { m.remove(piece); return }
     let at = realm.scene.place_of(m.pieces, piece)
     if at < m.pieces.len() && m.pieces[at].id == piece { m.pieces[at] = packed; return }
     m.pieces.push(packed)
@@ -105,31 +105,45 @@ pub fn Mesh.remove(mut m: realm.scene.Mesh, piece: u32) {
     m.pieces.retain { p => p.id != piece }
 }
 
-/// The pieces of `surface` as a door draws them, where what is seen now is `coarse`.
-fn ground_draws<Msg>(v: ui.View<Msg>, surface: realm.scene.Mesh, light: realm.scene.Sky, lamps: realm.scene.Lamps, from: u32, coarse: u32) -> Vec<ui.Draw> {
+/// The pieces of `surface` as a door draws them, where what is seen now is `coarse`. Those that are whole everywhere go to
+/// `solid` from the nearest to the farthest, so that what stands before them hides them; the rest go to `blended`, from the
+/// farthest to the nearest, as what blends must.
+fn ground_draws<Msg>(mut solid: Vec<ui.Draw>, mut blended: Vec<ui.Draw>, v: ui.View<Msg>, surface: realm.scene.Mesh, light: realm.scene.Sky, lamps: realm.scene.Lamps, from: u32, coarse: u32) {
     let textured = surface.textures.source.len() > 0u64
     let numbers = realm.scene.numbers_of(surface, light, textured, lamps, coarse)
-    let draws: Vec<ui.Draw> = Vec.with_capacity<ui.Draw>(surface.pieces.len() + 24u64)
     let shader = realm.scene.surface_shader()
     let across = std.num.max<u32>(surface.textures.across, 1u32)
     let down = std.num.max<u32>(surface.textures.down, 1u32)
-    for i in 0..surface.pieces.len() {
-        if surface.pieces[i].id > 0u32 && surface.pieces[i].id < from { continue }
-        let textures: Vec<ui.Texture> = []
-        if textured {
-            let side = surface.textures.side
-            textures.push(ui.Texture { source: surface.textures.source.clone(), wide: side * across, high: side * down, across, down })
-            textures.push(ui.Texture { source: "asset:grain.png", wide: 256u32, high: 256u32, across: 1u32, down: 1u32 })
-        }
-        let same: Vec<f32> = Vec.with_capacity<f32>(numbers.len())
-        same.append_copy(numbers)
-        draws.push(ui.Draw {
-            shader: ui.Shader { id: shader.id, code: shader.code.clone(), record: shader.record, shape: shader.shape }
-            records: ui.View.held(v, surface.pieces[i].place), vertices: ui.View.held(v, surface.pieces[i].points)
-            indices: ui.View.held(v, surface.pieces[i].indices), textures, numbers: same
-        })
+    // Nearest first for what is solid: the greatest number is nearest the eye.
+    let i = surface.pieces.len()
+    while i > 0u64 {
+        i -= 1u64
+        let piece = surface.pieces[i]
+        if piece.solid.len() == 0u64 || piece.id > 0u32 && piece.id < from { continue }
+        solid.push(realm.scene.ground_draw(v, shader, surface, piece, piece.solid, textured, across, down, numbers, false))
     }
-    draws
+    // Farthest first for what blends: the least number is farthest from the eye.
+    for i in 0..surface.pieces.len() {
+        let piece = surface.pieces[i]
+        if piece.blended.len() == 0u64 || piece.id > 0u32 && piece.id < from { continue }
+        blended.push(realm.scene.ground_draw(v, shader, surface, piece, piece.blended, textured, across, down, numbers, true))
+    }
+}
+
+priv fn ground_draw<Msg>(v: ui.View<Msg>, shader: ui.Shader, surface: realm.scene.Mesh, piece: realm.scene.Piece, indices: ui.Kept, textured: bool, across: u32, down: u32, numbers: Vec<f32>, blend: bool) -> ui.Draw {
+    let textures: Vec<ui.Texture> = []
+    if textured {
+        let side = surface.textures.side
+        textures.push(ui.Texture { source: surface.textures.source.clone(), wide: side * across, high: side * down, across, down })
+        textures.push(ui.Texture { source: "asset:grain.png", wide: 256u32, high: 256u32, across: 1u32, down: 1u32 })
+    }
+    let same: Vec<f32> = Vec.with_capacity<f32>(numbers.len())
+    same.append_copy(numbers)
+    ui.Draw {
+        shader: ui.Shader { id: shader.id, code: shader.code.clone(), record: shader.record, shape: shader.shape }
+        records: ui.View.held(v, piece.place), vertices: ui.View.held(v, piece.points)
+        indices: ui.View.held(v, indices), textures, numbers: same, blend
+    }
 }
 
 /// The bytes of one point, as `surface.wgsl` reads them.
@@ -138,8 +152,10 @@ priv const POINTS: u64 = 65536u64
 priv const PAINTS: u64 = 16u64
 priv const LAMPS_ROOM: u64 = 160u64
 
-/// A packed piece: where its points count from and in what steps (the record), its points and its triangles.
-struct Piece { id: u32, place: ui.Kept, points: ui.Kept, indices: ui.Kept }
+/// A packed piece: where its points count from and in what steps (the record), its points and its triangles. Its triangles
+/// that paint whole points are `solid`; the rest blend over them. Opaque ones that come only after a blended one keep their
+/// place in `blended`, so that the order of layers stays what it was.
+struct Piece { id: u32, place: ui.Kept, points: ui.Kept, solid: ui.Kept, blended: ui.Kept }
 
 /// What the shader is given of the light and the paints: see `surface.wgsl`.
 priv fn numbers_of(m: realm.scene.Mesh, light: realm.scene.Sky, textured: bool, lamps: realm.scene.Lamps, coarse: u32) -> Vec<f32> {
@@ -182,8 +198,19 @@ priv fn steps(v: f32, from: f32, step: f32) -> u32 {
     if x >= 65535.0 { 65535u32 } else if x > 0.0 { x.to_u32() } else { 0u32 }
 }
 
+/// Whether every point of `patch` is painted whole: no water, no edge and no fade, so its piece shows opaque everywhere.
+priv fn painted_solid(paints: Vec<realm.scene.Paint>, patch: realm.scene.Patch) -> bool {
+    if patch.paint >= paints.len() { return false }
+    let p = paints[patch.paint]
+    if p.water || p.soft > 0.0 || p.ragged > 0.0 || p.tint.a < 1.0 { return false }
+    for q in patch.points {
+        if realm.scene.byte_of(q.color.a, 255.0).to_f32() / 255.0 + p.cover < 1.0 { return false }
+    }
+    true
+}
+
 /// `patches` as piece `id`, or `.None` when nothing of them is left.
-priv fn pack(id: u32, patches: Vec<realm.scene.Patch>, coarser: u32) -> Option<realm.scene.Piece> {
+priv fn pack(id: u32, patches: Vec<realm.scene.Patch>, coarser: u32, paints: Vec<realm.scene.Paint>) -> Option<realm.scene.Piece> {
     let far = std.f32.MAX
     let (x0, y0, x1, y1) = (far, far, 0.0 - far, 0.0 - far)
     let (u0, v0, u1, v1) = (far, far, 0.0 - far, 0.0 - far)
@@ -215,23 +242,32 @@ priv fn pack(id: u32, patches: Vec<realm.scene.Patch>, coarser: u32) -> Option<r
     u0 = std.f32.floor(u0 / fine) * fine
     v0 = std.f32.floor(v0 / fine) * fine
 
-    let indices: Vec<u8> = []
+    let solid_indices: Vec<u8> = []
+    let blended_indices: Vec<u8> = []
     let first: u64 = 0
     for i in taken {
         let n = patches[i].points.len()
         let corners = patches[i].triangles.len() / 3u64 * 3u64
+        // Whole points may stand in the solid draw only while no blended layer has come before them.
+        let own = realm.scene.painted_solid(paints, patches[i]) && blended_indices.len() == 0u64
         let t: u64 = 0
         while t < corners {
             let (a, b, c) = (patches[i].triangles[t].to_u64(), patches[i].triangles[t + 1u64].to_u64(), patches[i].triangles[t + 2u64].to_u64())
             t += 3u64
             if a >= n || b >= n || c >= n { continue }
-            indices.push_u16_le((first + a).to_u16())
-            indices.push_u16_le((first + b).to_u16())
-            indices.push_u16_le((first + c).to_u16())
+            if own {
+                solid_indices.push_u16_le((first + a).to_u16())
+                solid_indices.push_u16_le((first + b).to_u16())
+                solid_indices.push_u16_le((first + c).to_u16())
+            } else {
+                blended_indices.push_u16_le((first + a).to_u16())
+                blended_indices.push_u16_le((first + b).to_u16())
+                blended_indices.push_u16_le((first + c).to_u16())
+            }
         }
         first += n
     }
-    if indices.len() == 0u64 { return .None }
+    if solid_indices.len() == 0u64 && blended_indices.len() == 0u64 { return .None }
 
     let data: Vec<u8> = Vec.with_capacity<u8>(points * POINT)
     for i in taken {
@@ -249,5 +285,5 @@ priv fn pack(id: u32, patches: Vec<realm.scene.Patch>, coarser: u32) -> Option<r
     let place: Vec<u8> = []
     // A texture repeats, so only where in it the first place falls matters.
     for x in [x0, y0, step, fine, u0 - std.f32.floor(u0), v0 - std.f32.floor(v0), coarser.to_f32(), 0.0f32] { place.push_u32_le(x.to_bits()) }
-    .Some(realm.scene.Piece { id, place: ui.Kept.of(place.view_of()), points: ui.Kept.of(data.view_of()), indices: ui.Kept.of(indices.view_of()) })
+    .Some(realm.scene.Piece { id, place: ui.Kept.of(place.view_of()), points: ui.Kept.of(data.view_of()), solid: ui.Kept.of(solid_indices.view_of()), blended: ui.Kept.of(blended_indices.view_of()) })
 }

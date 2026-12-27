@@ -75,10 +75,10 @@ function write(changes) {
 }
 const told = (x) => { const s = String(+x.toPrecision(4)); return s.includes('.') ? s : `${s}.0` }
 
-/** The shaders as they are now, by the size of their records, which no two share. */
+/** The shaders as they are now, by their names. */
 function codes() {
     const all = {}
-    for (const [, size, code] of readFileSync(join(scene, 'shaders.gen.blood'), 'utf8').matchAll(/record: (\d+)u32, shape: \d+u32, code: "((?:[^"\\]|\\.)*)"/g)) all[size] = JSON.parse(`"${code.replace(/\\\$/g, '$')}"`)
+    for (const [, name, code] of readFileSync(join(scene, 'shaders.gen.blood'), 'utf8').matchAll(/pub fn (\w+)_shader\(\)[^"]*?code: "((?:[^"\\]|\\.)*)"/g)) all[name] = JSON.parse(`"${code.replace(/\\\$/g, '$')}"`)
     return all
 }
 
@@ -91,7 +91,7 @@ const tell = (kind, what) => { for (const p of pages) p.write(`data: ${JSON.stri
 const run = (what, ...args) => new Promise((done) => execFile(what, args, { cwd: top }, (e, out, err) => done(e ? err || out || e.message : '')))
 let last = null, busy = Promise.resolve()
 async function shaders(began) {
-    const wrong = await run(process.execPath, 'scene/sky.mjs') || await run('vein', 'shaders', 'scene', '--namespace', 'realm.scene')
+    const wrong = await run(process.execPath, 'scene/sky.mjs') || await run(process.execPath, 'scene/parts.mjs') || await run('vein', 'shaders', 'scene', '--namespace', 'realm.scene')
     if (wrong) { console.error(wrong); last = wrong; return tell('wrong', wrong) }
     last = null
     tell('shaders', { codes: codes(), knobs: knobs(), ms: Date.now() - began })

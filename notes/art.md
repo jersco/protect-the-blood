@@ -1,7 +1,7 @@
-# Art (art, assets, realm/sheet.blood), branch t3/realm-art
+# Art (art, assets, sheet.blood), branch t3/realm-art
 
-Every picture is our own: models, textures and lights are Python in `BloodApp/art`, drawn by bloodshot (MIT), a
-path tracer. No Blender, no downloaded assets. Keep the README's sentence "our own code" true. `realm/` is public:
+Every picture is our own: models, textures and lights are Python in `art`, drawn by bloodshot (MIT), a
+path tracer. No Blender, no downloaded assets. Keep the README's sentence "our own code" true. This repository is public:
 no path of a Mac.
 
 ## Commands (in art; a Mac with Metal; through the queue)
@@ -12,7 +12,7 @@ no path of a Mac.
 - `python3 pack.py RENDERER WORK/draw ../assets/sheet.webp ../sheet.blood --reuse` — pack again from what was drawn
   (about 11 min). `--only peak.6,deer` draws those into WORK/proof.png and writes nothing else.
 - Checks: `vein check`, `vein test`; pictures only on the Mac: `vein test --pictures --update -k town`,
-  and `--slow … -k "land from far, on a phone"`; move `realm/pictures` out afterwards.
+  and `--slow … -k "land from far, on a phone"`; move `pictures` out afterwards.
 - GitHub cannot draw: it builds, but bloodshot on Linux refuses "alpha_map and holdout require MetalRT".
 
 ## Files

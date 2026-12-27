@@ -250,7 +250,7 @@ function draw() {
             for (const k of of.length >= 3 ? of.slice(3) : of) out.push(slider({ ...k, label: { 'sun.3': 'how high it stands', 'haze.3': 'how much of it' }[`${field}.${k.part}`] ?? field }))
         }
     }
-    for (const k of known.shaders) { const f = k.file.replace(/^scene\/|\.part\.wgsl\.txt$|\.wgsl$/g, ''); if (!groups.has(f)) groups.set(f, []); groups.get(f).push(k) }
+    for (const k of known.shaders) { const f = k.file.replace(/^scene\/|\.part\.wgsl$|\.wgsl$/g, ''); if (!groups.has(f)) groups.set(f, []); groups.get(f).push(k) }
     for (const [f, ks] of groups) out.push(make('h2', { textContent: { sky: 'The eye', surface: 'Land and water', sprites: 'Trees and houses', clouds: 'Clouds', figures: 'People' }[f] ?? f }), ...ks.map(slider))
     $('knobs').replaceChildren(...out)
     const n = moved.size

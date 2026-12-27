@@ -3,9 +3,10 @@
 Branch `t3/realm-ground`: the game's trunk. It stands at `aa41e0363`.
 Ground and people are drawn by `life` (github.com/jersco/life, pinned in package.blood and package.lock); pkg/ is the framework's, untouched.
 
-## Files (BloodApp/realm)
+## Files
 - `surface.blood`  the land as one smooth surface: heights, water, lift, tap to tile, shadows ending at a shore.
-- `ground.blood`   that surface as a mesh in pieces: layers, paints, seasons, what is made and let go.
+- `ground.blood`   that surface as a mesh in pieces: layers, paints, seasons. `life.Ground` says which pieces are made and let go.
+- `relief.blood`   the numbers the mountains are made with (`life.Relief` makes them).
 - `map.blood`      `draw_map`: hands seen/worn/season to the ground, lifts every sprite, walk and bend onto it,
                    tints leaf trees by season, lays winter snow pictures over the mountains.
 - Soldiers, the chosen and destination lights and marching groups go up with the rest (`Surface.stood`, `carry`);
@@ -91,9 +92,9 @@ its lot, choose a group, march it to a shore and on to hill ground (a soldier gr
   white bark purple.
 - `vein check` does not compile test files.
 
-## Run, draw, measure (in BloodApp; on this Mac through the queue )
+## Run, draw, measure (on this Mac through the queue )
 - `vein test` (tests of the game); `vein build web`.
 - `vein test --slow --pictures --update -k "the ground at play"`: three places in summer, autumn, winter,
-  into realm/pictures/ (not committed). Those of the hash above: `ground-pictures/` beside this note.
+  into pictures/ (not committed). Those of the hash above: `ground-pictures/` beside this note.
 - `.toolchain/blood-0.0.23/blood test realm --release -k "lands of every size" -k "ground of a new world" --show-output`
 - GitHub for tests and timings: a run on GitHub. Pictures only on the Mac.

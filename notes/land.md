@@ -11,17 +11,17 @@
 - What lives where (`roam.blood`, `lairs`): none within `DOORSTEP` of a hall; one wolf by every town; two outlaws by its
   outer gold; the dead by shrines; trolls and four outlaws on the rich veins; the wilds by their ground, worse the
   farther out. No lair shuts a pass (`Land.shuts`). `RULES` 14.
-- `land-tool/run.sh WORKTREE/BloodApp OUTFOLDER` draws 16 lands with all that lies on them and judges them (`judge.py`).
+- `land-tool/run.sh WORKTREE OUTFOLDER` draws 16 lands with all that lies on them and judges them (`judge.py`).
 
 ## Since 2026-12-26, evening (what is below is older; where they differ this holds)
 - 280 x 280 tiles, 10 towns: a little more than twice the land of before. `RULES` 10: older saves start anew.
 - Two great lakes, rivers that wind, forests over most of what is not town, dry or high. Ranges are broad, fork, and
   a few mountains stand alone. Hollows shut in by rock are filled (`close_pits`).
-- `realm/relief.blood` makes the mountains, for the eye only; the rules know rock as tiles nobody walks on. Peaks are
+- `life.Relief` makes the mountains with the numbers of `relief.blood`, for the eye only; the rules know rock as tiles nobody walks on. Peaks are
   pyramids of 4 or 5 faces, great and small ones, with gullies cut in (own filter, after the idea of erosion noise).
   `keep_open`: rock never hides ground that can be walked on; one ridge may hide the next. `Surface.behind` tells what
   is hidden, `Surface.under` finds the nearest ground under a finger. `dark` and `open` are for the light.
-- The studio (`realm/studio.blood`, `rules/hand.blood`): brushes mountain, level, lake, land, forest, glade. By hand:
+- The studio (`studio.blood`, `rules/hand.blood`): brushes mountain, level, lake, land, forest, glade. By hand:
   Dev, "Shape the land". By address: `?do=dab:mountain:TX:TY:REACH`, `line:lake:X1:Y1:X2:Y2:REACH`, `undo`, `bare`.
   What is painted is kept with the world (`World.strokes`) and laid before towns are placed, so towns keep fair homes.
   `by_hand(seed, towns)` holds what is painted for good on a seed; empty now.
@@ -30,7 +30,7 @@ Branch `t3/realm-kinds`, commit 38f63a6ab (check ✓, land tests 40/40, app test
 `--slow --pictures` not run; not tested together with the soldiers on t3/realm). Sheet of twenty worlds: `land-sheet-20.png` beside this file
 (red dots towns, yellow squares shrines, purple diamond the beast's place).
 
-## Which files do what (BloodApp/realm)
+## Which files do what
 - `rules/shape.blood`: the five kinds of world (Spine, Neck, Great River, Inner Sea, Isles), coast, mountain
   ranges and passes, woods, dry ground; `new_land(seed)` puts it all together.
 - `rules/water.blood`: great river, rivers from a range to the sea, fords (two spits and a shallow lens), lakes,
@@ -96,7 +96,7 @@ Branch `t3/realm-kinds`, commit 38f63a6ab (check ✓, land tests 40/40, app test
 - `priv` names collide across files of one namespace; test files are compiled only by `vein test`.
 - A walker check in the app tests depends on seed 66's land: a new shape can move it.
 
-## How to run, draw and measure (inside BloodApp)
+## How to run, draw and measure
 - Check: `vein check`. Tests: `vein test rules`, `vein test` (on GitHub with
   a run on GitHub).
 - Look at a seed: `new_land(seed)` then `Land.at(tx, ty)`, `Land.height(tx, ty)`, `sites`, `shrines`, `lair`.

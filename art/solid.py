@@ -37,7 +37,7 @@ MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barr
 SIDE = 256          # of a texture, in pixels
 ROUND = 32          # from how many sides it is looked at
 FINE = 72.0         # pixels to a tile then
-# Toward the sun over the ground, as scene/sky.part.wgsl.txt has it.
+# Toward the sun over the ground, as life's light.part.wgsl has it.
 SUN = np.array([-0.28, 0.96]) / 1.0
 STEPS = [0.06, 0.15, 0.25, 0.36, 0.5, 0.65, 0.85, 1.1, 1.4, 1.8, 2.3]
 METAL = {'glass', 'gilt', 'steel', 'iron', 'gold', 'lead'}

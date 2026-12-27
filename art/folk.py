@@ -686,7 +686,7 @@ def main():
             out, t = f.packed()
             out.tofile(os.path.join(folder, f'{name}.{level}.v'))
             t[:6].tofile(os.path.join(folder, f'{name}.{level}.s.i'))
-            t[6:].tofile(os.path.join(folder, f'{name}.{level}.b.i'))
+            t[6:].tofile(os.path.join(folder, f'{name}.{level}.i'))
             print(name, level, len(out), len(t))
     if len(sys.argv) > 2:
         picture(sys.argv[2])

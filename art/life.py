@@ -390,13 +390,13 @@ def picture(path):
 
 
 def main():
-    folder = os.path.join(sys.argv[1], 'life')
+    folder = os.path.join(sys.argv[1], 'beasts')
     os.makedirs(folder, exist_ok=True)
     for name, make in BEASTS:
         out, t = make().packed()
         out.tofile(os.path.join(folder, name + '.v'))
         t[:6].tofile(os.path.join(folder, name + '.s.i'))
-        t[6:].tofile(os.path.join(folder, name + '.b.i'))
+        t[6:].tofile(os.path.join(folder, name + '.i'))
         print(name, len(out), len(t))
     if len(sys.argv) > 2:
         picture(sys.argv[2])

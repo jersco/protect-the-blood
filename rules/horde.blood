@@ -1,0 +1,466 @@
+/// What comes out of the wilds by night. At dusk those of one lair set out for a person's town, and are there in the dark:
+/// a wall holds them up, towers and soldiers fell them, and where there is neither they take what they came for and go home
+/// before it is light. A lair that has been cleared sends nobody until something lives in it again. Soldiers sent to a lair
+/// fight those who live there in the same way.
+namespace realm.rules
+
+/// What a horde is about: on its way to the town, back to its lair, or at home when soldiers come.
+@derive(Copy, Eq, std.Json)
+pub enum Mood { Comes, Goes, Den }
+
+/// A horde: whose lair it is of, whose town it is out against, the tile it is on and the tiles still to walk, the next one
+/// last. `fighting` is the second its fight began, or 0.
+@derive(std.Json)
+pub struct Horde {
+    pub id: u64
+    pub beast: Beast
+    pub many: u64
+    pub came: u64
+    pub lair: u64
+    pub town: u64
+    pub mood: Mood
+    pub tx: u64
+    pub ty: u64
+    pub way: Vec<u64> = []
+    pub since: u64 = 0
+    pub next: u64 = 0
+    pub fighting: u64 = 0
+    /// Whether what it fights is the wall before it.
+    pub wall: bool = false
+    /// What it has been dealt that has not yet felled anyone, and what each kind of soldier has.
+    pub hurt: u64 = 0
+    pub sore: Vec<u64> = [0u64, 0u64, 0u64]
+    /// Soldiers who fell to it, and what it carries off.
+    pub felled: u64 = 0
+    pub loot: Goods = Goods {}
+}
+
+/// The hour at which they set out, and the hour they are gone by.
+pub const DUSK: u64 = 19u64
+priv const COCKCROW: u64 = 6u64
+/// Seconds between two rounds of a fight with them, and the most rounds there are.
+pub const BOUT: u64 = 120u64
+priv const BOUTS: u64 = 60u64
+/// How far a lair may be for those in it to come, in tiles as a square is measured.
+priv const ROAMS: u64 = 80u64
+/// How near soldiers must be to be in it, in the open.
+const CLOSE: u64 = 2u64
+/// How near the hall they come if nobody stops them.
+priv const HEARTH: u64 = 4u64
+/// How near the hall those at home meet them, where no wall stands.
+const MEET: u64 = 7u64
+/// The most who come at once.
+pub const HORDE_MOST: u64 = 16u64
+
+/// What it takes to fell one, and what one deals in a round.
+priv fn Beast.life(b: Beast) -> u64 { match b { .Wolf => 60u64, .Outlaw => 50u64, .Dead => 75u64, .Troll => 520u64 } }
+priv fn Beast.deals(b: Beast) -> u64 { match b { .Wolf => 6u64, .Outlaw => 5u64, .Dead => 5u64, .Troll => 34u64 } }
+/// Seconds to a tile on open land.
+priv fn Beast.pace(b: Beast) -> u64 { match b { .Wolf => PACE * 6u64 / 10u64, .Outlaw => PACE * 8u64 / 10u64, .Dead => PACE, .Troll => PACE * 9u64 / 10u64 } }
+
+/// How many set out against a town on a night, counted from its first: more each night, and no more than a town of its size
+/// is worth. Under a full moon it is the wolves where any live, and half as many again.
+pub fn horde_size(b: Beast, night: u64, people: u64, moon: bool) -> u64 {
+    let n = std.num.min<u64>(2u64 + night, 2u64 + people / 6u64)
+    let n = if moon { n * 3u64 / 2u64 + 1u64 } else { n }
+    if b == .Troll { return 1u64 + n / 9u64 }
+    std.num.min<u64>(if b == .Dead { n + 1u64 } else { n }, HORDE_MOST)
+}
+
+pub fn World.horde_at(w: World, id: u64) -> Option<u64> {
+    for k in 0..w.hordes.len() { if w.hordes[k].id == id { return .Some(k) } }
+    .None
+}
+
+/// Whether those of a lair are out of it.
+pub fn World.lair_empty(w: World, lair: u64) -> bool {
+    for h in w.hordes { if h.lair == lair && h.mood != .Den { return true } }
+    false
+}
+
+/// The next dusk after the last one there was.
+pub fn World.dusk_due(w: World) -> u64 {
+    // The world begins at ten in the morning.
+    let first = (DUSK - 10u64) * HOUR
+    let was = if w.dusk == 0u64 { w.now.saturating_sub(1u64) } else { w.dusk }
+    if was < first { first } else { first + ((was - first) / DAY + 1u64) * DAY }
+}
+
+fn World.horde_due(w: World) -> Option<(u64, u64)> {
+    let soonest = 0xFFFFFFFFFFFFFFFFu64
+    let best: Option<(u64, u64)> = .None
+    for h in w.hordes { if h.next > 0u64 && h.next < soonest { soonest = h.next; best = .Some((h.next, h.id)) } }
+    best
+}
+
+/// Dusk: against every town of a person one horde sets out.
+fn World.nightfall(mut w: World, land: Land) {
+    w.dusk = w.now
+    for t in 0..w.towns.len() { if !w.towns[t].bot && w.crowned(t) { let _ = w.stir(land, t) } }
+}
+
+/// Those of a lair near a town set out for it. Which it is changes from night to night; answers whether any did.
+pub fn World.stir(mut w: World, land: Land, town: u64) -> bool {
+    let night = w.now / DAY
+    let moon = moon_up(w.now + 4u64 * HOUR)
+    for h in w.hordes { if h.town == town && h.mood != .Den { return false } }
+    let near: Vec<(u64, u64)> = []
+    for k in 0..w.lairs.len() {
+        let l = w.lairs[k]
+        let far = w.towns[town].steps(l.tx, l.ty)
+        if !l.lives(w.now) || far > ROAMS || w.lair_empty(k) || l.beast == .Troll && night < 4u64 { continue }
+        // The nearest are the likeliest, and the first to come are wolves, as under a full moon.
+        let odd = mix(w.seed + night * 31u64, k, 97u64) % 40u64
+        near.push((far + odd + (if (moon || night == 0u64) && l.beast != .Wolf { 500u64 } else { 0u64 }), k))
+    }
+    near.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    for i in 0..std.num.min<u64>(near.len(), 4u64) {
+        let k = near[i].1
+        let l = w.lairs[k]
+        let way = w.horde_way(land, (l.tx, l.ty), (w.towns[town].tx, w.towns[town].ty))
+        if way.len() == 0u64 { continue }
+        let many = horde_size(l.beast, night, w.towns[town].people(), moon)
+        w.hordes_made += 1u64
+        w.hordes.push(Horde { id: w.hordes_made, beast: l.beast, many, came: many, lair: k, town, mood: .Comes, tx: l.tx, ty: l.ty, way })
+        let at = w.hordes.len() - 1u64
+        w.stride_on(land, at)
+        w.tell(town, .Stalked(l.beast, many))
+        return true
+    }
+    false
+}
+
+/// The way over the land from one tile to another, round what is built or, where that leaves none, through it.
+priv fn World.horde_way(w: World, land: Land, from: (u64, u64), to: (u64, u64)) -> Vec<u64> {
+    if w.tiles(land, from, to) is .Some(way) && way.len() > 0u64 { return way }
+    let turns = path(land, [], from, to)
+    let out: Vec<u64> = []
+    if turns.len() < 2u64 { return out }
+    let back = turns.len() - 1u64
+    while back > 0u64 {
+        let (a, b) = (turns[back - 1u64], turns[back])
+        let n = steps_apart(a.0, a.1, b.0, b.1)
+        for k in 0..n {
+            let x = (a.0 * k + b.0 * (n - k) + n / 2u64) / n
+            let y = (a.1 * k + b.1 * (n - k) + n / 2u64) / n
+            out.push(y * land.size + x)
+        }
+        back -= 1u64
+    }
+    out
+}
+
+/// When it will be before the town's houses, if nothing stops it.
+pub fn World.horde_there(w: World, land: Land, k: u64) -> u64 {
+    let h = w.hordes[k]
+    if h.fighting > 0u64 || h.way.len() == 0u64 { return w.now }
+    let left = h.way.len().saturating_sub(HEARTH + 2u64)
+    std.num.max<u64>(h.next, w.now) + left * h.beast.pace()
+}
+
+/// Sets it on the way to its next tile.
+priv fn World.stride_on(mut w: World, land: Land, k: u64) {
+    let n = w.hordes[k].way.len()
+    if n == 0u64 { w.hordes[k].next = 0u64; return }
+    let tile = w.hordes[k].way[n - 1u64]
+    let to = (tile % land.size, tile / land.size)
+    let from = (w.hordes[k].tx, w.hordes[k].ty)
+    let far = (if from.0 != to.0 && from.1 != to.1 { 14u64 } else { 10u64 }) + land.toll([from, to])
+    w.hordes[k].since = w.now
+    w.hordes[k].next = w.now + far * w.hordes[k].beast.pace() / 10u64
+}
+
+/// Whether the town's wall stands across this step of the way.
+priv fn World.barred(w: World, town: u64, to: (u64, u64)) -> bool {
+    if w.towns[town].wall_left(w.now) == 0u64 { return false }
+    if w.towns[town].wall > 0u64 && w.towns[town].steps(to.0, to.1) == RING { return true }
+    for p in w.towns[town].pieces { if (p.tx, p.ty) == to && p.stands() { return true } }
+    false
+}
+
+/// Which groups of the town are in it with a horde: those close by, and all who are at home once it is at their wall.
+pub fn World.stands_to(w: World, k: u64, g: Group) -> bool {
+    let h = w.hordes[k]
+    if g.battle != 0u64 || g.troops.total() == 0u64 { return false }
+    if steps_apart(g.tx, g.ty, h.tx, h.ty) <= CLOSE { return true }
+    let near = w.towns[h.town].steps(h.tx, h.ty)
+    h.mood != .Den && (near <= MEET || h.fighting > 0u64 && near <= RING + 2u64) && w.towns[h.town].holds(g)
+}
+
+/// Where a horde on its way will be fought: the tile before the wall, or that where those at home meet it, and whether it is
+/// the wall. None until it is close enough for them to come out.
+pub fn World.field(w: World, land: Land, k: u64) -> Option<(u64, u64, bool)> {
+    let h = w.hordes[k]
+    if h.mood != .Comes || h.way.len() == 0u64 || w.towns[h.town].steps(h.tx, h.ty) > RING + 4u64 { return .None }
+    let at = (h.tx, h.ty)
+    let n = h.way.len()
+    for i in 0..n {
+        if w.towns[h.town].steps(at.0, at.1) <= MEET { return .Some((at.0, at.1, false)) }
+        let tile = h.way[n - 1u64 - i]
+        let to = (tile % land.size, tile / land.size)
+        if w.barred(h.town, to) { return .Some((at.0, at.1, true)) }
+        at = to
+    }
+    .None
+}
+
+/// The soldiers against it now.
+pub fn World.against(w: World, k: u64) -> Troops {
+    let all = Troops {}
+    for g in w.towns[w.hordes[k].town].groups { if w.stands_to(k, g) { all = all.and(g.troops) } }
+    all
+}
+
+/// The horde whose turn it is walks a tile, or deals and takes its blows.
+fn World.horde_acts(mut w: World, land: Land, id: u64) {
+    let .Some(k) = w.horde_at(id) else { return }
+    if w.hordes[k].fighting > 0u64 { w.horde_round(land, k); return }
+    let n = w.hordes[k].way.len()
+    if n > 0u64 {
+        let tile = w.hordes[k].way[n - 1u64]
+        w.hordes[k].way.truncate(n - 1u64)
+        w.hordes[k].tx = tile % land.size
+        w.hordes[k].ty = tile / land.size
+        w.chased(land, id)
+    }
+    w.looks_about(land, k)
+}
+
+/// What a horde does where it has got to.
+priv fn World.looks_about(mut w: World, land: Land, k: u64) {
+    let town = w.hordes[k].town
+    let n = w.hordes[k].way.len()
+    let there = w.towns[town].steps(w.hordes[k].tx, w.hordes[k].ty)
+    if w.against(k).total() > 0u64 { w.falls_to(k, false); return }
+    if w.hordes[k].mood == .Goes {
+        if n == 0u64 {
+            // Home, and what they took with them.
+            let (lair, loot) = (w.hordes[k].lair, w.hordes[k].loot)
+            if lair < w.lairs.len() { for r in resources() { w.lairs[lair].loot = w.lairs[lair].loot.with(r, w.lairs[lair].loot.of(r) + loot.of(r)) } }
+            w.dispel(land, k)
+            return
+        }
+        w.stride_on(land, k)
+        return
+    }
+    let hour = hour_of(w.now)
+    if hour >= COCKCROW && hour < 12u64 { w.slinks_off(land, k); return }
+    if n > 0u64 {
+        let tile = w.hordes[k].way[n - 1u64]
+        if w.barred(town, (tile % land.size, tile / land.size)) { w.falls_to(k, true); return }
+    }
+    if n == 0u64 || there <= HEARTH { w.ravage(land, k); return }
+    w.stride_on(land, k)
+}
+
+/// A fight begins.
+priv fn World.falls_to(mut w: World, k: u64, wall: bool) {
+    w.hordes[k].fighting = std.num.max<u64>(w.now, 1u64)
+    w.hordes[k].wall = wall
+    w.hordes[k].since = w.now
+    w.hordes[k].next = w.now + BOUT
+}
+
+/// One round of a fight with a horde.
+priv fn World.horde_round(mut w: World, land: Land, k: u64) {
+    let (town, beast) = (w.hordes[k].town, w.hordes[k].beast)
+    let foes = w.against(k)
+    let home = w.hordes[k].mood != .Den && w.towns[town].steps(w.hordes[k].tx, w.hordes[k].ty) <= RING + 4u64
+    let bows = if home { w.towns[town].bows() } else { 0u64 }
+    let left = if home && w.hordes[k].wall { w.towns[town].wall_left(w.now) } else { 0u64 }
+    if left == 0u64 { w.hordes[k].wall = false }
+    if foes.total() == 0u64 && left == 0u64 {
+        // Nobody left to fight.
+        w.hordes[k].fighting = 0u64
+        if w.hordes[k].mood == .Den { w.dispel(land, k); return }
+        if w.hordes[k].way.len() > 0u64 { w.stride_on(land, k) } else { w.looks_about(land, k) }
+        return
+    }
+    let luck = 80u64 + w.roll(41u64)
+    let theirs = 80u64 + w.roll(41u64)
+    // Spears stop what leaps; arrows do little to those who are dead already.
+    let spear: u64 = match beast { .Wolf => 125u64, _ => 100u64 }
+    let arrow: u64 = match beast { .Dead => 60u64, .Wolf => 90u64, _ => 110u64 }
+    let hands = foes.spearmen * 60u64 * spear / 100u64 + foes.riders * 90u64
+    let shots = (foes.archers * (if left > 0u64 { 5u64 } else { 4u64 }) / 4u64 + bows) * 60u64 * arrow / 100u64
+    // In hundredths of a life's point, a sixteenth of what they deal in a whole round of a war.
+    let dealt = ((if left > 0u64 { hands / 2u64 } else { hands }) + shots) * luck / 16u64
+    w.hordes[k].hurt += dealt
+    let one = beast.life() * 100u64
+    let gone = std.num.min<u64>(w.hordes[k].hurt / one, w.hordes[k].many)
+    w.hordes[k].hurt -= gone * one
+    let blow = w.hordes[k].many * beast.deals() * theirs * 10u64 / 16u64
+    w.hordes[k].many -= gone
+    if left > 0u64 {
+        w.towns[town].hit = wall_health(w.towns[town].guarded()) - left.saturating_sub(std.num.max<u64>(blow / 100u64, 1u64))
+        w.towns[town].hit_at = w.now
+        // Outlaws have bows of their own.
+        if beast == .Outlaw && foes.total() > 0u64 { w.struck(k, foes, blow / 3u64) }
+    } else { w.struck(k, foes, blow) }
+    if w.hordes[k].many == 0u64 { w.routed(land, k); return }
+    let long = w.now.saturating_sub(w.hordes[k].fighting) / BOUT
+    // Wolves and outlaws know when it is lost; the dead and a troll do not. Nobody stays for the light.
+    let hour = hour_of(w.now)
+    let lost = (beast == .Wolf || beast == .Outlaw) && w.hordes[k].many * 3u64 <= w.hordes[k].came
+    if w.hordes[k].mood == .Comes && (lost || long >= BOUTS || hour >= COCKCROW && hour < 12u64) { w.slinks_off(land, k); return }
+    if w.hordes[k].mood == .Den && long >= BOUTS { w.dispel(land, k); return }
+    w.hordes[k].since = w.now
+    w.hordes[k].next = w.now + BOUT
+}
+
+/// `blow` hundredths among the soldiers who stand against it.
+priv fn World.struck(mut w: World, k: u64, foes: Troops, blow: u64) {
+    let all = foes.total()
+    if all == 0u64 { return }
+    let town = w.hordes[k].town
+    let hurt: Vec<u64> = [blow * foes.spearmen / all, blow * foes.archers / all, blow * foes.riders / all]
+    let still = foes
+    let sore = w.hordes[k].sore.clone()
+    let fallen = fell(mut still, mut sore, hurt)
+    w.hordes[k].sore = sore
+    if fallen.total() == 0u64 { return }
+    w.hordes[k].felled += fallen.total()
+    w.towns[town].settle(w.now)
+    let to_go = fallen
+    for i in 0..w.towns[town].groups.len() {
+        if !w.stands_to(k, w.towns[town].groups[i]) { continue }
+        let gone = w.towns[town].groups[i].troops.least(to_go)
+        // Whoever rides with the king does not leave him alone out there.
+        if w.led(town, w.towns[town].groups[i].id) && gone.total() >= w.towns[town].groups[i].troops.total() { continue }
+        w.towns[town].groups[i].troops = w.towns[town].groups[i].troops.less(gone)
+        to_go = to_go.less(gone)
+    }
+    w.prune(town)
+    w.hold_shrines()
+}
+
+/// The last of them has fallen: their lair is empty, and all that lay in it is the town's.
+priv fn World.routed(mut w: World, land: Land, k: u64) {
+    let (town, lair, beast, came, felled) = (w.hordes[k].town, w.hordes[k].lair, w.hordes[k].beast, w.hordes[k].came, w.hordes[k].felled)
+    let won = w.hordes[k].loot
+    if lair < w.lairs.len() {
+        let hoard = w.lairs[lair].hoard()
+        for r in resources() { won = won.with(r, won.of(r) + hoard[r.index()] + w.lairs[lair].loot.of(r)) }
+        w.lairs[lair].slain = std.num.max<u64>(w.now, 1u64)
+        w.lairs[lair].loot = Goods {}
+    }
+    w.towns[town].gain(won, w.now)
+    w.tell(town, .Slew(beast, came, felled, won.total()))
+    w.dispel(land, k)
+}
+
+/// It is no more. Whoever was after it stands where they are.
+priv fn World.dispel(mut w: World, land: Land, k: u64) {
+    let (id, town) = (w.hordes[k].id, w.hordes[k].town)
+    let _ = (try w.hordes.remove(k)).ok()
+    for (_, one) in [(0u64, g.id) for g in w.towns[town].groups if g.goal == .Horde(id)] {
+        if w.group_at(town, one) is .Some(i) { w.towns[town].groups[i].goal = .Tile(w.towns[town].groups[i].tx, w.towns[town].groups[i].ty) }
+        w.aim(land, town, one)
+        w.settle_in(town, one)
+    }
+}
+
+/// They turn back to where they came from.
+priv fn World.slinks_off(mut w: World, land: Land, k: u64) {
+    if w.hordes[k].loot.total() == 0u64 { w.tell(w.hordes[k].town, .Fended(w.hordes[k].beast, w.hordes[k].came - w.hordes[k].many, w.hordes[k].felled)) }
+    w.hordes[k].fighting = 0u64
+    w.hordes[k].wall = false
+    w.hordes[k].mood = .Goes
+    let l = w.lairs[std.num.min<u64>(w.hordes[k].lair, w.lairs.len() - 1u64)]
+    w.hordes[k].way = w.horde_way(land, (w.hordes[k].tx, w.hordes[k].ty), (l.tx, l.ty))
+    if w.hordes[k].way.len() == 0u64 { w.dispel(land, k); return }
+    w.stride_on(land, k)
+}
+
+/// Nobody stopped them. Wolves and the dead take villagers, outlaws what lies in the stores, and a troll or many of the dead
+/// bring a building down. Four villagers always get away.
+priv fn World.ravage(mut w: World, land: Land, k: u64) {
+    let (town, beast, many) = (w.hordes[k].town, w.hordes[k].beast, w.hordes[k].many)
+    w.towns[town].settle(w.now)
+    let victims = match beast { .Outlaw => 0u64, .Troll => 1u64, _ => std.num.min<u64>((many + 1u64) / 2u64, 5u64) }
+    let killed = 0u64
+    for _ in 0..victims { if w.lose_villager(land, town) { killed += 1u64 } }
+    let loot = Goods {}
+    let each: u64 = match beast { .Outlaw => 45u64, .Wolf => 12u64, .Dead => 0u64, .Troll => 80u64 }
+    for r in resources() {
+        // Wolves eat; what else there is means nothing to them.
+        if beast == .Wolf && r != .Food { continue }
+        let some = std.num.min<u64>(each * many / (if beast == .Outlaw { 2u64 } else { 1u64 }), w.towns[town].has(r, w.now) / 2u64)
+        loot = loot.with(r, some)
+        w.towns[town].stock[r.index()] -= some * PART
+    }
+    w.hordes[k].loot = loot
+    let fell: Option<Kind> = .None
+    if beast == .Troll || beast == .Dead && many >= 6u64 { fell = w.topple(land, k) }
+    w.tell(town, .Ravaged(beast, killed, loot.total(), fell))
+    w.slinks_off(land, k)
+}
+
+/// A villager less, one with nothing to do or else one of the largest gang.
+priv fn World.lose_villager(mut w: World, land: Land, town: u64) -> bool {
+    if w.towns[town].villagers <= 4u64 { return false }
+    if w.towns[town].idle() == 0u64 {
+        let most = 0u64
+        for r in 1..4u64 { if w.towns[town].work[r] > w.towns[town].work[most] { most = r } }
+        if w.towns[town].work[most] == 0u64 { return false }
+        w.towns[town].work[most] -= 1u64
+        w.tend(land, town)
+    }
+    w.towns[town].villagers -= 1u64
+    true
+}
+
+/// The nearest building to a horde comes down, but for the hall and the house a king is in.
+priv fn World.topple(mut w: World, land: Land, k: u64) -> Option<Kind> {
+    let town = w.hordes[k].town
+    let least = 0xFFFFFFFFu64
+    let found: Option<(Kind, u64, u64)> = .None
+    for b in w.towns[town].buildings {
+        if b.kind == .Hall || b.ready > 0u64 || w.refusal(land, town, .Raze(b.tx, b.ty)) is .Some(_) { continue }
+        let off = far_sq(b.tx, b.ty, w.hordes[k].tx, w.hordes[k].ty)
+        if off < least { least = off; found = .Some((b.kind, b.tx, b.ty)) }
+    }
+    let .Some((kind, tx, ty)) = found else { return .None }
+    if w.order(land, town, .Raze(tx, ty)) is .Some(_) { return .None }
+    .Some(kind)
+}
+
+/// Those sent after a horde look for it again as it goes.
+priv fn World.chased(mut w: World, land: Land, id: u64) {
+    let .Some(k) = w.horde_at(id) else { return }
+    let town = w.hordes[k].town
+    for j in 0..w.towns[town].groups.len() {
+        if j < w.towns[town].groups.len() && w.towns[town].groups[j].goal == .Horde(id) && w.towns[town].groups[j].battle == 0u64 { w.aim(land, town, w.towns[town].groups[j].id) }
+    }
+}
+
+/// Soldiers have got to a tile: a horde that is close is in a fight with them, and so is what lives in a lair there.
+fn World.rouse(mut w: World, town: u64, id: u64) {
+    if w.towns[town].bot { return }
+    let .Some(i) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[i].battle != 0u64 { return }
+    let (tx, ty, stands) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, w.towns[town].groups[i].way.len() == 0u64)
+    for k in 0..w.hordes.len() {
+        if w.hordes[k].town != town || steps_apart(tx, ty, w.hordes[k].tx, w.hordes[k].ty) > CLOSE { continue }
+        if w.hordes[k].fighting == 0u64 { w.falls_to(k, false) }
+        w.halted(town, id)
+        return
+    }
+    if !stands { return }
+    for n in 0..w.lairs.len() {
+        let l = w.lairs[n]
+        if !l.lives(w.now) || steps_apart(tx, ty, l.tx, l.ty) > 1u64 || w.lair_empty(n) { continue }
+        w.hordes_made += 1u64
+        w.hordes.push(Horde { id: w.hordes_made, beast: l.beast, many: l.many, came: l.many, lair: n, town, mood: .Den, tx: l.tx, ty: l.ty })
+        w.falls_to(w.hordes.len() - 1u64, false)
+        return
+    }
+}
+
+/// Soldiers who were after a horde stand where they have met it.
+priv fn World.halted(mut w: World, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    if !(w.towns[town].groups[i].goal is .Horde(_)) { return }
+    w.towns[town].groups[i].way = []
+    w.towns[town].groups[i].next = 0u64
+}

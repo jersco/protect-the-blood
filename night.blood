@@ -1,0 +1,368 @@
+/// What comes out of the wilds by night, on the map: a pack on its way, a fight with it, those who fall, and what is said of
+/// it. The rules are in rules/horde.blood.
+namespace realm
+
+/// One of a horde who has fallen, there for a moment longer.
+@derive(Copy)
+struct Downed { who: rules.Cast, x: f32, y: f32, way: f32, at: f64, odd: u64 }
+
+/// How large one of them is drawn on the map: an outlaw is a man, a werewolf a head taller, a troll as high as a house.
+fn wild_size(b: rules.Beast) -> f32 { match b { .Wolf => SMALL * 1.05, .Outlaw | .Dead => SMALL * 0.80, .Troll => SMALL * 1.15 } }
+
+/// How long whoever has fallen lies there, in seconds.
+priv const LIES: f64 = 7.0
+
+/// How far from the first of them each of a pack walks, in tiles.
+priv const PACK: [(f32, f32); 16] = [(0.0, 0.0), (0.7, 0.25), (-0.15, 0.75), (-0.7, -0.2), (0.2, -0.75), (0.85, 0.95), (-0.8, 0.65), (0.8, -0.6), (-0.7, -0.95), (0.35, 1.45), (1.5, 0.1), (-1.45, 0.25), (-0.1, -1.5), (1.35, 1.6), (-1.35, 1.3), (1.4, -1.25)]
+
+/// So many of them, in words.
+fn horde_words(b: rules.Beast, n: u64) -> str {
+    match b {
+        .Wolf => if n == 1u64 { "A werewolf" } else { "$n werewolves" }
+        .Outlaw => if n == 1u64 { "An outlaw" } else { "$n outlaws" }
+        .Dead => if n == 1u64 { "One of the dead" } else { "$n of the dead" }
+        .Troll => if n == 1u64 { "A troll" } else { "$n trolls" }
+    }
+}
+
+/// The way a horde faces on the map's tiles, a step long: toward what it fights, or where it goes.
+priv fn App.horde_facing(s: App, h: rules.Horde) -> (f32, f32) {
+    let t = s.kept.world.towns[h.town]
+    let to = (t.tx.to_f32(), t.ty.to_f32())
+    if h.fighting > 0u64 && !h.wall {
+        // Toward the soldiers who came to it, when it is not at the town.
+        if h.mood == .Den || t.steps(h.tx, h.ty) > rules.RING + 2u64 {
+            to = (h.tx.to_f32() + 0.7, h.ty.to_f32() + 0.7)
+            for g in t.groups { if g.troops.total() > 0u64 && rules.steps_apart(g.tx, g.ty, h.tx, h.ty) <= 2u64 && (g.tx, g.ty) != (h.tx, h.ty) { to = (g.tx.to_f32(), g.ty.to_f32()); break } }
+        }
+    } else if h.way.len() > 0u64 {
+        let tile = h.way[h.way.len() - 1u64]
+        to = ((tile % s.land.size).to_f32(), (tile / s.land.size).to_f32())
+    }
+    unit_of(to.0 - h.tx.to_f32(), to.1 - h.ty.to_f32())
+}
+
+priv fn unit_of(x: f32, y: f32) -> (f32, f32) {
+    let n = std.f32.sqrt(x * x + y * y)
+    if n < 0.01 { (0.707, 0.707) } else { (x / n, y / n) }
+}
+
+/// Where the `i`th of a horde is on the map's tiles at a second of the world: walking in a pack, or in a line before those
+/// they fight.
+priv fn App.horde_man(s: App, h: rules.Horde, i: u64, at: f32) -> (f32, f32) {
+    let (ox, oy) = PACK[i % PACK.len()]
+    let (x, y) = (h.tx.to_f32() + ox, h.ty.to_f32() + oy)
+    let (dx, dy) = s.horde_facing(h)
+    if h.fighting > 0u64 {
+        let wide = std.num.min<u64>(h.many, 6u64)
+        let (row, col) = (i / wide, i % wide)
+        let along = (col.to_f32() - (wide.to_f32() - 1.0) / 2.0) * 0.62 + (if row % 2u64 == 1u64 { 0.3f32 } else { 0.0 })
+        let back = row.to_f32() * 0.6 - 0.25
+        let (lx, ly) = (h.tx.to_f32() - dx * back - dy * along, h.ty.to_f32() - dy * back + dx * along)
+        let k = std.num.clamp<f32>((at - h.fighting.to_f32()) / 50.0, 0.0, 1.0)
+        return (x + (lx - x) * k, y + (ly - y) * k)
+    }
+    if h.next <= h.since || h.way.len() == 0u64 { return (x, y) }
+    let tile = h.way[h.way.len() - 1u64]
+    let k = std.num.clamp<f32>((at - h.since.to_f32()) / (h.next - h.since).to_f32(), 0.0, 1.0)
+    (x + ((tile % s.land.size).to_f32() - h.tx.to_f32()) * k, y + ((tile / s.land.size).to_f32() - h.ty.to_f32()) * k)
+}
+
+/// Whether a horde is somewhere you can see.
+fn App.horde_seen(s: App, h: rules.Horde) -> bool { h.town == 0u64 && s.map.seen[h.ty * s.land.size + h.tx] > 0u8 }
+
+/// Everybody of every horde in sight, and those who have just fallen.
+fn App.prowlers(s: App) -> Vec<life.Figure> {
+    let f = s.map.frame
+    let ground = s.map.under.surface
+    let out: Vec<life.Figure> = []
+    let speed = s.kept.speed.to_f32()
+    // The seconds of the world counted from the last whole one there was.
+    let now = s.kept.world.now
+    for h in s.kept.world.hordes {
+        if !s.horde_seen(h) { continue }
+        // Counted from a time close by, so that no part of a second is lost.
+        let near = rules.Horde { since: h.since.saturating_sub(now.saturating_sub(5000u64)), next: h.next.saturating_sub(now.saturating_sub(5000u64)), fighting: if h.fighting == 0u64 { 0u64 } else { std.num.max<u64>(h.fighting.saturating_sub(now.saturating_sub(5000u64)), 1u64) }, sore: [], ..h.clone() }
+        let at = (now - now.saturating_sub(5000u64)).to_f32()
+        let who: rules.Cast = .Beast(h.beast)
+        let secs: f32 = 1.1
+        let (dx, dy) = s.horde_facing(h)
+        let (fx, fy) = f.place(h.tx.to_f32(), h.ty.to_f32())
+        let (gx, gy) = f.place(h.tx.to_f32() + dx, h.ty.to_f32() + dy)
+        let way = life.way(gx - fx, gy - fy)
+        for i in 0..h.many {
+            let a = s.horde_man(near, i, at)
+            let b = s.horde_man(near, i, at + secs * speed)
+            let (ax, ay) = f.place(a.0, a.1)
+            let (bx, by) = f.place(b.0, b.1)
+            let moved = std.f32.sqrt((bx - ax) * (bx - ax) + 4.0 * (by - ay) * (by - ay))
+            let metres = moved / (model_size(model_of(who)) * wild_size(h.beast))
+            let odd = rules.mix(h.id, i, 41u64) % 1000u64
+            let act = acts_from(who)
+            let g = if moved > 1.0 {
+                let runs = h.beast == .Wolf || metres / secs > 2.2
+                let long: f32 = if h.beast == .Wolf { 3.0 } else if runs { 2.5 } else { 1.05 }
+                let steps = std.num.min<f32>(metres / secs / long, 2.2)
+                life.Gait { act: act + (if runs { scene.RUNS } else { scene.STALKS }), was_act: act + (if runs { scene.RUNS } else { scene.STALKS }), go: 0.7, phase: fraction(wrapped(s.system.now * steps.to_f64()) + odd.to_f32() / 1000.0), rate: steps }
+            } else if h.fighting > 0u64 {
+                // Each strikes in a time of their own, and draws breath between two blows.
+                let beat = 0.62 + (odd % 100u64).to_f32() / 400.0
+                life.Gait { act: act + scene.STRIKES, was_act: act + scene.STRIKES, go: 0.3, phase: fraction(wrapped(s.system.now * beat.to_f64()) + odd.to_f32() / 1000.0) * 1.35, rate: beat * 1.35 }
+            } else { life.Gait { act: act + scene.WAITS, was_act: act + scene.WAITS } }
+            let g = life.Gait { born: true, secs, way, to_way: way, ..g }
+            let dim: f32 = if h.beast == .Wolf { 0.9 } else { 1.0 }
+            out.push(g.figure(model_of(who), model_size(model_of(who)) * wild_size(h.beast), (ax, ay, ground.lift_at(f, ax, ay)), (bx, by, ground.lift_at(f, bx, by)), odd.to_f32() * 0.01, ui.Color { r: dim, g: dim * 0.95, b: dim * 0.87, a: 1.0 }))
+        }
+    }
+    for d in s.downed {
+        let gone = s.system.now - d.at
+        if gone > LIES || gone < 0.0 { continue }
+        let act = acts_from(d.who) + scene.DIES
+        let g = life.Gait { born: true, act, was_act: act, secs: 1.1, phase: std.num.min<f32>((gone / 0.8).to_f32(), 1.0), rate: if gone < 0.8 { 1.25 } else { 0.0 }, way: d.way, to_way: d.way }
+        let lift = ground.lift_at(f, d.x, d.y)
+        let a: f32 = if gone > LIES - 1.5 { ((LIES - gone) / 1.5).to_f32() } else { 1.0 }
+        out.push(g.figure(model_of(d.who), model_size(model_of(d.who)) * (match d.who { .Beast(b) => wild_size(b), _ => SMALL * 0.72 }), (d.x, d.y, lift), (d.x, d.y, lift), d.odd.to_f32() * 0.01, ui.Color { r: 0.85, g: 0.78, b: 0.72, a }))
+    }
+    out
+}
+
+/// What is over a whole number.
+priv fn fraction(x: f32) -> f32 { x - std.f32.floor(x) }
+
+/// A number too large for its parts to be kept, as what it is over the last thousand.
+priv fn wrapped(x: f64) -> f32 { (x - std.f64.floor(x / 1000.0) * 1000.0).to_f32() }
+
+/// Keeps those of each horde who fall as the world goes on: `was` is what there was before.
+fn App.count_fallen(mut s: App, was: Vec<rules.Horde>) {
+    let now = s.system.now
+    if s.downed.len() > 0u64 { s.downed = [d for d in s.downed if now - d.at < LIES] }
+    for h in was {
+        if !s.horde_seen(h) || h.fighting == 0u64 { continue }
+        let left = if s.kept.world.horde_at(h.id) is .Some(k) { s.kept.world.hordes[k].many } else {
+            // Gone: all of them fell, unless the soldiers did.
+            let slain = false
+            for n in s.kept.world.news { if n.at + 600u64 > s.kept.world.now && n.what is .Slew(b, _, _, _) && b == h.beast { slain = true } }
+            if slain { 0u64 } else { h.many }
+        }
+        let (dx, dy) = s.horde_facing(h)
+        let (fx, fy) = s.map.frame.place(h.tx.to_f32(), h.ty.to_f32())
+        let (gx, gy) = s.map.frame.place(h.tx.to_f32() + dx, h.ty.to_f32() + dy)
+        // Ours, where the first of their line stood.
+        if s.kept.world.horde_at(h.id) is .Some(k) {
+            for i in h.felled..s.kept.world.hordes[k].felled {
+                let along = ((i * 5u64) % 7u64).to_f32() * 0.4 - 1.2
+                let (x, y) = s.map.frame.place(h.tx.to_f32() + dx * 1.05 - dy * along, h.ty.to_f32() + dy * 1.05 + dx * along)
+                s.downed.push(Downed { who: .Guard(if i % 3u64 == 2u64 { .Archer } else { .Spearman }), x, y, way: life.way(fx - gx, fy - gy), at: now, odd: rules.mix(h.id, i, 43u64) % 1000u64 })
+            }
+        }
+        for i in left..h.many {
+            let (tx, ty) = s.horde_man(h, i, h.fighting.to_f32() + 1000.0)
+            let (x, y) = s.map.frame.place(tx, ty)
+            s.downed.push(Downed { who: .Beast(h.beast), x, y, way: life.way(gx - fx, gy - fy), at: now, odd: rules.mix(h.id, i, 41u64) % 1000u64 })
+        }
+    }
+}
+
+/// A red ring at the feet of each of them and a red light in it, so that they are seen in the dark.
+fn App.horde_glows(s: App, dark: f32) -> (life.World, life.World) {
+    let f = s.map.frame
+    let (rings, out) = (empty(f), empty(f))
+    let ground = s.map.under.surface
+    let now = s.kept.world.now
+    let base = now.saturating_sub(5000u64)
+    for h in s.kept.world.hordes {
+        if !s.horde_seen(h) { continue }
+        let near = rules.Horde { since: h.since.saturating_sub(base), next: h.next.saturating_sub(base), fighting: if h.fighting == 0u64 { 0u64 } else { std.num.max<u64>(h.fighting.saturating_sub(base), 1u64) }, sore: [], ..h.clone() }
+        let at = (now - base).to_f32()
+        let secs: f32 = 1.1
+        let tint = ui.Color { r: 1.0, g: 0.16, b: 0.08, a: 0.18 + 0.20 * dark }
+        let size: f32 = if h.beast == .Troll { 0.62 } else if h.beast == .Wolf { 0.36 } else { 0.27 }
+        for i in 0..h.many {
+            let (atx, aty) = s.horde_man(near, i, at)
+            let (tox, toy) = s.horde_man(near, i, at + secs * s.kept.speed.to_f32())
+            let (ax, ay) = f.place(atx, aty)
+            let (bx, by) = f.place(tox, toy)
+            go_to(mut rings, life.Sprite { cut: ring_cut(), size: size * 2.1, x: ax, y: ay, lift: ground.lift_at(f, ax, ay), flat: true, glows: true, tint: ui.Color { a: 0.35 + 0.25 * dark, ..tint } }, bx, by, ground.lift_at(f, bx, by), secs)
+            go_to(mut out, life.Sprite { cut: pool_cut(), size, x: ax, y: ay, lift: ground.lift_at(f, ax, ay), flat: true, glows: true, late: true, tint }, bx, by, ground.lift_at(f, bx, by), secs)
+        }
+    }
+    (rings, out)
+}
+
+/// The lamps of the map, and before them the torches where there is a fight.
+fn App.fight_lamps(s: App, move there: life.Lamps, dark: f32) -> life.Lamps {
+    if dark <= 0.0 { return there }
+    let all: Vec<life.Lamp> = []
+    for k in 0..s.kept.world.hordes.len() {
+        let h = s.kept.world.hordes[k]
+        if !s.horde_seen(h) { continue }
+        let at = (h.tx, h.ty)
+        if h.fighting == 0u64 {
+            // Those at home wait for them with torches.
+            if s.kept.world.towns[0u64].garrison().total() == 0u64 { continue }
+            let .Some((fx, fy, _)) = s.kept.world.field(s.land, k) else { continue }
+            at = (fx, fy)
+        }
+        let (x, y) = s.map.frame.place(at.0.to_f32(), at.1.to_f32())
+        all.push(life.Lamp { x, y, reach: 180.0, strong: 0.95 })
+    }
+    for one in there.all { all.push(one) }
+    life.Lamps { all, night: there.night }
+}
+
+/// Over each horde that fights, how much of it is left.
+fn App.horde_bars(s: App) -> life.World {
+    let f = s.map.frame
+    let out = empty(f)
+    for h in s.kept.world.hordes {
+        if h.fighting == 0u64 || !s.horde_seen(h) { continue }
+        let (x, y) = f.place(h.tx.to_f32(), h.ty.to_f32())
+        let lift = s.map.under.surface.lift_at(f, x, y) + (if h.beast == .Troll { 40.0f32 } else { 28.0f32 })
+        let n = std.num.min<u64>(h.many * 12u64 / std.num.max<u64>(h.came, 1u64), 11u64)
+        out.sprites.push(life.Sprite { cut: bar_cut(), x, y, ahead: 90.0, lift, glows: true, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } })
+        out.sprites.push(life.Sprite { cut: LIVES[n], x, y: y + 0.4, ahead: 95.0, lift: lift + 1.0, glows: true, tint: ui.Color { r: 0.86, g: 0.16, b: 0.12, a: 1.0 } })
+    }
+    out
+}
+
+/// A line of soldiers, where each stands, the way they look, and whether they fight already.
+struct Ranks { places: Vec<(f32, f32)>, dx: f32, dy: f32, fights: bool }
+
+/// Where the soldiers of a company stand who fight a horde: rows of six across its way, the bows last; behind the wall,
+/// while there is one. None when they are in no such fight.
+fn horde_ranks(w: rules.World, l: rules.Land, town: u64, g: rules.Group, before: u64, n: u64, f: Frame) -> Option<Ranks> {
+    for k in 0..w.hordes.len() {
+        let h = w.hordes[k]
+        if h.town != town { continue }
+        let t = w.towns[town]
+        let (at, wall, fights) = if h.fighting > 0u64 {
+            if !w.stands_to(k, g) { continue }
+            ((h.tx, h.ty), h.wall, true)
+        } else {
+            // Those at home come out and wait where they will be met.
+            if !t.holds(g) || g.battle != 0u64 { continue }
+            let .Some((x, y, wall)) = w.field(l, k) else { continue }
+            ((x, y), wall, false)
+        }
+        let (tx, ty) = if h.mood == .Den || t.steps(at.0, at.1) > rules.RING + 2u64 { if (g.tx, g.ty) == at { (at.0.to_f32() + 0.7, at.1.to_f32() + 0.7) } else { (g.tx.to_f32(), g.ty.to_f32()) } } else { (t.tx.to_f32(), t.ty.to_f32()) }
+        let (dx, dy) = unit_of(tx - at.0.to_f32(), ty - at.1.to_f32())
+        let from: f32 = if wall { 2.0 } else { 0.95 }
+        let out: Vec<(f32, f32)> = []
+        for i in 0..n {
+            let (row, col) = ((before + i) / 6u64, (before + i) % 6u64)
+            let along = (col.to_f32() - 2.5 + (if row % 2u64 == 1u64 { 0.3f32 } else { 0.0 })) * 0.42
+            let deep = from + row.to_f32() * 0.42
+            out.push(f.place(at.0.to_f32() + dx * deep - dy * along, at.1.to_f32() + dy * deep + dx * along))
+        }
+        return .Some(Ranks { places: move out, dx: 0.0 - dx, dy: 0.0 - dy, fights })
+    }
+    .None
+}
+
+/// The horde a tap is on.
+fn App.horde_tapped(s: App, tap: life.Tap) -> Option<u64> {
+    let r = life.Round.of(tap.turn)
+    let f = s.map.frame
+    let now = s.kept.world.now.to_f32()
+    let found: Option<u64> = .None
+    let least: f32 = 900.0
+    for h in s.kept.world.hordes {
+        if !s.horde_seen(h) { continue }
+        for i in 0..h.many {
+            let (tx, ty) = s.horde_man(h, i, now)
+            let (x, y) = f.place(tx, ty)
+            let (dx, dy) = r.on(tap.x - x, tap.y - y)
+            let up = dy + s.map.under.surface.lift_at(f, x, y) + 9.0
+            let off = dx * dx + up * up
+            if off < least { least = off; found = .Some(h.id) }
+        }
+    }
+    found
+}
+
+/// The lair a tap is on, if anything lives in it.
+fn App.lair_tapped(s: App, tap: life.Tap) -> Option<u64> {
+    let .Some((tx, ty)) = s.map.under.surface.tapped(s.map.frame, tap) else { return .None }
+    for k in 0..s.kept.world.lairs.len() {
+        let l = s.kept.world.lairs[k]
+        if l.lives(s.kept.world.now) && !s.kept.world.lair_empty(k) && s.map.seen[l.ty * s.land.size + l.tx] > 0u8 && rules.far_sq(l.tx, l.ty, tx, ty) <= 2u64 { return .Some(k) }
+    }
+    .None
+}
+
+/// What is said of a horde that is tapped.
+fn App.what_horde(s: App, id: u64) -> Option<Picked> {
+    let .Some(k) = s.kept.world.horde_at(id) else { return .None }
+    let h = s.kept.world.hordes[k]
+    let there = wait_words(s.kept.world.horde_there(s.land, k).saturating_sub(s.kept.world.now) / s.kept.speed)
+    let detail = if h.fighting > 0u64 { if h.wall { "At your wall." } else { "In a fight." } }
+        else if h.mood == .Goes { if h.loot.total() > 0u64 { "Going home with ${goods_words(h.loot)}. Catch them and it is yours again." } else { "Going home." } }
+        else { "Coming for your town, there in $there." }
+    .Some(Picked { title: horde_words(h.beast, h.many), detail, offer: .Fight(.Horde(id)) })
+}
+
+/// Everybody at home against a horde, or to a lair to clear it.
+fn App.fall_on(mut s: App, goal: rules.Goal) {
+    let all = s.kept.world.towns[0u64].garrison()
+    s.picked = .None
+    if all.total() == 0u64 { s.panel = .People; return }
+    let _ = s.give(.Send(.Home, all, goal))
+}
+
+/// The newest thing told of the wilds that has not been put away yet: when it was, its picture, what it says, and whether it
+/// is bad.
+struct NightTale { at: u64, picture: str, title: str, detail: str, bad: bool, id: Option<u64> }
+
+fn App.night_tale(s: App) -> Option<NightTale> {
+    let w = s.kept.world
+    let last: Option<rules.News> = .None
+    for n in w.news {
+        if n.town != 0u64 || n.at <= s.kept.told { continue }
+        if n.what is .Stalked(_, _) | .Fended(_, _, _) | .Slew(_, _, _, _) | .Ravaged(_, _, _, _) { last = .Some(n) }
+    }
+    let .Some(n) = last else { return .None }
+    // Nobody wants to hear of it half a day later.
+    if n.at + 6u64 * rules.HOUR < w.now { return .None }
+    let id: Option<u64> = .None
+    let there = ""
+    let (fights, wall) = (false, false)
+    for k in 0..w.hordes.len() {
+        if w.hordes[k].town != 0u64 || w.hordes[k].mood == .Den { continue }
+        id = .Some(w.hordes[k].id)
+        fights = w.hordes[k].fighting > 0u64
+        wall = w.hordes[k].wall
+        there = wait_words(w.horde_there(s.land, k).saturating_sub(w.now) / s.kept.speed)
+    }
+    let (title, detail, bad) = match n.what {
+        .Stalked(b, many) => ("${horde_words(b, many)} in the dark", if id is .None { "Coming for your town." } else if fights { if wall { "They are at your wall." } else { "Your soldiers fight them." } } else if s.kept.world.towns[0u64].armed() == 0u64 && s.kept.world.towns[0u64].wall_left(w.now) == 0u64 { "There in $there, and nobody of yours is armed." } else { "Coming for your town, there in $there." }, true)
+        .Fended(_, fell, ours) => ("They turn back", "${counted_fallen(fell)}${if ours > 0u64 { " You lost ${soldiers_words(ours)}." } else { "" }}", false)
+        .Slew(b, many, ours, won) => ("${horde_words(b, many)} slain", "${if ours > 0u64 { "You lost ${soldiers_words(ours)}." } else { "Nobody of yours fell." }} ${if won > 0u64 { "$won goods from their lair are yours." } else { "" }}", false)
+        .Ravaged(_, killed, took, fell) => {
+            let lost: Vec<str> = []
+            if killed > 0u64 { lost.push(if killed == 1u64 { "A villager is dead" } else { "$killed villagers are dead" }) }
+            if took > 0u64 { lost.push("$took goods are gone") }
+            if fell is .Some(k) { lost.push("your ${lower(k)} is down") }
+            let said = ""
+            for i in 0..lost.len() { said = if i == 0u64 { lost[0u64].clone() } else { "$said, ${lost[i]}" } }
+            ("Nobody stood in their way", if said == "" { "They found nothing." } else { "$said." }, true)
+        }
+        _ => return .None
+    }
+    .Some(NightTale { at: n.at, picture: if bad { "horn" } else { "spearman" }, title, detail, bad, id })
+}
+
+priv fn counted_fallen(n: u64) -> str { if n == 0u64 { "None of them fell." } else if n == 1u64 { "One of them fell." } else { "$n of them fell." } }
+
+/// What is told of the wilds, as a line at the foot: to look there, or to put it away.
+fn App.night_card(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let .Some(t) = s.night_tale() else { return }
+    s.night_card_for(mut v, e, t)
+}
+
+fn App.night_card_for(s: App, mut v: ui.View<Msg>, e: vein.Env, t: NightTale) {
+    slim(mut v, e, "night", t.picture.clone(), t.title.clone(), t.detail.clone(), t.bad) { mut v =>
+        let keys: Vec<Key> = [Key { key: "done", words: "×", said: "Dismiss", tap: .Told(t.at), grow: false }]
+        if t.id is .Some(id) { keys.push(Key { key: "look", words: "Look", said: "Look", tap: .LookHorde(id), strong: true, grow: false, min_w: 72.0 }) }
+        key_row(mut v, e, "do", keys, false)
+    }
+}

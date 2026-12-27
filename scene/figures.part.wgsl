@@ -1,4 +1,3 @@
-// ---- The figure: the same in every figure shader. Change it in figures.part.wgsl.txt and run `node scene/parts.mjs`.
 // People and beasts as models: a mesh with painted colours, moved by bones that this file bends. One record is one
 // figure. It needs a depth buffer.
 
@@ -11,13 +10,6 @@ struct Numbers {
 @group(0) @binding(3) var<uniform> numbers: Numbers;
 @group(0) @binding(4) var paint: texture_2d_array<f32>;
 
-struct Figure {
-    @location(0) at: vec4<f32>,   // the foot's place, points to a metre, which way it faces (0 to the viewer, turning to the right)
-    @location(1) how: vec4<f32>,  // what it does, how far through it is (0 to 1), how fast it goes, which of many
-    @location(2) tint: vec4<f32>, // unorm8: multiplied into it, and how much of it is there; with 0 it is its own shadow
-    @location(7) from_: vec4<f32>, // what it did before: that, how far, how fast; and how much of it is gone (over 1: also in the cloth)
-    @location(8) lift: vec2<f32>, // how far above its place on the ground it stands
-}
 struct Corner {
     @location(3) p: vec4<f32>,  // unorm16, five metres long from two below
     @location(4) n: vec4<f32>,  // snorm8, the last how light it is there
@@ -37,23 +29,11 @@ struct Out {
     @location(8) half_: vec3<f32>,
 }
 
-const TAU: f32 = 6.2831853;
-// The camera looks down so that a tile is twice as wide as high.
-const DOWN: f32 = 0.5;
-const FLAT: f32 = 0.8660254;
-
-var<private> turn: array<vec3<f32>, 20>;
 var<private> beast: bool;
 var<private> king: bool;
 const CLOTH: u32 = 19u;
 const RAG: u32 = 170u;   // a strip: its corner lies as many millimetres aside of its middle as it is over this
 const CLOTH_LONG: f32 = 3.0;
-var<private> root: vec3<f32>;
-
-fn about_x(v: vec3<f32>, a: f32) -> vec3<f32> { let c = cos(a); let s = sin(a); return vec3<f32>(v.x, v.y * c - v.z * s, v.y * s + v.z * c); }
-fn about_y(v: vec3<f32>, a: f32) -> vec3<f32> { let c = cos(a); let s = sin(a); return vec3<f32>(v.x * c + v.z * s, v.y, v.z * c - v.x * s); }
-fn about_z(v: vec3<f32>, a: f32) -> vec3<f32> { let c = cos(a); let s = sin(a); return vec3<f32>(v.x * c - v.y * s, v.x * s + v.y * c, v.z); }
-fn bent(v: vec3<f32>, r: vec3<f32>) -> vec3<f32> { return about_y(about_x(about_z(v, r.z), r.x), r.y); }
 
 const HIP: i32 = 0; const CHEST: i32 = 1; const HEAD: i32 = 2;
 const ARM: i32 = 3; const FORE: i32 = 4; const HAND: i32 = 5;   // the left; the right ones are 3 further
@@ -130,49 +110,6 @@ fn parent(i: i32) -> i32 {
     }
 }
 
-// A point (w 1) or a direction (w 0) of the model, carried by bone `k` and all it hangs from.
-fn carried(v: vec4<f32>, k: i32) -> vec3<f32> {
-    var p = v.xyz; var i = k;
-    for (var n = 0; n < 7; n++) {
-        if (i < 0) { break; }
-        let c = pivot(i) * v.w;
-        p = bent(p - c, turn[i]) + c;
-        i = parent(i);
-    }
-    return p + root * v.w;
-}
-
-// Bends the limb that begins at bone `first` so that its third joint comes to `to` (y, z), with the middle one
-// forward (`way` 1) or back (-1), and turns what follows by `tip` from how it stood. The body must be posed before.
-fn limb(first: i32, to: vec2<f32>, way: f32, out: f32, tip: f32) {
-    let up = parent(first);
-    var lean = 0.0; var i = up;
-    for (var n = 0; n < 4; n++) { if (i < 0) { break; } lean += turn[i].x; i = parent(i); }
-    let from_ = carried(vec4<f32>(pivot(first), 1.0), up);
-    let a = pivot(first + 1) - pivot(first); let b = pivot(first + 2) - pivot(first + 1);
-    let la = length(a.yz); let lb = length(b.yz);
-    let v = vec2<f32>(to.y - from_.z, from_.y - to.x);
-    let d = clamp(length(v), abs(la - lb) + 0.01, la + lb - 0.004);
-    let bend = way * acos(clamp((la * la + d * d - lb * lb) / (2.0 * la * d), -1.0, 1.0));
-    let fold = way * (3.14159265 - acos(clamp((la * la + lb * lb - d * d) / (2.0 * la * lb), -1.0, 1.0)));
-    let first_to = atan2(v.x, v.y) + bend;
-    let a1 = atan2(a.z, -a.y) - first_to - lean;
-    let a2 = atan2(b.z, -b.y) - (first_to - fold) - lean - a1;
-    turn[first] = vec3<f32>(a1, 0.0, out);
-    turn[first + 1] = vec3<f32>(a2, 0.0, 0.0);
-    turn[first + 2] = vec3<f32>(tip - a1 - a2 - lean, 0.0, -out);
-}
-fn ease(x: f32) -> f32 { let t = clamp(x, 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
-fn over(a: f32, b: f32, x: f32) -> f32 { return ease((x - a) / (b - a)); }
-
-// Where a foot is in its step: ahead of the hip, over the ground, and how it tips. `stand` is the share it is on the ground.
-fn tread(phase: f32, long: f32, high: f32, stand: f32) -> vec3<f32> {
-    let p = fract(phase);
-    if (p < stand) { let t = p / stand; return vec3<f32>(mix(0.5, -0.5, t) * long, 0.0, mix(-0.30, 0.0, over(0.0, 0.25, t)) + 0.55 * over(0.65, 1.0, t)); }
-    let t = (p - stand) / (1.0 - stand);
-    return vec3<f32>(mix(-0.5, 0.5, ease(t)) * long, high * sin(3.14159 * pow(t, 0.8)), mix(0.55, -0.30, ease(t)) + 0.25 * sin(3.14159 * t));
-}
-
 // One leg: its foot `ahead` of where it hangs, `over` the ground and tipped by `tip`.
 fn leg(first: i32, f: vec3<f32>, out: f32) {
     limb(first, vec2<f32>(0.115 + f.y + 0.10 * max(f.z, 0.0), f.x - 0.018 - 0.06 * max(f.z, 0.0)), 1.0, out, f.z);
@@ -185,10 +122,8 @@ fn arm(first: i32, swing: f32, away: f32, fold: f32, twist: f32, wrist: vec3<f32
 }
 
 // What the assassin does: 0 waits, 1 steals along, 2 runs, 3 strikes, 4 falls back, 5 dies, 6 leaps.
-fn pose(how: vec4<f32>) {
+fn pose_assassin(how: vec4<f32>) {
     let what = i32(how.x + 0.5); let t = how.y; let a = t * TAU; let breath = sin(door.time * 1.9 + how.w * 7.0);
-    root = vec3<f32>(0.0);
-    for (var i = 0; i < 20; i++) { turn[i] = vec3<f32>(0.0); }
     if (what == 5) {
         // The knees give, then he lies on his back.
         let k = over(0.0, 0.45, t); let d = over(0.25, 1.0, t);
@@ -248,9 +183,7 @@ fn pose(how: vec4<f32>) {
 // What the king does, and all who are built like him, by the same numbers (an archer's begin at 300): he is heavy, stands straight, and his sword comes from above.
 fn pose_king(how: vec4<f32>) {
     let what = i32(how.x + 0.5) % 100; let bow = how.x > 299.0; let t = how.y; let a = t * TAU; let breath = sin(door.time * 1.6 + how.w * 7.0);
-    if (what == 5) { pose(vec4<f32>(5.0, how.yzw)); let d = over(0.4, 1.0, t); turn[ARM + 5] = vec3<f32>(1.35 * d, 0.0, 0.0); return; }
-    root = vec3<f32>(0.0);
-    for (var i = 0; i < 20; i++) { turn[i] = vec3<f32>(0.0); }
+    if (what == 5) { pose_assassin(vec4<f32>(5.0, how.yzw)); let d = over(0.4, 1.0, t); turn[ARM + 5] = vec3<f32>(1.35 * d, 0.0, 0.0); return; }
     if (what == 6) {
         // Aside, behind his shoulder.
         let up = sin(3.14159 * clamp(t, 0.0, 1.0));
@@ -305,8 +238,6 @@ fn reach(first: i32, swing: f32, away: f32, fold: f32, twist: f32, hand: f32) {
 // What the beast does: 0 waits, 1 stalks, 2 runs, 3 strikes and bites, 4 falls back, 5 dies.
 fn pose_beast(how: vec4<f32>) {
     let what = i32(how.x + 0.5) - 100; let t = how.y; let a = t * TAU; let breath = sin(door.time * 2.1 + how.w * 7.0);
-    root = vec3<f32>(0.0);
-    for (var i = 0; i < 20; i++) { turn[i] = vec3<f32>(0.0); }
     turn[17] = vec3<f32>(0.10 + 0.06 * breath, 0.22 * sin(door.time * 1.3 + how.w * 5.0), 0.0);
     if (what == 1) {
         // Upright and bent low, the shoulders rolling, the hands swinging by the knees.
@@ -363,27 +294,9 @@ fn pose_beast(how: vec4<f32>) {
     paw(11, vec3<f32>(0.13, 0.0, 0.0) + hop * vec3<f32>(1.35, 1.3, 1.0), 1.0, 0.07); paw(14, vec3<f32>(-0.13 - 0.10 * j, 0.0, 0.0) + hop * vec3<f32>(0.55, 0.5, 1.0), 1.0, -0.07);
 }
 
-// The body as it stood `ago` turns of its step back, between what it did and what it does.
-fn stand(f: Figure, ago: f32) {
-    let gone = ease(clamp(f.from_.w - ago * 1.2, 0.0, 1.0));
-    var kept: array<vec3<f32>, 20>; var at = vec3<f32>(0.0);
-    for (var k = select(0, 1, gone > 0.999); k < 2; k++) {
-        var h = f.how;
-        if (k == 0) { h = vec4<f32>(f.from_.xyz, h.w); }
-        let once = i32(h.x) % 100 > 2;
-        h.y = select(h.y - ago, max(h.y - ago * 0.8, 0.0), once);
-        if (beast) { pose_beast(h); } else if (king) { pose_king(h); } else { pose(h); }
-        if (k == 0) { kept = turn; at = root; }
-    }
-    if (gone > 0.999) { return; }
-    for (var i = 0; i < 18; i++) { turn[i] = mix(kept[i], turn[i], gone); }
-    root = mix(at, root, gone);
-}
-
-// The land's numbers are of a picture, whose points down are half as far as those across; the door's ground is flat and
-// tilts by itself. A floor that is not tilted is as it is painted.
-fn laid(p: vec2<f32>) -> vec2<f32> { return vec2<f32>(p.x, p.y / max(length(door.orbit.zw), 0.01)); }
-fn on_screen(p: vec2<f32>) -> vec2<f32> { return door_on_screen(vec3<f32>(laid(p), 0.0)); }
+// Whoever dies as the assassin does is posed as him first.
+fn pose(how: vec4<f32>) { if (beast) { pose_beast(how); } else if (king) { pose_king(how); } else { pose_assassin(how); } }
+fn once(act: f32) -> bool { return i32(act) % 100 > 2; }
 
 @vertex fn vs(f: Figure, shape: Corner, @builtin(vertex_index) nth: u32) -> Out {
     let c = shape; let c_p = c.p.xyz * 5.0 - 2.0;
@@ -434,22 +347,13 @@ fn on_screen(p: vec2<f32>) -> vec2<f32> { return door_on_screen(vec3<f32>(laid(p
         n = mix(carried(vec4<f32>(c.n.xyz, 0.0), a), carried(vec4<f32>(c.n.xyz, 0.0), b), w);
     }
     var o: Out;
-    // Ground that is turned turns them with it.
-    let way = f.at.w - atan2(door.orbit.z * 2.0, door.orbit.x);
-    p = about_y(p, way); n = normalize(about_y(n, way));
-    // With no alpha in its tint a record is the shadow of the figure, thrown flat on the ground.
-    let shadow = f.tint.a < 0.01; o.tint = f.tint;
-    if (shadow) { let l = normalize(numbers.toward.xyz); p = vec3<f32>(p.x - l.x / max(l.y, 0.55) * p.y, 0.0, p.z - l.z / max(l.y, 0.55) * p.y); }
-    let foot = on_screen(f.at.xy) - vec2<f32>(0.0, f.lift.x * door.zoom);
-    var s = foot + vec2<f32>(p.x, p.z * DOWN - p.y * FLAT) * f.at.z * door.zoom;
-    o.screen = s;
-    o.place = door_place(s);
-    // Nearer to the viewer is a smaller depth, as all that stands on the ground has it (sky.part.wgsl.txt).
-    let far = door.box_rect.w / max(door.zoom, 0.0001) * 1.3 + 1800.0;
-    let y = dot(door.orbit.zw, laid(f.at.xy)) + (door.origin.y - door.box_rect.y - door.box_rect.w * 0.5) / max(door.zoom, 0.0001);
-    o.place.z = clamp(0.5 - (y + f.lift.x / 3.0 + 1.5 + (p.z * DOWN + p.y * FLAT / 3.0) * f.at.z) / far, 0.001, 0.999);
-    // Each triangle of a shadow lies under the ones before it, so that no place is darkened twice.
-    if (shadow) { o.place.z = 0.90 + 0.09 * f32(nth) / 65536.0; }
+    p = faced(f, p); n = normalize(faced(f, n));
+    let shadow = is_shadow(f); o.tint = f.tint;
+    if (shadow) { p = thrown(p, numbers.toward.xyz); }
+    let s = stood(f, p, nth);
+    o.screen = s.xy;
+    o.place = door_place(s.xy);
+    o.place.z = s.z;
     o.dark = select(0.0, 0.25, c.b.y >= CLOTH) + select(0.0, 0.6, shadow);   // a quarter more: cloth, which has two sides
     o.uv = c.uv; o.n = n; o.at = p; o.shade = c.n.w * 2.0 * select(1.0, 1.0 - 0.80 * w, c.b.y > 60u);
     // The same for every pixel of every figure: the way the light comes, and half way to the eye.
@@ -458,4 +362,3 @@ fn on_screen(p: vec2<f32>) -> vec2<f32> { return door_on_screen(vec3<f32>(laid(p
     o.half_ = normalize(lit_way + vec3<f32>(0.0, DOWN, FLAT));
     return o;
 }
-// ---- End of the figure.

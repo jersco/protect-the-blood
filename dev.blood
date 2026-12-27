@@ -157,12 +157,12 @@ priv fn App.step_by_words(mut s: App, step: str, mut cmds: ui.Cmds<Msg>) {
                 for i in 0..10u64 {
                     let own = if (c ?? 0u64) == 0u64 { i } else { 1u64 }
                     let seed = ((r * 977u64 + own * 6151u64) % 65536u64).to_u16()
-                    s.map.world.sprites.push(scene.Sprite { cut: scene.person(kinds[r].to_u8(), if (c ?? 0u64) == 0u64 { 0.10 + i.to_f32() * 0.031 } else { 0.06 }, i.to_f32() / 10.0), x: x + (i.to_f32() - 4.5) * 10.5, y: y + (r.to_f32() - 3.5) * 12.0, lift, seed, tint: colour(own % 7u64) })
+                    s.map.world.sprites.push(life.Sprite { cut: life.person(kinds[r].to_u8(), if (c ?? 0u64) == 0u64 { 0.10 + i.to_f32() * 0.031 } else { 0.06 }, i.to_f32() / 10.0), x: x + (i.to_f32() - 4.5) * 10.5, y: y + (r.to_f32() - 3.5) * 12.0, lift, seed, tint: colour(own % 7u64) })
                     s.map.packed.join(s.map.world, s.map.world.sprites.len() - 1u64)
                 }
             }
         }
-        "beast" => if s.map.packed.home_of(what, c ?? 0u64) is .Some((x, y)) { if s.map.frame.tile(x, y) is .Some(at) { s.go_to(at, (b ?? 300u64).to_f32() / 100.0, mut cmds) } }
+        "beast" => if scene.home_of(s.map.packed, what, c ?? 0u64) is .Some((x, y)) { if s.map.frame.tile(x, y) is .Some(at) { s.go_to(at, (b ?? 300u64).to_f32() / 100.0, mut cmds) } }
         "all" => s.on_dev(.All, mut cmds)
         "turn" => s.face((a ?? 0u64).to_f32())
         "adrift" => s.update(.Roam(.Adrift((a ?? 1u64) == 1u64)), mut cmds)
@@ -209,6 +209,18 @@ priv fn App.step_by_words(mut s: App, step: str, mut cmds: ui.Cmds<Msg>) {
             for who in s.map.roll.gangs[g] { if who != 0u64 && some.len() < (b ?? 1u64) { some.push(who) } }
             s.choose_workers(some)
         }
+        // Everybody at home to the nearest lair, or after the horde that is out; and the eye to the lair or to the soldiers.
+        "fall" => {
+            let t = s.kept.world.towns[0u64]
+            let (best, least) = (0u64, 0xFFFFFFFFu64)
+            for k in 0..s.kept.world.lairs.len() {
+                let l = s.kept.world.lairs[k]
+                let off = t.steps(l.tx, l.ty)
+                if l.lives(s.kept.world.now) && l.beast != .Troll && off < least { least = off; best = k }
+            }
+            if what == "horde" { if s.kept.world.hordes.len() > 0u64 { s.fall_on(.Horde(s.kept.world.hordes[0u64].id)) } } else { s.fall_on(.Tile(s.kept.world.lairs[best].tx, s.kept.world.lairs[best].ty)) }
+        }
+        "troops" => for g in s.kept.world.towns[0u64].groups { if g.goal != .Home { s.go_to((g.tx, g.ty), (a ?? 200u64).to_f32() / 100.0, mut cmds); break } }
         "send" => s.send_workers(match what { "wood" => .Gang(.Wood), "food" => .Gang(.Food), "stone" => .Gang(.Stone), "gold" => .Gang(.Gold), "site" => .Site(b ?? 0u64, c ?? 0u64), _ => .Rest })
         "yard" => { let kind: rules.Kind = match what { "barracks" => .Barracks, "stable" => .Stable, "camp" => .LumberCamp, "quarry" => .Quarry, "farm" => .Farm, _ => .Hall }; for x in s.kept.world.towns[0u64].buildings { if x.kind == kind { s.update(.Site(x.tx, x.ty), mut cmds); break } } }
         "train" => for _ in 0..(b ?? 1u64) { let _ = s.give(.Train(match what { "spearman" => .Spearman, "archer" => .Archer, "rider" => .Rider, "scout" => .Scout, "cart" => .Cart, _ => .Villager })) }
@@ -232,7 +244,7 @@ priv fn App.step_by_words(mut s: App, step: str, mut cmds: ui.Cmds<Msg>) {
         }
         "tap" => if a is .Some(x) && b is .Some(y) {
             let (px, py) = s.map.frame.place(x.to_f32(), y.to_f32())
-            s.update(.Tapped(scene.Tap { x: px, y: py }), mut cmds)
+            s.update(.Tapped(life.Tap { x: px, y: py }), mut cmds)
         }
         "watch" => if s.kept.world.reports.len() > 0u64 { s.update(.Watch(s.kept.world.reports[s.kept.world.reports.len() - 1u64].id), mut cmds) }
         "house" => if b is .Some(k) { s.update(.Inside(.Look(a ?? 0u64, k, c ?? 0u64)), mut cmds) }
@@ -248,6 +260,21 @@ priv fn App.step_by_words(mut s: App, step: str, mut cmds: ui.Cmds<Msg>) {
         "found" => { s.kept.world.finds_you(a ?? 1u64); s.dirty = true }
         // Your town as the neighbours would have built it in so many days, and then yours.
         "settled" => { s.kept.world = settled(s.kept.world.seed, s.kept.world.towns.len(), a ?? 2u64); s.dirty = true }
+        // The next dusk, when something sets out; and so many soldiers of each kind; `raid:14` has them 14 tiles away.
+        "raid" => { let at = s.kept.world.dusk_due(); s.kept.world.advance(s.land, at)
+            // On until they are so many tiles from the hall.
+            if a is .Some(near) {
+                for _ in 0..2000u64 {
+                    if s.kept.world.hordes.len() == 0u64 || s.kept.world.towns[0u64].steps(s.kept.world.hordes[0u64].tx, s.kept.world.hordes[0u64].ty) <= near || s.kept.world.hordes[0u64].fighting > 0u64 { break }
+                    let then = s.kept.world.now + 60u64
+                    s.kept.world.advance(s.land, then)
+                }
+            }
+            s.kept.seen = s.kept.world.now
+            s.dirty = true
+        }
+        "pack" => if s.kept.world.hordes.len() > 0u64 { let h = (s.kept.world.hordes[0u64].tx, s.kept.world.hordes[0u64].ty); s.go_to(h, (a ?? 300u64).to_f32() / 100.0, mut cmds) }
+        "army" => { s.kept.world.levy(rules.Troops { spearmen: a ?? 6u64, archers: b ?? 4u64, riders: c ?? 0u64 }); s.dirty = true }
         "hide" => { s.kept.world.hides_now(s.land, a ?? 1u64); s.dirty = true }
         "strike" => s.tell_mine(.Strike(0u64))
         "go" => if a is .Some(x) && b is .Some(z) { s.tell_mine(.Go(0u64, x.to_i64(), z.to_i64())) }

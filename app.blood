@@ -1,4 +1,4 @@
-/// One town on the land, played on this device: the rules of realm/rules run by the clock, and what they say is drawn.
+/// One town on the land, played on this device: the rules of rules run by the clock, and what they say is drawn.
 namespace realm
 
 /// What has risen from the foot of the screen.
@@ -7,7 +7,7 @@ pub enum Panel { Closed, Build, People, Realm, Court, Dev, Controls, Visit(rules
 
 pub enum Msg {
     Start, Step
-    Tapped(scene.Tap), Close
+    Tapped(life.Tap), Close
     /// A shrine by its name on the map.
     Shrine(u64)
     /// A site by its lowest tile: opened, so many at it, and taken back. And a store opened to say who works for it.
@@ -27,6 +27,8 @@ pub enum Msg {
     Beat(u64)
     /// A saved group, by its digit: saved as it is chosen, chosen again from the keys, and chosen from its chip.
     GroupSave(u64), GroupKey(u64), GroupPick(u64)
+    /// What was told of the wilds is put away; the eye goes to a horde; everybody at home is sent there.
+    Told(u64), LookHorde(u64), FallOn(rules.Goal)
     /// The camera home to the hall, to the newest notice that had a place, and letting go of what is chosen.
     Home, Notice, LetGo
     /// The camera to a tile, and there.
@@ -37,7 +39,7 @@ pub enum Msg {
     /// The workbench.
     Dev(DevMsg)
     /// Where the camera looks, when the ground there is still to be made.
-    Viewed(scene.MeshView)
+    Viewed(life.MeshView)
     /// What happened while you were away has been read; the season's end has; a new map.
     Welcomed, Shut, NewSeason
     /// How many kings the next land is for; whether this realm is to be left for it.
@@ -68,7 +70,7 @@ pub enum Part { Bar, News, Foot, Card, Rail }
 
 /// What is offered to do about the thing tapped.
 @derive(Copy, Eq)
-pub enum Offer { Nothing, BuildHere(u64, u64), Yard(u64, u64), Hands(rules.Res), Send(rules.Place), Stray(rules.Hero), Site(u64, u64), Works(rules.Kind) }
+pub enum Offer { Nothing, BuildHere(u64, u64), Yard(u64, u64), Hands(rules.Res), Send(rules.Place), Stray(rules.Hero), Site(u64, u64), Works(rules.Kind), Fight(rules.Goal) }
 
 /// What the card at the bottom says.
 pub struct Picked { pub title: str, pub detail: str, pub offer: Offer = .Nothing, pub house: Option<(u64, u64, u64)> = .None, pub at: At = .Nowhere }
@@ -92,7 +94,7 @@ pub enum TapPick { Company(u64), Villager(u64) }
 /// fight looked at, the world's second at which you went away while what happened since is still to be read, and the
 /// groups saved on the digits.
 @derive(std.Json)
-pub struct Kept { pub world: rules.World, pub speed: u64, pub wall: f64, pub read: u64 = 0, pub away: Option<u64> = .None, pub seen: u64 = 0, pub graphics: Graphics = .Auto, pub bands: Vec<Band> = [], pub map_hidden: bool = false, pub drags: bool = false, pub still_edges: bool = false }
+pub struct Kept { pub world: rules.World, pub speed: u64, pub wall: f64, pub read: u64 = 0, pub away: Option<u64> = .None, pub seen: u64 = 0, pub graphics: Graphics = .Auto, pub bands: Vec<Band> = [], pub map_hidden: bool = false, pub drags: bool = false, pub still_edges: bool = false, pub told: u64 = 0 }
 
 /// The land of the preview: the home town has wood, open ground and a shore, and every town can be walked to.
 pub const SEED: u64 = 66u64
@@ -112,7 +114,7 @@ pub struct App {
     /// The world as it is drawn, made anew when `shown` no longer says what is in it.
     pub map: Map = first_map()
     /// The models: the assassin, and the beast.
-    shapes: Vec<scene.Shape> = scene.models()
+    shapes: Vec<life.Model> = scene.models()
     shown: u64 = 0
     picked: Option<Picked> = .None
     /// The companies of yours that are chosen, by their numbers; which kind of them alone is told where to go; and why the
@@ -234,6 +236,8 @@ pub struct App {
     floaters: Vec<Floater> = []
     float_runs: u64 = 0
     bursts: Vec<Burst> = []
+    /// Those of a horde who have just fallen: see night.blood.
+    downed: Vec<Downed> = []
     burst_runs: u64 = 0
     /// What the card at the foot and the notices at the top last were, for them to leave with: not saved.
     card_last: CardKind = .None
@@ -249,6 +253,7 @@ pub struct App {
     card_away: u64 = 0u64
     card_placing: Option<Placing> = .None
     card_fencing: Option<Fencing> = .None
+    card_night: Option<NightTale> = .None
     card_has_guide: bool = false
     card_guide_kind: GuideStep = .Camp
     card_guide_picture: str = ""
@@ -263,7 +268,7 @@ impl ui.App<Msg> for App {
     fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { painted(mut g, p) }
     fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
     // Everybody who walks moves by this, not by `draw`.
-    fn frame(mut s: Self, mut f: ui.Frame) { s.beat = f.time; scene.frame(mut f) }
+    fn frame(mut s: Self, mut f: ui.Frame) { s.beat = f.time; life.frame_with(mut f, scene.put_person) }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
         s.system.follow(mut w, ev)
         if ev.kind == ui.EV_AWAY { s.hidden = (ev.mods & 1u32) == 1u32 }
@@ -374,6 +379,11 @@ priv fn drawn(w: rules.World, year: Option<u64>, all: bool, speed: u64, watching
             let going = if g.next == 0u64 { 0u64 } else if company_hidden(map.frame.size, i, g, map.seen) { 1u64 } else { 2u64 }
             n = rules.mix(n, g.id * 3u64 + going, where)
             n = rules.mix(n, g.troops.spearmen * 65536u64 + g.troops.archers, g.troops.riders)
+            for k in 0..w.hordes.len() {
+                if w.hordes[k].town != i { continue }
+                if w.hordes[k].fighting > 0u64 { if w.stands_to(k, g) { n = rules.mix(n, w.hordes[k].id, if w.hordes[k].wall { 1u64 } else { 2u64 }) } }
+                else if t.holds(g) && w.hordes[k].mood == .Comes && t.steps(w.hordes[k].tx, w.hordes[k].ty) <= rules.RING + 4u64 { n = rules.mix(n, w.hordes[k].id, 3u64) }
+            }
         }
         for hands in t.work { n = rules.mix(n, hands, 3u64) }
     }
@@ -392,7 +402,7 @@ priv fn App.refresh(mut s: App) {
         let roll = if same { s.map.roll.again() } else { Roll {} }
         let was: Vec<(u64, f32, f32)> = if same { s.map.whereabouts(s.beat) } else { [] }
         let files = if same { s.map.files_at(s.beat) } else { Files {} }
-        let under = std.mem.replace(mut s.map.under, Ground.none())
+        let under = std.mem.replace(mut s.map.under, Ground {})
         let under = if under.seed == s.land.seed { under } else { Ground.new(s.land) }
         let old = if same { s.map.hand_over() } else { Before {} }
         s.map = redraw(s.land, move under, s.kept.world, Show { all: s.all, speed: s.kept.speed, watch: s.watching, roam, piece, year: s.dev.year, roll, was, clock: s.beat, files }, move old)
@@ -469,7 +479,9 @@ priv fn App.catch_up(mut s: App, wall: f64) {
         if steps > most { s.kept.wall = wall } else { s.kept.wall += steps.to_f64() / s.kept.speed.to_f64() }
         let t = s.kept.world.towns[0u64]
         let was = [t.parts(.Wood, before), t.parts(.Food, before), t.parts(.Stone, before), t.parts(.Gold, before)]
+        let out: Vec<rules.Horde> = [h.clone() for h in s.kept.world.hordes]
         s.kept.world.advance(s.land, before + std.num.min<u64>(steps, most))
+        s.count_fallen(out)
         s.homecoming(before, was, wall)
     }
     s.look_back(before)
@@ -591,7 +603,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Tapped(tap) => if s.dev.brush is .Some(brush) { s.dab_at(brush, tap) } else if s.sending is .Some(who) && s.watching is .None { s.send_hero(who, tap) } else if s.chosen.len() == 0u64 && s.watching is .None && s.stray_tapped(tap) is .Some(who) {
             s.pick_stray(who)
-        } else if tap.more && s.watching is .None && s.add_tapped(tap) { s.picked = .None } else if s.tap_twice(tap) { s.picked = .None } else if s.group_tapped(tap) is .None && s.tap_workers(tap) { s.picked = .None } else { s.workers = []; s.respond(tap, mut cmds); if !s.tap_troops(tap) { s.pick(s.what(tap), mut cmds) } }
+        } else if tap.mods.shift && s.watching is .None && s.add_tapped(tap) { s.picked = .None } else if s.tap_twice(tap) { s.picked = .None } else if s.group_tapped(tap) is .None && s.tap_workers(tap) { s.picked = .None } else { s.workers = []; s.respond(tap, mut cmds); if !s.tap_troops(tap) { s.pick(s.what(tap), mut cmds) } }
         .Troops(what) => s.on_troops(what)
         .Workers(what) => {
             if what is .Next { s.next_idle(mut cmds) }
@@ -614,6 +626,9 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.done = .None
         }
         .Close => { s.picked = .None; s.done = .None }
+        .Told(at) => { s.kept.told = std.num.max<u64>(s.kept.told, at); s.dirty = true }
+        .LookHorde(id) => if s.kept.world.horde_at(id) is .Some(k) { let h = (s.kept.world.hordes[k].tx, s.kept.world.hordes[k].ty); s.go_to(h, 1.6, mut cmds) }
+        .FallOn(goal) => s.fall_on(goal)
         .Shrine(k) => { s.workers = []; s.picked = .Some(s.what_shrine(k)) }
         .Fold(part) => {
             let kept: Vec<Part> = [p for p in s.folds if p != part]
@@ -740,7 +755,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.go_to((tx, ty), 1.5, mut cmds)
         }
         // The coarse land stays under until all is made where the eye came down.
-        .Looked(n) => if n == s.looks { s.look = .None; s.map.under.whole = false }
+        .Looked(n) => if n == s.looks { s.look = .None; s.map.under.land.jumped() }
         .Dev(what) => { quiet = true; s.on_dev(what, mut cmds) }
         .Viewed(view) => s.map.look(view)
         .Face(turn) => s.face(turn)

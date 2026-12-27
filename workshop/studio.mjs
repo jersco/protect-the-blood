@@ -9,14 +9,16 @@
 // running game at once: a `const NAME: f32 = 0.62; // 0..2 what it is` of a shader, and any `const NAME: [...] = [` of
 // numbers in Blood with `Studio:` in the comment over it. And what a slider was set to is written back into the source.
 import { execFile } from 'node:child_process'
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const here = dirname(fileURLToPath(import.meta.url)), realm = join(here, '..'), top = join(realm, '..'), scene = join(realm, 'scene')
+const here = dirname(fileURLToPath(import.meta.url)), realm = join(here, '..'), scene = join(realm, 'scene')
+// The Vein whose folder lies beside this one, or else the one that is installed.
+const vein = [join(realm, '../vein/vein')].find(existsSync) ?? 'vein'
 const option = (name, or) => { const i = process.argv.indexOf(name); return i < 0 ? or : process.argv[i + 1] }
-const port = +option('--port', 8410), game = new URL(option('--game', 'http://127.0.0.1:8403')), pictures = join(top, '.vein', 'studio')
+const port = +option('--port', 8410), game = new URL(option('--game', 'http://127.0.0.1:8403')), pictures = join(realm, '.vein', 'studio')
 mkdirSync(pictures, { recursive: true })
 
 // ---- What the source says.
@@ -55,9 +57,8 @@ function ofBlood(file) {
 }
 const shaderFiles = () => readdirSync(scene).filter((f) => f.endsWith('.wgsl')).sort()
 function knobs() {
-    const shared = ofShader('sky.part.wgsl.txt'), names = new Set(shared.map((k) => k.name))
     return {
-        shaders: [...shared, ...shaderFiles().flatMap((f) => ofShader(f).filter((k) => !names.has(k.name)))],
+        shaders: shaderFiles().flatMap(ofShader),
         tables: readdirSync(realm).filter((f) => f.endsWith('.blood')).flatMap(ofBlood),
     }
 }
@@ -88,10 +89,10 @@ const pages = new Set(), asked = new Map()
 let count = 0
 const born = Date.now()
 const tell = (kind, what) => { for (const p of pages) p.write(`data: ${JSON.stringify([kind, what])}\n\n`) }
-const run = (what, ...args) => new Promise((done) => execFile(what, args, { cwd: top }, (e, out, err) => done(e ? err || out || e.message : '')))
+const run = (what, ...args) => new Promise((done) => execFile(what, args, { cwd: realm }, (e, out, err) => done(e ? err || out || e.message : '')))
 let last = null, busy = Promise.resolve()
 async function shaders(began) {
-    const wrong = await run(process.execPath, 'scene/sky.mjs') || await run(process.execPath, 'scene/parts.mjs') || await run('vein', 'shaders', 'scene', '--namespace', 'realm.scene')
+    const wrong = await run(vein, 'shaders', 'scene', '--namespace', 'realm.scene')
     if (wrong) { console.error(wrong); last = wrong; return tell('wrong', wrong) }
     last = null
     tell('shaders', { codes: codes(), knobs: knobs(), ms: Date.now() - began })
@@ -104,7 +105,7 @@ const newer = (files) => {
     return any
 }
 setInterval(() => {
-    if (newer([...shaderFiles(), 'sky.part.wgsl.txt'].map((f) => join(scene, f)))) { const began = Date.now(); busy = busy.then(async () => { await shaders(began); newer(shaderFiles().map((f) => join(scene, f))) }) }
+    if (newer(shaderFiles().map((f) => join(scene, f)))) { const began = Date.now(); busy = busy.then(async () => { await shaders(began); newer(shaderFiles().map((f) => join(scene, f))) }) }
     if (newer(readdirSync(here).filter((f) => /^page\.(js|html)$/.test(f)).map((f) => join(here, f)))) tell('page', null)
 }, 100)
 

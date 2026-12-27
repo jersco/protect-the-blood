@@ -1,4 +1,3 @@
-// ---- The solid: the same in every solid shader. Change it in solids.part.wgsl.txt and run `node scene/parts.mjs`.
 // What is built, as shapes: houses, walls, sites, ruins and rocks. One record is one of them where it stands; its shape
 // comes from art/solid.py, and each corner knows how open the sky over it is and how high the sun must stand to
 // reach it. It needs a depth buffer.
@@ -22,14 +21,13 @@ struct Solid {
     @location(1) when: vec4<f32>,   // on the door's clock when it begins to move, seconds from its first piece to its last, which way (1 comes together, 2 comes apart, 3 sinks), how much nearer it counts
     @location(2) tint: vec4<f32>,   // unorm8, over 2
     @location(3) own: vec4<f32>,    // unorm8: its town's colour; the last how high the sun must stand to be seen from there
-    @location(4) red: f32,          // 1 in red stone
-    @location(5) play: vec4<f32>,   // how it answers: 0 none, 1 give, 2 pop, 3 shake, 4 held; when it begins; its angle, or how far off it still is
+    @location(4) more: vec4<f32>,   // 1 in red stone; how it answers: 1 gives, 2 pops up, 3 shakes, 4 comes from as far off as the last two say, from when it began
 }
 struct Corner {
-    @location(6) p: vec4<i32>,  // i16: in tiles over 4096, y up; and which piece of it: how high that lies over 255, 128 times, and one of 128
-    @location(7) n: vec4<f32>,  // snorm8, the last how open the sky is
-    @location(8) uv: vec2<i32>, // i16: over 2048
-    @location(9) b: vec4<u32>,  // u8: of what it is, how high the sun must stand over 2.5, and 1 a window, 2 the town's cloth, 4 fire, 8 metal
+    @location(5) p: vec4<i32>,  // i16: in tiles over 4096, y up; and which piece of it: how high that lies over 255, 128 times, and one of 128
+    @location(6) n: vec4<f32>,  // snorm8, the last how open the sky is
+    @location(7) uv: vec2<i32>, // i16: over 2048
+    @location(8) b: vec4<u32>,  // u8: of what it is, how high the sun must stand over 2.5, and 1 a window, 2 the town's cloth, 4 fire, 8 metal
 }
 struct Varying {
     @builtin(position) position: vec4<f32>,
@@ -49,84 +47,7 @@ fn lit(c: vec3<f32>) -> vec3<f32> {
     return select(c / 12.92, pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), c > vec3<f32>(0.04045));
 }
 
-// ---- The light: the same in every shader that has it. Change it in sky.part.wgsl.txt and run `node scene/sky.mjs`.
-
-const EYE_OPEN: f32 = 1.0; // 0.4..2 how wide the eye is open
-const NIGHT_BLUE: f32 = 0.62; // 0..1 how far colour is lost in the dark
-const CONTRAST: f32 = 0.14; // 0.02..0.4 how much light white takes
-// Toward the sun. x and y run along the tiles, both toward whoever looks; z is up. It comes from the left and from this side.
-fn to_sun() -> vec3<f32> { return normalize(vec3<f32>(-0.28, 0.96, max(numbers.sun.w, 0.02))); }
-
-// How much of the sun is over the horizon that a place has: `dark` is how high it must stand, over 2.5.
-fn over_ridge(dark: f32) -> f32 {
-    let soft = 0.05 + 0.10 * min(numbers.sun.w, 1.0);
-    return smoothstep(-soft, soft * 0.6, numbers.sun.w - dark * 2.5);
-}
-
-// Amounts of light as a screen shows them: bright things run softly into white, and in the dark the eye loses hue and sees blue.
-fn as_seen(light_: vec3<f32>) -> vec3<f32> {
-    let light = light_ * EYE_OPEN;
-    let much = dot(light, vec3<f32>(0.25, 0.60, 0.15));
-    let blind = NIGHT_BLUE * numbers.sky.w * (1.0 - smoothstep(0.03, 0.30, much));
-    let x = mix(light, much * vec3<f32>(0.66, 0.96, 1.42), blind);
-    let y = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + CONTRAST), vec3<f32>(0.0), vec3<f32>(1.0));
-    return pow(y, vec3<f32>(1.0 / 2.2));
-}
-
-// What was painted, as amounts of light.
-fn as_light(c: vec3<f32>) -> vec3<f32> { return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2)); }
-
-// Ground that fingers turn (`door.orbit`) keeps its places; the eye goes round it. Toward the eye, as `to_sun` has it.
-fn to_eye() -> vec3<f32> {
-    let c = door.orbit.x;
-    let s = door.orbit.z * 2.0;
-    return vec3<f32>((s + c) * 0.6123724, (c - s) * 0.6123724, 0.5);
-}
-
-// A way over the ground as it is before the eye: x to the right, y toward it, and no shorter for that.
-fn seen_way(v: vec2<f32>) -> vec2<f32> {
-    let s = door.orbit.z * 2.0;
-    return vec2<f32>(door.orbit.x * v.x - s * v.y, s * v.x + door.orbit.x * v.y);
-}
-
-// The land's numbers are of a picture, whose points down are half as far as those across; the door's ground is flat and
-// tilts by itself. A floor that is not tilted is as it is painted.
-fn laid(p: vec2<f32>) -> vec2<f32> { return vec2<f32>(p.x, p.y / max(length(door.orbit.zw), 0.01)); }
-
-// The place on the screen of a place of the land.
-fn on_screen(p: vec2<f32>) -> vec2<f32> { return door_on_screen(vec3<f32>(laid(p), 0.0)); }
-
-// From where on the screen the sun comes: x to the right, y toward the eye.
-fn sun_side() -> vec2<f32> { return seen_way(vec2<f32>(-0.877, 0.481)); }
-
-// How many points of ground, away from the eye, a door with `depth` tells apart: all that shows, and what is hidden by it.
-fn how_far() -> f32 { return door.box_rect.w / max(door.zoom, 0.0001) * 1.3 + 1800.0; }
-
-// How deep in it a place of the ground is, `lift` points over it.
-fn how_deep(p: vec2<f32>, lift: f32) -> f32 {
-    let y = dot(door.orbit.zw, laid(p)) + (door.origin.y - door.box_rect.y - door.box_rect.w * 0.5) / max(door.zoom, 0.0001);
-    return clamp(0.5 - (y + lift / 3.0) / how_far(), 0.001, 0.999);
-}
-// ---- End of the light.
-
-// What the lamps throw on a point of the ground, as light to add.
-fn lamplight(p: vec2<f32>) -> vec3<f32> {
-    var sum = 0.0;
-    let n = i32(numbers.sheet.w + 0.5);
-    for (var i = 0; i < 40; i++) {
-        if (i >= n) { break; }
-        let l = numbers.lamps[i];
-        let d = (p - l.xy) * vec2<f32>(1.0, 2.0);
-        let r = dot(d, d) / (l.z * l.z);
-        if (r < 1.0) {
-            let f = 1.0 - r;
-            let flick = 0.93 + 0.07 * sin(door.time * (7.0 + f32(i % 5)) + f32(i) * 1.7) * sin(door.time * 3.1 + f32(i));
-            sum += f * f * (0.35 + 0.65 * f) * l.w * flick;
-        }
-    }
-    return vec3<f32>(1.0, 0.43, 0.115) * min(sum, 1.8) * 2.5 * numbers.sheet.z;
-}
-
+fn lamps_now() -> vec2<f32> { return numbers.sheet.zw; }
 const FALLS: f32 = 0.14;    // seconds a piece takes to fall into its place
 const GIVE_T: f32 = 0.52;   // seconds a shape takes to give and settle
 const POP_T: f32 = 0.52;    // seconds a finished shape takes to pop up and settle
@@ -224,21 +145,21 @@ fn vs(s: Solid, shape: Corner) -> Varying {
         p = vec3<f32>(p.x * gv.y, p.y * gv.x, p.z * gv.y);
     }
     if (door.time > 0.0) {
-        let age = door.time - s.play.y;
-        if (s.play.x > 0.5 && s.play.x < 1.5) {
+        let age = door.time - s.when.x;
+        if (s.more.y > 0.5 && s.more.y < 1.5) {
             let gv = give_scale(age);
             p = vec3<f32>(p.x * gv.y, p.y * gv.x, p.z * gv.y);
-        } else if (s.play.x > 1.5 && s.play.x < 2.5) {
+        } else if (s.more.y > 1.5 && s.more.y < 2.5) {
             p *= pop_scale(age);
-        } else if (s.play.x > 2.5 && s.play.x < 3.5) {
+        } else if (s.more.y > 2.5 && s.more.y < 3.5) {
             let lean = 0.6124 * sin(shake_angle(age)) * p.y;
             p.x += lean;
             p.z -= lean;
-        } else if (s.play.x > 3.5 && s.play.x < 4.5) {
+        } else if (s.more.y > 3.5 && s.more.y < 4.5) {
             // Held: on its way to where it stands from as far off as its last two numbers say, quickly, its top a
             // little behind its foot.
             let rest = pow(1.0 - clamp(age / 0.085, 0.0, 1.0), 3.0);
-            trail = s.play.zw * rest;
+            trail = s.more.zw * rest;
             let way = vec2<f32>(trail.x / 48.0 + trail.y / 24.0, trail.y / 24.0 - trail.x / 48.0);
             let far = way * (min(length(way), 1.2) / max(length(way), 0.001)) * 0.16 * p.y;
             p.x += far.x;
@@ -266,7 +187,7 @@ fn vs(s: Solid, shape: Corner) -> Varying {
     out.own = vec4<f32>(lit(s.own.rgb), over_ridge(s.own.a));
     var of_ = c.b.x;
     // Its pale stone stands first among the stuffs, and the same in red last.
-    if (s.red > 0.5 && of_ < 3u) { of_ += u32(numbers.sheet.x + 0.5); }
+    if (s.more.x > 0.5 && of_ < 3u) { of_ += u32(numbers.sheet.x + 0.5); }
     let chosen = numbers.more.z > 0.0 && abs(s.place.x - numbers.more.z) < 0.6 && abs(s.place.y - numbers.more.w) < 0.6;
     out.what = vec4<u32>(of_, c.b.z | (c.b.w << 8u), piece, select(0u, 1u, chosen));
     return out;
@@ -396,4 +317,3 @@ fn shade_solid(v: Varying, dx: vec2<f32>, dy: vec2<f32>, wx: vec3<f32>, wy: vec3
     }
     return vec4<f32>(as_seen(light), 1.0) * a;
 }
-// ---- End of the solid.

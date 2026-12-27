@@ -2,7 +2,7 @@
 
 Final commit `fe2b40299`, contains the framework's branch of 2026-12-26. 68 tests of rules and 24 of realm pass on GitHub.
 Not yet merged with soldiers-as-groups (t3/realm): conflicts in bots, orders, shadow (see Traps).
-Rules only. **No screen shows any of it yet.** Design: `BloodApp/realm/KING.md`; its shape: `realm/COURT.md`.
+Rules only. **No screen shows any of it yet.** Design: `KING.md`; its shape: `COURT.md`.
 
 ## Files (all in `rules` unless said)
 - `king.blood` where a king is, guard, wound, death, flight, riding. `court.blood` the one order `.Court(Deed)`.
@@ -45,7 +45,7 @@ Two kings left after day 30 are called to the crown hill; a day before the end a
 away lives and cannot win.
 
 ## How to run the balance games
-On a machine with `vein` done once (it fetches the compiler), from BloodApp:
+On a machine with `vein` done once (it fetches the compiler), from this folder:
 
     ./.toolchain/blood-0.0.23/blood run --release measure -- 500 4      # worlds, maps
 

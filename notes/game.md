@@ -4,11 +4,11 @@ Hand-over hash: **12a01c5e6** (king, land, the framework's branch of that time, 
 commit: `vein check`, 78 rules tests, 26 app tests, all green. The balance program ran before land came in. The
 fight fingerprint was last run on macOS before the merges (8ac26a101). One picture of the chosen soldiers was looked at.
 
-The game is `BloodApp/realm` (public repo: no private name, path of a Mac or address in it). `realm/PLAN.md` is the plan,
-`realm/KING.md` wins over it. King and assassin: see king.md. Land and art have their own notes.
+The game is this folder (public repo: no private name, path of a Mac or address in it). `PLAN.md` is the plan,
+`KING.md` wins over it. King and assassin: see king.md. Land and art have their own notes.
 
 ## Files
-- App (`realm/`): `app.blood` state, messages, clock, save. `controls.blood` screen, cards. `map.blood` standing things,
+- App: `app.blood` state, messages, clock, save. `controls.blood` screen, cards. `map.blood` standing things,
   `ground.blood` the ground, `war.blood` soldiers, walls, fights, `people.blood` villagers, `placing.blood` the build
   board, `troops.blood` choosing and sending soldiers, `warroom.blood` neighbour sheet, `season.blood` season and away.
 - Rules (`rules/`, no screen, clock or network; app and server play the same): `world` state, `advance` the event
@@ -19,7 +19,7 @@ The game is `BloodApp/realm` (public repo: no private name, path of a Mac or add
 - `measure` plays many realms for balance. `art` draws the sheet (art notes).
 
 ## How to run
-From `BloodApp`, on a Mac through the queue: `vein check`, `vein test rules`,
+From this folder, on a Mac through the queue: `vein check`, `vein test rules`,
 `vein test -k WORDS [--pictures --update]` (pictures stay on the Mac), `vein build web`.
 Everything on GitHub: a run on GitHub (git add new files first).
 

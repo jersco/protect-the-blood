@@ -5,7 +5,7 @@ namespace realm
 
 /// What they would do where the finger is: go there, fight, work, or nothing, for the reason the words give.
 @derive(Copy, Eq)
-enum PullKind { Go, Fight, Work, No }
+pub enum PullKind { Go, Fight, Work, No }
 struct Pull { words: str, kind: PullKind }
 
 priv const HOLD_WIDE: f32 = 50.0
@@ -19,14 +19,15 @@ priv const ASKS: f32 = 18.0
 priv const BACK: f32 = 30.0
 
 /// Everybody chosen whom a finger can take hold of: a name that stays theirs, and where they stand.
-priv fn App.held_by(s: App, camera: ui.Zoom, wide: f32, high: f32) -> Vec<(str, f32, f32)> {
+/// While one of them is `held` all are there, wherever they have walked: a finger must not lose whom it holds.
+priv fn App.held_by(s: App, camera: ui.Zoom, wide: f32, high: f32, held: bool) -> Vec<(str, f32, f32)> {
     let out: Vec<(str, f32, f32)> = []
     let all = ui.Rect { x: 0.0, y: 0.0, w: wide, h: high }
     let (mx, my) = life.point(camera, all, wide / 2.0, high / 2.0)
     let far = (wide + high) / std.num.max<f32>(camera.scale.x, 0.01)
     if s.workers.len() > 0u64 {
         for (who, x, y) in s.map.whereabouts(s.beat + 0.4) {
-            if out.len() < HOLDS && s.workers.contains(who) && std.f32.abs(x - mx) + std.f32.abs(y - my) < far && !s.behind(x, y, camera.turn.x) { out.push(("w$who", x, y)) }
+            if s.workers.contains(who) && (held || out.len() < HOLDS && std.f32.abs(x - mx) + std.f32.abs(y - my) < far && !s.behind(x, y, camera.turn.x)) { out.push(("w$who", x, y)) }
         }
         return out
     }
@@ -38,8 +39,9 @@ priv fn App.held_by(s: App, camera: ui.Zoom, wide: f32, high: f32) -> Vec<(str, 
         if p.ahead == ALOFT { out.push(("b$id", p.x, p.y)) }
     }
     for m in s.map.files_at(s.beat + 0.4).men {
-        if out.len() >= HOLDS { break }
-        if m.town != 0u64 || !s.chosen.contains(m.group) || m.x == 0.0 && m.y == 0.0 || std.f32.abs(m.x - mx) + std.f32.abs(m.y - my) >= far || s.behind(m.x, m.y, camera.turn.x) { continue }
+        if !held && out.len() >= HOLDS { break }
+        if m.town != 0u64 || !s.chosen.contains(m.group) || m.x == 0.0 && m.y == 0.0 { continue }
+        if !held && (std.f32.abs(m.x - mx) + std.f32.abs(m.y - my) >= far || s.behind(m.x, m.y, camera.turn.x)) { continue }
         out.push(("m${m.who}", m.x, m.y))
     }
     out
@@ -83,7 +85,12 @@ fn App.pull_at(s: App, tap: life.Tap) -> Pull {
                 for who in s.workers { if s.map.roll.gang_of(who) == .Some(r.index()) { already += 1u64 } }
                 if town.places(r) == 0u64 { Pull { words: "Needs a ${kind_low(r.workplace())}", kind: .No } }
                 else if town.places_free(r) == 0u64 && already < s.workers.len() { Pull { words: "No room: ${town.work[r.index()]} work here", kind: .No } }
-                else { Pull { words: match r { .Wood => "Cut wood", .Food => "Gather food", .Stone => "Break stone", .Gold => "Dig gold" }, kind: .Work } }
+                else {
+                    let work = match r { .Wood => "Cut wood", .Food => "Gather food", .Stone => "Break stone", .Gold => "Dig gold" }
+                    // Said before they are sent, when not all of them will find a place.
+                    let room = town.places_free(r) + already
+                    Pull { words: if room < s.workers.len() { "$work: room for $room" } else { work }, kind: .Work }
+                }
             }
             .Site(x, y) => if town.crew_at(x, y) is .Some(c) && c.hands >= rules.CREW { Pull { words: "Five at it is the most", kind: .No } } else { Pull { words: "Build", kind: .Work } }
             .Rest => Pull { words: "Rest", kind: .Go }
@@ -94,6 +101,18 @@ fn App.pull_at(s: App, tap: life.Tap) -> Pull {
     if s.land.walkable(x, y) { Pull { words: "Wait here", kind: .Go } } else { Pull { words: "No way there", kind: .No } }
 }
 
+/// What is framed under a hand that pulls those chosen along: a thing they can do something at.
+priv fn App.aim_at(s: App, tap: life.Tap) -> Option<Aim> {
+    let .Some((x, y, lift, wide)) = s.can_choose(tap) else { return .None }
+    let .Some(i) = tap.sprite else { return .None }
+    .Some(Aim { x, y, lift, wide, lot: s.map.stands[i - s.map.ground] is .Building(_, _), kind: s.pull_at(tap).kind })
+}
+
+/// The colour of what they would do.
+fn pull_light(kind: PullKind) -> ui.Color {
+    match kind { .Go => GOAL_MARK, .Work => OWN_MARK, .Fight => FOE_MARK, .No => ui.Color { r: 0.62, g: 0.60, b: 0.60, a: 1.0 } }
+}
+
 priv fn beast_low(b: rules.Beast) -> str { match b { .Wolf => "the werewolves", .Outlaw => "the outlaws", .Dead => "the dead", .Troll => "the trolls" } }
 
 /// The holds on those chosen, and the trail of the one that is pulled. In the box that `camera` moves.
@@ -102,22 +121,30 @@ fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
     let (wide, high) = (v.width(), v.height())
     let across = v.live("rein_x", 0.0, motion.SNAP)
     let down = v.live("rein_y", 0.0, motion.SNAP)
-    // Whether one is pulled, from where on the screen, and where it was last asked what lies under it.
-    let kept = v.kept("rein", 5u64)
+    // Whether one is pulled, from where on the screen, where it was last asked what lies under it, and who it is.
+    let kept = v.kept("rein", 6u64)
     let all = ui.Rect { x: 0.0, y: 0.0, w: wide, h: high }
-    let holds = s.held_by(camera, wide, high)
+    let holds = s.held_by(camera, wide, high, kept[0u64] == 1.0)
+    let there = false
     v.stack("holds", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
         for (name, x, y) in holds {
+            let short = (std.hash.fnv1a(std.bytes.of_str(name).view_of()) % 16777213u64).to_f32()
+            if short == kept[5u64] { there = true }
             v.col(name, ui.Box { w: .Fixed(HOLD_WIDE), h: .Fixed(HOLD_HIGH) }) { mut v =>
                 v.pin(camera, x, y * life.DEEP, s.map.under.surface.lift_at(s.map.frame, x, y) * life.STANDS, 0.5, 0.78)
                 if v.pan(.Any, .Some(across), .Some(down)) is .Some(ev) {
                     if ev.kind is .Start {
                         v.slide_set(across, ev.dx)
                         v.slide_set(down, ev.dy)
-                        kept = [1.0, ev.x - ev.dx, ev.y - ev.dy, ev.x, ev.y]
+                        kept = [1.0, ev.x - ev.dx, ev.y - ev.dy, ev.x, ev.y, short]
+                        there = true
                         v.feel(.Tick)
                     }
                     kept[3u64] = ev.x; kept[4u64] = ev.y
+                    let over = ev.kind is .End || ev.kind is .Cancel || std.f32.abs(ev.dx) + std.f32.abs(ev.dy) <= BACK
+                    let (tx, ty) = life.point(camera, all, ev.x, ev.y)
+                    let aim: Option<Aim> = if over { .None } else { s.aim_at(s.under(tx, ty, camera.turn.x)) }
+                    if aim != s.aim { v.answer(.Troops(.Aim(aim))) }
                     if ev.kind is .End || ev.kind is .Cancel {
                         kept[0u64] = 0.0
                         if ev.kind is .End && std.f32.abs(ev.dx) + std.f32.abs(ev.dy) > BACK {
@@ -129,6 +156,8 @@ fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
             }
         }
     }
+    // Whoever was pulled is gone: a soldier who fell.
+    if kept[0u64] == 1.0 && !there { kept[0u64] = 0.0; v.answer(.Troops(.Aim(.None))) }
     if kept[0u64] == 1.0 {
         let (px, py) = life.point(camera, all, kept[3u64], kept[4u64])
         let back = std.f32.abs(kept[3u64] - kept[1u64]) + std.f32.abs(kept[4u64] - kept[2u64]) <= BACK
@@ -140,7 +169,7 @@ fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
 
 /// The dots from `from` to the finger, a ring under it, and the word over it, or under it near the top of the screen.
 priv fn trail(mut v: ui.View<Msg>, e: vein.Env, from: (f32, f32), across: ui.Slide, down: ui.Slide, one: Pull, low: bool) {
-    let light = match one.kind { .Go => GOAL_MARK, .Work => OWN_MARK, .Fight => FOE_MARK, .No => ui.Color { r: 0.62, g: 0.60, b: 0.60, a: 1.0 } }
+    let light = pull_light(one.kind)
     v.stack("trail", ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), align: .Start, justify: .Start }) { mut v =>
         v.place(from.0, from.1)
         for i in 1u64..=DOTS {

@@ -143,8 +143,9 @@ fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
     let (wide, high) = (v.width(), v.height())
     let across = v.live("rein_x", 0.0, motion.SNAP)
     let down = v.live("rein_y", 0.0, motion.SNAP)
-    // Whether one is pulled, from where on the screen, where it was last asked what lies under it, and who it is.
-    let kept = v.kept("rein", 6u64)
+    // Whether one is pulled, from where on the screen, where it was last asked what lies under it, who it is,
+    // where the land was then, and when it was last pushed along.
+    let kept = v.kept("rein", 9u64)
     let all = ui.Rect { x: 0.0, y: 0.0, w: wide, h: high }
     let holds = s.held_by(camera, wide, high, kept[0u64] == 1.0)
     let there = false
@@ -159,19 +160,21 @@ fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
                     if ev.kind is .Start {
                         v.slide_set(across, ev.dx)
                         v.slide_set(down, ev.dy)
-                        kept = [1.0, ev.x - ev.dx, ev.y - ev.dy, ev.x, ev.y, short]
+                        kept = [1.0, ev.x - ev.dx, ev.y - ev.dy, ev.x, ev.y, short, camera.x.x, camera.y.x, (v.now() % 1000.0).to_f32()]
                         there = true
                         v.feel(.Tick)
                         if flag is .Some(id) && !s.chosen.contains(id) { v.answer(.Troops(.Hold(.Some(id)))) }
                     }
                     kept[3u64] = ev.x; kept[4u64] = ev.y
-                    let over = ev.kind is .End || ev.kind is .Cancel || std.f32.abs(ev.dx) + std.f32.abs(ev.dy) <= BACK
+                    let (hx, hy) = home_now(kept.view_of(), camera)
+                    let back = std.f32.abs(ev.x - hx) + std.f32.abs(ev.y - hy) <= BACK
+                    let over = ev.kind is .End || ev.kind is .Cancel || back
                     let (tx, ty) = life.point(camera, all, ev.x, ev.y)
                     let aim: Option<Aim> = if over { .None } else { s.aim_at(s.under(tx, ty, camera.turn.x)) }
                     if aim != s.aim { v.answer(.Troops(.Aim(aim))) }
                     if ev.kind is .End || ev.kind is .Cancel {
                         kept[0u64] = 0.0
-                        if ev.kind is .End && std.f32.abs(ev.dx) + std.f32.abs(ev.dy) > BACK {
+                        if ev.kind is .End && !back {
                             let (px, py) = life.point(camera, all, ev.x, ev.y)
                             v.answer(.Troops(.Pulled(px, py, camera.turn.x)))
                         } else { v.answer(.Troops(.Hold(.None))) }
@@ -183,24 +186,44 @@ fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
     // Whoever was pulled is gone: a soldier who fell.
     if kept[0u64] == 1.0 && !there { kept[0u64] = 0.0; v.answer(.Troops(.Aim(.None))) }
     if kept[0u64] == 1.0 {
-        let (px, py) = life.point(camera, all, kept[3u64], kept[4u64])
-        let back = std.f32.abs(kept[3u64] - kept[1u64]) + std.f32.abs(kept[4u64] - kept[2u64]) <= BACK
+        // Near the edge of the screen the land comes along, faster the nearer.
+        let (x, y) = (kept[3u64], kept[4u64])
+        let now = (v.now() % 1000.0).to_f32()
+        let push_x = std.num.max<f32>(BRINK.0 - x, 0.0) + std.num.min<f32>(wide - BRINK.0 - x, 0.0)
+        let push_y = std.num.max<f32>(BRINK.1 - y, 0.0) + std.num.min<f32>(high - BRINK.2 - y, 0.0)
+        if push_x != 0.0 || push_y != 0.0 {
+            let secs = std.num.clamp<f32>(now - kept[8u64], 0.0, 0.05) * 9.0
+            let (dx, dy) = life.Round.of(camera.turn.x).back(push_x * secs, push_y * secs)
+            v.slide_to(camera.x, camera.x.to + dx, motion.SNAP)
+            v.slide_to(camera.y, camera.y.to + dy * life.DEEP, motion.SNAP)
+            v.keep_drawing()
+        }
+        kept[8u64] = now
+        let from = home_now(kept.view_of(), camera)
+        let (px, py) = life.point(camera, all, x, y)
+        let back = std.f32.abs(x - from.0) + std.f32.abs(y - from.1) <= BACK
         let one = if back { Pull { words: "Nobody goes", kind: .No } } else { s.pull_at(s.under(px, py, camera.turn.x)) }
-        trail(mut v, e, (kept[1u64], kept[2u64]), across, down, one, kept[4u64] < 170.0)
+        trail(mut v, e, from, (kept[1u64], kept[2u64]), across, down, one, y < 170.0, std.num.clamp<f32>(x, 78.0, std.num.max<f32>(wide - 78.0, 78.0)) - x)
     }
     v.keep("rein", move kept)
 }
 
-/// The dots from `from` to the finger, a ring under it, and the word over it, or under it near the top of the screen.
-priv fn trail(mut v: ui.View<Msg>, e: vein.Env, from: (f32, f32), across: ui.Slide, down: ui.Slide, one: Pull, low: bool) {
+/// Where on the screen the place is now that the pull of `kept` began at: the land may have come along since.
+priv fn home_now(kept: [f32], camera: ui.Zoom) -> (f32, f32) {
+    let (dx, dy) = life.Round.of(camera.turn.x).on(camera.x.x - kept[6u64], (camera.y.x - kept[7u64]) / life.DEEP)
+    (kept[1u64] + dx, kept[2u64] + dy)
+}
+
+/// The dots from `from` to the finger, which has gone `across` and `down` since it began at `began`, a ring under it, and the word over it, or under it near the top of the screen, `aside` where it would not fit.
+priv fn trail(mut v: ui.View<Msg>, e: vein.Env, from: (f32, f32), began: (f32, f32), across: ui.Slide, down: ui.Slide, one: Pull, low: bool, aside: f32) {
     let light = pull_light(one.kind)
     v.stack("trail", ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), align: .Start, justify: .Start }) { mut v =>
-        v.place(from.0, from.1)
+        v.place(began.0, began.1)
         for i in 1u64..=DOTS {
             let k = i.to_f32() / (DOTS + 1u64).to_f32()
             let side = 7.0 + 4.0 * k
             v.col("dot$i", ui.Box { w: .Fixed(side), h: .Fixed(side), style: v.style(ui.Style { bg: .Some(light), border_w: 1.0, border: .Some(ui.Color.from_rgb(DEEP, 0.55)), radius: side / 2.0, pad: ui.Insets.zero() }) }) { mut v =>
-                go_along(mut v, across, down, k, 0.0 - side / 2.0, 0.0 - side / 2.0)
+                go_along(mut v, across, down, k, (from.0 - began.0) * (1.0 - k) - side / 2.0, (from.1 - began.1) * (1.0 - k) - side / 2.0)
             }
         }
         let ring = 46.0
@@ -208,7 +231,7 @@ priv fn trail(mut v: ui.View<Msg>, e: vein.Env, from: (f32, f32), across: ui.Sli
             go_along(mut v, across, down, 1.0, 0.0 - ring / 2.0, 0.0 - ring / 2.0)
         }
         v.col("word", ui.Box { w: .Fixed(220.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
-            go_along(mut v, across, down, 1.0, -110.0, if low { 52.0 } else { -92.0 })
+            go_along(mut v, across, down, 1.0, aside - 110.0, if low { 52.0 } else { -92.0 })
             v.row("plate", ui.Box { w: .Hug, h: .Fixed(34.0), align: .Center, justify: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DEEP, 0.90)), border_w: 1.5, border: .Some(light), radius: 5.0 }) }) { mut v =>
                 v.text("words", one.words, v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Title3), color: .Some(ink(BONE)) }))
             }

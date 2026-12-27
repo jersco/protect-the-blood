@@ -1,0 +1,110 @@
+/// Who is hidden: soldiers and foes behind a house, a wall or a tree show through it as an outline, and villagers do while
+/// they are chosen, so that nobody is lost from sight in a full town.
+namespace realm
+
+/// Somebody who may be hidden: a walk of the map or a place, how tall their outline is, and its colour.
+priv struct Veil { x: f32, y: f32, lift: f32, tall: f32, light: ui.Color, walk: Option<u64> = .None, to: Option<life.Walk> = .None }
+/// What stands in the way, as the eye has it: its foot, half as wide as it is, and how high. It is lower toward its
+/// sides, as a roof and a crown are; `under` of it at the bottom is open, as beside a trunk; and what is a house or a
+/// wall ends higher the farther from its nearest corner.
+priv struct Screen { x: f32, half: f32, foot: f32, high: f32, under: f32, slant: f32 }
+
+/// So many outlines are drawn at most.
+priv const VEILS: u64 = 90u64
+priv const VEIL_TALL: f32 = 21.0
+
+/// The outlines of all who are hidden now, on ground turned `turn` degrees. `foes` are the lights under those of the night.
+fn App.veils(s: App, mut out: life.World, foes: life.World, turn: f32) {
+    let r = life.Round.of(turn)
+    let all: Vec<Veil> = []
+    let clock = s.beat + 0.4
+    for k in 0..s.map.walkers.len() {
+        let light = match s.map.walkers[k] {
+            .Company(t, _, _, _, _, _) => if t == 0u64 { OWN_VEIL } else { FOE_VEIL }
+            .Villager(p) => if s.workers.contains(p.who) { OWN_VEIL } else { continue }
+            .Builder(b) => if s.workers.contains(b.who) { OWN_VEIL } else { continue }
+            _ => continue
+        }
+        // The middle one of the three is the person; a banner is none.
+        let k1 = k * 3u64 + 1u64
+        if s.map.world.walks[k1].sprite.ahead >= ALOFT { continue }
+        let now = life.walker(s.map.world.walks[k1], s.map.world, clock - s.map.at, clock)
+        all.push(Veil { x: now.x, y: now.y, lift: now.lift, tall: veil_tall(now), light, walk: .Some(k1) })
+    }
+    let last: (f32, f32) = (-1.0, -1.0)
+    for i in s.map.stays.grown..s.map.stands.len() {
+        let .Company(t, id) = s.map.stands[i] else { continue }
+        let p = s.map.world.sprites[s.map.ground + i]
+        // Those who stand about the hall are at home there, and shown only when they are chosen.
+        if (p.x, p.y) == last || p.ahead >= ALOFT || t == 0u64 && !s.chosen.contains(id) && s.at_home(id) { continue }
+        last = (p.x, p.y)
+        all.push(Veil { x: p.x, y: p.y, lift: p.lift, tall: veil_tall(p), light: if t == 0u64 { OWN_VEIL } else { FOE_VEIL } })
+    }
+    for p in foes.sprites { all.push(Veil { x: p.x, y: p.y, lift: p.lift, tall: VEIL_TALL, light: FOE_VEIL }) }
+    for w in foes.walks { all.push(Veil { x: w.sprite.x, y: w.sprite.y, lift: w.sprite.lift, tall: VEIL_TALL, light: FOE_VEIL, to: .Some(w) }) }
+    if all.len() == 0u64 { return }
+    let screens = s.screens(all, r)
+    let many = 0u64
+    for one in all {
+        if many >= VEILS { return }
+        let (sx, sy) = r.on(one.x, one.y)
+        // Their middle is what must be hidden.
+        let mid = sy - one.lift - one.tall * 0.5
+        let hidden = false
+        for w in screens { 
+            let aside = std.f32.abs(sx - w.x)
+            if w.foot > sy + 1.0 && aside < w.half && mid > w.foot - w.high * (1.0 - 0.5 * aside / w.half) && mid < w.foot - w.under - aside * w.slant { hidden = true; break }
+        }
+        if !hidden { continue }
+        many += 1u64
+        let mark = life.mark(.Veiled, MARK_PX, one.x, one.y, one.lift, one.tall, one.light)
+        if one.walk is .Some(k) {
+            let walk = s.map.world.walks[k]
+            let bend = out.bends.len().to_u32()
+            for b in walk.bend..(walk.bend + walk.bends) { out.bends.push(life.Bend { first: 1u32, back: 1u32, ..s.map.world.bends[b.to_u64()] }) }
+            let there: Option<u32> = if walk.back is .Some(_) { .Some(1u32) } else { .None }
+            out.walks.push(life.Walk { sprite: life.Sprite { x: walk.sprite.x, y: walk.sprite.y, lift: walk.sprite.lift, ..mark }, first: 1u32, steps: 1u32, back: there, bend, ..walk })
+        } else if one.to is .Some(w) { out.walks.push(life.Walk { sprite: mark, first: 1u32, steps: 1u32, ..w }) }
+        else { out.sprites.push(mark) }
+    }
+}
+
+priv const OWN_VEIL: ui.Color = ui.Color { r: 0.62, g: 0.86, b: 1.0, a: 0.85 }
+priv const FOE_VEIL: ui.Color = ui.Color { r: 1.0, g: 0.36, b: 0.26, a: 0.9 }
+
+/// Riders sit higher.
+priv fn veil_tall(s: life.Sprite) -> f32 { if s.cut.figure == 10u8 || s.cut.figure == 11u8 || s.cut.figure == 20u8 { VEIL_TALL * 1.35 } else { VEIL_TALL } }
+
+/// Whether a company of yours stands about its hall.
+priv fn App.at_home(s: App, id: u64) -> bool {
+    let town = s.kept.world.towns[0u64]
+    for g in town.groups { if g.id == id { return town.holds(g) && g.next == 0u64 } }
+    false
+}
+
+/// What could hide one of `all`: houses, walls, shrines and trees near them. A tree hides as wide as its crown is full.
+priv fn App.screens(s: App, all: Vec<Veil>, r: life.Round) -> Vec<Screen> {
+    let (x0, x1, y0, y1) = (std.f32.MAX, 0.0f32 - std.f32.MAX, std.f32.MAX, 0.0f32 - std.f32.MAX)
+    for one in all {
+        let (x, y) = r.on(one.x, one.y)
+        x0 = std.num.min<f32>(x0, x); x1 = std.num.max<f32>(x1, x); y0 = std.num.min<f32>(y0, y); y1 = std.num.max<f32>(y1, y)
+    }
+    let out: Vec<Screen> = []
+    for i in 0..s.map.stands.len() {
+        // How much of its picture is full, how much is open under it, and how steeply its foot rises to the sides.
+        let (full, open, slant): (f32, f32, f32) = match s.map.stands[i] {
+            .Building(_, _) => (0.92, 0.0, 0.5), .Wall(_) => (0.95, 0.0, 0.3), .Shrine(_) => (0.6, 0.0, 0.3), .Wild(_) => (0.62, 0.30, 0.0), _ => continue
+        }
+        let p = s.map.world.sprites[s.map.ground + i]
+        if p.flat || p.shadow { continue }
+        let (x, y) = r.on(p.x, p.y)
+        if x < x0 - 160.0 || x > x1 + 160.0 || y < y0 || y > y1 + 260.0 { continue }
+        let n = p.cut.grow.to_f32() * SHEET_PX * p.size
+        // What is lower than a person hides nobody.
+        let high = p.cut.foot_y.to_f32() * n * 0.94
+        if high < VEIL_TALL { continue }
+        let half = std.num.min<f32>(p.cut.foot_x.to_f32(), p.cut.w.to_f32() - p.cut.foot_x.to_f32()) * n * full
+        out.push(Screen { x, half: std.num.max<f32>(half, 1.0), foot: y - p.lift, high, under: high * open, slant })
+    }
+    out
+}

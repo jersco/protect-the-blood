@@ -123,16 +123,122 @@ fn App.moving_of(s: App, p: Picked) -> Option<u64> {
     .None
 }
 
+/// A camp or a quarry by what it works: the free lot in view with the most trees or ore near it, the nearest to `at`
+/// when equal. None when no lot in view will do.
+priv fn App.take_camp(s: App, kind: rules.Kind, at: (u64, u64), view: Option<life.MeshView>) -> Option<(u64, u64)> {
+    let .Some(v) = view else { return .None }
+    let f = s.map.frame
+    let n = s.land.size
+    let out = rules.RING + rules.OUTLYING
+    let (wide, deep) = kind.cells()
+    let town = s.kept.world.towns[0u64]
+    let x_lo = town.tx.saturating_sub(out)
+    let x_hi = std.num.min<u64>(town.tx + out - (wide - 1u64), n - wide)
+    let y_lo = town.ty.saturating_sub(out)
+    let y_hi = std.num.min<u64>(town.ty + out - (deep - 1u64), n - deep)
+    // The tiles the eye's box shows, from its corners.
+    let (vx0, vx1, vy0, vy1) = (n, 0u64, n, 0u64)
+    for (wx, wy) in [(v.x, v.y), (v.x + v.wide, v.y), (v.x, v.y + v.high), (v.x + v.wide, v.y + v.high)] {
+        let a = (wx + f.left) / 24.0
+        let b = (wy + f.top) / 12.0
+        let tx = std.num.clamp<f32>(std.f32.floor((a + b) / 2.0), 0.0, (n - 1u64).to_f32()).to_u64()
+        let ty = std.num.clamp<f32>(std.f32.floor((b - a) / 2.0), 0.0, (n - 1u64).to_f32()).to_u64()
+        if tx < vx0 { vx0 = tx }
+        if tx > vx1 { vx1 = tx }
+        if ty < vy0 { vy0 = ty }
+        if ty > vy1 { vy1 = ty }
+    }
+    let x0 = std.num.max<u64>(x_lo, vx0)
+    let x1 = std.num.min<u64>(x_hi, vx1)
+    let y0 = std.num.max<u64>(y_lo, vy0)
+    let y1 = std.num.min<u64>(y_hi, vy1)
+    if x0 > x1 || y0 > y1 { return .None }
+    // What each lot would have about it, summed once over the land it can see.
+    let left = x_lo.saturating_sub(rules.NEAR)
+    let top = y_lo.saturating_sub(rules.NEAR)
+    let right = std.num.min<u64>(n - 1u64, x_hi + rules.NEAR)
+    let bottom = std.num.min<u64>(n - 1u64, y_hi + rules.NEAR)
+    let wd = right - left + 2u64
+    let high = bottom - top + 2u64
+    let sums: Vec<u64> = Vec.filled<u64>(wd * high, 0u64)
+    for y in top..=bottom {
+        for x in left..=right {
+            let here = 0u64
+            if s.kept.world.thing(s.land, x, y) is .Some(p) && p.stage == .Stands && p.what.res().workplace() == kind {
+                here = if kind == .LumberCamp { 1u64 } else { p.left }
+            }
+            let i = (y - top + 1u64) * wd + (x - left + 1u64)
+            sums[i] = here + sums[i - wd] + sums[i - 1u64] - sums[i - wd - 1u64]
+        }
+    }
+    let best: Option<(u64, u64)> = .None
+    let best_worth = 0u64
+    let best_off = 0xFFFFFFFFFFFFFFFFu64
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let ix0 = std.num.max<u64>(x.saturating_sub(rules.NEAR), left) - left
+            let ix1 = std.num.min<u64>(x + rules.NEAR, right) - left + 1u64
+            let iy0 = std.num.max<u64>(y.saturating_sub(rules.NEAR), top) - top
+            let iy1 = std.num.min<u64>(y + rules.NEAR, bottom) - top + 1u64
+            let worth = sums[iy1 * wd + ix1] + sums[iy0 * wd + ix0] - sums[iy0 * wd + ix1] - sums[iy1 * wd + ix0]
+            let (dx, dy) = (if x >= at.0 { x - at.0 } else { at.0 - x }, if y >= at.1 { y - at.1 } else { at.1 - y })
+            let off = dx * dx + dy * dy
+            if worth == 0u64 || best is .Some(_) && (worth < best_worth || worth == best_worth && off >= best_off) { continue }
+            // Only where it is seen whole, clear of the keys and of the card below: the land does not move for it.
+            let (fx, fy) = lot_foot(f, kind.lot(x, y))
+            if fx < v.x + v.wide * 0.2 || fx > v.x + v.wide * 0.8 || fy < v.y + v.high * 0.24 || fy > v.y + v.high * 0.68 { continue }
+            if s.kept.world.plot(s.land, 0u64, kind, x, y) { best = .Some((x, y)); best_worth = worth; best_off = off }
+        }
+    }
+    best
+}
+
+/// The same for a point of the world `wx`, `wy` and a box of it shown: the free lot nearest there, at most 12 tiles
+/// off, and only what is far from both falls back on the best plot of the town.
+priv fn App.take_plot_at(s: App, kind: rules.Kind, wx: f32, wy: f32, view: Option<life.MeshView>) -> (u64, u64) {
+    let f = s.map.frame
+    let town = s.kept.world.towns[0u64]
+    let at = lot_about(f, kind, wx, wy).0 ?? kind.around(town.tx, town.ty)
+    if kind.outlying() { if s.take_camp(kind, at, view) is .Some(one) { return one } }
+    for r in 0..=12u64 {
+        let best: Option<(u64, u64)> = .None
+        let near = 0xFFFFFFFFFFFFFFFFu64
+        for dy in 0i64 - r.to_i64()..=r.to_i64() {
+            for dx in 0i64 - r.to_i64()..=r.to_i64() {
+                let ax = if dx < 0i64 { 0i64 - dx } else { dx }
+                let ay = if dy < 0i64 { 0i64 - dy } else { dy }
+                if std.num.max<i64>(ax, ay) != r.to_i64() { continue }
+                let (x, y) = (at.0.to_i64() + dx, at.1.to_i64() + dy)
+                if x < 0i64 || y < 0i64 { continue }
+                let (cx, cy) = (x.to_u64(), y.to_u64())
+                let d = (dx * dx + dy * dy).to_u64()
+                if d < near && s.kept.world.plot(s.land, 0u64, kind, cx, cy) { near = d; best = .Some((cx, cy)) }
+            }
+        }
+        if best is .Some(one) { return one }
+    }
+    s.kept.world.best_plot(s.land, 0u64, kind) ?? kind.around(town.tx, town.ty)
+}
+
+/// Where a building just chosen goes: the free lot nearest where the eye is, or the pointer, at most 12 tiles off; and
+/// only what is far from both falls back on the best plot of the town. A camp or a quarry likes its wood or ore.
+priv fn App.take_plot(s: App, kind: rules.Kind) -> (u64, u64) {
+    let f = s.map.frame
+    let town = s.kept.world.towns[0u64]
+    let view = s.map.under.view
+    let (vx, vy) = if view is .Some(v) { (v.x + v.wide / 2.0, v.y + v.high / 2.0) } else { f.place(town.tx.to_f32(), town.ty.to_f32()) }
+    let (wx, wy) = if s.mouse && s.over is .Some((x, y, _, _)) && (if view is .Some(v) { x >= v.x && x <= v.x + v.wide && y >= v.y && y <= v.y + v.high } else { true }) { (x, y) } else { (vx, vy) }
+    s.take_plot_at(kind, wx, wy, view)
+}
+
 fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Take(kind) => {
-            let town = s.kept.world.towns[0u64]
-            let at = if s.plot is .Some((tx, ty)) { kind.around(tx, ty) }
-                else { s.kept.world.best_plot(s.land, 0u64, kind) ?? kind.around(town.tx, town.ty) }
+            // A plot asked for on the map stays where it was; one from the tray goes near where the eye is.
+            let at = if s.plot is .Some((tx, ty)) { kind.around(tx, ty) } else { s.take_plot(kind) }
             s.placing = .Some(Placing { kind, from: at, to: at })
             s.panel = .Closed
             s.picked = .None
-            s.plot = .None
             s.stamped = []
             s.note = ""
             s.done = .None
@@ -143,11 +249,11 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
             s.placing = .Some(p)
             s.panel = .Closed
             s.picked = .None
-            s.plot = .None
+            s.plot = .Some(at)
             s.stamped = []
             s.note = ""
             s.put_down(p, mut cmds)
-            if s.stamped.len() > 0u64 { s.placing = .None }
+            if s.stamped.len() > 0u64 { s.placing = .None; s.plot = .None }
         }
         .Moving(k) => {
             let town = s.kept.world.towns[0u64]
@@ -157,7 +263,7 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
                     s.placing = .Some(Placing { kind: b.kind, from: (b.tx, b.ty), to: (b.tx, b.ty), moving: .Some(k) })
                     s.panel = .Closed
                     s.picked = .None
-                    s.plot = .None
+                    s.plot = .Some((b.tx, b.ty))
                     s.stamped = []
                     s.note = ""
                     s.done = .None
@@ -170,9 +276,10 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
         .Fetch(kind, at) => {
             s.on_board(.Take(kind), mut cmds)
             s.placing = .Some(Placing { kind, from: at, to: at })
+            s.plot = .Some(at)
             s.fetching = true
         }
-        .PutBack => { s.placing = .None; s.fetching = false; s.panel = .Build }
+        .PutBack => { s.placing = .None; s.fetching = false; s.panel = .Build; s.plot = .None }
         .Drop(to) => {
             s.lifting = false
             let pulled = s.fetching
@@ -197,7 +304,7 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
         }
         .Build => if s.placing is .Some(p) { s.put_down(p, mut cmds) }
         .Put(p) => if s.placing is .Some(_) { s.placing = .Some(p); s.put_down(p, mut cmds) }
-        .Leave => { s.placing = .None; s.lifting = false; s.fetching = false; s.note = "" }
+        .Leave => { s.placing = .None; s.lifting = false; s.fetching = false; s.note = ""; s.plot = .None }
         .Ask(tx, ty) => s.asking = .Some((tx, ty))
         .Answer(on) => {
             let at = s.asking
@@ -258,6 +365,7 @@ priv fn App.put_down(mut s: App, p: Placing, mut cmds: ui.Cmds<Msg>) {
             s.waves = p.lots()
             s.begun += 1u64
             s.placing = .None
+            s.plot = .None
             s.stamped = []
             if trees.len() > 0u64 {
                 let had = s.felled.len()
@@ -274,6 +382,7 @@ priv fn App.put_down(mut s: App, p: Placing, mut cmds: ui.Cmds<Msg>) {
     if built.len() == 0u64 { s.shakes += 1u64; return }
     s.remember(p.kind)
     s.begun += 1u64
+    s.plot = .None
     s.waves = [p.kind.lot(at.0, at.1) for at in built]
     s.note = ""
     s.stamped = built.clone()
@@ -573,7 +682,7 @@ fn App.hold_move(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, across: ui.Slide,
     let busy = s.picked is .Some(_) || s.chosen.len() > 0u64 || s.workers.len() > 0u64
     if ev.kind is .Start && !busy {
         let (px, py) = life.point(camera, ev.rect, ev.x, ev.y)
-        let tap = s.under(px, py, camera.turn.x)
+        let tap = s.under_at(px, py, camera.turn.x, camera.scale.x)
         if tap.sprite is .Some(i) && i >= s.map.ground && i - s.map.ground < s.map.stands.len() {
             if s.map.stands[i - s.map.ground] is .Building(t, k) && t == 0u64 && k < s.kept.world.towns[0u64].buildings.len() {
                 let b = s.kept.world.towns[0u64].buildings[k]
@@ -796,23 +905,42 @@ fn round_key(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, said: str, 
     }
 }
 
-/// Brings the lot chosen to the middle of the screen, and then sends the map after the far end of the row when a key or
-/// a tap has taken it where the cards are, or off the screen; a finger that carries it does so itself (`carried`). Only
-/// as it gets there: a map moved by two fingers stays where it was put. Never while a finger is down.
-fn App.keep_in_sight<Msg>(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: Placing, held: bool) {
+/// Keeps the lot chosen clear of the sides of the screen, of the stores above and of the card below, moving the map only
+/// as far as it takes; a finger that carries it does so itself (`carried`). Only as it gets there: a map moved by two
+/// fingers stays where it was put. Never while a finger is down.
+fn App.keep_in_sight(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: Placing, held: bool) {
     let kept = v.kept("sight", 3u64)
-    let (tx, ty) = (p.to.0.to_f32(), p.to.1.to_f32())
     let first = kept[2u64] == 0.0
+    let (wide, high) = (v.width(), v.height())
+    let place = p
+    // What the tray gave may have been set down by an older view than this: put it by what the eye shows now.
+    if first && !held && s.plot is .None && p.moving is .None && !s.fetching && !s.lifting {
+        let all = ui.Rect { x: 0.0, y: 0.0, w: wide, h: high }
+        let (wx, wy) = life.point(camera, all, wide / 2.0, high / 2.0)
+        let (ax, ay) = life.point(camera, all, 0.0, 0.0)
+        let (bx, by) = life.point(camera, all, wide, 0.0)
+        let (cx, cy) = life.point(camera, all, 0.0, high)
+        let (dx, dy) = life.point(camera, all, wide, high)
+        let (left, top) = (std.num.min<f32>(std.num.min<f32>(ax, bx), std.num.min<f32>(cx, dx)), std.num.min<f32>(std.num.min<f32>(ay, by), std.num.min<f32>(cy, dy)))
+        let (right, bottom) = (std.num.max<f32>(std.num.max<f32>(ax, bx), std.num.max<f32>(cx, dx)), std.num.max<f32>(std.num.max<f32>(ay, by), std.num.max<f32>(cy, dy)))
+        let view = life.MeshView { x: left, y: top, wide: right - left, high: bottom - top, scale: camera.scale.x, turn: camera.turn.x }
+        // A mouse already on the map has it where it points (`points`).
+        let aimed = s.mouse && s.over is .Some((x, y, _, _)) && x >= left && x <= right && y >= top && y <= bottom
+        if !aimed {
+            let at = s.take_plot_at(place.kind, wx, wy, .Some(view))
+            let next = Placing { from: at, to: at, ..place }
+            if !next.is_at(place) { v.answer(.Board(.Move(next))) }
+            place = next
+        }
+    }
+    let (tx, ty) = (place.to.0.to_f32(), place.to.1.to_f32())
     let moved = first || kept[0u64] != tx || kept[1u64] != ty
     kept[0u64] = tx; kept[1u64] = ty; kept[2u64] = 1.0
     v.keep("sight", move kept)
-    // A mouse has it where it points from the start: the land keeps still.
     if first && s.mouse { return }
     if !moved || held || camera.x.held || camera.y.held || camera.scale.held || camera.turn.held { return }
-    let (px, py) = lot_foot(s.map.frame, p.kind.lot(p.to.0, p.to.1))
-    // To the middle at first; later only clear of the sides, of the stores above and of the card below.
-    let (across, middle) = (v.width() / 2.0, v.height() / 2.0)
-    if first { s.bring_in(mut v, camera, px, py, across, middle, middle) } else { s.bring_in(mut v, camera, px, py, 40.0, 130.0, 170.0) }
+    let (px, py) = lot_foot(s.map.frame, place.kind.lot(place.to.0, place.to.1))
+    s.bring_in(mut v, camera, px, py, 112.0, 150.0, 190.0)
 }
 
 /// Moves the land by as much as it takes to have a place of the map this far from the sides of the screen, its top and its foot.

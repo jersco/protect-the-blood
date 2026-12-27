@@ -215,26 +215,80 @@ priv fn App.framed(s: App, a: (f32, f32), b: (f32, f32), turn: f32) -> Vec<u64> 
     out
 }
 
+/// Whether the picture of `s` lies `x` right of the pointer and `y` below its foot, as `life.holds` has it for a tap.
+priv fn under_holds(s: life.Sprite, x: f32, y: f32) -> bool {
+    let c = s.cut
+    if c.w == 0u16 { return false }
+    if c.figure > 0u8 {
+        let tall = c.foot_x.to_f32() * SHEET_PX
+        return std.f32.abs(x) <= tall * 0.5 && y >= 0.0 - tall * 1.1 && y <= tall * 0.3
+    }
+    let n = c.grow.to_f32()
+    let left = c.foot_x.to_f32() * n
+    let right = (c.w.to_f32() - c.foot_x.to_f32()) * n
+    let (left, right) = if c.mirrored { (right, left) } else { (left, right) }
+    let above = c.foot_y.to_f32() * n
+    let below = (c.h.to_f32() - c.foot_y.to_f32()) * n
+    let half = std.num.min<f32>(left, right) * SHEET_PX * s.size
+    std.f32.abs(x) <= half && y >= 0.0 - above * SHEET_PX * s.size && y <= std.num.min<f32>(below * SHEET_PX * s.size, 6.0)
+}
+
 /// What a point of the map has on it, as a tap there would say.
 fn App.under(s: App, px: f32, py: f32, turn: f32) -> life.Tap {
     let tap = life.Tap { x: px, y: py, turn }
+    // The radius a finger reaches with depends on the zoom under it.
+    tap.view = s.map.under.view
     let r = life.Round.of(turn)
-    let (x, y) = r.on(px, py)
-    let (_, walks) = s.map.world.within(x - 9.0, y - 5.0, x + 9.0, y + 26.0, s.beat, turn, s.beat - s.map.at)
-    for k in walks {
-        if k / 3u64 < s.map.walkers.len() && s.map.walkers[k / 3u64] is .Company(t, _, _, _, _, _) && t != 0u64 { tap.walk = .Some(k); return tap }
-    }
+    let (tx, ty) = r.on(px, py)
+    let f = s.map.frame
+    let w = s.map.world
     let front = 0.0f32 - std.f32.MAX
-    for i in s.map.ground..s.map.world.sprites.len() {
-        let p = s.map.world.sprites[i]
-        let (sx, sy) = r.on(p.x, p.y)
-        if p.flat || sy <= front || i - s.map.ground >= s.map.stands.len() || s.map.stands[i - s.map.ground] is .Air { continue }
-        let c = p.cut
-        let n = c.grow.to_f32() * SHEET_PX
-        let half = std.num.min<f32>(c.foot_x.to_f32(), c.w.to_f32() - c.foot_x.to_f32()) * n
-        let foot = sy - p.lift
-        if std.f32.abs(x - sx) <= half && y >= foot - c.foot_y.to_f32() * n && y <= foot + 6.0 { front = sy; tap.sprite = .Some(i) }
+    // The land's own trees, only from the squares of land the pointer can reach about it.
+    if s.map.packed.plots.len() >= 64u64 && f.wide > 0.0 && f.high > 0.0 {
+        let (sw, sh) = (f.wide / 8.0, f.high / 8.0)
+        let gx0 = std.num.clamp<f32>(std.f32.floor((px - 110.0) / sw), 0.0, 7.0).to_u64()
+        let gx1 = std.num.clamp<f32>(std.f32.floor((px + 110.0) / sw), 0.0, 7.0).to_u64()
+        let gy0 = std.num.clamp<f32>(std.f32.floor((py - 110.0) / sh), 0.0, 7.0).to_u64()
+        let gy1 = std.num.clamp<f32>(std.f32.floor((py + 110.0) / sh), 0.0, 7.0).to_u64()
+        for gy in gy0..=gy1 {
+            for gx in gx0..=gx1 {
+                let sq = gy * 8u64 + gx
+                let from = s.map.packed.plots[sq].from.to_u64()
+                let many = s.map.packed.plots[sq].many.to_u64()
+                for i in from..from + many {
+                    if i >= s.map.stands.len() || i >= w.sprites.len() || !(s.map.stands[i] is .Wild(_)) { continue }
+                    let p = w.sprites[i]
+                    let (sx, sy) = r.on(p.x, p.y)
+                    if p.flat || p.shadow || sy <= front { continue }
+                    if under_holds(p, tx - sx, ty - sy + p.lift) { front = sy; tap.sprite = .Some(i); tap.walk = .None }
+                }
+            }
+        }
     }
+    // What stands on the land: people, houses, walls and shrines.
+    for i in s.map.stays.grown..w.sprites.len() {
+        if i >= s.map.stands.len() || s.map.stands[i] is .Air { continue }
+        let p = w.sprites[i]
+        let (sx, sy) = r.on(p.x, p.y)
+        if p.flat || p.shadow || sy <= front { continue }
+        if under_holds(p, tx - sx, ty - sy + p.lift) { front = sy; tap.sprite = .Some(i); tap.walk = .None }
+    }
+    // Those who walk, in the same time the land is drawn at.
+    let since = s.beat - s.map.at
+    for i in 0..w.walks.len() {
+        let p = life.walker(w.walks[i], w, since, s.beat)
+        let (sx, sy) = r.on(p.x, p.y)
+        if sy <= front { continue }
+        if under_holds(p, tx - sx, ty - sy + p.lift) { front = sy; tap.sprite = .None; tap.walk = .Some(i) }
+    }
+    tap
+}
+
+/// The same for a draw that knows the zoom in view: a finger's reach is taken at the zoom it is seen at now.
+fn App.under_at(s: App, px: f32, py: f32, turn: f32, scale: f32) -> life.Tap {
+    let tap = s.under(px, py, turn)
+    let view = s.map.under.view ?? life.MeshView { x: 0.0, y: 0.0, wide: 0.0, high: 0.0, scale }
+    tap.view = .Some(life.MeshView { scale, ..view })
     tap
 }
 
@@ -604,7 +658,35 @@ fn App.chosen_point(s: App) -> Option<(f32, f32)> {
     let .Some(p) = s.picked else { return .None }
     if s.picked_lot(p) is .Some((lot, _, _)) { return .Some(lot_foot(s.map.frame, lot)) }
     if p.at is .Thing(tile) {
-        for i in 0..s.map.stands.len() { if s.map.stands[i] is .Wild(n) && n == tile { let one = s.map.world.sprites[i]; return .Some((one.x, one.y)) } }
+        let f = s.map.frame
+        let n = s.land.size
+        let (tx, ty) = ((tile % n).to_f32(), (tile / n).to_f32())
+        let (cx, cy) = f.place(tx, ty)
+        // Its sprites lie in the squares about the tile, by the tile's middle; the one nearest that is the tree itself.
+        let best: Option<(f32, f32)> = .None
+        let near = std.f32.MAX
+        if s.map.packed.plots.len() >= 64u64 && f.wide > 0.0 && f.high > 0.0 {
+            let (sw, sh) = (f.wide / 8.0, f.high / 8.0)
+            let gx0 = std.num.clamp<f32>(std.f32.floor((cx - 48.0) / sw), 0.0, 7.0).to_u64()
+            let gx1 = std.num.clamp<f32>(std.f32.floor((cx + 48.0) / sw), 0.0, 7.0).to_u64()
+            let gy0 = std.num.clamp<f32>(std.f32.floor((cy - 48.0) / sh), 0.0, 7.0).to_u64()
+            let gy1 = std.num.clamp<f32>(std.f32.floor((cy + 48.0) / sh), 0.0, 7.0).to_u64()
+            for gy in gy0..=gy1 {
+                for gx in gx0..=gx1 {
+                    let sq = gy * 8u64 + gx
+                    let from = s.map.packed.plots[sq].from.to_u64()
+                    let many = s.map.packed.plots[sq].many.to_u64()
+                    for i in from..from + many {
+                        if i >= s.map.stands.len() || i >= s.map.world.sprites.len() { continue }
+                        if !(s.map.stands[i] is .Wild(at) && at == tile) { continue }
+                        let one = s.map.world.sprites[i]
+                        let d = (one.x - cx) * (one.x - cx) + (one.y - cy) * (one.y - cy)
+                        if d < near { near = d; best = .Some((one.x, one.y)) }
+                    }
+                }
+            }
+        }
+        return best
     }
     .None
 }
@@ -634,7 +716,7 @@ fn App.troops_hand(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, across: ui.Slid
         let at: Option<(f32, f32, f32, f32)> = .None
         if ev.kind is .Move {
             let (x, y) = life.point(camera, ev.rect, ev.x, ev.y)
-            at = s.can_choose(s.under(x, y, camera.turn.x))
+            at = s.can_choose(s.under_at(x, y, camera.turn.x, camera.scale.x))
             // A hand's tremble is no move.
             v.quiet_within(ui.Rect { x: ev.x - 2.5, y: ev.y - 2.5, w: 5.0, h: 5.0 })
         }

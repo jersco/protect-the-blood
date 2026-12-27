@@ -129,14 +129,8 @@ fn who_name(who: rules.Who) -> str {
 
 /// The rooms of a house, with the light each is seen in: yours as they are, another's as they are remembered.
 priv fn App.rooms_of(s: App, at: Looking) -> (rules.Layout, Vec<rules.RoomView>) {
-    let seen: Vec<rules.RoomView> = []
     let plan: rules.Layout = s.kept.world.plan_at(at.town, at.tx, at.ty) ?? .Single
-    let view = s.kept.world.view(0u64)
-    if at.town == 0u64 {
-        if view.king is .Some(k) { for r in k.rooms { if r.tx == at.tx && r.ty == at.ty { seen.push(r.clone()) } } }
-    } else if view.assassin is .Some(a) {
-        for r in a.seen { if r.tx == at.tx && r.ty == at.ty { seen.push(r.clone()) } }
-    }
+    let seen = if at.town == 0u64 { s.kept.world.king_rooms_at(0u64, at.tx, at.ty) } else { s.kept.world.assassin_seen_at(0u64, at.tx, at.ty) }
     (plan, seen)
 }
 
@@ -148,8 +142,8 @@ pub fn App.known_inside(s: App, town: u64, tx: u64, ty: u64) -> bool {
 
 /// Whether your assassin is in that town and may go into this building now.
 fn App.may_enter(s: App, town: u64, tx: u64, ty: u64) -> bool {
-    let .Some(a) = s.kept.world.view(0u64).assassin else { return false }
-    a.target == town && s.kept.world.refusal(s.land, 0u64, .Court(.Probe(rules.Spot { tx, ty }, .Careful))) is .None
+    let .Some(target) = s.kept.world.assassin_target(0u64) else { return false }
+    target == town && s.kept.world.refusal(s.land, 0u64, .Court(.Probe(rules.Spot { tx, ty }, .Careful))) is .None
 }
 
 /// Who they are among the models; the one who is nobody is none of them.
@@ -243,7 +237,7 @@ priv fn App.may_put(s: App, at: Looking, held: Carried, room: u64, place: u64) -
         let (plan, seen) = s.rooms_of(at)
         if !plan.takes(held.who, room, place) { return false }
         for r in seen { if r.room == room { for f in r.faces { if f.place == place { return false } } } }
-        return if s.kept.world.view(0u64).king is .Some(k) { k.at.tx == at.tx && k.at.ty == at.ty && k.moving == 0u64 && k.riding is .None } else { false }
+        return s.kept.world.king_at(0u64, at.tx, at.ty)
     }
     s.kept.world.refusal(s.land, 0u64, .Court(.Put(held.who, spot))) is .None
 }
@@ -606,7 +600,7 @@ priv fn App.inside_rows(s: App, at: Looking) -> u64 {
         if seen.len() == 0u64 { return 0u64 }
         let king: Option<rules.Spot> = .None
         for r in seen { for f in r.faces { if f.who == .King { king = .Some(rules.Spot { tx: r.tx, ty: r.ty, room: r.room, place: f.place }) } } }
-        if king is .Some(_) && w.view(0u64).assassin is .Some(a) && a.doing is .Inside {
+        if king is .Some(_) && w.assassin_inside(0u64) {
             let hits = 0u64
             for entry in rules.entries() { if plan.entry(entry) is .Some(_) { hits += 1u64 } }
             if hits > 0u64 { return 2u64 + hits }
@@ -614,15 +608,14 @@ priv fn App.inside_rows(s: App, at: Looking) -> u64 {
         return 0u64
     }
     if at.held is .Some(_) { return 1u64 }
-    let king = w.view(0u64).king
-    let here = if king is .Some(k) { k.host == 0u64 && k.at.tx == at.tx && k.at.ty == at.ty && k.moving == 0u64 && k.riding is .None } else { false }
-    if here && king is .Some(k) {
-        if k.servant is .None { return 2u64 }
-        for u in rules.soldiery() { if w.towns[0u64].garrison().of(u) > 0u64 && k.guard.len() < rules.GUARD_MOST { return 2u64 } }
+    let here = w.king_at_in(0u64, 0u64, at.tx, at.ty)
+    if here {
+        if !w.king_has_servant(0u64) { return 2u64 }
+        for u in rules.soldiery() { if w.towns[0u64].garrison().of(u) > 0u64 && w.king_guard_len(0u64) < rules.GUARD_MOST { return 2u64 } }
         return 1u64
     }
     let king_here = w.refusal(s.land, 0u64, .Court(.Put(.King, rules.Spot { tx: at.tx, ty: at.ty }))) is .None
-    let double_here = king is .Some(k) && k.double is .None && w.refusal(s.land, 0u64, .Court(.Put(.Double, rules.Spot { tx: at.tx, ty: at.ty }))) is .None
+    let double_here = w.king_double_free(0u64) && w.refusal(s.land, 0u64, .Court(.Put(.Double, rules.Spot { tx: at.tx, ty: at.ty }))) is .None
     if king_here || double_here { 1u64 } else { 0u64 }
 }
 
@@ -799,12 +792,11 @@ fn App.inside_card(s: App, mut v: ui.View<Msg>, e: vein.Env, at: Looking) {
     let w = s.kept.world
     let title = s.house_title(at)
     if at.town != 0u64 { s.memory_card(mut v, e, at, plan, seen, title); return }
-    let king = w.view(0u64).king
-    let here = if king is .Some(k) { k.host == 0u64 && k.at.tx == at.tx && k.at.ty == at.ty && k.moving == 0u64 && k.riding is .None } else { false }
+    let here = w.king_at_in(0u64, 0u64, at.tx, at.ty)
     let detail = if at.held is .Some(held) {
         if held.from is .Some((room, _)) { "${who_name(held.who)}, ${room_name(plan, room)}. Tap a floor to send them there." } else { "${who_name(held.who)}: tap the spot where they should be." }
-    } else if here && king is .Some(k) {
-        "The king is ${room_name(plan, k.at.room)}."
+    } else if here {
+        "The king is ${room_name(plan, w.king_room(0u64))}."
     } else { "The king is not in here." }
     let picture = "house"
     for b in w.towns[0u64].buildings { if b.tx == at.tx && b.ty == at.ty { picture = kind_picture(b.kind) } }
@@ -815,13 +807,13 @@ fn App.inside_card(s: App, mut v: ui.View<Msg>, e: vein.Env, at: Looking) {
             key_row(mut v, e, "do", keys)
             return
         }
-        if here && king is .Some(k) {
+        if here {
             let near: Vec<Key> = []
             for u in rules.soldiery() {
-                if w.towns[0u64].garrison().of(u) == 0u64 || k.guard.len() >= rules.GUARD_MOST { continue }
+                if w.towns[0u64].garrison().of(u) == 0u64 || w.king_guard_len(0u64) >= rules.GUARD_MOST { continue }
                 near.push(Key { key: unit_name(u), words: "+ Guard", said: "Add ${unit_low(u)} to his guard", tap: .Inside(.Take(Carried { who: .Guard(u) })), picture: unit_picture(u) })
             }
-            if k.servant is .None { near.push(Key { key: "servant", words: "Servant, ${rules.SERVANT_GOLD}", said: "Hire a servant who tastes his food, ${rules.SERVANT_GOLD} gold", tap: .Inside(.Take(Carried { who: .Servant })), picture: "villager" }) }
+            if !w.king_has_servant(0u64) { near.push(Key { key: "servant", words: "Servant, ${rules.SERVANT_GOLD}", said: "Hire a servant who tastes his food, ${rules.SERVANT_GOLD} gold", tap: .Inside(.Take(Carried { who: .Servant })), picture: "villager" }) }
             if near.len() > 0u64 { tile_row(mut v, e, "near", near) }
             // Whoever has set up a guard wants to know what it is worth.
             tile_row(mut v, e, "try", [
@@ -832,7 +824,7 @@ fn App.inside_card(s: App, mut v: ui.View<Msg>, e: vein.Env, at: Looking) {
             return
         }
         let king_here = w.refusal(s.land, 0u64, .Court(.Put(.King, rules.Spot { tx: at.tx, ty: at.ty }))) is .None
-        let double_here = king is .Some(k) && k.double is .None && w.refusal(s.land, 0u64, .Court(.Put(.Double, rules.Spot { tx: at.tx, ty: at.ty }))) is .None
+        let double_here = w.king_double_free(0u64) && w.refusal(s.land, 0u64, .Court(.Put(.Double, rules.Spot { tx: at.tx, ty: at.ty }))) is .None
         if king_here || double_here {
             let keys: Vec<Key> = []
             if king_here { keys.push(Key { key: "king", words: "Bring the king here", said: "Bring the king here", tap: .Inside(.Take(Carried { who: .King })), strong: true }) }
@@ -855,7 +847,7 @@ priv fn App.memory_card(s: App, mut v: ui.View<Msg>, e: vein.Env, at: Looking, p
     let detail = if king is .Some(k) { "Seen $ago ago: the king ${room_name(plan, k.room)}. Who has moved since is unknown." }
         else { "Seen $ago ago: the king was not there." }
     s.inside_frame(mut v, e, "assassin", title, detail, "Back to the land") { mut v =>
-        if king is .Some(k) && w.view(0u64).assassin is .Some(a) && a.doing is .Inside {
+        if king is .Some(k) && w.assassin_inside(0u64) {
             vein.section(mut v, e, "blow", "", "It leaves a sign half a day before you get to him.") { mut v =>
                 for entry in rules.entries() {
                     if plan.entry(entry) is .None { continue }

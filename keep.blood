@@ -1,0 +1,442 @@
+/// Inside a house, as if its roof and its near walls were gone: your own with everybody in it, whom a tap takes up and
+/// another puts down on any spot of any floor; or another town's, as your assassin saw it. That is a memory and says when it is from. What was
+/// never looked into stays dark, and a house that has changed since is dark again (`rules.World.view` sees to both).
+namespace realm
+
+/// The house looked into, by its town and lowest tile, and who is taken up.
+@derive(Copy)
+pub struct Looking { pub town: u64, pub tx: u64, pub ty: u64, pub held: Option<Carried> = .None }
+
+/// Somebody to be put where the floor is tapped next: from a spot in this house, or somebody new.
+@derive(Copy)
+pub struct Carried { pub who: rules.Who, pub from: Option<(u64, u64)> = .None }
+
+pub enum Inside {
+    Look(u64, u64, u64)
+    Leave
+    /// The floors of this opening have come to rest.
+    Opened(u64)
+    /// A finger on the rooms.
+    Tap(scene.Tap)
+    Take(Carried)
+    Drop
+    /// Whoever is taken up goes home, or is paid off.
+    Dismiss
+}
+
+/// Somebody in a room, as they lie on the picture.
+@derive(Copy)
+priv struct Body { room: u64, place: u64, x: f32, y: f32, who: rules.Who }
+
+/// What is drawn of a house.
+priv struct Plan { world: scene.World, bodies: Vec<Body>, open: (f32, f32), figures: Vec<scene.Figure> }
+
+const SLANT: f32 = 0.70710678
+
+/// The middle of a cell of a floor, in points from the middle of its room.
+fn floor_point(plan: rules.Layout, room: u64, place: u64) -> (f32, f32) {
+    let (x, z) = plan.across(room, place)
+    let (wide, deep) = room_floor(room_look(plan, room))
+    let a = ((x.to_f32() + 0.5) / plan.wide(room).to_f32() - 0.5) * wide
+    let b = ((z.to_f32() + 0.5) / rules.DEEP.to_f32() - 0.5) * deep
+    ((a - b) * SLANT, (a + b) * SLANT * 0.5)
+}
+
+/// The same from the corner of the house's picture.
+fn spot_point(plan: rules.Layout, room: u64, place: u64) -> (f32, f32) {
+    let (cx, cy) = room_at(plan, room)
+    let (x, y) = floor_point(plan, room, place)
+    (cx + x, cy + y)
+}
+
+/// The cell under a point of the picture, given from the middle of the room.
+fn floor_cell(plan: rules.Layout, room: u64, x: f32, y: f32) -> Option<u64> {
+    let (wide, deep) = room_floor(room_look(plan, room))
+    // The way back from `floor_point`: across the floor, and out from its back wall.
+    let a = (x + y * 2.0) * SLANT / wide + 0.5
+    let b = (y * 2.0 - x) * SLANT / deep + 0.5
+    if a < 0.0 || a >= 1.0 || b < 0.0 || b >= 1.0 { return .None }
+    let col = std.num.min<u64>((a * plan.wide(room).to_f32()).to_u64(), plan.wide(room) - 1u64)
+    let row = std.num.min<u64>((b * rules.DEEP.to_f32()).to_u64(), rules.DEEP - 1u64)
+    .Some(plan.cell(room, col, row))
+}
+
+/// The picture of a room, by its number in `room_cut`.
+fn room_look(plan: rules.Layout, room: u64) -> u64 {
+    match plan.rooms()[room] {
+        .Gate => 0u64, .Hall => 1u64, .Kitchen => 2u64, .Stair => 3u64, .Guards => 4u64, .Chamber => 5u64, .Cellar => 6u64
+        .Loft => 8u64
+        .Room => if plan == .Single { 9u64 } else { 7u64 }
+    }
+}
+
+fn room_name(plan: rules.Layout, room: u64) -> str {
+    if room >= plan.rooms().len() { return "by the door" }
+    match plan.rooms()[room] {
+        .Gate => "in the gate room", .Hall => "in the hall", .Kitchen => "in the kitchen", .Stair => "on the stair", .Guards => "in the guard room"
+        .Chamber => "in the chamber", .Cellar => "in the cellar", .Loft => "in the loft", .Room => "in the room"
+    }
+}
+
+/// How large the picture of a house is.
+fn plan_size(plan: rules.Layout) -> (f32, f32) {
+    match plan { .Single => (440.0, 420.0), .House => (530.0, 700.0), .Hall => (640.0, 1130.0), .Keep => (660.0, 1700.0) }
+}
+
+/// Where the middle of a room lies: the floors apart, the highest on top, each clear of the one below it.
+fn room_at(plan: rules.Layout, room: u64) -> (f32, f32) {
+    match plan {
+        .Single => (220.0, 225.0)
+        .House => match room { 0u64 => (345.0, 500.0), _ => (185.0, 240.0) }
+        .Hall => match room { 0u64 => (400.0, 485.0), 1u64 => (220.0, 690.0), 2u64 => (215.0, 230.0), _ => (400.0, 950.0) }
+        .Keep => match room {
+            0u64 => (420.0, 1325.0), 1u64 => (420.0, 880.0), 2u64 => (230.0, 1070.0), 3u64 => (230.0, 645.0)
+            4u64 => (405.0, 455.0), 5u64 => (215.0, 230.0), _ => (235.0, 1495.0)
+        }
+    }
+}
+
+priv fn who_look(who: rules.Who, left: bool) -> u64 {
+    let n = match who { .Servant => 1u64, .Guard(.Archer) => 3u64, .Guard(.Rider) => 4u64, .Guard(_) => 2u64, _ => 0u64 }
+    n * 2u64 + (if left { 1u64 } else { 0u64 })
+}
+
+fn who_name(who: rules.Who) -> str {
+    match who { .King => "The king", .Double => "The double", .Servant => "The servant", .Guard(u) => "The ${unit_low(u)}", .Nobody => "Nobody" }
+}
+
+/// The rooms of a house, with the light each is seen in: yours as they are, another's as they are remembered.
+priv fn App.rooms_of(s: App, at: Looking) -> (rules.Layout, Vec<rules.RoomView>) {
+    let seen: Vec<rules.RoomView> = []
+    let plan: rules.Layout = s.kept.world.plan_at(at.town, at.tx, at.ty) ?? .Single
+    let view = s.kept.world.view(0u64)
+    if at.town == 0u64 {
+        if view.king is .Some(k) { for r in k.rooms { if r.tx == at.tx && r.ty == at.ty { seen.push(r.clone()) } } }
+    } else if view.assassin is .Some(a) {
+        for r in a.seen { if r.tx == at.tx && r.ty == at.ty { seen.push(r.clone()) } }
+    }
+    (plan, seen)
+}
+
+/// Whether there is anything to see of a house: it is yours, or your assassin remembers a room of it.
+pub fn App.known_inside(s: App, town: u64, tx: u64, ty: u64) -> bool {
+    if s.kept.world.plan_at(town, tx, ty) is .None { return false }
+    town == 0u64 || s.rooms_of(Looking { town, tx, ty }).1.len() > 0u64
+}
+
+/// Whether your assassin is in that town and may go into this building now.
+fn App.may_enter(s: App, town: u64, tx: u64, ty: u64) -> bool {
+    let .Some(a) = s.kept.world.view(0u64).assassin else { return false }
+    a.target == town && s.kept.world.refusal(s.land, 0u64, .Court(.Probe(rules.Spot { tx, ty }, .Careful))) is .None
+}
+
+/// Who they are among the models; the one who is nobody is none of them.
+priv fn cast_of(who: rules.Who) -> Option<rules.Cast> {
+    match who { .King => .Some(.King), .Double => .Some(.Double), .Servant => .Some(.Servant), .Guard(u) => .Some(.Guard(u)), .Nobody => .None }
+}
+
+/// Somebody who stands and waits, looking the way `way`.
+priv fn at_rest(c: rules.Cast, x: f32, y: f32, way: f32, tint: ui.Color, n: u64) -> scene.Figure {
+    let shape = model_of(c)
+    let act = scene.WAITS + acts_from(c)
+    scene.Figure {
+        shape, x, y, to_x: x, to_y: y, secs: 1.0, size: model_size(shape), way, to_way: way, act, phase: 0.0, rate: 0.0, go: 0.0
+        was_act: act, was_phase: 0.0, was_go: 0.0, gone: 3.0, seed: (n * 37u64 % 100u64).to_f32() / 100.0, tint
+    }
+}
+
+priv fn App.plan_of(s: App, at: Looking) -> Plan {
+    let (plan, seen) = s.rooms_of(at)
+    let mine = at.town == 0u64
+    let (wide, high) = plan_size(plan)
+    let bodies: Vec<Body> = []
+    let figures: Vec<scene.Figure> = []
+    let tint = if mine { WHITE } else { ui.Color { r: 0.62, g: 0.72, b: 0.92, a: 1.0 } }
+    let open = room_at(plan, plan.bed().0)
+    for r in seen {
+        let look = room_look(plan, r.room)
+        let (cx, cy) = room_at(plan, r.room)
+        let waiting = 0u64
+        for f in r.faces {
+            if f.who == .King && mine { open = (cx, cy) }
+            if f.place == rules.ANY {
+                // Those with no spot of their own stand about the door.
+                let (x, y) = floor_point(plan, r.room, plan.opening(.Door) ?? 0u64)
+                let k = waiting
+                waiting += 1u64
+                let (x, y) = (cx + x - 14.0 - (k / 3u64).to_f32() * 20.0 + (k % 3u64).to_f32() * 9.0, cy + y + 4.0 + (k % 3u64).to_f32() * 10.0)
+                bodies.push(Body { room: rules.ANY, place: 0u64, x, y, who: f.who })
+                if cast_of(f.who) is .Some(c) { figures.push(at_rest(c, x, y, 1.1 + 0.3 * (k % 3u64).to_f32(), tint, figures.len())) }
+                continue
+            }
+            let (x, y) = floor_point(plan, r.room, f.place)
+            // Before a throne or a bed, not in it.
+            let (x, y) = if plan.ground(r.room, f.place) != .Free && rest_spot(look) is .Some((rx, ry, _)) { (cx + rx + 26.0, cy + ry + 30.0) } else { (cx + x, cy + y) }
+            bodies.push(Body { room: r.room, place: f.place, x, y, who: f.who })
+            // They look into the room, and a little toward the viewer.
+            if cast_of(f.who) is .Some(c) { figures.push(at_rest(c, x, y, std.num.clamp<f32>((cx - x) / 70.0, -1.2, 1.2), tint, figures.len())) }
+        }
+    }
+    let world = scene.World { wide, high }
+    // The rooms lie under all who stand in them, from the top floor down.
+    let order: Vec<u64> = []
+    for room in 0..plan.rooms().len() { order.push(room) }
+    for i in 1..order.len() {
+        let k = i
+        while k > 0u64 && room_at(plan, order[k]).1 < room_at(plan, order[k - 1u64]).1 {
+            let one = order[k]
+            order[k] = order[k - 1u64]
+            order[k - 1u64] = one
+            k -= 1u64
+        }
+    }
+    for room in order {
+        let known = mine
+        for r in seen { if r.room == room { known = true } }
+        // A memory is paler and colder than what is there; the unknown is a shape in the dark.
+        let tint = if !known { ui.Color { r: 0.05, g: 0.05, b: 0.07, a: 1.0 } } else if mine { WHITE } else { ui.Color { r: 0.66, g: 0.72, b: 0.86, a: 1.0 } }
+        let (x, y) = room_at(plan, room)
+        world.sprites.push(scene.Sprite { cut: room_cut(room_look(plan, room)), x, y, flat: true, tint })
+    }
+    if mine && at.held is .Some(held) {
+        // Every spot that would take them shines a little; a ring lies under them where they are now.
+        for room in order {
+            let (cx, cy) = room_at(plan, room)
+            for place in 0..plan.wide(room) * rules.DEEP {
+                if !plan.takes(held.who, room, place) || plan.settled(room, place) != place { continue }
+                let (x, y) = floor_point(plan, room, place)
+                world.sprites.push(scene.Sprite { cut: dot_cut(), x: cx + x, y: cy + y, flat: true, glows: true })
+            }
+        }
+        for b in bodies { if held.from == .Some((b.room, b.place)) && b.who == held.who { world.sprites.push(scene.Sprite { cut: ring_cut(), x: b.x, y: b.y, flat: true, glows: true }) } }
+    }
+    Plan { world, bodies, open, figures }
+}
+
+/// Why whoever is taken up may not stand at a spot, by the rules' word. A guard already in the house needs no free hands:
+/// he is sent home and called back in one.
+priv fn App.may_put(s: App, at: Looking, held: Carried, room: u64, place: u64) -> bool {
+    let spot = rules.Spot { tx: at.tx, ty: at.ty, room, place }
+    if held.who is .Guard(_) && held.from is .Some(_) {
+        let (plan, seen) = s.rooms_of(at)
+        if !plan.takes(held.who, room, place) { return false }
+        for r in seen { if r.room == room { for f in r.faces { if f.place == place { return false } } } }
+        return if s.kept.world.view(0u64).king is .Some(k) { k.at.tx == at.tx && k.at.ty == at.ty && k.moving == 0u64 && k.riding is .None } else { false }
+    }
+    s.kept.world.refusal(s.land, 0u64, .Court(.Put(held.who, spot))) is .None
+}
+
+/// The spot a finger means: the cell under it, or the nearest within two that takes whoever is taken up.
+priv fn App.spot_under(s: App, at: Looking, held: Carried, x: f32, y: f32) -> Option<(u64, u64)> {
+    let plan = s.rooms_of(at).0
+    for room in 0..plan.rooms().len() {
+        let (cx, cy) = room_at(plan, room)
+        let .Some(under) = floor_cell(plan, room, x - cx, y - cy) else { continue }
+        if s.may_put(at, held, room, plan.settled(room, under)) { return .Some((room, plan.settled(room, under))) }
+        let best: Option<u64> = .None
+        let least = 9u64
+        for place in 0..plan.wide(room) * rules.DEEP {
+            let off = plan.off(room, place, under, under)
+            if off < least && s.may_put(at, held, room, place) { least = off; best = .Some(place) }
+        }
+        if best is .Some(place) { return .Some((room, place)) }
+    }
+    .None
+}
+
+pub fn App.on_inside(mut s: App, what: Inside, mut cmds: ui.Cmds<Msg>) {
+    s.refusal = ""
+    match what {
+        .Look(town, tx, ty) => {
+            s.inside = .Some(Looking { town, tx, ty })
+            s.chosen = []
+            s.go_to((tx, ty), 2.0, mut cmds)
+            s.unroof(town, (tx, ty), true, mut cmds)
+            s.opening = true
+            s.openings += 1u64
+            cmds.after(std.time.millis(1350i64), .Inside(.Opened(s.openings)))
+        }
+        .Opened(n) => if n == s.openings { s.opening = false }
+        .Leave => if s.inside is .Some(at) {
+            s.inside = .None
+            s.go_to((at.tx, at.ty), 1.5, mut cmds)
+            s.unroof(at.town, (at.tx, at.ty), false, mut cmds)
+        }
+        .Take(held) => if s.inside is .Some(at) { s.inside = .Some(Looking { held: .Some(held), ..at }) }
+        .Drop => if s.inside is .Some(at) { s.inside = .Some(Looking { held: .None, ..at }) }
+        .Dismiss => if s.inside is .Some(at) && at.held is .Some(held) && held.from is .Some((room, place)) {
+            let _ = s.give(.Court(.Put(.Nobody, rules.Spot { tx: at.tx, ty: at.ty, room, place })))
+            s.inside = .Some(Looking { held: .None, ..at })
+        }
+        .Tap(tap) => if s.inside is .Some(at) { s.tap_inside(at, tap.x, tap.y) }
+    }
+}
+
+/// A finger on the house at a point of its picture: it takes somebody up, or puts down who is taken up.
+fn App.tap_inside(mut s: App, at: Looking, x: f32, y: f32) {
+    if at.town != 0u64 { return }
+    // Somebody close to the finger, which goes for the middle of a person; closer still while one is taken up, so that
+    // people can be put beside each other.
+    let near: Option<Body> = .None
+    let reach: f32 = if at.held is .None { 40.0 } else { 15.0 }
+    let least = reach * reach
+    for b in s.plan_of(at).bodies {
+        let (dx, dy) = (x - b.x, y - b.y + 26.0)
+        if dx * dx + dy * dy < least { least = dx * dx + dy * dy; near = .Some(b) }
+    }
+    if near is .Some(b) {
+        let same = if at.held is .Some(held) { held.from == .Some((b.room, b.place)) && held.who == b.who } else { false }
+        s.inside = .Some(Looking { held: if same { .None } else { .Some(Carried { who: b.who, from: .Some((b.room, b.place)) }) }, ..at })
+        return
+    }
+    let .Some(held) = at.held else { return }
+    let .Some((room, place)) = s.spot_under(at, held, x, y) else { return }
+    if held.who is .Guard(_) && held.from is .Some((was, from)) && was != rules.ANY {
+        let _ = s.give(.Court(.Put(.Nobody, rules.Spot { tx: at.tx, ty: at.ty, room: was, place: from })))
+    }
+    let _ = s.give(.Court(.Put(held.who, rules.Spot { tx: at.tx, ty: at.ty, room, place })))
+    s.inside = .Some(Looking { held: .None, ..at })
+}
+
+/// Names within a sentence.
+fn kind_low(k: rules.Kind) -> str {
+    match k {
+        .Hall => "town hall", .House => "house", .Farm => "farm", .LumberCamp => "lumber camp", .Quarry => "quarry"
+        .Storehouse => "storehouse", .Barracks => "barracks", .Stable => "stable", .Tower => "watchtower"
+    }
+}
+fn unit_low(u: rules.Unit) -> str {
+    match u { .Villager => "villager", .Scout => "scout", .Spearman => "spearman", .Archer => "archer", .Rider => "rider", .Cart => "cart" }
+}
+
+fn entry_words(e: rules.Entry) -> str { match e { .Door => "by the door", .Window => "by the window", .Cellar => "through the cellar" } }
+
+priv fn App.house_title(s: App, at: Looking) -> str {
+    let name = "house"
+    for b in s.kept.world.towns[at.town].buildings { if b.tx == at.tx && b.ty == at.ty { name = kind_low(b.kind) } }
+    if at.town == 0u64 { "Your $name" } else { "${s.kept.world.towns[at.town].name}: the $name" }
+}
+
+/// The floors on their way out of the house: small, one on another, and then each in its place, the one looked at first.
+priv fn slid_out(plan: Plan, gone: f32) -> scene.World {
+    let out = scene.World { wide: plan.world.wide, high: plan.world.high }
+    let (ox, oy) = plan.open
+    for s in plan.world.sprites {
+        if s.cut.h < 300u16 { continue }
+        let late = 0.55 + std.num.min<f32>((std.f32.abs(s.y - oy) + std.f32.abs(s.x - ox)) / 2200.0, 0.3)
+        let secs = late + 0.5
+        let cut = out.cuts.len().to_u32()
+        out.cuts.push(s.cut)
+        out.walks.push(scene.Walk {
+            sprite: scene.Sprite { x: ox + (s.x - ox) * 0.25, y: oy + (s.y - oy) * 0.25, size: 0.3, flat: false, ..s }, to_x: s.x, to_y: s.y
+            secs, done: gone / secs, wait: late / secs, first: cut, steps: 1u32, swell: 1.0 / 0.3
+        })
+    }
+    out
+}
+
+/// The whole screen while a house is looked into.
+fn App.inside_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, at: Looking) {
+    let plan = s.plan_of(at)
+    // The land lies dimmed round the open house.
+    let veil = v.live("veil${s.openings}", 0.0, motion.DRIFT)
+    v.slide_to(veil, 1.0, motion.DRIFT)
+    v.stack("house", ui.Box.fill()) { mut v =>
+        v.stack("veil", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x07060Au32, 0.84)) }) }) { mut v =>
+            v.follow(veil, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 0.55, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+        }
+        v.stack("rooms${at.tx}x${at.ty}", ui.Box.fill()) { mut v =>
+            let camera = v.zoom_by_fingers(2.4, false, 0.5, plan.world.wide, plan.world.high, .Some(plan.open), .Box)
+            if s.opening && !e.look.calm {
+                let _ = scene.sprites(mut v, "out", ui.Box.fill(), rooms_sheet(), slid_out(plan, gone_since(mut v, OPENINGS + s.openings)), camera)
+            } else {
+                if scene.sprites(mut v, "in", ui.Box.fill(), rooms_sheet(), plan.world, camera) is .Some(t) { v.answer(.Inside(.Tap(t))) }
+                if plan.figures.len() > 0u64 { scene.figures(mut v, "people", ui.Box.fill(), s.shapes, plan.figures, plan.world.wide, plan.world.high, camera, candle()) }
+            }
+        }
+    }
+}
+
+/// What is said about the house, at the foot of it.
+fn App.inside_card(s: App, mut v: ui.View<Msg>, e: vein.Env, at: Looking) {
+    let (plan, seen) = s.rooms_of(at)
+    let w = s.kept.world
+    let title = s.house_title(at)
+    if at.town != 0u64 { s.memory_card(mut v, e, at, plan, seen, title); return }
+    let king = w.view(0u64).king
+    let here = if king is .Some(k) { k.host == 0u64 && k.at.tx == at.tx && k.at.ty == at.ty && k.moving == 0u64 && k.riding is .None } else { false }
+    let detail = if at.held is .Some(held) {
+        if held.from is .Some((room, _)) { "${who_name(held.who)}, ${room_name(plan, room)}. Tap any spot on any floor to send them there." } else { "${who_name(held.who)}: tap the spot where they should be." }
+    } else if here && king is .Some(k) {
+        "The king is ${room_name(plan, k.at.room)}."
+    } else { "The king is not in here." }
+    slab(mut v, e, "inside", title, detail) { mut v =>
+        if at.held is .Some(held) {
+            vein.buttons(mut v, e, "do") { mut v =>
+                vein.button(mut v, e, "drop", "Let them be", .Inside(.Drop), vein.ButtonSpec { style: .Bordered, fill: true })
+                if held.from is .Some(_) && held.who != .King { vein.button(mut v, e, "dismiss", "Send away", .Inside(.Dismiss), vein.ButtonSpec { style: .Bordered, fill: true }) }
+            }
+            return
+        }
+        if here && king is .Some(k) {
+            vein.buttons(mut v, e, "guards") { mut v =>
+                for u in rules.soldiery() {
+                    if w.towns[0u64].garrison().of(u) == 0u64 || k.guard.len() >= rules.GUARD_MOST { continue }
+                    vein.button(mut v, e, unit_name(u), "Add ${unit_low(u)}", .Inside(.Take(Carried { who: .Guard(u) })), vein.ButtonSpec { style: .Bordered, fill: true })
+                }
+            }
+            // Whoever has set up a guard wants to know what it is worth.
+            abreast(mut v, e, "try") { mut v =>
+                vein.button(mut v, e, "trying", "Be the king", .Fray(.Practise(.King)), vein.ButtonSpec { style: .Bordered, fill: true })
+                vein.button(mut v, e, "breaking", "Break in", .Fray(.Practise(.Assassin)), vein.ButtonSpec { style: .Bordered, fill: true })
+                vein.button(mut v, e, "warding", "Duel", .Fray(.Practise(.Warden)), vein.ButtonSpec { style: .Bordered, fill: true })
+            }
+            vein.buttons(mut v, e, "others") { mut v =>
+                if k.servant is .None { vein.button(mut v, e, "servant", "Hire a servant, ${rules.SERVANT_GOLD} gold", .Inside(.Take(Carried { who: .Servant })), vein.ButtonSpec { style: .Bordered, fill: true }) }
+                vein.button(mut v, e, "leave", "Back to the town", .Inside(.Leave), vein.ButtonSpec { style: .Prominent, fill: true })
+            }
+            return
+        }
+        vein.buttons(mut v, e, "do") { mut v =>
+            vein.button(mut v, e, "leave", "Back to the town", .Inside(.Leave), vein.ButtonSpec { style: .Bordered, fill: true })
+            if w.refusal(s.land, 0u64, .Court(.Put(.King, rules.Spot { tx: at.tx, ty: at.ty }))) is .None { vein.button(mut v, e, "king", "Bring the king here", .Inside(.Take(Carried { who: .King })), vein.ButtonSpec { style: .Prominent, fill: true }) }
+        }
+        if king is .Some(k) && k.double is .None && w.refusal(s.land, 0u64, .Court(.Put(.Double, rules.Spot { tx: at.tx, ty: at.ty }))) is .None {
+            vein.button(mut v, e, "double", "Put a double here, ${rules.DOUBLE_GOLD} gold", .Inside(.Take(Carried { who: .Double })), vein.ButtonSpec { style: .Bordered, fill: true })
+        }
+    }
+}
+
+/// Another town's house: how old the memory is, and the blow, if the king was seen in there.
+priv fn App.memory_card(s: App, mut v: ui.View<Msg>, e: vein.Env, at: Looking, plan: rules.Layout, seen: Vec<rules.RoomView>, title: str) {
+    let w = s.kept.world
+    if seen.len() == 0u64 {
+        slab(mut v, e, "inside", title, "It is no longer as your assassin saw it. They would have to look again.") { mut v =>
+            vein.button(mut v, e, "leave", "Back to the land", .Inside(.Leave), vein.ButtonSpec { style: .Bordered, fill: true })
+        }
+        return
+    }
+    let ago = wait_words(w.now.saturating_sub(seen[0u64].at) / s.kept.speed)
+    let king: Option<rules.Spot> = .None
+    for r in seen { for f in r.faces { if f.who == .King { king = .Some(rules.Spot { tx: r.tx, ty: r.ty, room: r.room, place: f.place }) } } }
+    let detail = if king is .Some(k) { "As your assassin saw it $ago ago, the king ${room_name(plan, k.room)}. Who has moved since, nobody knows." }
+        else { "As your assassin saw it $ago ago. The king was not there." }
+    slab(mut v, e, "inside", title, detail) { mut v =>
+        if king is .Some(k) && w.view(0u64).assassin is .Some(a) && a.doing is .Inside {
+            vein.section(mut v, e, "blow", "", "It leaves a sign half a day before you get to him.") { mut v =>
+                for entry in rules.entries() {
+                    if plan.entry(entry) is .None { continue }
+                    let deed: rules.Deed = .Strike(rules.Aim { spot: k, entry })
+                    let no = w.refusal(s.land, 0u64, .Court(deed))
+                    vein.row(mut v, e, entry_words(entry), vein.Row {
+                        title: "Go for the king ${entry_words(entry)}"
+                        caption: if no is .Some(why) { why_not(why) } else { "" }
+                        picture: .Image(picture_of("assassin"))
+                        tap: if no is .None { .Some(.Court(deed)) } else { .None }
+                    })
+                }
+            }
+        }
+        vein.button(mut v, e, "leave", "Back to the land", .Inside(.Leave), vein.ButtonSpec { style: .Bordered, fill: true })
+    }
+}

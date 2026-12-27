@@ -1,0 +1,520 @@
+/// Soldiers on the map. Every soldier of a town is in a group, those at home too, but for those inside the king's
+/// house. A group walks tile by tile, stands, guards and fights, and one order sends any of them anywhere: where they
+/// are sent says what they do there.
+namespace realm.rules
+
+/// The most groups a town has.
+pub const GROUPS: u64 = 12u64
+/// Seconds to a tile within one's own wall. Outside it a tile takes `PACE`, and riders alone go in half.
+pub const INSIDE: u64 = 10u64
+/// How far round itself a group sees.
+pub const SIGHT: u64 = 5u64
+
+/// Where soldiers are sent.
+@derive(Copy, Eq, std.Json)
+pub enum Goal {
+    /// Back to the hall.
+    Home
+    /// To a tile, to stand there.
+    Tile(u64, u64)
+    /// Against another town.
+    Town(u64)
+    /// To take a shrine and hold it.
+    Shrine(u64)
+    /// After a group, by its town and number: one of your own is followed and joined, another's is attacked.
+    Group(u64, u64)
+}
+
+/// Who is sent: soldiers of those at home, or of one group.
+@derive(Copy, Eq)
+pub enum Source { Home, Group(u64) }
+
+@derive(std.Json)
+pub struct Group {
+    pub id: u64
+    pub troops: Troops
+    /// The tile it is on.
+    pub tx: u64
+    pub ty: u64
+    pub goal: Goal
+    /// The tiles still to walk, the next one last, each `ty * Land.size + tx`.
+    pub way: Vec<u64> = []
+    /// When it left this tile and when it reaches the next; `next` is 0 while it stands.
+    pub since: u64 = 0
+    pub next: u64 = 0
+    /// When it was last given its goal.
+    pub left: u64 = 0
+    /// The fight it is in, or 0, and the last it was called out of, which it does not go back into.
+    pub battle: u64 = 0
+    pub fled: u64 = 0
+    /// Beaten, it fights nobody until it is sent again or is home.
+    pub beaten: bool = false
+    /// Whether it has been outside its own wall since it was last at home.
+    pub been_out: bool = false
+    /// What it carries home.
+    pub load: Goods = Goods {}
+}
+
+/// Whether a group stands on this tile with this goal, in no fight.
+priv fn Group.stands(g: Group, tx: u64, ty: u64, goal: Goal) -> bool {
+    g.tx == tx && g.ty == ty && g.goal == goal && g.way.len() == 0u64 && g.battle == 0u64
+}
+
+/// Whether a group is at home: within the wall, bound for nowhere outside it and in no fight.
+pub fn Town.holds(t: Town, g: Group) -> bool {
+    g.battle == 0u64 && t.steps(g.tx, g.ty) <= RING && match g.goal {
+        .Home => true
+        .Tile(x, y) => t.steps(x, y) <= RING
+        _ => false
+    }
+}
+
+/// The soldiers at home.
+pub fn Town.garrison(t: Town) -> Troops {
+    let all = Troops {}
+    for g in t.groups { if t.holds(g) { all = all.and(g.troops) } }
+    all
+}
+
+/// Everyone who eats as a soldier: those of every group, and those inside the king's house.
+pub fn Town.armed(t: Town) -> u64 {
+    let n = t.drafted
+    for g in t.groups { n += g.troops.total() }
+    n
+}
+
+pub fn World.group_at(w: World, town: u64, id: u64) -> Option<u64> {
+    for i in 0..w.towns[town].groups.len() { if w.towns[town].groups[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The soldiers standing guard at a shrine.
+pub fn World.guard(w: World, k: u64) -> Troops {
+    let all = Troops {}
+    let .Some(holder) = w.shrines[k].holder else { return all }
+    for g in w.towns[holder].groups { if g.goal == .Shrine(k) && g.way.len() == 0u64 { all = all.and(g.troops) } }
+    all
+}
+
+// Who is at home, drafted into the king's house, and handed to another.
+
+/// New soldiers, to those standing by the hall.
+fn World.enlist(mut w: World, town: u64, troops: Troops) {
+    if troops.total() == 0u64 { return }
+    w.towns[town].settle(w.now)
+    let (tx, ty) = (w.towns[town].tx, w.towns[town].ty)
+    for i in 0..w.towns[town].groups.len() {
+        if w.towns[town].groups[i].stands(tx, ty, .Home) {
+            w.towns[town].groups[i].troops = w.towns[town].groups[i].troops.and(troops)
+            return
+        }
+    }
+    w.groups_made += 1u64
+    w.towns[town].groups.push(Group { id: w.groups_made, troops, tx, ty, goal: .Home })
+}
+
+/// Soldiers for the first town out of nowhere, while the game is made.
+pub fn World.levy(mut w: World, troops: Troops) { w.enlist(0u64, troops) }
+
+/// Takes soldiers at home into the king's house, where they still eat and take room. Says whether they were there.
+fn World.draft(mut w: World, town: u64, troops: Troops) -> bool {
+    if !w.towns[town].garrison().has(troops) { return false }
+    w.towns[town].settle(w.now)
+    w.take_home(town, troops)
+    w.towns[town].drafted += troops.total()
+    true
+}
+
+/// Soldiers at home who have fallen in the street.
+fn World.cut_down(mut w: World, town: u64, troops: Troops) {
+    if !w.towns[town].garrison().has(troops) { return }
+    w.towns[town].settle(w.now)
+    w.take_home(town, troops)
+}
+
+/// Soldiers leave the king's house for those at home.
+fn World.muster(mut w: World, town: u64, troops: Troops) {
+    w.towns[town].settle(w.now)
+    w.towns[town].drafted = w.towns[town].drafted.saturating_sub(troops.total())
+    w.enlist(town, troops)
+}
+
+/// Takes `troops` out of those at home, those by the hall first. The caller has seen that they are there.
+priv fn World.take_home(mut w: World, town: u64, troops: Troops) {
+    let wanted = troops
+    for hall in [true, false] {
+        for i in 0..w.towns[town].groups.len() {
+            if (w.towns[town].groups[i].goal == .Home) != hall || !w.towns[town].holds(w.towns[town].groups[i]) { continue }
+            let taken = w.towns[town].groups[i].troops.least(wanted)
+            w.towns[town].groups[i].troops = w.towns[town].groups[i].troops.less(taken)
+            wanted = wanted.less(taken)
+        }
+    }
+    w.prune(town)
+}
+
+/// A group nobody is left in is no group.
+priv fn World.prune(mut w: World, town: u64) {
+    let i = 0u64
+    while i < w.towns[town].groups.len() {
+        // One emptied in a fight is left for the fight's end.
+        if w.towns[town].groups[i].troops.total() == 0u64 && w.towns[town].groups[i].battle == 0u64 { let _ = (try w.towns[town].groups.remove(i)).ok() }
+        else { i += 1u64 }
+    }
+}
+
+/// Soldiers of one town's home become another's, and walk there.
+fn World.hand_over(mut w: World, land: Land, from: u64, to: u64, troops: Troops) {
+    w.towns[from].settle(w.now)
+    w.towns[to].settle(w.now)
+    w.take_home(from, troops)
+    w.groups_made += 1u64
+    let id = w.groups_made
+    w.towns[to].groups.push(Group { id, troops, tx: w.towns[from].tx, ty: w.towns[from].ty, goal: .Home, left: w.now, been_out: true })
+    w.head(land, to, id, .Home)
+}
+
+/// One soldier leaves for hunger: one at home, else one of the king's guard, else one of the largest group out.
+fn World.desert(mut w: World, town: u64) {
+    w.towns[town].settle(w.now)
+    let from: Option<u64> = .None
+    for home in [true, false] {
+        let most = 0u64
+        for i in 0..w.towns[town].groups.len() {
+            // A king's own army stays by him.
+            if w.towns[town].groups[i].id == w.kings[town].riding { continue }
+            let n = w.towns[town].groups[i].troops.total()
+            if n > most && (!home || w.towns[town].holds(w.towns[town].groups[i])) { most = n; from = .Some(i) }
+        }
+        if from is .Some(_) || home && w.guard_leaves(town) { break }
+    }
+    let .Some(i) = from else { return }
+    for u in soldiery() {
+        let n = w.towns[town].groups[i].troops.of(u)
+        if n == 0u64 { continue }
+        w.towns[town].groups[i].troops = w.towns[town].groups[i].troops.with(u, n - 1u64)
+        w.tell(town, .Left(u))
+        break
+    }
+    w.prune(town)
+    w.hold_shrines()
+}
+
+// The order.
+
+/// The soldiers an order may take from.
+pub fn World.of(w: World, town: u64, from: Source) -> Troops {
+    match from {
+        .Home => w.towns[town].garrison()
+        .Group(id) => if w.group_at(town, id) is .Some(i) { w.towns[town].groups[i].troops } else { Troops {} }
+    }
+}
+
+/// The group that is these very soldiers and no more, so that sending them makes no new one.
+priv fn World.whole(w: World, town: u64, from: Source, troops: Troops) -> Option<u64> {
+    for i in 0..w.towns[town].groups.len() {
+        if w.towns[town].groups[i].troops != troops { continue }
+        match from {
+            .Group(id) => if w.towns[town].groups[i].id == id { return .Some(i) }
+            .Home => if w.towns[town].holds(w.towns[town].groups[i]) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// The tile a new order would start from.
+priv fn World.start(w: World, town: u64, from: Source) -> (u64, u64) {
+    if from is .Group(id) && w.group_at(town, id) is .Some(i) { return (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty) }
+    for hall in [true, false] {
+        for g in w.towns[town].groups { if (g.goal == .Home) == hall && w.towns[town].holds(g) { return (g.tx, g.ty) } }
+    }
+    (w.towns[town].tx, w.towns[town].ty)
+}
+
+fn World.send_refusal(w: World, land: Land, town: u64, from: Source, troops: Troops, goal: Goal) -> Option<Refused> {
+    if troops.total() == 0u64 || from is .Group(id) && w.group_at(town, id) is .None { return .Some(.Nobody) }
+    if !w.of(town, from).has(troops) { return .Some(.NoHands) }
+    match goal {
+        .Home => {}
+        .Tile(x, y) => if !land.walkable(x, y) { return .Some(.NoRoad) }
+        .Town(t) => if t == town || t >= w.towns.len() { return .Some(.NoRoad) }
+        .Shrine(k) => if k >= w.shrines.len() { return .Some(.NoRoad) }
+        .Group(t, id) => {
+            if t >= w.towns.len() || w.group_at(t, id) is .None { return .Some(.Nobody) }
+            // Nobody follows themselves.
+            if t == town && (from is .Group(mine) && mine == id || w.whole(town, from, troops) is .Some(i) && w.towns[town].groups[i].id == id) { return .Some(.NoRoad) }
+        }
+    }
+    if w.whole(town, from, troops) is .None && w.towns[town].groups.len() >= GROUPS { return .Some(.Groups) }
+    if w.journey(land, town, from, troops, goal) is .None { return .Some(.NoRoad) }
+    .None
+}
+
+/// Sends soldiers, as a group of their own unless they are one already, and returns its number. The caller has seen
+/// that it may.
+fn World.send(mut w: World, land: Land, town: u64, from: Source, troops: Troops, goal: Goal) -> u64 {
+    let id = if w.whole(town, from, troops) is .Some(i) { w.towns[town].groups[i].id } else {
+        let (tx, ty) = w.start(town, from)
+        let been_out = w.towns[town].steps(tx, ty) > RING
+        // Who is detached from a group in a fight is in it until they go, and take the blow with the rest of those who do.
+        let battle = 0u64
+        if from is .Group(old) && w.group_at(town, old) is .Some(i) {
+            battle = w.towns[town].groups[i].battle
+            w.towns[town].groups[i].troops = w.towns[town].groups[i].troops.less(troops)
+        } else { w.take_home(town, troops) }
+        w.groups_made += 1u64
+        w.towns[town].groups.push(Group { id: w.groups_made, troops, tx, ty, goal: .Home, been_out, battle })
+        w.groups_made
+    }
+    w.head(land, town, id, goal)
+    id
+}
+
+/// Gives a whole group a new goal, from wherever it is. Out of a fight it takes a blow as it goes.
+priv fn World.head(mut w: World, land: Land, town: u64, id: u64, goal: Goal) {
+    if w.group_at(town, id) is .Some(i) && w.towns[town].groups[i].battle != 0u64 { w.withdraw(town, id) }
+    let .Some(i) = w.group_at(town, id) else { return }
+    w.towns[town].groups[i].goal = goal
+    w.towns[town].groups[i].left = w.now
+    w.towns[town].groups[i].beaten = false
+    match goal {
+        .Town(t) => w.sighted(t, town)
+        .Group(t, _) => if t != town { w.sighted(t, town) }
+        _ => {}
+    }
+    w.aim(land, town, id)
+    w.meet(town, id)
+    w.settle_in(town, id)
+    w.hold_shrines()
+}
+
+/// Whether soldiers can stand on a tile: ground one walks on, with no building or wall on it.
+pub fn World.standable(w: World, land: Land, tx: u64, ty: u64) -> bool { land.walkable(tx, ty) && !among(w.walls(), (tx, ty)) }
+
+// The way.
+
+/// Where a goal is reached, as things are now; none when what was followed is gone.
+priv fn World.end_of(w: World, land: Land, town: u64, goal: Goal) -> Option<(u64, u64)> {
+    match goal {
+        .Home => .Some((w.towns[town].tx, w.towns[town].ty))
+        .Tile(x, y) => .Some((x, y))
+        .Town(t) => .Some((w.towns[t].tx, w.towns[t].ty))
+        .Shrine(k) => .Some(door(land, w.walls(), w.shrines[k].lot()))
+        .Group(t, id) => if w.group_at(t, id) is .Some(i) { .Some((w.towns[t].groups[i].tx, w.towns[t].groups[i].ty)) } else { .None }
+    }
+}
+
+/// Every tile from `from` to `to`, the next one last and `from` itself left out; none when there is no way.
+priv fn World.tiles(w: World, land: Land, from: (u64, u64), to: (u64, u64)) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    if from == to { return .Some(out) }
+    // A hall that the way starts or ends in is walked through: soldiers stand by it, set out from it and come to it.
+    let walls = w.walls()
+    for t in w.towns {
+        let hall = t.hall().tiles()
+        if !among(hall.clone(), from) && !among(hall.clone(), to) { continue }
+        let open = [at for at in walls if !among(hall.clone(), at)]
+        walls = open
+    }
+    let turns = path(land, walls, from, to)
+    if turns.len() < 2u64 { return .None }
+    let back = turns.len() - 1u64
+    while back > 0u64 {
+        let (a, b) = (turns[back - 1u64], turns[back])
+        let n = steps_apart(a.0, a.1, b.0, b.1)
+        for k in 0..n {
+            let x = (a.0 * k + b.0 * (n - k) + n / 2u64) / n
+            let y = (a.1 * k + b.1 * (n - k) + n / 2u64) / n
+            out.push(y * land.size + x)
+        }
+        back -= 1u64
+    }
+    .Some(out)
+}
+
+/// How long the step from one tile to the next one takes these soldiers of `town`.
+pub fn World.step_secs(w: World, land: Land, town: u64, a: (u64, u64), b: (u64, u64), troops: Troops) -> u64 {
+    // In tenths of a tile, with what a climb or a ford adds.
+    let far = (if a.0 != b.0 && a.1 != b.1 { 14u64 } else { 10u64 }) + land.toll([a, b])
+    let pace = if w.towns[town].steps(b.0, b.1) <= RING { INSIDE } else { PACE }
+    let pace = if troops.riders == troops.total() { pace / 2u64 } else { pace }
+    far * pace / 10u64
+}
+
+/// How long the tiles of `way`, the next one last, take from `at`.
+priv fn World.way_secs(w: World, land: Land, town: u64, at: (u64, u64), way: Vec<u64>, troops: Troops) -> u64 {
+    let from = at
+    let secs = 0u64
+    for k in 0..way.len() {
+        let tile = way[way.len() - 1u64 - k]
+        let to = (tile % land.size, tile / land.size)
+        secs += w.step_secs(land, town, from, to, troops)
+        from = to
+    }
+    secs
+}
+
+/// The seconds an order would take to get there, before it is given; none when there is no way.
+pub fn World.journey(w: World, land: Land, town: u64, from: Source, troops: Troops, goal: Goal) -> Option<u64> {
+    let at = w.start(town, from)
+    let .Some(end) = w.end_of(land, town, goal) else { return .None }
+    let .Some(way) = w.tiles(land, at, end) else { return .None }
+    .Some(w.way_secs(land, town, at, way, troops))
+}
+
+/// The second a group gets where it is going, as things are now.
+pub fn World.due(w: World, land: Land, town: u64, i: u64) -> u64 {
+    let g = w.towns[town].groups[i]
+    if g.next == 0u64 { return w.now }
+    let first = g.way[g.way.len() - 1u64]
+    let rest: Vec<u64> = [g.way[k] for k in 0..(g.way.len() - 1u64)]
+    g.next + w.way_secs(land, town, (first % land.size, first / land.size), rest, g.troops)
+}
+
+/// Sets a group on the way to its goal from the tile it is on. A step already under way in the same direction is kept.
+fn World.aim(mut w: World, land: Land, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    let at = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
+    let way: Vec<u64> = []
+    if w.end_of(land, town, w.towns[town].groups[i].goal) is .Some(end) && w.tiles(land, at, end) is .Some(found) {
+        way = found
+    } else { w.towns[town].groups[i].goal = .Tile(at.0, at.1) }
+    if way.len() == 0u64 {
+        w.towns[town].groups[i].way = way
+        w.towns[town].groups[i].next = 0u64
+        return
+    }
+    let tile = way[way.len() - 1u64]
+    let old = w.towns[town].groups[i].way.len()
+    if !(w.towns[town].groups[i].next > 0u64 && old > 0u64 && w.towns[town].groups[i].way[old - 1u64] == tile) {
+        w.towns[town].groups[i].since = w.now
+        w.towns[town].groups[i].next = w.now + w.step_secs(land, town, at, (tile % land.size, tile / land.size), w.towns[town].groups[i].troops)
+    }
+    w.towns[town].groups[i].way = way
+}
+
+/// A group reaches the next tile of its way.
+fn World.step(mut w: World, land: Land, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    let n = w.towns[town].groups[i].way.len()
+    if n == 0u64 { w.towns[town].groups[i].next = 0u64; return }
+    let tile = w.towns[town].groups[i].way[n - 1u64]
+    let to = (tile % land.size, tile / land.size)
+    if w.towns[town].groups[i].goal is .Town(t) && w.towns[t].steps(to.0, to.1) <= RING {
+        // In a town's quiet hours an army waits outside, in plain sight, and it waits while another's is at the wall.
+        if w.quiet_at(t, w.now) { w.towns[town].groups[i].next = w.wakes(t, w.now); return }
+        if w.assault_on(t) is .Some(k) && w.battles[k].attacker != town { w.towns[town].groups[i].next = w.battles[k].next + 1u64; return }
+    }
+    w.towns[town].groups[i].way.truncate(n - 1u64)
+    w.towns[town].groups[i].tx = to.0
+    w.towns[town].groups[i].ty = to.1
+    if w.towns[town].steps(to.0, to.1) > RING { w.towns[town].groups[i].been_out = true }
+    if n > 1u64 {
+        let then = w.towns[town].groups[i].way[n - 2u64]
+        w.towns[town].groups[i].since = w.now
+        w.towns[town].groups[i].next = w.now + w.step_secs(land, town, to, (then % land.size, then / land.size), w.towns[town].groups[i].troops)
+    } else { w.towns[town].groups[i].next = 0u64 }
+    w.followed(land, town, id)
+    w.meet(town, id)
+    w.settle_in(town, id)
+    w.hold_shrines()
+}
+
+/// Those who follow a group look for it again once it has gone two tiles from where they are bound.
+priv fn World.followed(mut w: World, land: Land, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    let at = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
+    for t in 0..w.towns.len() {
+        for j in 0..w.towns[t].groups.len() {
+            if w.towns[t].groups[j].goal != .Group(town, id) || w.towns[t].groups[j].battle != 0u64 { continue }
+            let end = if w.towns[t].groups[j].way.len() > 0u64 {
+                let tile = w.towns[t].groups[j].way[0u64]
+                (tile % land.size, tile / land.size)
+            } else { (w.towns[t].groups[j].tx, w.towns[t].groups[j].ty) }
+            if w.towns[t].groups[j].way.len() == 0u64 || steps_apart(at.0, at.1, end.0, end.1) > 2u64 { w.aim(land, t, w.towns[t].groups[j].id) }
+        }
+    }
+}
+
+/// What a group does where it has got to: at home it hands in what it carries, and it joins those of its own that
+/// stand on the tile with the same goal.
+fn World.settle_in(mut w: World, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[i].way.len() > 0u64 || w.towns[town].groups[i].battle != 0u64 { return }
+    let at = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
+    match w.towns[town].groups[i].goal {
+        .Home => {
+            if at != (w.towns[town].tx, w.towns[town].ty) { return }
+            let led = w.led(town, id)
+            w.towns[town].groups[i].beaten = false
+            if w.towns[town].groups[i].been_out {
+                let (soldiers, load) = (w.towns[town].groups[i].troops.total(), w.towns[town].groups[i].load)
+                w.towns[town].gain(load, w.now)
+                w.towns[town].groups[i].load = Goods {}
+                w.towns[town].groups[i].been_out = false
+                w.tell(town, .Returned(soldiers, load.total()))
+            }
+            w.join(town, id)
+            if led { w.rode_home(town) }
+        }
+        .Shrine(k) => {
+            if w.shrines[k].holder is .None { w.tell(town, .Holds(k)) }
+            w.join(town, id)
+        }
+        // Come up with one of its own that stands, it takes that one's goal and is one with it.
+        .Group(t, other) => {
+            if t != town { return }
+            let .Some(j) = w.group_at(t, other) else { return }
+            if w.towns[t].groups[j].way.len() > 0u64 { return }
+            w.towns[town].groups[i].goal = w.towns[t].groups[j].goal
+            w.join(town, id)
+        }
+        .Tile(_, _) => w.join(town, id)
+        .Town(_) => {}
+    }
+}
+
+/// Makes one group of this one and another of its town that stands on the same tile with the same goal.
+priv fn World.join(mut w: World, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    let (tx, ty, goal) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, w.towns[town].groups[i].goal)
+    if !w.towns[town].groups[i].stands(tx, ty, goal) { return }
+    for j in 0..w.towns[town].groups.len() {
+        if j == i || !w.towns[town].groups[j].stands(tx, ty, goal) || w.towns[town].groups[j].beaten != w.towns[town].groups[i].beaten { continue }
+        // The group a king rides with keeps its number, and else the older one does.
+        let other = w.towns[town].groups[j].id
+        let riding = w.kings[town].riding
+        let (keep, gone) = if other == riding || id != riding && other < id { (j, i) } else { (i, j) }
+        let (kept, left) = (w.towns[town].groups[keep].id, w.towns[town].groups[gone].id)
+        w.towns[town].groups[keep].troops = w.towns[town].groups[keep].troops.and(w.towns[town].groups[gone].troops)
+        for r in resources() {
+            let load = w.towns[town].groups[keep].load
+            w.towns[town].groups[keep].load = load.with(r, load.of(r) + w.towns[town].groups[gone].load.of(r))
+        }
+        if w.towns[town].groups[gone].been_out { w.towns[town].groups[keep].been_out = true }
+        let _ = (try w.towns[town].groups.remove(gone)).ok()
+        for t in 0..w.towns.len() {
+            for g in 0..w.towns[t].groups.len() {
+                if w.towns[t].groups[g].goal == .Group(town, left) { w.towns[t].groups[g].goal = .Group(town, kept) }
+            }
+        }
+        return
+    }
+}
+
+/// A shrine is held by whoever has soldiers standing by it: by the one who held it for as long as they do.
+fn World.hold_shrines(mut w: World) {
+    for k in 0..w.shrines.len() {
+        let held = w.shrines[k].holder
+        let next: Option<u64> = .None
+        for t in 0..w.towns.len() {
+            let there = false
+            for g in w.towns[t].groups {
+                // Who held it holds it while they fight for it; who comes takes it once the fighting is done.
+                if g.goal == .Shrine(k) && g.way.len() == 0u64 && (g.battle == 0u64 || held is .Some(h) && h == t) { there = true }
+            }
+            if there && (next is .None || held is .Some(h) && h == t) { next = .Some(t) }
+        }
+        if next != held { w.hand(k, next) }
+    }
+}

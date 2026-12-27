@@ -1,0 +1,325 @@
+/// Every town has one king: a person in a house of it, with a guard where he stands. An army that breaks in wounds him
+/// first and kills him after; with an assassin he fights for his life (duel.blood). Where he is belongs to his own player: the fields here are read
+/// by the rules alone, and a screen learns of them through `World.view`.
+namespace realm.rules
+
+/// The room of one who stands by the door with no place given.
+pub const ANY: u64 = 255u64
+
+/// A place in a house: the building by its lowest tile, a room of its plan and a cell of that room's floor
+/// (`Layout.cell`).
+@derive(Copy, Eq, std.Json)
+pub struct Spot { pub tx: u64, pub ty: u64, pub room: u64 = ANY, pub place: u64 = 0 }
+
+/// Whom the one deed for placing people puts somewhere. `Nobody` sends who stands there away.
+@derive(Copy, Eq, std.Json)
+pub enum Who { King, Double, Servant, Guard(Unit), Nobody }
+
+/// A soldier of the guard at his post in the king's house.
+@derive(Copy, Eq, std.Json)
+pub struct Post { pub unit: Unit, pub room: u64 = ANY, pub place: u64 = 0 }
+
+@derive(std.Json)
+priv struct King {
+    /// The town whose house he is in, his own unless a friend shelters him, and where in it.
+    priv host: u64
+    priv at: Spot
+    /// When he gets there, or 0; and the party he rides with, or 0.
+    priv moving: u64 = 0
+    priv riding: u64 = 0
+    /// Where he is out on the land by himself, until he is back; and when he last came back.
+    priv out: Option<Stray> = .None
+    priv back: u64 = 0
+    /// When his wound has healed, or 0.
+    priv wounded: u64 = 0
+    priv dead: bool = false
+    /// He stayed away from the crown hill: he lives, and cannot win.
+    priv forfeit: bool = false
+    priv liege: Option<u64> = .None
+    priv guard: Vec<Post> = []
+    /// Where the servant works.
+    priv servant: Option<Spot> = .None
+    priv double: Option<Spot> = .None
+    priv refuge: Option<Spot> = .None
+    /// The towns whose kings may come to his hall.
+    priv welcomes: Vec<u64> = []
+    priv shut: bool = false
+    /// The hour the quiet hours begin.
+    priv quiet: Option<u64> = .None
+    priv routed: u64 = 0
+    priv stays: bool = false
+    /// He hides by a fire where he is `out`; and how many assassins his town has lost.
+    priv camp: bool = false
+    priv lost: u64 = 0
+    /// How his player means to win, once that is said.
+    priv path: Option<Path> = .None
+}
+
+/// The hours a player's quiet lasts.
+pub const QUIET: u64 = 8u64
+
+/// A king asleep in his hall, as every realm begins.
+fn new_king(town: u64, hall: Building) -> King {
+    let (room, place) = Layout.of(.Hall, 1u64).bed()
+    King { host: town, at: Spot { tx: hall.tx, ty: hall.ty, room, place } }
+}
+
+/// The plan of the standing building of a town whose lowest tile this is; a watchtower has no rooms.
+pub fn World.plan_at(w: World, town: u64, tx: u64, ty: u64) -> Option<Layout> {
+    for b in w.towns[town].buildings {
+        if b.tx == tx && b.ty == ty && b.ready == 0u64 && b.kind != .Tower { return .Some(Layout.of(b.kind, w.towns[town].level)) }
+    }
+    .None
+}
+
+fn World.king_plan(w: World, k: u64) -> Layout { w.plan_at(w.kings[k].host, w.kings[k].at.tx, w.kings[k].at.ty) ?? .Single }
+
+/// Whether a town still has a king who can win.
+pub fn World.crowned(w: World, town: u64) -> bool { town < w.kings.len() && !w.kings[town].dead && !w.kings[town].forfeit }
+
+/// The towns that do.
+pub fn World.crowns(w: World) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..w.kings.len() { if w.crowned(k) { out.push(k) } }
+    out
+}
+
+/// Whether a town shares a realm that another has won.
+pub fn World.wins(w: World, town: u64) -> bool {
+    if w.winner is .Some(k) { k == town || w.kings[town].liege is .Some(l) && l == k } else { false }
+}
+
+/// Whether nothing keeps a king from being moved or ridden out with: he lives, and is in a house.
+fn World.housed(w: World, k: u64) -> bool { w.crowned(k) && w.kings[k].moving <= w.now && w.kings[k].riding == 0u64 }
+
+/// Whether the gates of a town are shut to traders and travellers.
+pub fn World.shut_gates(w: World, town: u64) -> bool { w.kings[town].shut }
+
+/// The soldiers of each kind in a guard.
+fn guard_troops(posts: Vec<Post>) -> Troops {
+    let all = Troops {}
+    for p in posts { all = all.with(p.unit, all.of(p.unit) + 1u64) }
+    all
+}
+
+/// Whether someone stands at a place of the king's house.
+fn World.taken_up(w: World, k: u64, room: u64, place: u64) -> bool {
+    let king = w.kings[k]
+    if king.at.room == room && king.at.place == place { return true }
+    for p in king.guard { if p.room == room && p.place == place { return true } }
+    if king.servant is .Some(t) && t.room == room && t.place == place { return true }
+    if king.double is .Some(d) && d.tx == king.at.tx && d.ty == king.at.ty && d.room == room && d.place == place && king.host == k { return true }
+    false
+}
+
+/// Every guard goes to the door, and the servant to the kitchen: what a move of the king does.
+priv fn World.settle_house(mut w: World, k: u64) {
+    for i in 0..w.kings[k].guard.len() {
+        let p = w.kings[k].guard[i]
+        w.kings[k].guard[i] = Post { room: ANY, place: 0u64, ..p }
+    }
+    if w.kings[k].servant is .Some(_) {
+        let plan = w.king_plan(k)
+        let (room, place) = plan.hearth()
+        w.kings[k].servant = .Some(Spot { tx: w.kings[k].at.tx, ty: w.kings[k].at.ty, room, place })
+    }
+}
+
+/// The hall grew into another plan: whoever is in it takes his place anew.
+fn World.rehouse(mut w: World, town: u64) {
+    for k in 0..w.kings.len() {
+        if w.kings[k].host != town { continue }
+        let hall = w.towns[town].buildings[0u64]
+        if w.kings[k].at.tx != hall.tx || w.kings[k].at.ty != hall.ty { continue }
+        let (room, place) = Layout.of(.Hall, w.towns[town].level).bed()
+        w.kings[k].at = Spot { tx: hall.tx, ty: hall.ty, room, place }
+        w.settle_house(k)
+    }
+    if w.kings[town].double is .Some(d) {
+        let hall = w.towns[town].buildings[0u64]
+        let (room, place) = Layout.of(.Hall, w.towns[town].level).bed()
+        if d.tx == hall.tx && d.ty == hall.ty { w.kings[town].double = .Some(Spot { tx: d.tx, ty: d.ty, room, place }) }
+    }
+}
+
+/// The guard are soldiers at home again.
+fn World.stand_down(mut w: World, k: u64) {
+    // Those who ride are with their army, and come home with it.
+    if w.kings[k].riding == 0u64 { w.muster(k, guard_troops(w.kings[k].guard)) }
+    w.kings[k].guard = []
+}
+
+/// Takes one of the guard away, when there is no food and nobody else to leave.
+fn World.guard_leaves(mut w: World, k: u64) -> bool {
+    if w.kings[k].riding > 0u64 || w.kings[k].guard.len() == 0u64 { return false }
+    w.kings[k].guard.truncate(w.kings[k].guard.len() - 1u64)
+    w.towns[k].settle(w.now)
+    w.towns[k].drafted = w.towns[k].drafted.saturating_sub(1u64)
+    true
+}
+
+/// Who fell of a guard: those left are `left`.
+fn World.guard_fell(mut w: World, k: u64, left: Troops) {
+    let kept: Vec<Post> = []
+    let still = left
+    for p in w.kings[k].guard {
+        if still.of(p.unit) > 0u64 {
+            still = still.with(p.unit, still.of(p.unit) - 1u64)
+            kept.push(p)
+        } else {
+            w.towns[k].settle(w.now)
+            w.towns[k].drafted = w.towns[k].drafted.saturating_sub(1u64)
+        }
+    }
+    w.kings[k].guard = move kept
+}
+
+fn World.heal_time(w: World, town: u64) -> u64 { if w.has_gift(town, .Healing) { HEAL / 2u64 } else { HEAL } }
+
+/// A blow reaches a king. The first wounds him; another before the wound has healed kills him. Says whether he died.
+/// `warned` is the second his player first had word of it.
+fn World.blow(mut w: World, k: u64, how: How, by: u64, warned: u64) -> bool {
+    if w.kings[k].wounded > w.now { w.slay(k, how, .Some(by), warned); true }
+    else {
+        w.kings[k].wounded = w.now + w.heal_time(k)
+        false
+    }
+}
+
+/// The end of a king. His guard go home, his killer takes what was in the treasury, and his town stands.
+fn World.slay(mut w: World, k: u64, how: How, by: Option<u64>, warned: u64) {
+    if !w.crowned(k) { return }
+    let now = w.now
+    w.stand_down(k)
+    // Who was to kill for him is paid no longer.
+    if w.blade_of(k) is .Some(i) { w.drop_blade(i) }
+    w.kings[k].dead = true
+    w.kings[k].moving = 0u64
+    w.kings[k].servant = .None
+    w.kings[k].double = .None
+    if by is .Some(t) && t != k {
+        w.towns[t].settle(now)
+        w.towns[t].stock[Res.Gold.index()] += w.towns[k].stock[Res.Gold.index()]
+        w.towns[k].stock[Res.Gold.index()] = 0u64
+    }
+    w.deaths.push(Death { town: k, at: now, how, by, warned })
+    // Who took him is known when an army did it.
+    let known: Option<u64> = if how == .Army { by } else { .None }
+    w.tell_all(.Fell(k, how, known))
+    for i in 0..w.kings.len() { if w.kings[i].liege is .Some(l) && l == k { w.kings[i].liege = .None } }
+    w.crown_check()
+}
+
+/// Soldiers broke into a town and look for the kings in it. The guard of one who is found stands between; if it falls,
+/// the blow reaches him, and a king it only wounds tries to get away. Returns the soldiers who are left.
+fn World.sack(mut w: World, land: Land, town: u64, by: u64, attackers: Troops, warned: u64) -> Troops {
+    let left = attackers
+    for k in 0..w.kings.len() {
+        if !w.crowned(k) || w.kings[k].host != town || w.kings[k].riding > 0u64 || k == by || w.abroad(k) is .Some(_) { continue }
+        if left.total() == 0u64 { break }
+        let plan = w.king_plan(k)
+        let on_the_way = w.kings[k].moving > w.now
+        // Who a guard at the door gives away.
+        let seen = 0u64
+        for p in w.kings[k].guard { if w.from_outside(k, p) { seen += 1u64 } }
+        let found = if on_the_way { FOUND + 3u64 * FOUND_BY_GUARD / 2u64 }
+            else if plan == .Keep { 100u64 }
+            else { std.num.min<u64>(FOUND + FOUND_BY_GUARD * seen, FOUND_MOST) }
+        if w.roll(100u64) >= found { continue }
+        let guard = guard_troops(w.kings[k].guard)
+        if guard.total() > 0u64 {
+            let hold = if on_the_way { 0u64 } else { match plan { .Keep => HOLD_KEEP, .Hall => HOLD_HALL, _ => 0u64 } }
+            let fought = w.fight(left, guard, hold)
+            left = fought.attackers
+            w.guard_fell(k, fought.defenders)
+            if fought.defenders.total() > 0u64 { continue }
+        }
+        w.tell_all(.Attacked(k))
+        if !w.blow(k, .Army, by, warned) { w.flee(land, k, by, warned) }
+    }
+    left
+}
+
+/// Whether a guard can be seen from the street: one near the front door of the house.
+fn World.from_outside(w: World, k: u64, p: Post) -> bool {
+    if p.room == ANY { return true }
+    let plan = w.king_plan(k)
+    let .Some(at) = plan.opening(.Door) else { return false }
+    plan.entry(.Door) == .Some(p.room) && plan.off(p.room, p.place, at, at) <= STREET * 4u64
+}
+
+/// The house a wounded king would flee to: his refuge, or any other house of his town, or a friend's hall there is a
+/// road to. Never the one that has fallen.
+priv fn World.bolt_hole(w: World, land: Land, k: u64) -> Option<(u64, Spot)> {
+    let here = w.kings[k].at
+    let fallen = w.kings[k].host
+    if w.kings[k].refuge is .Some(r) && w.plan_at(k, r.tx, r.ty) is .Some(_) && !(fallen == k && r.tx == here.tx && r.ty == here.ty) { return .Some((k, r)) }
+    for b in w.towns[k].buildings {
+        if b.ready > 0u64 || b.kind == .Farm || b.kind == .Tower || (fallen == k && b.tx == here.tx && b.ty == here.ty) { continue }
+        return .Some((k, Spot { tx: b.tx, ty: b.ty }))
+    }
+    for t in 0..w.towns.len() {
+        if t == fallen || t == k || !w.kings[t].welcomes.contains(k) || w.way(land, k, .Town(t), PACE) is .None { continue }
+        let hall = w.towns[t].buildings[0u64]
+        return .Some((t, Spot { tx: hall.tx, ty: hall.ty }))
+    }
+    .None
+}
+
+/// A wounded king gets out of a fallen house by night, or does not.
+priv fn World.flee(mut w: World, land: Land, k: u64, by: u64, warned: u64) {
+    let chance = FLEE + (if night(w.now) { FLEE_BY_NIGHT } else { 0u64 })
+    let hole = w.bolt_hole(land, k)
+    let out = w.roll(100u64) < chance
+    if !out || hole is .None { w.slay(k, .Army, .Some(by), warned); return }
+    if hole is .Some(h) {
+        let (host, to) = h
+        w.move_king(k, host, to, MOVE)
+    }
+}
+
+/// The king goes to another house: he takes `secs` on the road, twice that when wounded, and everybody takes his place
+/// anew when he is there. A spot with no room is the bed.
+fn World.move_king(mut w: World, k: u64, host: u64, to: Spot, secs: u64) {
+    let slow = if w.kings[k].wounded > w.now { 2u64 } else { 1u64 }
+    let plan = w.plan_at(host, to.tx, to.ty) ?? .Single
+    // A refuge is named before the house it is in has its rooms.
+    let (room, place) = if to.room == ANY || !plan.takes(.King, to.room, to.place) { plan.bed() } else { (to.room, plan.settled(to.room, to.place)) }
+    w.kings[k].host = host
+    w.kings[k].out = .None
+    w.kings[k].at = Spot { tx: to.tx, ty: to.ty, room, place }
+    w.kings[k].moving = if secs == 0u64 { 0u64 } else { w.now + secs * slow }
+    w.settle_house(k)
+    // A double in the same bed gets out of it.
+    if w.kings[k].double is .Some(d) && host == k && d.tx == to.tx && d.ty == to.ty && d.room == room && d.place == place { w.kings[k].double = .None }
+}
+
+/// The king sets out with an army: his guard go with him, and his men fight a fifth better for it.
+fn World.ride_out(mut w: World, land: Land, k: u64, to: u64, troops: Troops) -> Option<Refused> {
+    let guard = guard_troops(w.kings[k].guard)
+    w.muster(k, guard)
+    w.kings[k].riding = w.send(land, k, .Home, troops.and(guard), .Town(to))
+    .None
+}
+
+/// Whether a group is the one a king rides with.
+fn World.led(w: World, town: u64, group: u64) -> bool { group > 0u64 && w.kings[town].riding == group }
+
+/// The king is home with his army: the guard stand by him again, those of them who came back.
+fn World.rode_home(mut w: World, k: u64) {
+    w.kings[k].riding = 0u64
+    let kept: Vec<Post> = []
+    for p in w.kings[k].guard {
+        if w.draft(k, Troops {}.with(p.unit, 1u64)) { kept.push(Post { unit: p.unit }) }
+    }
+    w.kings[k].guard = move kept
+    w.settle_house(k)
+}
+
+/// The army a king rode with is gone, to the last of them: he is wounded and walks home alone.
+fn World.unhorsed(mut w: World, k: u64, by: u64, road: u64, warned: u64) {
+    w.kings[k].riding = 0u64
+    w.kings[k].guard = []
+    w.tell_all(.Attacked(k))
+    if !w.blow(k, .Army, by, warned) { w.kings[k].moving = w.now + road }
+}

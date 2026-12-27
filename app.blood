@@ -1,0 +1,499 @@
+/// One town on the land, played on this device: the rules of realm/rules run by the clock, and what they say is drawn.
+namespace realm
+
+/// What has risen from the foot of the screen.
+@derive(Copy, Eq)
+pub enum Panel { Closed, Build, People, Realm, Court, Dev, Visit(rules.Place) }
+
+pub enum Msg {
+    Start, Step
+    Tapped(scene.Tap), Close
+    /// A site by its lowest tile: opened, so many at it, and taken back. And a store opened to say who works for it.
+    Site(u64, u64), Crew(u64, u64, u64), TakeBack(u64, u64), Hands(rules.Res), More(rules.Res)
+    Open(Panel), Sheet(vein.SheetTap), BuildOn(u64, u64)
+    Board(Board), Masonry(Masonry), Upgrade, Train(rules.Unit), Untrain(u64), Work(rules.Res, i64)
+    Speed(u64), Whole(bool), Over
+    Wall
+    Visit(rules.Place), Muster(rules.Unit, i64), March(rules.Place), Recall(u64)
+    /// Those chosen on the map.
+    Troops(TroopsMsg), Workers(WorkersMsg)
+    Give(u64), GiveSome(i64), Want(u64), AskSome(i64), Trade(u64)
+    /// A fight by its report's number: looked at, put aside, and the looking done.
+    Watch(u64), Read(u64), Done
+    /// The next step of the fight watched, of the watching this number stands for.
+    Beat(u64)
+    /// The camera to a tile, and there.
+    Look(u64, u64), Looked(u64)
+    /// The land is turned so that this many degrees are up: 0 is north.
+    Face(f32)
+    Spin(f32)
+    /// The workbench.
+    Dev(DevMsg)
+    /// Where the camera looks, when the ground there is still to be made.
+    Viewed(scene.MeshView)
+    /// What happened while you were away has been read; the season's end has; a new map.
+    Welcomed, Shut, NewSeason
+    /// How many kings the next land is for; whether this realm is to be left for it.
+    Crowd(u64), Leave(bool)
+    /// What is done while a house is looked into; a deed of the king or the assassin; and which road they take.
+    Inside(Inside), Court(rules.Deed), Woods(bool)
+    /// The fight in a house.
+    Fray(FrayMsg)
+    /// The king or the assassin on the open land.
+    Roam(RoamMsg)
+}
+
+/// What is offered to do about the thing tapped.
+@derive(Copy, Eq)
+pub enum Offer { Nothing, BuildHere(u64, u64), Yard(u64, u64), Hands(rules.Res), Send(rules.Place), Stray(rules.Hero), Site(u64, u64) }
+
+/// What the card at the bottom says.
+pub struct Picked { pub title: str, pub detail: str, pub offer: Offer = .Nothing, pub house: Option<(u64, u64, u64)> = .None }
+
+/// What is saved: the world, how fast its time goes, the moment of the wall clock at which it stood so, the last
+/// fight looked at, and the world's second at which you went away while what happened since is still to be read.
+@derive(std.Json)
+pub struct Kept { pub world: rules.World, pub speed: u64, pub wall: f64, pub read: u64 = 0, pub away: Option<u64> = .None, pub seen: u64 = 0 }
+
+/// The land of the preview: the home town has wood, open ground and a shore, and every town can be walked to.
+pub const SEED: u64 = 66u64
+
+/// How many kings a land can be made for: it is as much larger as there are more of them.
+pub const CROWDS: [u64; 4] = [4u64, 6u64, 10u64, 16u64]
+
+/// Game seconds to a second: as in life, an hour to a minute, or ten hours.
+pub const SPEEDS: [u64; 3] = [1u64, 60u64, 600u64]
+
+pub struct App {
+    system: vein.System = vein.System {}
+    land: rules.Land = rules.new_land(SEED)
+    pub kept: Kept = fresh(SEED, rules.TOWNS)
+    /// The world as it is drawn, made anew when `shown` no longer says what is in it.
+    pub map: Map = first_map()
+    /// The models: the assassin, and the beast.
+    shapes: Vec<scene.Shape> = [assassin_shape(), wolf_shape(), king_shape(), guard_shape(), archer_shape(), servant_shape(), outlaw_shape(), dead_shape(), troll_shape()]
+    shown: u64 = 0
+    picked: Option<Picked> = .None
+    /// The companies of yours that are chosen, by their numbers; which kind of them alone is told where to go; and why the
+    /// last thing told them was not done.
+    pub chosen: Vec<u64> = []
+    pub only: Option<rules.Unit> = .None
+    /// The villagers of yours that are chosen, by the numbers `Roll` gives them; and the engine's clock, as of the last frame.
+    pub workers: Vec<u64> = []
+    beat: f64 = 0.0
+    refusal: str = ""
+    /// The first corner of the frame being drawn over the map, and whether there is a mouse.
+    corner: Option<(f32, f32)> = .None
+    mouse: bool = false
+    /// Who is sent over the land by the next tap.
+    pub sending: Option<rules.Hero> = .None
+    /// The tile the next building goes to, when it was asked for on the map.
+    plot: Option<(u64, u64)> = .None
+    pub placing: Option<Placing> = .None
+    /// The wall being drawn.
+    pub fencing: Option<Fencing> = .None
+    /// The lots just put down, which can still be taken back; whether they are still coming down, and which put-down
+    /// they were.
+    pub stamped: Vec<(u64, u64)> = []
+    stamp_kind: rules.Kind = .House
+    stamp_run: u64 = 0
+    /// What of yours comes together before the player's eyes, and the trees that fall for it.
+    raising: Vec<Raising> = []
+    felled: Vec<Fallen> = []
+    raisings: u64 = 0
+    /// Goes up when something is asked to be put down where nothing will go.
+    shakes: u64 = 0
+    panel: Panel = .Closed
+    /// The store whose villagers are being told off.
+    hand: Option<rules.Res> = .None
+    /// The house looked into, in place of the map.
+    pub inside: Option<Looking> = .None
+    /// Its floors are still sliding out of it; and which opening that is.
+    opening: bool = false
+    openings: u64 = 0
+    woods: bool = false
+    /// The fight a player is called to or in, in place of everything else; and how many there have been.
+    pub fray: Option<Fray> = .None
+    frays: u64 = 0
+    /// The walk over the open land that is in the player's hands.
+    pub roam: Option<Roam> = .None
+    /// Who is chosen to march, and what is offered in trade.
+    muster: rules.Troops = rules.Troops {}
+    deal: Deal = Deal {}
+    pub watching: Option<Watch> = .None
+    /// Goes up with each watching, so that the steps of an earlier one are not taken for this one's.
+    run: u64 = 0
+    /// The tile the camera is on its way to.
+    look: Option<(u64, u64)> = .None
+    /// How large it is to show it, 0 for all of the land; and how often it has been sent anywhere.
+    look_near: f32 = 1.5
+    looks: u64 = 0
+    /// How the land is asked to be turned, and how often that was asked.
+    facing: f32 = 0.0
+    faces: u64 = 0
+    /// How far keys have turned it, in degrees.
+    spun: f32 = 0.0
+    pub dev: Dev = Dev {}
+    /// The end of the season has been put aside.
+    shut: bool = false
+    all: bool = false
+    /// How many kings the next land is for, and whether you have been asked if this realm may go for it.
+    pub crowd: u64 = rules.TOWNS
+    pub leaving: bool = false
+    ticking: bool = false
+    /// The app is off the screen: nobody sees what happens.
+    hidden: bool = false
+    pub dirty: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { painted(mut g, p) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    // Everybody who walks moves by this, not by `draw`.
+    fn frame(mut s: Self, mut f: ui.Frame) { s.beat = f.time; scene.frame(mut f) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+        s.system.follow(mut w, ev)
+        if ev.kind == ui.EV_AWAY { s.hidden = (ev.mods & 1u32) == 1u32 }
+    }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { .None }
+}
+
+/// A town that has been going for two days, run by the neighbours' habits, then left a day, so that there are stores to
+/// spend and the builders are free. Yours from here.
+priv fn settled(seed: u64, towns: u64) -> rules.World {
+    let land = rules.land_for(seed, towns, rules.by_hand(seed, towns))
+    let w = rules.new_world(land)
+    w.towns[0u64].bot = true
+    w.advance(land, 2u64 * rules.DAY)
+    w.towns[0u64].bot = false
+    w.advance(land, 3u64 * rules.DAY)
+    w
+}
+
+priv fn fresh(seed: u64, towns: u64) -> Kept { Kept { world: settled(seed, towns), speed: 60u64, wall: 0.0 } }
+
+priv fn first_map() -> Map {
+    let land = rules.new_land(SEED)
+    draw_map(land, Ground.new(land), settled(SEED, rules.TOWNS), Show {})
+}
+
+pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
+
+pub fn App.load(data: str) -> App {
+    let kept = std.json.decode<Kept>(data) ?? fresh(SEED, rules.TOWNS)
+    // A world of other rules cannot be played on.
+    let kept = if kept.world.rules == rules.RULES { kept } else { fresh(SEED, rules.TOWNS) }
+    let land = kept.world.ground()
+    let map = draw_map(land, Ground.new(land), kept.world, Show { speed: kept.speed })
+    let crowd = kept.world.towns.len()
+    App { kept, land, map, crowd }
+}
+
+/// Midday, in minutes after midnight.
+pub const NOON: u64 = 720u64
+
+/// The time of day of the world, in minutes after midnight: two days in, it is ten in the morning.
+pub fn minute(w: rules.World) -> u64 { (w.now / 60u64 + 600u64) % 1440u64 }
+
+/// What is seen past the edge of the known land, and past the edge of all of it, at noon in full light.
+pub const MIST: ui.Color = ui.Color { r: 0.165, g: 0.180, b: 0.225, a: 1.0 }
+const SEA: ui.Color = ui.Color { r: 0.135, g: 0.190, b: 0.235, a: 1.0 }
+
+/// What the sun lends the land at `minute`: never much, under this sky.
+pub fn daylight(minute: u64) -> ui.Color {
+    // Night, dawn, day, dusk: the minute each is at its fullest.
+    let at: [u64; 7] = [300u64, 390u64, 510u64, 1020u64, 1140u64, 1260u64, 1440u64]
+    let red: [f32; 7] = [0.60, 0.88, 0.97, 0.97, 0.98, 0.60, 0.60]
+    let green: [f32; 7] = [0.625, 0.70, 0.95, 0.95, 0.80, 0.625, 0.625]
+    let blue: [f32; 7] = [0.69, 0.70, 1.00, 1.00, 0.68, 0.69, 0.69]
+    let m = minute % 1440u64
+    if m <= at[0u64] { return ui.Color { r: red[0u64], g: green[0u64], b: blue[0u64], a: 1.0 } }
+    for i in 1..7u64 {
+        if m <= at[i] {
+            let t = (m - at[i - 1u64]).to_f32() / (at[i] - at[i - 1u64]).to_f32()
+            return ui.Color {
+                r: red[i - 1u64] + (red[i] - red[i - 1u64]) * t
+                g: green[i - 1u64] + (green[i] - green[i - 1u64]) * t
+                b: blue[i - 1u64] + (blue[i] - blue[i - 1u64]) * t
+                a: 1.0
+            }
+        }
+    }
+    ui.Color { r: red[0u64], g: green[0u64], b: blue[0u64], a: 1.0 }
+}
+
+/// How lit the windows are: they come up through dusk and burn low by day, and never go out.
+pub fn lamps(minute: u64) -> f32 {
+    let m = minute % 1440u64
+    let dark: f32 = if m >= 1200u64 || m < 360u64 { 1.0 }
+        else if m >= 1110u64 { (m - 1110u64).to_f32() / 90.0 }
+        else if m < 450u64 { (450u64 - m).to_f32() / 90.0 }
+        else { 0.0 }
+    0.375 + 0.625 * dark
+}
+
+/// Everything the map draws, in one number.
+priv fn drawn(w: rules.World, year: Option<u64>, all: bool, speed: u64, watching: Option<Watch>, map: Map, roam: Option<(u64, u64)>, clock: f64) -> u64 {
+    let n = rules.mix(1u64, if all { 1u64 } else { 2u64 }, speed)
+    // Who has come to their new work begins it.
+    for way in map.roll.ways { if way.secs > 0.0 && way.there == 0.0 { n = rules.mix(n, way.who, if clock >= way.since + way.secs.to_f64() { 31u64 } else { 37u64 }) } }
+    if roam is .Some((tx, ty)) { n = rules.mix(n, tx * 65536u64 + ty, 13u64) }
+    n = rules.mix(n, w.towns[0u64].trod.len(), 17u64)
+    if watching is .Some(watch) { n = rules.mix(n, watch.report, watch.round + 1u64) }
+    n = rules.mix(n, year ?? 5000u64, 19u64)
+    // The year, in hundredths: the ground's colours go with it.
+    n = rules.mix(n, w.seed, (w.now % rules.SEASON) * 100u64 / rules.SEASON)
+    for s in w.shrines { n = rules.mix(n, if s.holder is .Some(h) { h + 1u64 } else { 0u64 }, 7u64) }
+    // Who is on the road is drawn anew as well where they walk into the mist or out of it.
+    for p in w.parties { n = rules.mix(n, p.id * 2u64 + (if carts_hidden(w, p, map.seen) { 1u64 } else { 0u64 }), p.left) }
+    for i in 0..w.towns.len() {
+        let t = w.towns[i]
+        for b in t.buildings { n = rules.mix(n, b.tx * 65536u64 + b.ty, stage_of(b, w.now) + 1u64 + 4u64 * b.crew.hands + (if b.crew.since > w.now { 64u64 } else { 0u64 })) }
+        n = rules.mix(n, t.lift.hands * 2u64 + (if t.lift.since > w.now { 1u64 } else { 0u64 }), t.masons.hands)
+        n = rules.mix(n, t.villagers, t.level)
+        n = rules.mix(n, t.wall, t.groups.len())
+        for p in t.pieces { n = rules.mix(n, p.tx * 65536u64 + p.ty, (if p.up { 1u64 } else if p.old { 2u64 } else { 3u64 }) * 4u64 + (if p.stone { 1u64 } else { 0u64 }) + (if p.gate { 2u64 } else { 0u64 })) }
+        for g in t.groups {
+            // A group on the march is drawn anew when where it is bound or how fast it goes changes, and else walks on.
+            let where = if g.next == 0u64 { g.tx * 65536u64 + g.ty } else { g.way[0u64] * 2u64 + (if t.steps(g.tx, g.ty) <= rules.RING { 1u64 } else { 0u64 }) }
+            let going = if g.next == 0u64 { 0u64 } else if company_hidden(map.frame.size, i, g, map.seen) { 1u64 } else { 2u64 }
+            n = rules.mix(n, g.id * 3u64 + going, where)
+            n = rules.mix(n, g.troops.spearmen * 65536u64 + g.troops.archers, g.troops.riders)
+        }
+        for hands in t.work { n = rules.mix(n, hands, 3u64) }
+    }
+    n
+}
+
+priv fn App.refresh(mut s: App) {
+    // A group that has joined another or is gone is no longer chosen.
+    let left: Vec<u64> = [id for id in s.chosen if s.kept.world.group_at(0u64, id) is .Some(_)]
+    if left.len() != s.chosen.len() { s.chosen = left }
+    let roam: Option<(u64, u64)> = if s.roam is .Some(r) { .Some(r.told) } else { .None }
+    let piece: Option<(u64, u64)> = if s.roam is .Some(r) && r.walk.who == .Assassin { .Some((r.walk.x0, r.walk.y0)) } else { .None }
+    if drawn(s.kept.world, s.dev.year, s.all, s.kept.speed, s.watching, s.map, roam, s.beat) != s.shown {
+        // Another land has other people.
+        let same = s.map.under.seed == s.land.seed
+        let roll = if same { s.map.roll.again() } else { Roll {} }
+        let was: Vec<(u64, f32, f32)> = if same { s.map.whereabouts(s.beat) } else { [] }
+        let files = if same { s.map.files_at(s.beat) } else { Files {} }
+        let under = std.mem.replace(mut s.map.under, Ground.none())
+        let under = if under.seed == s.land.seed { under } else { Ground.new(s.land) }
+        s.map = draw_map(s.land, move under, s.kept.world, Show { all: s.all, speed: s.kept.speed, watch: s.watching, roam, piece, year: s.dev.year, roll, was, clock: s.beat, files })
+        // By what is seen on the new map, which may be more than on the last.
+        s.shown = drawn(s.kept.world, s.dev.year, s.all, s.kept.speed, s.watching, s.map, roam, s.beat)
+        if s.workers.len() > 0u64 { s.workers = [who for who in s.workers if s.map.roll.gang_of(who) is .Some(_)] }
+    }
+    s.march_on()
+}
+
+/// Puts those on the road where the time now has them: the engine walks them on from there until the next draw.
+priv fn App.march_on(mut s: App) {
+    let w = s.kept.world
+    s.map.at = s.beat
+    for k in 0..s.map.walkers.len() {
+        let done: Option<f32> = match s.map.walkers[k] {
+            .Party(id, behind) => {
+                let found: Option<f32> = .None
+                for p in w.parties {
+                    if p.id == id { found = .Some(w.now.saturating_sub(p.left).to_f32() / std.num.max<u64>(p.arrives - p.left, 1u64).to_f32() - behind) }
+                }
+                found
+            }
+            .Company(town, id, tail, tiles, behind) => if w.group_at(town, id) is .Some(i) && w.towns[town].groups[i].next > 0u64 {
+                let next = w.towns[town].groups[i].next
+                let since = w.towns[town].groups[i].since
+                let step = w.now.saturating_sub(since).to_f32() / std.num.max<u64>(next - since, 1u64).to_f32()
+                let walked = tiles.saturating_sub(w.towns[town].groups[i].way.len().saturating_sub(tail))
+                .Some((walked.to_f32() + std.num.min<f32>(step, 1.0)) / tiles.to_f32() - behind)
+            } else { .None }
+            .Villager(p) => if p.secs > 0.0 { .Some(((s.beat - p.left) / p.secs.to_f64()).to_f32()) } else { .None }
+            .Builder(b) => if b.secs > 0.0 { .Some(((s.beat - b.left) / b.secs.to_f64()).to_f32()) } else if b.since > w.now { .Some(1.0 - (b.since - w.now).to_f32() / b.walk.to_f32()) } else { .None }
+            _ => .None
+        }
+        if done is .Some(at) {
+            for layer in 0..3u64 { s.map.world.walks[k * 3u64 + layer].done = std.num.max<f32>(at, 0.0) }
+        }
+    }
+}
+
+/// Seconds of the wall clock between two ticks from which on nobody was there to play. The ticks come every 5 at most.
+priv const GONE: f64 = 20.0
+
+/// Whether time stops while nobody looks on: always, but at the pace of life, where a house takes hours to build.
+pub fn waits(speed: u64) -> bool { speed != 1u64 }
+
+/// Plays the world on to the moment `wall` of the wall clock.
+priv fn App.catch_up(mut s: App, wall: f64) {
+    // The world waits for a fight, and goes on with a walk's own steps.
+    if s.kept.wall <= 0.0 || s.fray is .Some(_) || s.roam is .Some(_) { s.kept.wall = wall }
+    // Closed, asleep or behind something else, the realm stays as it was left. What walks sets out anew from there.
+    if waits(s.kept.speed) && wall > s.kept.wall && (s.hidden || wall - s.kept.wall > GONE) {
+        s.kept.wall = wall
+        s.dirty = true
+    }
+    let before = s.kept.world.now
+    let gone = (wall - s.kept.wall) * s.kept.speed.to_f64()
+    if gone >= 1.0 {
+        let steps = std.f64.floor(gone).to_u64()
+        // A month at most: after longer away the world has waited.
+        let most = 30u64 * rules.DAY
+        if steps > most { s.kept.wall = wall } else { s.kept.wall += steps.to_f64() / s.kept.speed.to_f64() }
+        s.kept.world.advance(s.land, before + std.num.min<u64>(steps, most))
+    }
+    s.look_back(before)
+    s.call_to_arms()
+}
+
+/// Whether the player has been gone long enough to be told what happened: the world is so far past what was last on the
+/// screen. Off the screen an app may be asleep, closed or still running, so the time between two ticks says nothing.
+priv fn App.look_back(mut s: App, before: u64) {
+    if s.hidden { return }
+    let last = if s.kept.seen == 0u64 { before } else { s.kept.seen }
+    s.kept.seen = s.kept.world.now
+    if s.kept.world.now < last + AWAY || s.kept.away is .Some(_) { return }
+    // With nothing to tell there is no leaving to remember: what happens while you look on is not news of it.
+    s.kept.away = .Some(last)
+    if !s.has_news() { s.kept.away = .None }
+    s.dirty = true
+}
+
+/// The wall clock's moment at which the world comes to `second`.
+pub fn App.moment(s: App, second: u64) -> f64 {
+    s.kept.wall + second.saturating_sub(s.kept.world.now).to_f64() / s.kept.speed.to_f64()
+}
+
+/// How often the figures on screen are counted anew.
+priv fn App.period(s: App) -> std.time.Duration {
+    std.time.millis(if s.kept.speed == 1u64 { 5000i64 } else if s.kept.speed == 60u64 { 1000i64 } else { 500i64 })
+}
+
+fn App.give(mut s: App, order: rules.Order) -> bool {
+    if s.kept.world.order(s.land, 0u64, order) is .Some(_) { return false }
+    s.dirty = true
+    true
+}
+
+/// A new season for `towns` kings on the land of `seed`, from the wall clock's moment `wall`.
+fn App.begin(mut s: App, seed: u64, towns: u64, wall: f64) {
+    s.kept = Kept { wall, speed: s.kept.speed, ..fresh(seed, towns) }
+    s.land = s.kept.world.ground()
+    s.leaving = false
+    s.picked = .None
+    s.chosen = []
+    s.workers = []
+    s.panel = .Closed
+    s.inside = .None
+    s.fray = .None
+    s.roam = .None
+    s.watching = .None
+    s.shut = false
+    s.placing = .None
+    s.fencing = .None
+    s.stamped = []
+    s.raising = []
+    s.felled = []
+    s.dirty = true
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let before = s.stages()
+    s.catch_up(cmds.now())
+    s.see_built(before, mut cmds)
+    match msg {
+        .Start => if !s.ticking { s.ticking = true; cmds.after(s.period(), .Step) }
+        .Step => cmds.after(s.period(), .Step)
+        .Beat(run) => if run == s.run && s.watching is .Some(watch) && report_at(s.kept.world, watch.report) is .Some(k) {
+            if watch.round <= verdict(s.kept.world.reports[k]) {
+                s.watching = .Some(Watch { round: watch.round + 1u64, ..watch })
+                cmds.after(std.time.millis(900i64), .Beat(run))
+            }
+        }
+        .Tapped(tap) => if s.dev.brush is .Some(brush) { s.dab_at(brush, tap) } else if s.sending is .Some(who) && s.watching is .None { s.send_hero(who, tap) } else if s.chosen.len() == 0u64 && s.watching is .None && s.stray_tapped(tap) is .Some(who) {
+            s.pick_stray(who)
+        } else if s.group_tapped(tap) is .None && s.tap_workers(tap) { s.picked = .None } else { s.workers = []; if !s.tap_troops(tap) { s.picked = s.what(tap) } }
+        .Troops(what) => s.on_troops(what)
+        .Workers(what) => s.on_workers(what)
+        .Close => s.picked = .None
+        .Site(tx, ty) => if s.workers.len() > 0u64 && s.kept.world.towns[0u64].crew_at(tx, ty) is .Some(_) { s.send_workers(.Site(tx, ty)) } else { s.stamped = []; s.workers = []; s.chosen = []; s.picked = .Some(Picked { title: "", detail: "", offer: .Site(tx, ty) }) }
+        .Crew(tx, ty, hands) => { let _ = s.give(.Crew(tx, ty, hands)) }
+        .TakeBack(tx, ty) => if s.give(.Cancel(tx, ty)) { s.picked = .None }
+        // One more there: somebody with nothing to do, or else one of the largest other gang.
+        .More(r) => {
+            let town = s.kept.world.towns[0u64]
+            if town.idle() == 0u64 && town.most_at(r) is .Some(other) { let _ = s.give(.Work(other, town.work[other.index()] - 1u64)) }
+            if s.kept.world.towns[0u64].idle() > 0u64 { let _ = s.give(.Work(r, s.kept.world.towns[0u64].work[r.index()] + 1u64)) }
+        }
+        .Hands(r) => if s.workers.len() > 0u64 { s.send_workers(.Gang(r)) } else { s.hand = if s.hand is .Some(was) && was == r { .None } else { .Some(r) } }
+        .Open(panel) => { s.sending = .None; s.panel = panel; s.picked = .None; s.chosen = []; s.workers = []; s.plot = .None; s.placing = .None; s.fencing = .None }
+        .Sheet(_) => { s.panel = .Closed; s.plot = .None }
+        .Wall => if s.give(.Wall) { s.panel = .Closed }
+        .Visit(at) => { s.panel = .Visit(at); s.picked = .None; s.muster = rules.Troops {} }
+        .Muster(unit, n) => s.muster = s.muster.with(unit, std.num.max<i64>(n, 0i64).to_u64())
+        .March(to) => if s.give(.Send(.Home, s.muster, goal_of(to))) { s.panel = .Closed }
+        .Recall(k) => {
+            // Every company of yours that guards it.
+            let guards: Vec<(u64, rules.Troops)> = []
+            for g in s.kept.world.towns[0u64].groups { if g.goal == .Shrine(k) { guards.push((g.id, g.troops)) } }
+            for (id, troops) in guards { if s.give(.Send(.Group(id), troops, .Home)) { s.panel = .Closed } }
+        }
+        .Give(i) => s.deal.give = i
+        .GiveSome(n) => s.deal.some = std.num.max<i64>(n, 0i64).to_u64()
+        .Want(i) => s.deal.want = i
+        .AskSome(n) => s.deal.ask = std.num.max<i64>(n, 0i64).to_u64()
+        .Trade(t) => {
+            let resources = rules.resources()
+            if s.give(.Trade(t, rules.goods(resources[s.deal.give], s.deal.some), rules.goods(resources[s.deal.want], s.deal.ask))) { s.panel = .Closed }
+        }
+        .Watch(id) => {
+            s.watching = .Some(Watch { report: id, round: 0u64 })
+            s.run += 1u64
+            // The march in takes longer than a round.
+            cmds.after(std.time.millis(2000i64), .Beat(s.run))
+            s.panel = .Closed
+            s.picked = .None
+            s.chosen = []
+            s.placing = .None
+    s.fencing = .None
+            s.kept.read = std.num.max<u64>(s.kept.read, id)
+            s.dirty = true
+        }
+        .Read(id) => { s.kept.read = id; s.dirty = true }
+        .Done => s.watching = .None
+        .BuildOn(tx, ty) => { s.panel = .Build; s.picked = .None; s.plot = .Some((tx, ty)) }
+        .Board(what) => s.on_board(what, mut cmds)
+        .Masonry(what) => s.on_masonry(what)
+        .Upgrade => if s.give(.Upgrade) { s.panel = .Closed }
+        .Train(unit) => { let _ = s.give(.Train(unit)) }
+        .Untrain(k) => { let _ = s.give(.Untrain(k)) }
+        .Work(res, hands) => { let _ = s.give(.Work(res, std.num.max<i64>(hands, 0i64).to_u64())) }
+        .Speed(speed) => { s.kept.speed = speed; s.dirty = true }
+        .Whole(all) => s.all = all
+        .Look(tx, ty) => {
+            s.go_to((tx, ty), 1.5, mut cmds)
+        }
+        // The coarse land stays under until all is made where the eye came down.
+        .Looked(n) => if n == s.looks { s.look = .None; s.map.under.whole = false }
+        .Dev(what) => s.on_dev(what, mut cmds)
+        .Viewed(view) => s.map.look(view)
+        .Face(turn) => s.face(turn)
+        .Spin(by) => s.spun += by
+        .Welcomed => { s.kept.away = .None; s.dirty = true }
+        .Shut => s.shut = true
+        .Inside(what) => s.on_inside(what, mut cmds)
+        .Court(deed) => {
+            let done = s.give(.Court(deed))
+            // Straight on to the first step of the way that was chosen.
+            if done && deed is .Follow(path) { match path { .Hunter => s.update(.Roam(.Send(.Assassin)), mut cmds), .Warden => s.panel = .Build, .Ghost => s.update(.Roam(.Send(.King)), mut cmds) } }
+        }
+        .Woods(on) => s.woods = on
+        .Fray(what) => s.on_fray(what, mut cmds)
+        .Roam(what) => s.on_roam(what, mut cmds)
+        .Over => s.begin(s.kept.world.seed, s.kept.world.towns.len(), cmds.now())
+        .NewSeason => s.begin(rules.next_seed(s.kept.world.seed, s.crowd), s.crowd, cmds.now())
+        .Crowd(i) => s.crowd = CROWDS[std.num.min<u64>(i, CROWDS.len() - 1u64)]
+        .Leave(on) => s.leaving = on
+    }
+    s.refresh()
+}

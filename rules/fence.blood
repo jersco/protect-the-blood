@@ -1,0 +1,283 @@
+/// Walls that are drawn: a line of tiles from one place to another round a corner, in palisade or stone, with gates where
+/// they are put. A line that closes about the hall, with water and cliffs or without, is the town's wall. One gang sets
+/// the pieces one after another.
+namespace realm.rules
+
+/// What a line is drawn with. The last takes down what stands there.
+@derive(Copy, Eq)
+pub enum Mason { Palisade, Stone, Gate, Nothing }
+
+/// One tile of a drawn wall.
+@derive(Copy, Eq, std.Json)
+pub struct Piece {
+    pub tx: u64
+    pub ty: u64
+    pub gate: bool = false
+    pub stone: bool = false
+    /// When it stands, and whether it does.
+    pub done: u64 = 0
+    pub up: bool = false
+    /// A palisade that stands there until its stone is laid.
+    pub old: bool = false
+    pub asked: u64 = 0
+}
+
+/// A line that is asked for: along the longer way first, then round the corner.
+@derive(Copy, Eq)
+pub struct Fence { pub what: Mason, pub x0: u64, pub y0: u64, pub x1: u64, pub y1: u64 }
+
+/// What a tile of a line comes to: a piece, a gate, nothing to do there, or no.
+@derive(Copy, Eq)
+pub enum Laid { Piece, Gate, Skip, No }
+
+pub struct Drawn { pub tiles: Vec<(u64, u64)>, pub laid: Vec<Laid>, pub price: Price }
+
+/// The most pieces a town has.
+const PIECES: u64 = 240u64
+
+pub fn Piece.stands(p: Piece) -> bool { p.up || p.old }
+
+/// What one piece costs, and the time the gang takes over it.
+pub fn mason_price(what: Mason, stone: bool) -> Price {
+    match what {
+        .Palisade => Price { wood: 4u64, secs: 180u64 }
+        .Stone => Price { wood: 1u64, stone: 7u64, secs: 480u64 }
+        .Gate => if stone { Price { wood: 15u64, stone: 20u64, secs: 1800u64 } } else { Price { wood: 20u64, secs: 1200u64 } }
+        .Nothing => Price { secs: 0u64 }
+    }
+}
+
+pub fn Town.piece_at(t: Town, tx: u64, ty: u64) -> Option<u64> {
+    for i in 0..t.pieces.len() { if t.pieces[i].tx == tx && t.pieces[i].ty == ty { return .Some(i) } }
+    .None
+}
+
+/// The wall the town has: the ring that is bought whole, or the one that is drawn and closed.
+pub fn Town.guarded(t: Town) -> u64 { std.num.max<u64>(t.wall, t.closed) }
+
+/// Whether a wall can be drawn on a tile, as far as its distance goes.
+pub fn Town.in_reach(t: Town, tx: u64, ty: u64) -> bool { t.steps(tx, ty) < RING }
+
+/// The tiles of the line, from its beginning.
+pub fn Fence.tiles(f: Fence) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = [(f.x0, f.y0)]
+    let (x, y) = (f.x0, f.y0)
+    let across_first = apart(f.x0, f.x1) >= apart(f.y0, f.y1)
+    for turn in 0..2u64 {
+        if (turn == 0u64) == across_first {
+            while x != f.x1 { if x < f.x1 { x += 1u64 } else { x -= 1u64 }; out.push((x, y)) }
+        } else {
+            while y != f.y1 { if y < f.y1 { y += 1u64 } else { y -= 1u64 }; out.push((x, y)) }
+        }
+    }
+    out
+}
+
+/// The ground about a hall, a square of tiles, and which of them is shut to whoever comes on foot.
+priv const SIDE: u64 = RING * 2u64 + 1u64
+
+/// What is reached on foot from the hall without crossing a shut tile; and whether that goes on outside.
+priv fn World.reached(w: World, land: Land, town: u64, shut: Vec<bool>) -> (Vec<bool>, bool) {
+    let t = w.towns[town]
+    let been: Vec<bool> = Vec.filled<bool>(SIDE * SIDE, false)
+    let line: Vec<u64> = []
+    // Round the hall, whichever of its sides is open.
+    let start = RING * SIDE + RING
+    been[start] = true
+    line.push(start)
+    let hall = t.hall()
+    let k = 0u64
+    let out = false
+    while k < line.len() {
+        let at = line[k]
+        k += 1u64
+        let (cx, cy) = (at % SIDE, at / SIDE)
+        if cx == 0u64 || cy == 0u64 || cx == SIDE - 1u64 || cy == SIDE - 1u64 { out = true; continue }
+        for n in [at - 1u64, at + 1u64, at - SIDE, at + SIDE] {
+            if been[n] || shut[n] { continue }
+            let (ax, ay) = (t.tx + cx - RING, t.ty + cy - RING)
+            let (bx, by) = (t.tx + n % SIDE - RING, t.ty + n / SIDE - RING)
+            let within = hall.meets(Lot { x0: bx, y0: by, x1: bx, y1: by }, 0u64)
+            if !within && !hall.meets(Lot { x0: ax, y0: ay, x1: ax, y1: ay }, 0u64) && land.step(ax, ay, bx, by) is .None { continue }
+            if !within && !land.walkable(bx, by) { continue }
+            been[n] = true
+            line.push(n)
+        }
+    }
+    (been, out)
+}
+
+priv fn Town.cell(t: Town, tx: u64, ty: u64) -> Option<u64> { if t.steps(tx, ty) <= RING { .Some((ty + RING - t.ty) * SIDE + tx + RING - t.tx) } else { .None } }
+
+/// What closes the town in now: 0 while a way leads out past every piece, else what its weakest piece is.
+priv fn World.closure(w: World, land: Land, town: u64) -> u64 {
+    let t = w.towns[town]
+    let shut: Vec<bool> = Vec.filled<bool>(SIDE * SIDE, false)
+    let any = false
+    for p in t.pieces { if p.stands() && t.cell(p.tx, p.ty) is .Some(c) { shut[c] = true; any = true } }
+    if !any { return 0u64 }
+    let (been, out) = w.reached(land, town, shut)
+    if out { return 0u64 }
+    let least = 2u64
+    for p in t.pieces {
+        if !p.stands() || p.up && p.stone { continue }
+        let .Some(c) = t.cell(p.tx, p.ty) else { continue }
+        // Only those one meets from within: what stands about inside or out beyond is no part of it.
+        let met = false
+        for n in [c.saturating_sub(1u64), c + 1u64, c.saturating_sub(SIDE), c + SIDE] { if n < been.len() && been[n] { met = true } }
+        if met { least = 1u64 }
+    }
+    least
+}
+
+/// Whether the town could still be left with these pieces up: every one that is asked for, those of the line, and gates
+/// left open.
+priv fn World.left_open(w: World, land: Land, town: u64, tiles: Vec<(u64, u64)>, laid: Vec<Laid>) -> bool {
+    let t = w.towns[town]
+    let shut: Vec<bool> = Vec.filled<bool>(SIDE * SIDE, false)
+    for p in t.pieces { if !p.gate && t.cell(p.tx, p.ty) is .Some(c) { shut[c] = true } }
+    for i in 0..tiles.len() {
+        let .Some(c) = t.cell(tiles[i].0, tiles[i].1) else { continue }
+        if laid[i] == .Piece { shut[c] = true }
+        if laid[i] == .Gate { shut[c] = false }
+    }
+    w.reached(land, town, shut).1
+}
+
+/// What a line would come to for a town: each tile of it, and the price of the whole. A line that would shut the town in
+/// gets a gate, as near to its middle as one leads out.
+pub fn World.line_of(w: World, land: Land, town: u64, f: Fence) -> Drawn {
+    let t = w.towns[town]
+    let price = Price { secs: 0u64 }
+    if !t.in_reach(f.x0, f.y0) || !t.in_reach(f.x1, f.y1) { return Drawn { tiles: [(f.x0, f.y0)], laid: [.No], price } }
+    let one: Vec<(u64, u64)> = [(f.x1, f.y1)]
+    let tiles = if f.what == .Gate { one } else { f.tiles() }
+    let laid: Vec<Laid> = []
+    let many = t.pieces.len()
+    for (x, y) in tiles {
+        let was: Option<Piece> = if t.piece_at(x, y) is .Some(i) { .Some(t.pieces[i]) } else { .None }
+        if f.what == .Nothing { laid.push(if was is .Some(_) { .Piece } else { .Skip }); continue }
+        // Water and rock are as good as a wall.
+        if !land.walkable(x, y) { laid.push(.Skip); continue }
+        let lot = Lot { x0: x, y0: y, x1: x, y1: y }
+        let held = false
+        for other in w.towns { for b in other.buildings { if lot.meets(b.lot(), 0u64) { held = true } } }
+        for s in w.shrines { if lot.meets(s.lot(), 0u64) { held = true } }
+        if held { laid.push(.No); continue }
+        if was is .Some(p) {
+            // A gate stays one when a wall is drawn through it.
+            let same = match f.what { .Gate => p.gate, .Stone => p.stone, _ => true }
+            laid.push(if same { .Skip } else if f.what == .Gate || p.gate { .Gate } else { .Piece })
+            continue
+        }
+        if many >= PIECES { laid.push(.No); continue }
+        many += 1u64
+        laid.push(if f.what == .Gate { .Gate } else { .Piece })
+    }
+    if (f.what == .Palisade || f.what == .Stone) && !w.left_open(land, town, tiles, laid) {
+        let middle = tiles.len() / 2u64
+        let found = false
+        for off in 0..tiles.len() {
+            for k in [middle + off, middle - std.num.min<u64>(off, middle)] {
+                if found || k >= tiles.len() || laid[k] != .Piece { continue }
+                laid[k] = .Gate
+                if w.left_open(land, town, tiles, laid) { found = true } else { laid[k] = .Piece }
+            }
+        }
+    }
+    for i in 0..tiles.len() {
+        if f.what == .Nothing || laid[i] == .Skip || laid[i] == .No { continue }
+        let p = if laid[i] == .Gate { mason_price(.Gate, w.in_stone(town, f.what, tiles[i])) } else { mason_price(f.what, false) }
+        price = Price { wood: price.wood + p.wood, stone: price.stone + p.stone, secs: price.secs + p.secs }
+    }
+    Drawn { tiles, laid, price }
+}
+
+/// Whether a gate put here is one of stone: in a stone line, or where stone stands beside it.
+priv fn World.in_stone(w: World, town: u64, what: Mason, at: (u64, u64)) -> bool {
+    if what != .Gate { return what == .Stone }
+    for p in w.towns[town].pieces { if p.stone && apart(p.tx, at.0) + apart(p.ty, at.1) <= 1u64 { return true } }
+    false
+}
+
+fn World.fence_refusal(w: World, land: Land, town: u64, f: Fence) -> Option<Refused> {
+    let line = w.line_of(land, town, f)
+    let some = false
+    for l in line.laid { if l == .Piece || l == .Gate { some = true } }
+    if !some { return .Some(.NoPlot) }
+    if f.what != .Nothing {
+        if w.towns[town].lacks(line.price, w.now) is .Some(no) { return .Some(no) }
+        if f.what != .Gate && !w.left_open(land, town, line.tiles, line.laid) { return .Some(.ShutIn) }
+    } else { return .None }
+    .None
+}
+
+fn World.fence(mut w: World, land: Land, town: u64, f: Fence) {
+    let now = w.now
+    let line = w.line_of(land, town, f)
+    if f.what == .Nothing {
+        w.towns[town].settle(now)
+        for at in line.tiles {
+            let .Some(i) = w.towns[town].piece_at(at.0, at.1) else { continue }
+            let p = w.towns[town].pieces[i]
+            // Whole when it does not stand yet or was only just asked for, half later; nothing for one a raid may take.
+            let cost = mason_price(if p.gate { .Gate } else if p.stone { .Stone } else { .Palisade }, p.stone)
+            let half = p.up && now > p.asked + UNDO || w.raided_since(town, p.asked)
+            for r in resources() { w.towns[town].stock[r.index()] += cost.of(r) * PART / (if half { 2u64 } else { 1u64 }) }
+            let _ = (try w.towns[town].pieces.remove(i)).ok()
+        }
+        w.towns[town].closed = w.closure(land, town)
+        w.masons_done(land, town)
+        return
+    }
+    w.towns[town].pay(line.price, now)
+    if w.towns[town].masons.hands == 0u64 {
+        let (tx, ty) = (w.towns[town].tx, w.towns[town].ty)
+        w.towns[town].masons = w.crew_for(land, town, 0u64, tx, ty)
+    }
+    let fast = crew_speed(std.num.max<u64>(w.towns[town].masons.hands, 1u64))
+    // After what the gang has already been given.
+    let at = now
+    for p in w.towns[town].pieces { if !p.up { at = std.num.max<u64>(at, p.done) } }
+    for i in 0..line.tiles.len() {
+        if line.laid[i] == .Skip || line.laid[i] == .No { continue }
+        let (tx, ty) = line.tiles[i]
+        let gate = line.laid[i] == .Gate
+        let stone = if gate { w.in_stone(town, f.what, (tx, ty)) } else { f.what == .Stone }
+        at += mason_price(if gate { .Gate } else { f.what }, stone).secs * 100u64 / fast / (if w.path(town) == .Some(.Warden) { 2u64 } else { 1u64 })
+        let one = Piece { tx, ty, gate, stone, done: at, asked: now }
+        if w.towns[town].piece_at(tx, ty) is .Some(k) {
+            one.old = w.towns[town].pieces[k].stands()
+            w.towns[town].pieces[k] = one
+        } else { w.towns[town].pieces.push(one) }
+    }
+}
+
+/// The gang goes on to something else when no piece is left to set.
+priv fn World.masons_done(mut w: World, land: Land, town: u64) {
+    if w.towns[town].fenced_at() is .Some(_) { return }
+    let crew = std.mem.replace(mut w.towns[town].masons, Crew {})
+    w.pass_on(land, town, crew, .None)
+}
+
+/// When the gang sets its next piece.
+fn Town.fenced_at(t: Town) -> Option<u64> {
+    let best: Option<u64> = .None
+    for p in t.pieces { if !p.up && (best is .None || p.done < (best ?? 0u64)) { best = .Some(p.done) } }
+    best
+}
+
+/// The pieces that are done by now stand; and the town is told when they close about it, or close in stone.
+fn World.fence_done(mut w: World, land: Land, town: u64) {
+    for i in 0..w.towns[town].pieces.len() {
+        if !w.towns[town].pieces[i].up && w.towns[town].pieces[i].done <= w.now { w.towns[town].pieces[i].up = true; w.towns[town].pieces[i].old = false }
+    }
+    let was = w.towns[town].closed
+    let now = w.closure(land, town)
+    w.towns[town].closed = now
+    w.masons_done(land, town)
+    if now > was && now > w.towns[town].wall {
+        w.towns[town].hit = 0u64
+        w.tell(town, .Walled(now))
+    }
+}

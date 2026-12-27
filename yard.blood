@@ -1,0 +1,85 @@
+/// Training from the map: a tap on the hall, a barracks or a stable, and each press on one of its people trains one more.
+/// They stand in line in the card, each taken back by a press, and a ring over the house fills for the first of them.
+namespace realm
+
+/// Those who are trained in a house of this kind.
+fn trained_in(k: rules.Kind) -> Vec<rules.Unit> { [u for u in rules.units() if u.trained_at() == k] }
+
+/// The places in the line of a town of all who wait at its houses of one kind.
+fn line_at(t: rules.Town, k: rules.Kind) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..t.queue.len() { if t.queue[i].unit.trained_at() == k { out.push(i) } }
+    out
+}
+
+/// How much of a thousand of the first in a line is done.
+fn trained_share(w: rules.World, q: rules.Queued) -> u64 {
+    let whole = std.num.max<u64>(rules.unit_price(q.unit).secs, 1u64)
+    1000u64 - std.num.min<u64>(q.done.saturating_sub(w.now), whole) * 1000u64 / whole
+}
+
+fn App.yard_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, tx: u64, ty: u64) {
+    let w = s.kept.world
+    let town = w.towns[0u64]
+    let found: Option<rules.Kind> = .None
+    for b in town.buildings { if b.tx == tx && b.ty == ty && b.ready == 0u64 { found = .Some(b.kind) } }
+    let .Some(kind) = found else { return }
+    let units = trained_in(kind)
+    let line = line_at(town, kind)
+    // Why nobody can be trained, when that is so of all of them.
+    let why = ""
+    let open = false
+    for u in units { if w.refusal(s.land, 0u64, .Train(u)) is .Some(no) { why = why_not(no) } else { open = true } }
+    let words = if !open { "$why." } else if line.len() > 0u64 { "Press one of the line to take them back." } else { "Each press trains one." }
+    slab(mut v, e, "yard", kind_name(kind), words) { mut v =>
+        v.row("units", ui.Box { w: .Fill, gap: e.space(.Near) }) { mut v => for u in units { s.unit_key(mut v, e, u) } }
+        if line.len() > 0u64 {
+            v.row("line", ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, gap: 5.0 }) { mut v =>
+                for i in 0..std.num.min<u64>(line.len(), 6u64) {
+                    let q = town.queue[line[i]]
+                    vein.pressable(mut v, e, "in$i", "Take back the ${unit_name(q.unit)}", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }, .Untrain(line[i])) { mut v, down =>
+                        v.stack("one", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.painted(ui.Painted { painter: RING, index: (if i == 0u64 { trained_share(w, q) } else { 0u64 }) * 2u64, press: down })
+                            v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "who", unit_picture(q.unit), 27.0) }
+                        }
+                    }
+                }
+                if line.len() > 6u64 { vein.span(mut v, e, "more", "+${line.len() - 6u64}", .Headline, .Secondary) }
+                v.spacer("gap", .Fill, .Fixed(1.0))
+                vein.ticking(mut v, e, "left", .Down(s.moment(town.queue[line[0u64]].done)), .Title3, .Primary)
+            }
+        }
+        abreast(mut v, e, "end") { mut v =>
+            vein.button(mut v, e, "close", "Close", .Close, vein.ButtonSpec { style: .Bordered, fill: true })
+            if p.house is .Some((t, x, y)) && s.known_inside(t, x, y) { vein.button(mut v, e, "inside", "Look inside", .Inside(.Look(t, x, y)), vein.ButtonSpec { style: .Bordered, fill: true }) }
+        }
+    }
+}
+
+/// One kind of people: how many you have, and what one more costs.
+priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit) {
+    let town = s.kept.world.towns[0u64]
+    let price = rules.unit_price(u)
+    let off = s.kept.world.refusal(s.land, 0u64, .Train(u)) is .Some(_)
+    let have = match u { .Villager => town.villagers, .Scout => town.scouts, .Cart => town.carts, _ => town.garrison().of(u) }
+    let coming = 0u64
+    for q in town.queue { if q.unit == u { coming += 1u64 } }
+    vein.pressable(mut v, e.disabled(off), "unit${unit_picture(u)}", "Train a ${unit_name(u)}, ${wait_words(price.secs / s.kept.speed)}", ui.Box { w: .Fill, h: .Fixed(96.0) }, .Train(u)) { mut v, down =>
+        v.col("key", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+            v.painted(ui.Painted { painter: KEY, index: 1u64, press: down, disabled: off })
+            v.row("who", ui.Box { h: .Fixed(44.0), align: .Center, justify: .Center, gap: 5.0 }) { mut v =>
+                icon(mut v, "picture", unit_picture(u), 42.0)
+                vein.span(mut v, e, "have", "$have", .Title3, .Primary)
+                if coming > 0u64 { vein.span(mut v, e, "coming", "+$coming", .Subheadline, .Tint) }
+            }
+            vein.span(mut v, e, "name", unit_name(u), .Subheadline, .Primary, 0.75)
+            v.row("cost", ui.Box { h: .Fixed(18.0), align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+                for r in rules.resources() {
+                    if price.of(r) == 0u64 { continue }
+                    icon(mut v, "of${r.index()}", res_name(r), 18.0)
+                    vein.span(mut v, e, "n${r.index()}", "${price.of(r)} ", .Caption, if town.has(r, s.kept.world.now) < price.of(r) { .Red } else { .Secondary })
+                }
+            }
+        }
+    }
+}

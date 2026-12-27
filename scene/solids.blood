@@ -1,0 +1,122 @@
+/// What is built, as shapes the graphics chip turns before the eye: houses, walls, sites, ruins and rocks. A `World` names
+/// them as it names pictures: a sprite whose cut is one of `Solids.of` is drawn as the shape that stands for it, a cut that
+/// is only its cloth gives that its colour, and one of its lit windows is left out, for shapes light their own.
+namespace realm.scene
+
+/// The shapes there are and which pictures they stand for. Keep it in your state; the screen has each shape once.
+pub struct Solids {
+    /// The file each is in, under `assets/`, without its end: `.0` from near and `.1` from far, each its corners (`.v`) and
+    /// its triangles (`.i`).
+    names: Vec<str> = []
+    /// Their stuffs, one picture of squares, and how many there are of them.
+    source: str = ""
+    side: u32 = 256
+    across: u32 = 1
+    down: u32 = 1
+    stuffs: u32 = 0
+    /// By place in the sheet, in order: where the cut is, and which shape it is (or what else).
+    cuts: Vec<(u32, u32)> = []
+}
+
+const CLOTH: u32 = 0xFFFF_FFFEu32
+const WINDOWS: u32 = 0xFFFF_FFFDu32
+/// Added to a shape's number: the same in red stone.
+const RED: u32 = 0x10000u32
+
+pub fn Solids.new(source: str, side: u32, across: u32, down: u32, stuffs: u32) -> Solids { Solids { source: source.clone(), side, across, down, stuffs } }
+
+priv fn key_of(c: realm.scene.Cut) -> u32 { c.y.to_u32() * 65536u32 + c.x.to_u32() }
+
+/// The cut is drawn as the shape in `file`, or in red stone.
+pub fn Solids.shape(mut s: Solids, cut: realm.scene.Cut, file: str, red: bool = false) {
+    let at: Option<u64> = .None
+    for i in 0..s.names.len() { if s.names[i] == file { at = .Some(i) } }
+    let n = at ?? s.names.len()
+    if at is .None { s.names.push(file.clone()) }
+    s.cuts.push((realm.scene.key_of(cut), n.to_u32() + (if red { RED } else { 0u32 })))
+}
+
+/// The cut is the cloth of the shape given before it; or it is its lit windows.
+pub fn Solids.cloth(mut s: Solids, cut: realm.scene.Cut) { s.cuts.push((realm.scene.key_of(cut), CLOTH)) }
+pub fn Solids.windows(mut s: Solids, cut: realm.scene.Cut) { s.cuts.push((realm.scene.key_of(cut), WINDOWS)) }
+
+/// Call it when all are given.
+pub fn Solids.done(mut s: Solids) { s.cuts.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }) }
+
+/// What a cut stands for.
+@budget(max_heap_allocs: 0)
+pub fn Solids.of(s: Solids, cut: realm.scene.Cut) -> Option<u32> {
+    let key = realm.scene.key_of(cut)
+    let (lo, hi) = (0u64, s.cuts.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        if s.cuts[mid].0 < key { lo = mid + 1u64 } else { hi = mid }
+    }
+    if lo < s.cuts.len() && s.cuts[lo].0 == key { .Some(s.cuts[lo].1) } else { .None }
+}
+
+/// One of them in a world.
+@derive(Copy)
+struct Stands { shape: u32, sprite: u32, own: ui.Color }
+
+/// From how large on the near shapes are drawn.
+priv const NEAR: f32 = 0.8
+
+priv fn half(c: f32) -> f32 { std.num.min<f32>(c * 0.5, 1.0) }
+
+fn solid_record(mut out: Vec<u8>, s: realm.scene.Sprite, own: ui.Color, red: bool, left: f32) {
+    let way = match s.moves { .Not => 0.0f32, .Together => 1.0f32, .Apart => 2.0f32, .Down => 3.0f32 }
+    for x in [s.x, s.y, s.lift, s.size, s.begun, s.spread, way, s.ahead] { out.push_u32_le(x.to_bits()) }
+    let t = s.tint
+    out.push_u32_le(realm.scene.bytes_of_color(ui.Color { r: realm.scene.half(t.r), g: realm.scene.half(t.g), b: realm.scene.half(t.b), a: t.a * left }))
+    out.push_u32_le(realm.scene.bytes_of_color(ui.Color { a: std.num.min<f32>(s.dark / 2.5, 1.0), ..own }))
+    out.push_u32_le((if red { 1.0f32 } else { 0.0f32 }).to_bits())
+}
+
+/// The records of what is to be drawn, by shape.
+struct Piles { of: Vec<Vec<u8>> = [], has: Vec<bool> = [] }
+
+fn Piles.new(s: Solids) -> Piles {
+    let p = Piles {}
+    for _ in 0..s.names.len() { p.of.push([]); p.has.push(false) }
+    p
+}
+
+fn Piles.put(mut p: Piles, w: realm.scene.World, one: Stands, left: f32) {
+    if left <= 0.0 { return }
+    realm.scene.solid_record(mut p.of[(one.shape & 0xFFFFu32).to_u64()], w.sprites[one.sprite.to_u64()], one.own, one.shape >= RED, left)
+}
+
+/// What a sprite that stands is drawn as: a shape, only the cloth of the shape before it, nothing, or its picture.
+enum As { Shape(Stands), Cloth, Nothing, Picture }
+
+/// What the `i`th sprite of a world is drawn as.
+fn stands_for(s: Solids, sp: realm.scene.Sprite, i: u64) -> As {
+    if sp.sways || sp.shadow { return .Picture }
+    let .Some(what) = s.of(sp.cut) else { return .Picture }
+    if what == CLOTH { return .Cloth }
+    if what == WINDOWS { return .Nothing }
+    .Shape(Stands { shape: what, sprite: i.to_u32(), own: ui.Color { r: 0.62, g: 0.58, b: 0.50, a: 1.0 } })
+}
+
+/// One draw for each shape that somebody has, as large as `scale` shows them. The others are named too, without anybody, so
+/// that they are there when somebody builds them or comes nearer: those that stand anywhere on the land (`has`) both ways.
+fn solid_draws(mut draws: Vec<ui.Draw>, s: Solids, p: Piles, scale: f32, numbers: Vec<f32>) {
+    for i in 0..p.of.len() {
+        let near = scale >= NEAR && p.of[i].len() > 0u64
+        // A file that no draw names is forgotten, and has to come again.
+        if near || p.has[i] { draws.push(solid_draw(s, i, !near, ui.Kept {}, numbers)) }
+        draws.push(solid_draw(s, i, near, ui.Kept.of(p.of[i].view_of()), numbers))
+    }
+}
+
+priv fn solid_draw(s: Solids, i: u64, near: bool, move records: ui.Kept, numbers: Vec<f32>) -> ui.Draw {
+    let own: Vec<f32> = Vec.with_capacity<f32>(numbers.len())
+    own.append_copy(numbers)
+    own[20u64] = s.stuffs.to_f32()
+    let file = "${s.names[i]}.${if near { 0u64 } else { 1u64 }}"
+    ui.Draw {
+        shader: realm.scene.solids_shader(), records, vertices: ui.Kept.asset("$file.v"), indices: ui.Kept.asset("$file.i")
+        textures: [ui.Texture { source: s.source.clone(), wide: s.side * s.across, high: s.side * s.down, across: s.across, down: s.down }], numbers: own, cull_back: true
+    }
+}

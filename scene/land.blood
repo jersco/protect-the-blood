@@ -1,0 +1,419 @@
+/// A land and all that is on it, in one door, so that fingers can turn it all the way round: the ground, what lies on it,
+/// what stands on it, who walks there and the figures among them. What is nearer the eye hides what is farther, down to
+/// the pixel, from whichever side it is looked at. `realm.scene.frame` moves what moves.
+namespace realm.scene
+
+/// The sprites of a land as the graphics chip has them, in squares: only those in view are drawn, and only a square in
+/// which something changed is sent again.
+struct Packed {
+    plots: Vec<realm.scene.Plot> = []
+    /// Which square each sprite is in, and one more; 0 for none.
+    place: Vec<u8> = []
+    /// What of it is drawn as shapes.
+    solids: realm.scene.Solids = realm.scene.Solids {}
+    beasts: Vec<realm.scene.Beast> = []
+}
+
+struct Plot {
+    /// What lies on the ground, as it was given, and what stands, from the far end to the near.
+    flats: ui.Kept = ui.Kept {}
+    standing: ui.Kept = ui.Kept {}
+    lying: Vec<u32> = []
+    upright: Vec<u32> = []
+    built: Vec<Stands> = []
+    /// Who has a home in it.
+    live: Vec<u32> = []
+    /// The people who stand there.
+    folk: Vec<u32> = []
+    /// For which eighth of a turn it is ordered.
+    eighth: u64 = 0
+}
+
+/// Squares along a side.
+priv const PLOTS: u64 = 8u64
+/// Smaller than this nobody sees in what order trees stand.
+priv const SEEN: f32 = 0.16
+
+/// Something more to be seen on a land: sprites and walks of its own.
+pub struct Layer {
+    pub sheet: realm.scene.Sheet
+    pub world: realm.scene.World
+    /// The land's light and its lamps fall on it. Otherwise it is shown as it was painted.
+    pub lit: bool = true
+    /// It hides nothing itself: light, a building that is only thought of.
+    pub sheer: bool = false
+    /// Painted after the figures: what is shown over their heads.
+    pub over: bool = false
+    /// A tap on what stands in it is told as one on this layer.
+    pub hears: bool = false
+}
+
+/// What a land's door tells: what of the world it shows, and a tap.
+@derive(Copy)
+pub struct Seen { pub view: Option<realm.scene.MeshView>, pub tap: Option<realm.scene.Tap> }
+
+priv fn eighth_of(turn: f32) -> u64 {
+    let k = std.f32.floor(turn / 45.0 + 0.5)
+    (k - std.f32.floor(k / 8.0) * 8.0).to_u64()
+}
+
+/// Packs the sprites of `world` for an eye that sees `view` of it; those that `solids` knows are drawn as shapes.
+fn Packed.of(sheet: realm.scene.Sheet, world: realm.scene.World, view: Option<realm.scene.MeshView>, move solids: realm.scene.Solids, move beasts: Vec<realm.scene.Beast>) -> Packed {
+    let p = Packed { place: Vec.with_capacity<u8>(world.sprites.len()), solids, beasts }
+    for _ in 0..PLOTS * PLOTS { p.plots.push(Plot {}) }
+    let last = PLOTS.to_f32() - 1.0
+    for i in 0..world.sprites.len() {
+        let s = world.sprites[i]
+        if s.cut.w == 0u16 { p.place.push(0u8); continue }
+        let across = std.num.clamp<f32>(s.x / world.wide * PLOTS.to_f32(), 0.0, last).to_u64()
+        let down = std.num.clamp<f32>(s.y / world.high * PLOTS.to_f32(), 0.0, last).to_u64()
+        let at = down * PLOTS + across
+        p.place.push((at + 1u64).to_u8())
+        if s.cut.figure > 0u8 { p.plots[at].folk.push(i.to_u32()); continue }
+        if s.flat { p.plots[at].lying.push(i.to_u32()); continue }
+        match realm.scene.stands_for(p.solids, s, i) {
+            .Shape(one) => p.plots[at].built.push(one)
+            .Cloth => { let n = p.plots[at].built.len(); if n > 0u64 { p.plots[at].built[n - 1u64].own = s.tint } }
+            .Nothing => {}
+            .Picture => p.plots[at].upright.push(i.to_u32())
+        }
+    }
+    for i in 0..p.beasts.len() {
+        let across = std.num.clamp<f32>(p.beasts[i].x / world.wide * PLOTS.to_f32(), 0.0, last).to_u64()
+        let down = std.num.clamp<f32>(p.beasts[i].y / world.high * PLOTS.to_f32(), 0.0, last).to_u64()
+        p.plots[down * PLOTS + across].live.push(i.to_u32())
+    }
+    let eighth = if view is .Some(v) { eighth_of(v.turn) } else { 0u64 }
+    for at in 0..p.plots.len() {
+        p.plots[at].flats = realm.scene.packed_of(sheet, world, p.plots[at].lying, [])
+        p.plots[at].order(sheet, world, eighth)
+    }
+    p
+}
+
+/// Lets go of those people who are not among the first `n` sprites.
+fn Packed.leave(mut p: Packed, n: u64) { for at in 0..p.plots.len() { p.plots[at].folk = [i for i in p.plots[at].folk if i.to_u64() < n] } }
+
+/// Puts somebody more, who is `world.sprites[i]`, among those who stand there.
+fn Packed.join(mut p: Packed, world: realm.scene.World, i: u64) {
+    let last = PLOTS.to_f32() - 1.0
+    let across = std.num.clamp<f32>(world.sprites[i].x / world.wide * PLOTS.to_f32(), 0.0, last).to_u64()
+    let down = std.num.clamp<f32>(world.sprites[i].y / world.high * PLOTS.to_f32(), 0.0, last).to_u64()
+    p.plots[down * PLOTS + across].folk.push(i.to_u32())
+}
+
+/// The records of some sprites, those in `faint` with so much of them there.
+priv fn packed_of(sheet: realm.scene.Sheet, world: realm.scene.World, which: Vec<u32>, faint: Vec<(u64, f32)>) -> ui.Kept {
+    let out: Vec<u8> = Vec.with_capacity<u8>(which.len() * RECORD)
+    for i in which {
+        let s = world.sprites[i.to_u64()]
+        let left = 1.0f32
+        for (k, a) in faint { if k == i.to_u64() { left = a } }
+        if left <= 0.0 { continue }
+        if left < 1.0 { s.tint = ui.Color { a: s.tint.a * left, ..s.tint } }
+        realm.scene.record(mut out, s, sheet.px)
+    }
+    ui.Kept.of(out.view_of())
+}
+
+/// Orders what stands from the far end to the near, as it is seen on ground turned so many eighths.
+priv fn Plot.order(mut p: Plot, sheet: realm.scene.Sheet, world: realm.scene.World, eighth: u64) {
+    let r = realm.scene.Round.of(eighth.to_f32() * 45.0)
+    // As they were given where two are level: a coat is given after whom it is on.
+    p.upright.sort_by({ a, b => if a < b { std.Ordering.Less } else { std.Ordering.Greater } })
+    let depths: Vec<f32> = Vec.with_capacity<f32>(p.upright.len())
+    for i in p.upright { depths.push(r.on(world.sprites[i.to_u64()].x, world.sprites[i.to_u64()].y).1) }
+    p.upright = [p.upright[k.to_u64()] for k in realm.scene.by_depth(depths)]
+    p.eighth = eighth
+    p.standing = realm.scene.packed_of(sheet, world, p.upright, [])
+}
+
+/// Which squares show in what the eye sees, the farthest first, each with whether it does so by a little more turning.
+priv fn in_view(world: realm.scene.World, mid: (f32, f32), wide: f32, high: f32, scale: f32, turn: f32) -> Vec<u64> {
+    let r = realm.scene.Round.of(turn)
+    let k = 1.0 / std.num.max<f32>(scale, 0.0001)
+    let (hw, hh) = (wide * k * 0.5, high * k * 0.5)
+    // What a hand can move and turn it by before this is asked again.
+    let side = hw + 0.3 * std.num.max<f32>(hw, 2.0 * hh) + 130.0
+    let up = hh + 0.3 * std.num.max<f32>(hh, 0.5 * hw)
+    let found: Vec<(f32, u64)> = []
+    let (w, h) = (world.wide / PLOTS.to_f32(), world.high / PLOTS.to_f32())
+    for at in 0..PLOTS * PLOTS {
+        let (x, y) = ((at % PLOTS).to_f32() * w - mid.0, (at / PLOTS).to_f32() * h - mid.1)
+        let (x0, y0, x1, y1) = (std.f32.MAX, std.f32.MAX, 0.0f32 - std.f32.MAX, 0.0f32 - std.f32.MAX)
+        for (dx, dy) in [(0.0f32, 0.0f32), (w, 0.0f32), (0.0f32, h), (w, h)] {
+            let (a, b) = r.on(x + dx, y + dy)
+            x0 = std.num.min<f32>(x0, a); x1 = std.num.max<f32>(x1, a)
+            y0 = std.num.min<f32>(y0, b); y1 = std.num.max<f32>(y1, b)
+        }
+        // What stands on a mountain nearer the eye is lifted into view, and so is the top of a tree.
+        if x1 < 0.0 - side || x0 > side || y1 < 0.0 - up - 60.0 || y0 > up + 420.0 { continue }
+        found.push((y0 + y1, at))
+    }
+    found.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    [f.1 for f in found]
+}
+
+/// Whether what `view` shows is ordered for another side than it is seen from.
+fn Packed.lacks(p: Packed, world: realm.scene.World, view: realm.scene.MeshView) -> bool {
+    if view.scale < SEEN || p.plots.len() == 0u64 { return false }
+    let eighth = eighth_of(view.turn)
+    for at in realm.scene.in_view(world, (view.x + view.wide / 2.0, view.y + view.high / 2.0), 10.0, 10.0, view.scale, view.turn) { if p.plots[at].eighth != eighth { return true } }
+    for at in 0..p.plots.len() { if p.plots[at].eighth != eighth && within_box(world, at, view) { return true } }
+    false
+}
+
+priv fn within_box(world: realm.scene.World, at: u64, view: realm.scene.MeshView) -> bool {
+    let (w, h) = (world.wide / PLOTS.to_f32(), world.high / PLOTS.to_f32())
+    let (x, y) = ((at % PLOTS).to_f32() * w, (at / PLOTS).to_f32() * h)
+    x + w > view.x - 60.0 && x < view.x + view.wide + 60.0 && y + h > view.y - 60.0 && y < view.y + view.high + 60.0
+}
+
+/// Orders what `view` shows for the side it is seen from.
+fn Packed.face(mut p: Packed, sheet: realm.scene.Sheet, world: realm.scene.World, view: realm.scene.MeshView) {
+    if view.scale < SEEN { return }
+    let eighth = eighth_of(view.turn)
+    for at in 0..p.plots.len() { if p.plots[at].eighth != eighth && within_box(world, at, view) { p.plots[at].order(sheet, world, eighth) } }
+}
+
+/// What a note of a land begins with, and what stands for no draw.
+priv const LAND: u32 = 0x444E414Cu32
+priv const NONE: u32 = 0xFFFF_FFFFu32
+priv const HEADER: u64 = 7u64
+priv const EACH: u64 = 5u64
+
+/// A box that shows a land under `camera`, which turns (`View.zoom_by_fingers(..., realm.scene.eye`).
+///
+/// `world` is what stands still on it, packed as `packed`; those of its sprites named in `faint` have only so much of them
+/// there. The first of `layers` is who walks there, by a sheet the same: a tap names them and the sprites as
+/// `realm.scene.sprites` does. Nothing that stands hides those at `spots`. `coarse` is how coarse the pieces of `ground` are
+/// that are made for what is seen now, and those numbered under `from` are left out.
+pub fn land<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, ground: realm.scene.Mesh, from: u32, coarse: u32, sheet: realm.scene.Sheet, world: realm.scene.World, packed: Packed
+    faint: Vec<(u64, f32)>, move layers: Vec<realm.scene.Layer>, shapes: Vec<realm.scene.Shape>, figures: Vec<realm.scene.Figure>, shine: realm.scene.Shine, camera: ui.Zoom
+    light: realm.scene.Sky, lamps: realm.scene.Lamps, spots: Vec<realm.scene.Spot>, shade: f32) -> realm.scene.Seen {
+    let draws = realm.scene.ground_draws(v, ground, light, lamps, from, coarse)
+    let numbers = realm.scene.sprite_numbers(sheet, light, lamps, spots, shade)
+    let plain = realm.scene.sprite_numbers(sheet, light, lamps, [], 1.0)
+    let k = std.num.max<f32>(camera.scale.x, 0.0001)
+    let mid = (world.wide / 2.0 - camera.x.x / k, world.high / 2.0 - camera.y.x / k / realm.scene.DEEP)
+    let near = if packed.plots.len() == 0u64 { [] } else { realm.scene.in_view(world, mid, v.width(), v.height(), k, camera.turn.x) }
+    let thin: Vec<u8> = []
+    for (i, _) in faint { if i < packed.place.len() && packed.place[i] > 0u8 && !thin.contains(packed.place[i]) { thin.push(packed.place[i]) } }
+    for at in near {
+        if packed.plots[at].flats.len() == 0u64 { continue }
+        draws.push(ui.Draw { sheer: true, ..realm.scene.sprite_draw(sheet, ui.View.held(v, packed.plots[at].flats), numbers) })
+    }
+
+    // What lies on the ground of the other layers, still and moving; then who walks and what they do, by their draws.
+    let count = layers.len()
+    let lights: Vec<Vec<f32>> = []
+    let moved: Vec<[u32; 3]> = []
+    let notes: Vec<Vec<u8>> = []
+    let still: Vec<Vec<u8>> = []
+    // People stand or go: where the draws of those who go begin, and how finely they are drawn.
+    let level = realm.scene.folk_level(k)
+    let crowd = realm.scene.folk_piles()
+    for at in near { for i in packed.plots[at].folk { realm.scene.put_person(mut crowd, world.sprites[i.to_u64()], level) } }
+    let flats: Vec<Vec<u8>> = []
+    let moves = figures.len() > 0u64
+    let piles = realm.scene.Piles.new(packed.solids)
+    for plot in packed.plots { for one in plot.built { piles.has[(one.shape & 0xFFFFu32).to_u64()] = true } }
+    for at in near {
+        for one in packed.plots[at].built {
+            let left = 1.0f32
+            for (n, a) in faint { if n == one.sprite.to_u64() { left = a } }
+            piles.put(world, one, left)
+        }
+    }
+    for i in 0..count {
+        let own = if layers[i].lit { realm.scene.sprite_numbers(layers[i].sheet, light, lamps, [], 1.0) } else { realm.scene.sprite_numbers(layers[i].sheet, realm.scene.Sky {}, realm.scene.Lamps {}, [], 1.0) }
+        let px = layers[i].sheet.px
+        // Its still ones, far to near.
+        let r = realm.scene.Round.of(camera.turn.x)
+        let order: Vec<(f32, u64)> = []
+        let lying: Vec<u8> = []
+        let same = layers[i].sheet.source == sheet.source
+        let built: Vec<Stands> = []
+        for j in 0..layers[i].world.sprites.len() {
+            let s = layers[i].world.sprites[j]
+            if s.cut.w == 0u16 { continue }
+            if s.cut.figure > 0u8 { realm.scene.put_person(mut crowd, s, level); continue }
+            if s.flat { realm.scene.record(mut lying, s, px); continue }
+            match if same { realm.scene.stands_for(packed.solids, s, j) } else { As.Picture } {
+                .Shape(one) => built.push(one)
+                .Cloth => { let n = built.len(); if n > 0u64 { built[n - 1u64].own = s.tint } }
+                .Nothing => {}
+                .Picture => order.push((r.on(s.x, s.y).1, j))
+            }
+        }
+        for one in built { if layers[i].world.sprites[one.sprite.to_u64()].begun > 0.0 { moves = true }; piles.put(layers[i].world, one, 1.0) }
+        order.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+        let up: Vec<u8> = Vec.with_capacity<u8>(order.len() * RECORD)
+        for (_, j) in order { realm.scene.record(mut up, layers[i].world.sprites[j], px) }
+        still.push(move up)
+        if lying.len() > 0u64 && !layers[i].over { draws.push(ui.Draw { sheer: true, ..realm.scene.sprite_draw(layers[i].sheet, ui.Kept.of(lying.view_of()), own) }) }
+        let at: [u32; 3] = [NONE, NONE, NONE]
+        let (flat, dust) = (false, false)
+        for w in layers[i].world.walks { if w.sprite.flat { flat = true } else if w.sprite.dusty { dust = true } }
+        if flat && layers[i].over { at[0u64] = 0u32 }
+        else if flat { at[0u64] = draws.len().to_u32(); draws.push(ui.Draw { sheer: true, written: true, ..realm.scene.sprite_draw(layers[i].sheet, ui.Kept {}, own) }) }
+        if dust { at[2u64] = 0u32 }
+        if layers[i].world.walks.len() > 0u64 {
+            at[1u64] = 0u32
+            moves = true
+            notes.push(realm.scene.note_of(layers[i].world, px, 0.0, 0.0))
+        } else { notes.push([]) }
+        moved.push(at)
+        flats.push(move lying)
+        lights.push(move own)
+    }
+    let shadows = NONE
+    if figures.len() > 0u64 {
+        shadows = draws.len().to_u32()
+        draws.push(ui.Draw { sheer: true, written: true, ..realm.scene.sprite_draw(sheet, ui.Kept {}, plain) })
+    }
+    realm.scene.solid_draws(mut draws, packed.solids, piles, k, numbers)
+    let live: Vec<u32> = []
+    for at in near { live.append_copy(packed.plots[at].live) }
+    realm.scene.beast_draws(mut draws, packed.beasts, live, k, numbers)
+    realm.scene.folk_draws(mut draws, crowd, false, numbers)
+    let walkers = draws.len().to_u32()
+    realm.scene.folk_draws(mut draws, realm.scene.folk_piles(), true, numbers)
+    for at in near {
+        if packed.plots[at].standing.len() == 0u64 { continue }
+        let kept = if thin.contains((at + 1u64).to_u8()) { realm.scene.packed_of(sheet, world, packed.plots[at].upright, faint) } else { ui.View.held(v, packed.plots[at].standing) }
+        draws.push(realm.scene.sprite_draw(sheet, move kept, numbers))
+    }
+    let people = NONE
+    let cast: Vec<u8> = []
+    for over in [false, true] {
+        if over && figures.len() > 0u64 {
+            people = draws.len().to_u32()
+            cast = realm.scene.note_of_figures(figures)
+            realm.scene.figure_draws(v, mut draws, shapes, figures, cast.view_of(), shine, false)
+        }
+        for i in 0..count {
+            if layers[i].over != over { continue }
+            let sheer = layers[i].sheer
+            if over && flats[i].len() > 0u64 { draws.push(ui.Draw { sheer: true, ..realm.scene.sprite_draw(layers[i].sheet, ui.Kept.of(flats[i].view_of()), lights[i]) }) }
+            if over && moved[i][0u64] != NONE { moved[i][0u64] = draws.len().to_u32(); draws.push(ui.Draw { sheer: true, written: true, ..realm.scene.sprite_draw(layers[i].sheet, ui.Kept {}, lights[i]) }) }
+            if still[i].len() > 0u64 { draws.push(ui.Draw { sheer, ..realm.scene.sprite_draw(layers[i].sheet, ui.Kept.of(still[i].view_of()), lights[i]) }) }
+            if moved[i][1u64] == NONE { continue }
+            moved[i][1u64] = draws.len().to_u32()
+            draws.push(ui.Draw { sheer, written: true, ..realm.scene.sprite_draw(layers[i].sheet, ui.Kept {}, lights[i]) })
+            if moved[i][2u64] == NONE { continue }
+            moved[i][2u64] = draws.len().to_u32()
+            draws.push(ui.Draw { sheer: true, written: true, ..realm.scene.sprite_draw(layers[i].sheet, ui.Kept {}, lights[i]) })
+        }
+    }
+
+    let note: Vec<u8> = []
+    for x in [LAND, shadows, people, cast.len().to_u32(), count.to_u32(), walkers, level] { note.push_u32_le(x) }
+    for i in 0..count { for x in [moved[i][0u64], moved[i][1u64], moved[i][2u64], notes[i].len().to_u32(), 0u32] { note.push_u32_le(x) } }
+    note.append_copy(cast)
+    for n in notes { note.append_copy(n) }
+    let said = ui.View.door(mut v, key, b, ui.Door {
+        draws: move draws, camera: .Some(camera), wide: world.wide, high: world.high * realm.scene.DEEP, moving: if moves || live.len() > 0u64 && k >= MADE_OUT { 60u32 } else { 30u32 }
+        follow: true, depth: true, coarser: true, note: move note
+    })
+    let view: Option<realm.scene.MeshView> = if said.view is .Some(s) { .Some(realm.scene.MeshView { x: s.x, y: s.y / realm.scene.DEEP, wide: s.wide, high: s.high / realm.scene.DEEP, scale: s.zoom, turn: s.turn }) } else { .None }
+    let .Some(t) = said.tap else { return realm.scene.Seen { view, tap: .None } }
+    let back = 0u64
+    while back < count {
+        back += 1u64
+        let i = count - back
+        if !layers[i].hears { continue }
+        let on = realm.scene.tapped(layers[i].world, layers[i].world, layers[i].sheet.px, t.x, t.y / realm.scene.DEEP, t.time, camera.turn.x)
+        if on.sprite is .Some(_) || on.walk is .Some(_) { on.layer = .Some(i); return realm.scene.Seen { view, tap: .Some(on) } }
+    }
+    let nobody = realm.scene.World { wide: world.wide, high: world.high }
+    let tap = if count > 0u64 { realm.scene.tapped(world, layers[0u64].world, sheet.px, t.x, t.y / realm.scene.DEEP, t.time, camera.turn.x) } else { realm.scene.tapped(world, nobody, sheet.px, t.x, t.y / realm.scene.DEEP, t.time, camera.turn.x) }
+    realm.scene.Seen { view, tap: .Some(tap) }
+}
+
+/// The part of a note that is `len` bytes from `at`.
+priv fn part_of_note(note: [u8], at: u64, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(len)
+    out.resize_u8(len, 0u8)
+    if len > 0u64 { out.copy_from_slice(0u64, note, at, len) }
+    out
+}
+
+/// Moves all that moves on the land of door `i`, if it is one.
+fn frame_land(mut f: ui.Frame, i: u64) -> bool {
+    let n = ui.Frame.note(f, i).len()
+    if n < HEADER * 4u64 || realm.scene.word(ui.Frame.note(f, i), 0u64) != LAND { return false }
+    let .Some(seen) = ui.Frame.view(f, i) else { return true }
+    let view = realm.scene.level(seen)
+    let since = ui.Frame.since(f, i)
+    let time = f.time
+    let written: Vec<(u32, Vec<u8>)> = []
+    let shadows = realm.scene.word(ui.Frame.note(f, i), 1u64)
+    let people = realm.scene.word(ui.Frame.note(f, i), 2u64)
+    let long = realm.scene.word(ui.Frame.note(f, i), 3u64).to_u64()
+    let count = realm.scene.word(ui.Frame.note(f, i), 4u64).to_u64()
+    let folk = realm.scene.word(ui.Frame.note(f, i), 5u64)
+    let level = realm.scene.word(ui.Frame.note(f, i), 6u64)
+    let crowd = realm.scene.folk_piles()
+    let at = (HEADER + count * EACH) * 4u64
+    if people != NONE {
+        let cast = realm.scene.part_of_note(ui.Frame.note(f, i), at, long)
+        let under: Vec<u8> = []
+        for (x, y, lift, size, there) in realm.scene.shaded(cast.view_of(), since.to_f32()) { realm.scene.under_foot(mut under, x, y, lift, size, there) }
+        written.push((shadows, move under))
+        for k in 0..SHAPES { written.push((people + k, realm.scene.posed(cast.view_of(), k, since.to_f32(), 1u64))) }
+    }
+    at += long
+    for k in 0..count {
+        let head = HEADER + k * EACH
+        let size = realm.scene.word(ui.Frame.note(f, i), head + 3u64).to_u64()
+        if size > 0u64 {
+            let own = realm.scene.part_of_note(ui.Frame.note(f, i), at, size)
+            if realm.scene.walking(own.view_of()) is .Some(walking) {
+                let (flat, up, dust) = realm.scene.on_the_way(walking, view, since, time, mut crowd, level)
+                let (d0, d1, d2) = (realm.scene.word(ui.Frame.note(f, i), head), realm.scene.word(ui.Frame.note(f, i), head + 1u64), realm.scene.word(ui.Frame.note(f, i), head + 2u64))
+                if d0 != NONE { written.push((d0, move flat)) }
+                if d1 != NONE { written.push((d1, move up)) }
+                if d2 != NONE { written.push((d2, move dust)) }
+            }
+        }
+        at += size
+    }
+    for k in 0..FOLK_DRAWS { ui.Frame.write(mut f, i, folk.to_u64() + k, crowd[k].view_of()) }
+    for (d, records) in written { ui.Frame.write(mut f, i, d.to_u64(), records.view_of()) }
+    true
+}
+
+/// Where everybody who walks is, those in view and from the far end to the near: who lies on the ground, who stands, and
+/// what is a cloud of dust.
+priv fn on_the_way(walking: Walking, view: ui.DoorView, since: f64, now: f64, mut crowd: Vec<Vec<u8>>, level: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let world = walking.world
+    let r = realm.scene.Round.of(view.turn)
+    let all: Vec<(f32, u32, realm.scene.Sprite)> = []
+    for i in 0..world.walks.len() {
+        // Two of the three walks of a person are of nothing.
+        let first = world.walks[i].first.to_u64()
+        if world.walks[i].sprite.cut.w == 0u16 && (first >= world.cuts.len() || world.cuts[first].w == 0u16) { continue }
+        let s = realm.scene.walker(world.walks[i], world, since, now)
+        if s.cut.w == 0u16 { continue }
+        let (l, rr, above, below) = realm.scene.sides(s.cut)
+        let m = 40.0 + 2.0 * std.f32.abs(s.lift) + std.num.max<f32>(std.num.max<f32>(l, rr), std.num.max<f32>(above, below)) * walking.px * s.size
+        if s.x < view.x - m || s.y < view.y - m || s.x > view.x + view.wide + m || s.y > view.y + view.high + m { continue }
+        if s.cut.figure > 0u8 { realm.scene.put_person(mut crowd, s, level); continue }
+        all.push((r.on(s.x, s.y).1, i.to_u32(), s))
+    }
+    all.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    let (flat, up, dust): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+    for (_, _, s) in all {
+        if s.flat { realm.scene.record(mut flat, s, walking.px) } else if s.dusty { realm.scene.record(mut dust, s, walking.px) } else { realm.scene.record(mut up, s, walking.px) }
+    }
+    (flat, up, dust)
+}
+
+/// The soft shadow of a figure `size` points of the world to a metre.
+priv fn under_foot(mut out: Vec<u8>, x: f32, y: f32, lift: f32, size: f32, there: f32) {
+    for n in [x, y, lift, 0.0f32, 0.0 - 0.55 * size, 0.0 - 1.9 * size, 1.1 * size, 1.9 * size] { out.push_u32_le(n.to_bits()) }
+    for _ in 0..2u64 { out.push_u32_le(0u32) }
+    out.push_u32_le(realm.scene.bytes_of_color(ui.Color { r: 1.0, g: 1.0, b: 1.0, a: there }))
+    out.push_u32_le(DUSTY | LIES)
+}

@@ -1,0 +1,179 @@
+/// People and beasts as models: a mesh with painted colours that `figures.wgsl` bends, with cloth that streams behind them.
+/// They stand in the same world as sprites do, under the same camera, and what is nearer hides what is farther, down to
+/// the fingers. `realm.scene.frame` moves them between two draws.
+namespace realm.scene
+
+/// A model: its corners, its triangles and its paint. Keep it in your state; the screen has it once.
+pub struct Shape { points: ui.Kept, indices: ui.Kept, source: str, side: u32 }
+
+/// A model whose bytes are given as base64, and whose paint is a square picture of `side` pixels.
+pub fn Shape.of(points: str, indices: str, source: str, side: u32) -> realm.scene.Shape {
+    realm.scene.Shape { points: ui.Kept.of(realm.scene.bytes_of(points).view_of()), indices: ui.Kept.of(realm.scene.bytes_of(indices).view_of()), source: source.clone(), side }
+}
+
+priv fn six(c: u8) -> u32 {
+    let x = c.to_u32()
+    if x >= 97u32 { x - 71u32 } else if x >= 65u32 { x - 65u32 } else if x >= 48u32 { x + 4u32 } else if x == 43u32 { 62u32 } else { 63u32 }
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let n = text.len()
+    let out: Vec<u8> = Vec.with_capacity<u8>(n / 4u64 * 3u64 + 3u64)
+    let i = 0u64
+    while i + 3u64 < n {
+        let (c, d) = (text.byte(i + 2u64), text.byte(i + 3u64))
+        let four = (realm.scene.six(text.byte(i)) << 18u32) | (realm.scene.six(text.byte(i + 1u64)) << 12u32)
+        if c != 61u8 { four = four | (realm.scene.six(c) << 6u32) }
+        if d != 61u8 { four = four | realm.scene.six(d) }
+        out.push((four >> 16u32).to_u8())
+        if c != 61u8 { out.push(((four >> 8u32) & 255u32).to_u8()) }
+        if d != 61u8 { out.push((four & 255u32).to_u8()) }
+        i += 4u64
+    }
+    out
+}
+
+/// What somebody does, as `figures.wgsl` numbers it; a beast does the same, a hundred higher.
+pub const WAITS: f32 = 0.0
+pub const STALKS: f32 = 1.0
+pub const RUNS: f32 = 2.0
+pub const STRIKES: f32 = 3.0
+pub const REELS: f32 = 4.0
+pub const DIES: f32 = 5.0
+pub const LEAPS: f32 = 6.0
+
+/// One figure on its way from where it was to where it is, as a sprite's walk is.
+@derive(Copy)
+pub struct Figure {
+    /// Which of the shapes.
+    pub shape: u32
+    pub x: f32
+    pub y: f32
+    pub lift: f32 = 0.0
+    pub to_x: f32
+    pub to_y: f32
+    pub to_lift: f32 = 0.0
+    /// Seconds the way takes.
+    pub secs: f32
+    /// Points of the world to a metre of it.
+    pub size: f32
+    /// Which way it looks, in radians: 0 to the viewer, turning to the right of the picture.
+    pub way: f32
+    pub to_way: f32
+    /// What it does, how far through that it is (1 is once), how much of that goes by in a second, and how much its cloth
+    /// streams, 0 to 1.
+    pub act: f32
+    pub phase: f32
+    pub rate: f32
+    pub go: f32
+    /// The same of what it did before, and how much of that is gone: 1 all of it, more than that also out of the cloth.
+    pub was_act: f32
+    pub was_phase: f32
+    pub was_go: f32
+    pub gone: f32
+    pub seed: f32 = 0.0
+    /// Multiplied into its colours; its alpha is how much of it is there.
+    pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+}
+
+/// The light on models: what falls on them from everywhere, the one strong light, and where that comes from, as
+/// `figures.wgsl` has them.
+pub struct Shine { pub light: [f32; 4], pub key: [f32; 4], pub toward: [f32; 4] }
+
+/// Seconds in which one thing done passes into the next.
+pub const PASSING: f32 = 0.24
+
+/// How many shapes a door has, whoever is in it.
+const SHAPES: u32 = 9u32
+priv const FIGURES: u32 = 0x53474946u32
+priv const WORDS: u64 = 22u64
+
+priv fn Figure.words(f: realm.scene.Figure) -> [f32; 21] {
+    [f.x, f.y, f.lift, f.to_x, f.to_y, f.to_lift, f.secs, f.size, f.way, f.to_way, f.act, f.phase, f.rate, f.go, f.was_act, f.was_phase, f.was_go, f.gone, f.seed, f.shape.to_f32(), 0.0]
+}
+
+/// The records of all of one shape, `since` seconds after they were declared: their shadows, and then themselves.
+fn posed(note: [u8], shape: u32, since: f32, from: u64 = 0) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = realm.scene.word(note, 1u64).to_u64()
+    for pass in from..2u64 {
+        for i in 0..n {
+            let at = 2u64 + i * WORDS
+            let w: Vec<f32> = [realm.scene.number(note, at + k) for k in 0..WORDS]
+            if w[19u64].to_u32() != shape { continue }
+            let secs = std.num.max<f32>(w[6u64], 0.001)
+            // A draw that comes a little late finds them a little farther on in what they do, but not beyond where they are.
+            let t = std.num.min<f32>(since, secs * 1.5)
+            let s = std.num.min<f32>(since / secs, 1.0)
+            let (x, y, lift) = (w[0u64] + (w[3u64] - w[0u64]) * s, w[1u64] + (w[4u64] - w[1u64]) * s, w[2u64] + (w[5u64] - w[2u64]) * s)
+            for v in [x, y, w[7u64], w[8u64] + (w[9u64] - w[8u64]) * s, w[10u64], w[11u64] + w[12u64] * t, w[13u64], w[18u64]] { out.push_u32_le(v.to_bits()) }
+            let tint = realm.scene.word(note, at + 21u64)
+            out.push_u32_le(if pass == 0u64 { tint & 0xFFFFFFu32 } else { tint })
+            for v in [w[14u64], w[15u64], w[16u64], w[17u64] + since / PASSING, lift, 0.0f32] { out.push_u32_le(v.to_bits()) }
+        }
+    }
+    out
+}
+
+/// What `frame` is to know of `list`.
+fn note_of_figures(list: Vec<realm.scene.Figure>) -> Vec<u8> {
+    let note: Vec<u8> = Vec.with_capacity<u8>((2u64 + list.len() * WORDS) * 4u64)
+    note.push_u32_le(FIGURES)
+    note.push_u32_le(list.len().to_u32())
+    for f in list {
+        for x in f.words() { note.push_u32_le(x.to_bits()) }
+        note.push_u32_le(realm.scene.bytes_of_color(f.tint))
+    }
+    note
+}
+
+/// One draw for each of `shapes`. With `shades` each throws its own shadow, on a flat floor.
+fn figure_draws<Msg>(v: ui.View<Msg>, mut draws: Vec<ui.Draw>, shapes: Vec<realm.scene.Shape>, list: Vec<realm.scene.Figure>, note: [u8], shine: realm.scene.Shine, shades: bool) {
+    for k in 0..shapes.len() {
+        let numbers: Vec<f32> = []
+        for x in shine.light { numbers.push(x) }
+        for x in shine.key { numbers.push(x) }
+        for x in shine.toward { numbers.push(x) }
+        for x in [0.0f32, 0.0f32, 0.0f32, 0.0f32] { numbers.push(x) }
+        let here = false
+        for f in list { if f.shape == k.to_u32() { here = true } }
+        // A shape nobody has now is still named, so that the screen keeps it for the next.
+        draws.push(ui.Draw {
+            shader: realm.scene.figures_shader(), records: ui.Kept.of((if here { realm.scene.posed(note, k.to_u32(), 0.0, if shades { 0u64 } else { 1u64 }) } else { [] }).view_of())
+            vertices: ui.View.held(v, shapes[k].points), indices: ui.View.held(v, shapes[k].indices)
+            textures: [ui.Texture { source: shapes[k].source.clone(), wide: shapes[k].side, high: shapes[k].side, across: 1u32, down: 1u32 }], numbers, written: true
+        })
+    }
+}
+
+/// A box that shows `list` in a world `wide` by `high` under `camera`. It takes no taps.
+pub fn figures<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, shapes: Vec<realm.scene.Shape>, list: Vec<realm.scene.Figure>, wide: f32, high: f32, camera: ui.Zoom, shine: realm.scene.Shine) {
+    let note = realm.scene.note_of_figures(list)
+    let draws: Vec<ui.Draw> = []
+    realm.scene.figure_draws(v, mut draws, shapes, list, note.view_of(), shine, true)
+    let _ = ui.View.door(mut v, key, b, ui.Door { draws: move draws, camera: .Some(camera), wide, high, moving: 60u32, taps: false, depth: true, note })
+}
+
+/// Where each of `list` stands `since` seconds after they were declared, for their shadows in a land's door: how large they
+/// are and how much of them is there.
+fn shaded(note: [u8], since: f32) -> Vec<(f32, f32, f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32, f32, f32)> = []
+    for i in 0..realm.scene.word(note, 1u64).to_u64() {
+        let at = 2u64 + i * WORDS
+        let w: Vec<f32> = [realm.scene.number(note, at + k) for k in 0..8u64]
+        let s = std.num.min<f32>(since / std.num.max<f32>(w[6u64], 0.001), 1.0)
+        let there = (realm.scene.word(note, at + 21u64) >> 24u32).to_f32() / 255.0
+        out.push((w[0u64] + (w[3u64] - w[0u64]) * s, w[1u64] + (w[4u64] - w[1u64]) * s, w[2u64] + (w[5u64] - w[2u64]) * s, w[7u64], there))
+    }
+    out
+}
+
+/// Moves the figures of door `i`, if they are ours.
+fn frame_figures(mut f: ui.Frame, i: u64) {
+    let since = ui.Frame.since(f, i).to_f32()
+    if ui.Frame.note(f, i).len() < 8u64 || realm.scene.word(ui.Frame.note(f, i), 0u64) != FIGURES { return }
+    for k in 0..SHAPES {
+        let records = realm.scene.posed(ui.Frame.note(f, i), k, since)
+        ui.Frame.write(mut f, i, k.to_u64(), records.view_of())
+    }
+}

@@ -1,0 +1,373 @@
+"""Makes the buildings, walls, sites, ruins and rocks as shapes the game turns before the eye, from the same models the
+sheet is drawn from.
+
+    python3 solid.py WORK ASSETS TABLE_BLOOD [--only PREFIX]
+
+Of each model only what can be seen from the game's height is kept, first what shows most; each corner knows how open the
+sky over it is and how high the sun must stand to reach it. `scene/solids.wgsl` draws them."""
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+from PIL import Image
+
+import mats
+import roster
+
+np.seterr(all='ignore')
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# Left out: grass and what is painted on the ground.
+NOT = ('tuft', 'worn', 'ground_catch', 'reed', 'wheat', 'wheat_green', 'sprouts')
+KINDS = ('hall', 'house', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
+         'boulder', 'gold', 'stone')
+# How many triangles, near and from far.
+MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220), 'quarry': (3000, 240),
+        'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (900, 60), 'tower': (2600, 220), 'relic': (700, 100),
+        'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80)}
+SIDE = 256          # of a texture, in pixels
+ROUND = 32          # from how many sides it is looked at
+FINE = 72.0         # pixels to a tile then
+# Toward the sun over the ground, as scene/sky.part.wgsl.txt has it.
+SUN = np.array([-0.28, 0.96]) / 1.0
+STEPS = [0.06, 0.15, 0.25, 0.36, 0.5, 0.65, 0.85, 1.1, 1.4, 1.8, 2.3]
+METAL = {'glass', 'gilt', 'steel', 'iron', 'gold', 'lead'}
+SHARP = {'window', 'lit', 'fire', 'flame', 'void', 'glass'}
+
+
+def library():
+    so = os.path.join(tempfile.gettempdir(), 'realm_look_%d.so' % os.getuid())
+    src = os.path.join(HERE, 'look.c')
+    if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
+        subprocess.run(['cc', '-O3', '-ffast-math', '-shared', '-fPIC', '-o', so + '.new', src], check=True)
+        os.replace(so + '.new', so)
+    return ctypes.CDLL(so)
+
+
+LIB = None
+
+
+def seen(pos, tri, toward, fine):
+    """The picture of it by an eye that way: how deep, which triangle, and where each corner is in it."""
+    global LIB
+    LIB = LIB or library()
+    f = toward / np.linalg.norm(toward)
+    right = np.cross([0, 1, 0], f)
+    right = np.array([1.0, 0, 0]) if np.linalg.norm(right) < 1e-6 else right / np.linalg.norm(right)
+    up = np.cross(f, right)
+    at = np.stack([pos @ right, -(pos @ up), -(pos @ f)], 1)
+    low = at[:, :2].min(0)
+    at[:, :2] = (at[:, :2] - low) * fine + 2.0
+    w, h = [int(x) + 4 for x in np.ceil(at[:, :2].max(0))]
+    p = at.astype(np.float32)
+    deep, who = np.empty((h, w), np.float32), np.empty((h, w), np.int32)
+    t = tri.astype(np.uint32)
+    LIB.draw(p.ctypes.data_as(ctypes.c_void_p), t.ctypes.data_as(ctypes.c_void_p), len(t), w, h,
+             deep.ctypes.data_as(ctypes.c_void_p), who.ctypes.data_as(ctypes.c_void_p))
+    return deep, who, at
+
+
+def together(pos, tri):
+    """Which piece of the whole each triangle belongs to: those that touch are one."""
+    key = np.round(pos * 2000).astype(np.int64)
+    _, at = np.unique(key, axis=0, return_inverse=True)
+    at = at.reshape(-1)
+    root = np.arange(at.max() + 1)
+
+    def find(a):
+        while root[a] != a:
+            root[a] = root[root[a]]
+            a = root[a]
+        return a
+    for a, b, c in at[tri]:
+        a, b, c = find(a), find(b), find(c)
+        root[b] = a
+        root[find(c)] = a
+    names = np.array([find(a) for a in at[tri][:, 0]])
+    return np.unique(names, return_inverse=True)[1].reshape(-1)
+
+
+def pebble(pts, rows=5):
+    """A stone in few triangles about the points of one in many."""
+    lo, hi = pts.min(0), pts.max(0)
+    mid, half = (lo + hi) / 2, (hi - lo) / 2
+    a = np.arange(rows) * 2 * np.pi / rows + mid[0] * 7
+    base = np.stack([mid[0] + np.cos(a) * half[0], np.full(rows, max(lo[1], 0.0) if hi[1] > 0 else lo[1]), mid[2] + np.sin(a) * half[2]], 1)
+    top = np.stack([mid[0] + np.cos(a + 0.4) * half[0] * 0.62, np.full(rows, lo[1] + (hi[1] - lo[1]) * 0.8), mid[2] + np.sin(a + 0.4) * half[2] * 0.62], 1)
+    crown = np.array([[mid[0], hi[1], mid[2]]])
+    p = np.concatenate([base, top, crown])
+    t = []
+    for i in range(rows):
+        j = (i + 1) % rows
+        t += [(i, rows + i, j), (j, rows + i, rows + j), (rows + i, 2 * rows, rows + j)]
+    n = (p - (mid - np.array([0, half[1] * 0.3, 0]))) / np.maximum(half, 1e-3)
+    n[np.linalg.norm(n, axis=1) < 1e-6] = (0, 1, 0)
+    n /= np.linalg.norm(n, axis=1)[:, None]
+    uv = np.stack([p[:, 0] + p[:, 1] * 0.5, p[:, 2] + p[:, 1] * 0.5], 1)
+    return p, n, uv, np.array(t)
+
+
+def gather(thing):
+    pos, nrm, uv, mat, tri = [], [], [], [], []
+    count = 0
+    model = thing.make()
+    for name, v, t in model.meshes():
+        if name in NOT:
+            continue
+        v = np.nan_to_num(v.astype(np.float64))
+        dense = mats.MATERIALS[name]['dense']
+        p, n, w = v[:, :3], v[:, 3:6], v[:, 6:8] * dense
+        part = together(p, t)
+        keep = []
+        for k in range(part.max() + 1):
+            mine = t[part == k]
+            if len(mine) < 24:
+                keep.append(mine)
+                continue
+            used = np.unique(mine)
+            size = p[used].max(0) - p[used].min(0)
+            if max(size) > 0.30 or name in SHARP or max(size) > 3.5 * max(size[0], size[2], 1e-3) or name in ('hide', 'hide_dark', 'leather'):
+                keep.append(mine)
+                continue
+            if max(size) < 0.035:
+                continue
+            a, b, c, d = pebble(p[used])
+            pos.append(a); nrm.append(b); uv.append(c * dense); mat += [name] * len(a); tri.append(d + count); count += len(a)
+        if keep:
+            t = np.concatenate(keep)
+            used, back = np.unique(t, return_inverse=True)
+            pos.append(p[used]); nrm.append(n[used]); uv.append(w[used]); mat += [name] * len(used)
+            tri.append(back.reshape(-1, 3) + count); count += len(used)
+    return np.concatenate(pos), np.concatenate(nrm), np.concatenate(uv), np.array(mat), np.concatenate(tri)
+
+
+def shown(pos, tri):
+    """The most pixels each triangle fills from any side."""
+    most = np.zeros(len(tri), np.int64)
+    for k in range(ROUND):
+        a = 2 * np.pi * (k + 0.37) / ROUND
+        _, who, _ = seen(pos, tri, np.array([np.cos(a) * 0.8660254, 0.5, np.sin(a) * 0.8660254]), FINE)
+        most = np.maximum(most, np.bincount(who[who >= 0], minlength=len(tri)))
+    return most
+
+
+def lit(pos, nrm, tri, whole):
+    """How open the sky is over each corner, 0 to 1, and as how steep a tangent the sun must stand to reach it."""
+    wpos, wtri = whole
+    at = pos + nrm * 0.02
+    both = np.concatenate([wpos, at])
+    got, all_ = np.zeros(len(pos)), np.zeros(len(pos))
+    g = (1 + 5 ** 0.5) / 2
+    for k in range(44):
+        y = (k + 0.5) / 44
+        a = 2 * np.pi * k / g
+        d = np.array([np.cos(a) * np.sqrt(1 - y * y), y, np.sin(a) * np.sqrt(1 - y * y)])
+        deep, _, p = seen(both, wtri, d, 30.0)
+        q = p[len(wpos):]
+        x, z = q[:, 0].astype(int), q[:, 1].astype(int)
+        free = deep[z, x] > q[:, 2] - 0.05
+        face = np.maximum(nrm @ d, 0.0) + 0.12
+        got += free * face
+        all_ += face
+    ends = np.full(len(pos), 2.5)
+    shut = np.zeros(len(pos), bool)
+    # From on high down: until something first stands in its way.
+    for s in STEPS[::-1]:
+        d = np.array([SUN[0], s, SUN[1]])
+        deep, _, p = seen(both, wtri, d, 54.0)
+        q = p[len(wpos):]
+        x, z = q[:, 0].astype(int), q[:, 1].astype(int)
+        # A little of all about it, so that edges of shadows are soft.
+        free = sum((deep[np.clip(z + j, 0, deep.shape[0] - 1), np.clip(x + i, 0, deep.shape[1] - 1)] > q[:, 2] - 0.04).astype(int) for i, j in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)))
+        shut |= free < 3
+        ends = np.where(shut, ends, s)
+    ends = np.where(ends <= STEPS[0], 0.0, ends)
+    return got / all_, ends
+
+
+def split(pos, nrm, uv, mat, part, tri, whole, room):
+    """Cuts large faces in two where light changes along them more than their corners tell."""
+    for _ in range(5):
+        sky, sun = lit(pos, nrm, tri, whole)
+        a = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+        long = np.linalg.norm(pos[a[:, 0]] - pos[a[:, 1]], axis=1).reshape(3, -1)
+        side = long.argmax(0)
+        length = long.max(0)
+        n = len(tri)
+        e = a.reshape(3, n, 2)[side, np.arange(n)]
+        mid = (pos[e[:, 0]] + pos[e[:, 1]]) / 2
+        mn = nrm[e[:, 0]] + nrm[e[:, 1]]
+        mn /= np.maximum(np.linalg.norm(mn, axis=1), 1e-9)[:, None]
+        msky, msun = lit(mid, mn, tri, whole)
+        off = np.abs(msky - (sky[e[:, 0]] + sky[e[:, 1]]) / 2) + 0.35 * np.minimum(np.abs(msun - (sun[e[:, 0]] + sun[e[:, 1]]) / 2), 1.0)
+        want = np.where((length > 0.22) & (off * length > 0.055), off * length, 0)
+        spare = room - n
+        if spare <= 0 or not (want > 0).any():
+            break
+        pick = np.argsort(-want)[:spare]
+        pick = pick[want[pick] > 0]
+        other = tri[pick, (side[pick] + 2) % 3]
+        x, y = e[pick, 0], e[pick, 1]
+        m = len(pos) + np.arange(len(pick))
+        pos, nrm = np.concatenate([pos, mid[pick]]), np.concatenate([nrm, mn[pick]])
+        uv = np.concatenate([uv, (uv[x] + uv[y]) / 2])
+        mat, part = np.concatenate([mat, mat[x]]), np.concatenate([part, part[x]])
+        tri = tri.copy()
+        tri[pick] = np.stack([x, m, other], 1)
+        tri = np.concatenate([tri, np.stack([m, y, other], 1)])
+    return pos, nrm, uv, mat, part, tri
+
+
+def packed(pos, nrm, uv, mat, part, tri, sky, sun, names):
+    """Corners and triangles as the shader takes them."""
+    # Whole copies of the texture are left out, face by face of what holds together.
+    out = np.zeros(len(pos), np.dtype([('p', '<i2', 4), ('n', 'i1', 4), ('uv', '<i2', 2), ('b', 'u1', 4)]))
+    out['p'][:, :3] = np.clip(np.round(pos * 4096), -32767, 32767)
+    out['p'][:, 3] = part
+    n = nrm / np.maximum(np.linalg.norm(nrm, axis=1), 1e-9)[:, None]
+    out['n'][:, :3] = np.round(n * 127)
+    out['n'][:, 3] = np.round(np.clip(sky, 0, 1) * 127)
+    out['uv'] = np.clip(np.round(uv * 2048), -32767, 32767)
+    out['b'][:, 0] = [names.index(m) for m in mat]
+    flag = {m: (1 if m == 'window' else 2 if m == 'own' else 4 if m in ('fire', 'flame', 'lit') else 8 if m in METAL else 0) for m in names}
+    out['b'][:, 2] = [flag[m] for m in mat]
+    out['b'][:, 1] = np.round(np.clip(sun / 2.5, 0, 1) * 255)
+    same, first, back = np.unique(out, return_index=True, return_inverse=True)
+    t = back.reshape(-1)[tri]
+    t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 2] != t[:, 0])]
+    # In the order they are first used.
+    flat = t.reshape(-1)
+    _, at = np.unique(flat, return_index=True)
+    order = flat[np.sort(at)]
+    new = np.empty(len(same), np.int64)
+    new[order] = np.arange(len(order))
+    assert len(order) < 65536
+    return same[order].tobytes(), new[t].astype('<u2').tobytes(), len(order), len(t)
+
+
+def one(job):
+    thing_name, names = job
+    thing = THINGS[thing_name]
+    kind = thing_name.split('.')[0]
+    pos, nrm, uv, mat, tri = gather(thing)
+    # A triangle's corners go round anticlockwise before whoever sees its face.
+    face = np.cross(pos[tri[:, 1]] - pos[tri[:, 0]], pos[tri[:, 2]] - pos[tri[:, 0]])
+    wrong = (face * (nrm[tri[:, 0]] + nrm[tri[:, 1]] + nrm[tri[:, 2]])).sum(1) < 0
+    tri[wrong] = tri[wrong][:, ::-1]
+    whole = (pos, tri)
+    piece = together(pos, tri)
+    # Its number tells how high it lies, and one of 128 that it is.
+    part = np.zeros(len(pos), np.int64)
+    top = max(pos[:, 1].max(), 0.1)
+    for k in range(piece.max() + 1):
+        used = np.unique(tri[piece == k])
+        part[used] = int(np.clip(pos[used, 1].min() / top, 0, 1) * 255) * 128 + (k * 53 + 11) % 128
+    most = shown(pos, tri)
+    out = []
+    near, far = MOST[kind]
+    if kind == 'hall' and thing_name == 'hall.1':
+        near = 7000
+    for level, room in enumerate((near, far)):
+        least = 3 if level == 0 else 14
+        pick = np.nonzero(most >= least)[0]
+        pick = pick[np.argsort(-most[pick])][:int(room * (0.86 if level == 0 else 1.0))]
+        t = tri[np.sort(pick)]
+        used, back = np.unique(t, return_inverse=True)
+        a = (pos[used].copy(), nrm[used], uv[used].copy(), mat[used], part[used], back.reshape(-1, 3))
+        p, n, w, m, q, t = split(*a, whole, room) if level == 0 else a
+        sky, sun = lit(p, n, t, whole)
+        # What stands on the ground goes a little into it: slopes show no gap.
+        p[:, 1] = np.where(p[:, 1] < 0.012, -0.30, p[:, 1])
+        # Texture places are counted from near nothing for each face.
+        for k in np.unique(q):
+            at = q == k
+            w[at] -= np.floor(w[at].min(0))
+        out.append(packed(p, n, w, m, q, t, sky, sun, names))
+    lo, hi = pos.min(0), pos.max(0)
+    return thing_name, out, len(tri), hi[1], max(abs(lo[0]), hi[0], abs(lo[2]), hi[2])
+
+
+def stuffs(name):
+    return {m for m, _, _ in THINGS[name].make().meshes()}
+
+
+def picture(names, folder):
+    """Every texture, its colour as the shader takes it and how high it is in its alpha, in one picture."""
+    across = 8
+    down = (len(names) + across - 1) // across
+    art = np.zeros((down * SIDE, across * SIDE, 4), np.uint8)
+    lib = mats.Library(mats.CHOSEN, folder)
+    for i, name in enumerate(names):
+        spec = mats.MATERIALS[name]
+        rgb = np.ones((SIDE, SIDE, 3)) * 255.0
+        high = np.full((SIDE, SIDE), 128.0)
+        if spec['tex']:
+            m = lib.material(name)
+            rgb = np.asarray(Image.open(m['albedo']).convert('RGB').resize((SIDE, SIDE), Image.LANCZOS), np.float64)
+            fn, args = spec['tex']
+            h = np.asarray(fn(**args)[1], np.float64)
+            lo, hi = np.percentile(h, 1), np.percentile(h, 99)
+            h = np.clip((h - lo) / max(hi - lo, 1e-6), 0, 1)
+            h = np.asarray(Image.fromarray((h * 255).astype(np.uint8)).resize((SIDE, SIDE), Image.LANCZOS), np.float64)
+            high = 128 + (h - 128) * min(spec['bump'] / 1.4, 1.0)
+        lin = lambda c: (np.asarray(c, np.float64) / 255) ** 2.2
+        own = lin(rgb) * lin(np.array(spec['tint']))
+        y, x = divmod(i, across)
+        cell = art[y * SIDE:(y + 1) * SIDE, x * SIDE:(x + 1) * SIDE]
+        cell[..., :3] = np.round(255 * np.clip(own, 0, 1) ** (1 / 2.2))
+        cell[..., 3] = np.clip(high, 1, 255)
+    return Image.fromarray(art), across, down
+
+
+THINGS = {t.name: t for t in roster.buildings(solid=True) + roster.wild() if t.name.split('.')[0] in KINDS}
+# The same shape as another, in another stone.
+SAME = {'hall_sand.%d' % a: 'hall.%d' % a for a in roster.AGES}
+
+
+def main():
+    work, assets, table = sys.argv[1:4]
+    only = sys.argv[5] if len(sys.argv) > 5 and sys.argv[4] == '--only' else ''
+    os.makedirs(work, exist_ok=True)
+    library()
+    things = [n for n in THINGS if n.startswith(only)]
+    # Materials by their first use, and those of the red stone in the places of the pale one's.
+    known = os.path.join(work, 'names.json')
+    if only and os.path.exists(known):
+        names = json.load(open(known))
+    else:
+        with ProcessPoolExecutor(6) as pool:
+            names = sorted(set().union(*pool.map(stuffs, THINGS)) - set(NOT))
+        json.dump(names, open(known, 'w'))
+    sand = [m for m in names if m.endswith('_lime')]
+    # The pale stone first and the red last, as the shader finds them.
+    names = sand + [m for m in names if m not in sand]
+    names += [m[:-5] + '_sand' for m in sand]
+    done = {}
+    with ProcessPoolExecutor(4) as pool:
+        for name, levels, was, high, wide in pool.map(one, [(n, names) for n in things]):
+            done[name] = (levels, high, wide)
+            print(name, was, '->', levels[0][3], levels[1][3], flush=True)
+    folder = os.path.join(assets, 'solids')
+    os.makedirs(folder, exist_ok=True)
+    total = 0
+    for name, (levels, _, _) in done.items():
+        for level, (corners, tris, _, _) in enumerate(levels):
+            for end, data in (('v', corners), ('i', tris)):
+                with open(os.path.join(folder, '%s.%d.%s' % (name, level, end)), 'wb') as f:
+                    f.write(data)
+                total += len(data)
+    art, across, down = picture(names, os.path.join(work, 'textures'))
+    art.save(os.path.join(assets, 'solids.webp'), quality=84, alpha_quality=70, method=6, exact=True)
+    with open(os.path.join(work, 'solids.json'), 'w') as f:
+        json.dump({'names': names, 'sand': [names.index(m) for m in sand], 'across': across, 'down': down,
+                   'shapes': {n: [lv[0][2], lv[0][3], lv[1][2], lv[1][3], h, w] for n, (lv, h, w) in done.items()}}, f, indent=1)
+    print(len(done), 'shapes,', total, 'bytes,', os.path.getsize(os.path.join(assets, 'solids.webp')), 'of pictures;', names)
+
+
+if __name__ == '__main__':
+    main()

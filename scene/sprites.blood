@@ -1,0 +1,781 @@
+/// Many small pictures cut from one sheet, stood in a world and painted in one go under a camera: a game's map, a board,
+/// a plan with thousands of things on it. They are not boxes: nothing lays them out.
+///
+/// What stands still is sent to the graphics chip once. What walks is moved by `realm.scene.frame`, one line in the `fn frame` of
+/// an app with walkers.
+namespace realm.scene
+
+/// The picture sprites are cut from: what `View.picture` would take, its size in pixels, and how many of the world's
+/// points one of its pixels covers. Pieces need two clear pixels between them.
+pub struct Sheet { pub source: str, pub wide: u32, pub high: u32, pub px: f32 }
+
+/// A piece of the sheet, in its pixels, and the point of the piece that stands where a sprite is put.
+@derive(Copy, Eq)
+pub struct Cut {
+    pub x: u16
+    pub y: u16
+    pub w: u16
+    pub h: u16
+    pub foot_x: i16
+    pub foot_y: i16
+    /// The piece is drawn this many times as large as the sheet keeps it: a soft shadow kept at half its size says 2.
+    pub grow: u8 = 1
+    /// The piece is drawn turned left to right about its foot, so that a man walking east serves for one walking west.
+    pub mirrored: bool = false
+    /// Not a picture at all but a person (`folk.wgsl`): what they do, as that numbers it, and one more. The heading is in
+    /// `x` and the step they are in is in `y`, both as shares of 65,536; `realm.scene.person` makes such a piece.
+    pub figure: u8 = 0
+}
+
+/// How tall a figure is, in pixels of the sheet: a third of a cottage.
+priv const TALL: i16 = 27i16
+
+/// The figures as `sprites.wgsl` numbers them, that this file needs to know.
+priv const RIDER: u32 = 9u32
+priv const CHARGER: u32 = 10u32
+
+/// A piece that is a person: the figure `kind` turned by `heading` from the right toward whoever looks, and that far in
+/// what they do, both 0 to 1.
+pub fn person(kind: u8, heading: f32, step: f32) -> realm.scene.Cut {
+    realm.scene.Cut {
+        x: realm.scene.share(heading), y: realm.scene.share(step), w: (TALL * 12i16 / 5i16).to_u16(), h: (TALL * 19i16 / 10i16).to_u16()
+        foot_x: TALL, foot_y: TALL * 31i16 / 20i16, figure: kind + 1u8
+    }
+}
+
+/// A piece of nothing.
+pub fn nothing() -> realm.scene.Cut { realm.scene.Cut { x: 0u16, y: 0u16, w: 0u16, h: 0u16, foot_x: 0i16, foot_y: 0i16 } }
+
+priv fn share(v: f32) -> u16 { ((v - std.f32.floor(v)) * 65535.0).to_u32().to_u16() }
+
+@derive(Copy)
+pub struct Sprite {
+    pub cut: realm.scene.Cut
+    /// Where it stands, in the world's points.
+    pub x: f32
+    pub y: f32
+    /// How far above where it stands it is drawn: on a hill, in a jump. What covers what goes by `y` all the same.
+    pub lift: f32 = 0.0
+    /// It counts as so much nearer the eye than where it stands, for what covers what.
+    pub ahead: f32 = 0.0
+    /// Lies on the ground: under everything that stands.
+    pub flat: bool = false
+    /// Multiplied into its colours: a player's colour on a grey coat.
+    pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Gives its own light: the world's `light` leaves it as it is.
+    pub glows: bool = false
+    /// Gives with the wind.
+    pub sways: bool = false
+    /// Its piece is the shadow of something: it grows as the sun sinks.
+    pub shadow: bool = false
+    /// It shines by night alone: a lit window.
+    pub late: bool = false
+    /// How high the sun must stand to be seen from where it is, as the tangent of its angle.
+    pub dark: f32 = 0.0
+    /// Which of many it is: people of the same kind differ by it in face, hair and what they wear.
+    pub seed: u16 = 0
+    /// How far it is turned to the right, as a share of a whole turn: about its foot, or about its middle.
+    pub turn: f32 = 0.0
+    pub about_middle: bool = false
+    /// Not its piece but a cloud of dust, as wide.
+    pub dusty: bool = false
+    /// So many times as large as its piece.
+    pub size: f32 = 1.0
+    /// For what is drawn as a shape (`Solids`): when on the door's clock its pieces begin to move, how many seconds pass from
+    /// the first to the last, and how.
+    pub begun: f32 = 0.0
+    pub spread: f32 = 0.0
+    pub moves: realm.scene.Moves = .Not
+}
+
+/// How the pieces of a shape move: they fall into their places from the ground up, they rise away from the roof down, or
+/// all of it goes into the ground.
+@derive(Copy, Eq)
+pub enum Moves { Not, Together, Apart, Down }
+
+/// A light on the ground at `x`, `y`: how far it reaches, in the world's points, and how strong it is, about 1.
+@derive(Copy)
+pub struct Lamp { pub x: f32, pub y: f32, pub reach: f32, pub strong: f32 = 1.0 }
+
+/// The lights of a world. The first 40 are lit.
+pub struct Lamps {
+    pub all: Vec<realm.scene.Lamp> = []
+    /// How much they show, 0 by day to 1 by night.
+    pub night: f32 = 0.0
+}
+
+/// As many as `sprites.wgsl` and `surface.wgsl` have room for.
+priv const LAMPS: u64 = 40u64
+
+/// The lamps as the shaders take them: how dark it is and how many there are, and then each of them.
+fn lamp_numbers(mut out: Vec<f32>, lamps: realm.scene.Lamps) {
+    let n = std.num.min<u64>(lamps.all.len(), LAMPS)
+    out.push(lamps.night)
+    out.push(if lamps.night > 0.0 { n.to_f32() } else { 0.0 })
+    for i in 0..LAMPS {
+        let l = if i < n { lamps.all[i] } else { realm.scene.Lamp { x: 0.0, y: 0.0, reach: 1.0, strong: 0.0 } }
+        for x in [l.x, l.y, l.reach, l.strong] { out.push(x) }
+    }
+}
+
+/// A sprite on its way from where it stands to `to`, flipping through pieces as it goes. `realm.scene.frame` moves it, so that
+/// `draw` need not run for that.
+@derive(Copy)
+pub struct Walk {
+    pub sprite: realm.scene.Sprite
+    pub to_x: f32
+    pub to_y: f32
+    /// How far above its end it is drawn there, as `sprite.lift` above its start; on the way, in between.
+    pub to_lift: f32 = 0.0
+    /// Seconds the whole way takes, and the share of it gone when `draw` said this.
+    pub secs: f32
+    pub done: f32 = 0.0
+    /// The pieces it flips through: `steps` of `World.cuts` from `first`, each shown `beat` seconds. Once there it
+    /// stands as `sprite.cut` again.
+    pub first: u32
+    pub steps: u32
+    pub beat: f32 = 0.1
+    /// The pieces for the way back, as many as `first`'s. With them it goes to and fro for ever.
+    pub back: Option<u32> = .None
+    /// Where the way bends, when it is not straight: `bends` of `World.bends` from `bend`. It goes through them all at
+    /// one pace, `secs` for the whole of it.
+    pub bend: u32 = 0
+    pub bends: u32 = 0
+    /// The share of the time gone before it sets out. Until then it is not there.
+    pub wait: f32 = 0.0
+    /// It falls onto its way from so high, as things fall, and bounces once. Below 0 it goes up so far instead, faster and
+    /// faster, and is gone.
+    pub drop: f32 = 0.0
+    /// How far it is turned when it begins to fall, as a share of a turn; upright when it is down.
+    pub spin: f32 = 0.0
+    /// It topples about its foot as a felled tree does, so far, as a share of a turn, to the right or the left.
+    pub topple: f32 = 0.0
+    /// The share of the way from which on it fades until there is nothing of it; 0 for never.
+    pub fade: f32 = 0.0
+    /// How many times as large it is at the end of its way.
+    pub swell: f32 = 1.0
+    /// It is so far from its way, and catches up with it within `off_secs` from `off_since` on the engine's clock.
+    pub off_x: f32 = 0.0
+    pub off_y: f32 = 0.0
+    pub off_lift: f32 = 0.0
+    pub off_since: f64 = 0.0
+    pub off_secs: f32 = 0.0
+}
+
+/// A bend in a walk's way, and the pieces for the leg that begins here: `first` going, `back` coming, as a walk's own
+/// are for its first leg.
+@derive(Copy)
+pub struct Bend { pub x: f32, pub y: f32, pub lift: f32 = 0.0, pub first: u32, pub back: u32 = 0 }
+
+/// A finger tapped a world at `x`, `y` of it. `sprite` and `walk` name the frontmost thing that stands there, by its
+/// place in `World.sprites` or `World.walks`; the ground is never named, and one of the two at most. `time` is the
+/// engine's clock then, in seconds, as `World.within` takes it.
+@derive(Copy)
+pub struct Tap {
+    pub x: f32
+    pub y: f32
+    /// How far the ground was turned.
+    pub turn: f32 = 0.0
+    pub sprite: Option<u64> = .None
+    pub walk: Option<u64> = .None
+    pub time: f64 = 0.0
+    /// Which of the layers of a land it is that `sprite` or `walk` is in, when that hears taps for itself.
+    pub layer: Option<u64> = .None
+}
+
+/// What stands where. Keep it in your state and change it when something changes: `realm.scene.sprites` takes a copy.
+pub struct World {
+    /// Its size in points. Give the camera the same: `View.zoom_by_fingers(..., wide: .., high: ..)`.
+    pub wide: f32
+    pub high: f32
+    pub sprites: Vec<realm.scene.Sprite> = []
+    pub walks: Vec<realm.scene.Walk> = []
+    pub cuts: Vec<realm.scene.Cut> = []
+    /// The bends of the walks that have any.
+    pub bends: Vec<realm.scene.Bend> = []
+}
+
+/// A box that shows `world` under `camera`, its middle in the box's middle until the fingers move it. Put it inside the
+/// container that `camera` belongs to. `light` falls on all that does not glow: dusk costs nothing but a paint. Gives where a finger tapped the world, in the draw that hears of it.
+///
+/// An app whose worlds have walks also writes, in its `impl ui.App`:
+/// `fn frame(mut s: Self, mut f: ui.Frame) { realm.scene.frame(mut f) }`
+pub fn sprites<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, sheet: realm.scene.Sheet, world: realm.scene.World, camera: ui.Zoom,
+    light: realm.scene.Sky = realm.scene.Sky {}, lamps: realm.scene.Lamps = realm.scene.Lamps {}) -> Option<realm.scene.Tap> {
+    let (ground, standing, up, down) = realm.scene.records_of(sheet, world)
+    let walks = world.walks.len() > 0u64
+    let numbers = realm.scene.sprite_numbers(sheet, light, lamps, [], 1.0)
+    let flats = realm.scene.sprite_draw(sheet, ui.Kept.of(ground.view_of()), numbers)
+    let upright = ui.Draw { written: walks, ..realm.scene.sprite_draw(sheet, ui.Kept.of(standing.view_of()), numbers) }
+    let note: Vec<u8> = if walks { realm.scene.note_of(world, sheet.px, up, down) } else { [] }
+    let said = ui.View.door(mut v, key, b, ui.Door {
+        draws: [move flats, move upright], camera: .Some(camera), wide: world.wide, high: world.high
+        moving: if walks { 60u32 } else { 0u32 }, note: move note
+    })
+    let .Some(t) = said.tap else { return .None }
+    .Some(realm.scene.tapped(world, world, sheet.px, t.x, t.y, t.time, camera.turn.x))
+}
+
+/// Somebody whom nothing that stands may hide: what stands before them is seen through. Of a fire (`cleared`) the
+/// shadows that fall on its place are gone as well.
+@derive(Copy)
+pub struct Spot { pub x: f32, pub y: f32, pub lift: f32 = 0.0, pub cleared: bool = false }
+
+/// As many as `sprites.wgsl` has room for.
+priv const SPOTS: u64 = 8u64
+
+/// What `sprites.wgsl` is given: the light, the sheet, the lamps, how dark shadows are and whom nothing may hide.
+fn sprite_numbers(sheet: realm.scene.Sheet, light: realm.scene.Sky, lamps: realm.scene.Lamps, spots: Vec<realm.scene.Spot>, shade: f32) -> Vec<f32> {
+    let numbers = light.numbers()
+    for x in [sheet.wide.to_f32(), sheet.high.to_f32()] { numbers.push(x) }
+    realm.scene.lamp_numbers(mut numbers, lamps)
+    let n = std.num.min<u64>(spots.len(), SPOTS)
+    for x in [shade, n.to_f32(), 0.0f32, 0.0f32] { numbers.push(x) }
+    for i in 0..SPOTS {
+        let s = if i < n { spots[i] } else { realm.scene.Spot { x: 0.0, y: 0.0 } }
+        for x in [s.x, s.y, s.lift, if s.cleared { 1.0f32 } else { 0.0f32 }] { numbers.push(x) }
+    }
+    numbers
+}
+
+/// One draw of records cut from `sheet`.
+fn sprite_draw(sheet: realm.scene.Sheet, move records: ui.Kept, numbers: Vec<f32>) -> ui.Draw {
+    let own: Vec<f32> = Vec.with_capacity<f32>(numbers.len())
+    own.append_copy(numbers)
+    ui.Draw {
+        shader: realm.scene.sprites_shader(), records
+        textures: [ui.Texture { source: sheet.source.clone(), wide: sheet.wide, high: sheet.high }, ui.Texture { source: "asset:grain.png", wide: 256u32, high: 256u32, across: 1u32, down: 1u32 }], numbers: own
+    }
+}
+
+/// Moves the walkers of every world on screen: they are put where they have got to, among what stands, and only those in
+/// view. Call it from your app's `fn frame`. It goes by what `realm.scene.sprites` was last given, so a world that a draw makes
+/// up as it goes walks like one that your state keeps.
+pub fn frame(mut f: ui.Frame) {
+    for i in 0..ui.Frame.len(f) {
+        if realm.scene.frame_land(mut f, i) { continue }
+        let .Some(walking) = realm.scene.walking(ui.Frame.note(f, i)) else { realm.scene.frame_figures(mut f, i); continue }
+        let .Some(view) = ui.Frame.view(f, i) else { continue }
+        let (records, under_way) = realm.scene.moved(ui.Frame.declared(f, i, 1u64), walking, view, ui.Frame.since(f, i), f.time)
+        ui.Frame.write(mut f, i, 1u64, records.view_of())
+        // A world whose walkers have all arrived, or are off screen, asks for no frame.
+        if !under_way { ui.Frame.rest(mut f, i) }
+    }
+}
+
+/// Which sprites and walks of `w` stand in the rectangle from `x0`, `y0` to `x1`, `y1` of the world, as ground turned `turn`
+/// degrees has it on the screen (`Round.on`), numbered as a tap
+/// reports them: by their places in `World.sprites` and `World.walks`. What lies flat is the ground and is not named. A
+/// walk is taken where its `done` puts it, as the next draw would show it; one that goes to and fro, where it is at
+/// `time` on the engine's clock, which a `Tap` gives.
+pub fn World.within(w: realm.scene.World, x0: f32, y0: f32, x1: f32, y1: f32, time: f64 = 0.0, turn: f32 = 0.0) -> (Vec<u64>, Vec<u64>) {
+    let (left, right) = (std.num.min<f32>(x0, x1), std.num.max<f32>(x0, x1))
+    let (top, bottom) = (std.num.min<f32>(y0, y1), std.num.max<f32>(y0, y1))
+    let sprites: Vec<u64> = []
+    let walks: Vec<u64> = []
+    let r = realm.scene.Round.of(turn)
+    for i in 0..w.sprites.len() {
+        let s = w.sprites[i]
+        let (sx, sy) = r.on(s.x, s.y)
+        let foot = sy - s.lift
+        if !s.flat && sx >= left && sx <= right && foot >= top && foot <= bottom { sprites.push(i) }
+    }
+    for i in 0..w.walks.len() {
+        let s = realm.scene.walker(w.walks[i], w, 0.0, time)
+        let (sx, sy) = r.on(s.x, s.y)
+        let foot = sy - s.lift
+        if sx >= left && sx <= right && foot >= top && foot <= bottom { walks.push(i) }
+    }
+    (sprites, walks)
+}
+
+/// The bytes of one record, as `sprites.wgsl` reads them.
+const RECORD: u64 = 48u64
+priv const GLOWS: u32 = 1u32
+priv const SWAYS: u32 = 4u32
+priv const MIDDLE: u32 = 8u32
+const DUSTY: u32 = 16u32
+priv const SHADOW: u32 = 32u32
+priv const LATE: u32 = 64u32
+const LIES: u32 = 128u32
+
+/// How far a piece is drawn to the left, to the right, above and below its foot, in pixels of the sheet.
+fn sides(c: realm.scene.Cut) -> (f32, f32, f32, f32) {
+    let n = c.grow.to_f32()
+    let left = c.foot_x.to_f32() * n
+    let right = (c.w.to_f32() - c.foot_x.to_f32()) * n
+    let above = c.foot_y.to_f32() * n
+    let below = (c.h.to_f32() - c.foot_y.to_f32()) * n
+    if c.mirrored { (right, left, above, below) } else { (left, right, above, below) }
+}
+
+fn record(mut out: Vec<u8>, s: realm.scene.Sprite, px: f32) {
+    let c = s.cut
+    let (left, right, above, below) = realm.scene.sides(c)
+    let (left, right, above, below) = (left * s.size, right * s.size, above * s.size, below * s.size)
+    for x in [s.x, s.y, s.lift, s.ahead, 0.0 - left * px, 0.0 - above * px, (left + right) * px, (above + below) * px] { out.push_u32_le(x.to_bits()) }
+    let far = c.x + c.w
+    out.push_u16_le(if c.mirrored { far } else { c.x })
+    out.push_u16_le(c.y)
+    out.push_u16_le(if c.mirrored { c.x } else { far })
+    out.push_u16_le(c.y + c.h)
+    out.push_u32_le(realm.scene.bytes_of_color(s.tint))
+    out.push_u32_le((if s.glows { GLOWS } else { 0u32 }) | (if s.sways { SWAYS } else { 0u32 }) | (if s.about_middle { MIDDLE } else { 0u32 }) | (if s.dusty { DUSTY } else { 0u32 })
+        | (if s.late { LATE } else { 0u32 }) | (realm.scene.byte_of(s.dark / 2.5, 255.0) << 8u32) | (if s.flat { LIES } else { 0u32 }) | (if s.shadow { SHADOW } else { realm.scene.share(s.turn).to_u32() << 16u32 }))
+}
+
+/// What lies flat, and what stands still, each from the far end of the world to the near: `y`, and among those level with
+/// each other the order they are given in. And how far a piece that stands reaches above and below where it stands.
+fn records_of(sheet: realm.scene.Sheet, world: realm.scene.World) -> (Vec<u8>, Vec<u8>, f32, f32) {
+    let flats: Vec<(f32, u32)> = []
+    let upright: Vec<(f32, u32)> = []
+    let (up, down) = (0.0f32, 0.0f32)
+    for i in 0..world.sprites.len() {
+        let s = world.sprites[i]
+        if s.cut.w == 0u16 { continue }
+        if s.flat { flats.push((s.y + s.ahead, i.to_u32())); continue }
+        upright.push((s.y, i.to_u32()))
+        let (_, _, above, below) = realm.scene.sides(s.cut)
+        up = std.num.max<f32>(up, above * sheet.px + s.lift)
+        down = std.num.max<f32>(down, below * sheet.px - s.lift)
+    }
+    realm.scene.order(mut flats)
+    realm.scene.order(mut upright)
+    let ground: Vec<u8> = Vec.with_capacity<u8>(flats.len() * RECORD)
+    for (_, i) in flats { realm.scene.record(mut ground, world.sprites[i.to_u64()], sheet.px) }
+    let standing: Vec<u8> = Vec.with_capacity<u8>(upright.len() * RECORD)
+    for (_, i) in upright { realm.scene.record(mut standing, world.sprites[i.to_u64()], sheet.px) }
+    (ground, standing, up, down)
+}
+
+priv fn before(a: (f32, u32), b: (f32, u32)) -> bool { a.0 < b.0 || a.0 == b.0 && a.1 < b.1 }
+
+/// The places of `depths` from the least to the greatest, equal ones as they stand. The things of a world are spread
+/// evenly from its far end to its near one, so each is dropped where it should about lie and moves on a place or two from
+/// there: ten times as quick as comparing them all, for tens of thousands.
+pub fn by_depth(depths: Vec<f32>) -> Vec<u32> {
+    let n = depths.len()
+    if n == 0u64 { return [] }
+    let (least, most) = (depths[0], depths[0])
+    for y in depths { least = std.num.min<f32>(least, y); most = std.num.max<f32>(most, y) }
+    let share = if most > least { (n - 1u64).to_f32() / (most - least) } else { 0.0 }
+    let starts: Vec<u32> = Vec.filled<u32>(n + 1u64, 0u32)
+    for y in depths { starts[std.num.min<u64>(((y - least) * share).to_u64(), n - 1u64) + 1u64] += 1u32 }
+    for i in 1..(n + 1u64) { starts[i] += starts[i - 1u64] }
+    let out: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    for i in 0..n {
+        let drawer = std.num.min<u64>(((depths[i] - least) * share).to_u64(), n - 1u64)
+        out[starts[drawer].to_u64()] = i.to_u32()
+        starts[drawer] += 1u32
+    }
+    for i in 1..n {
+        let one = out[i]
+        let y = depths[one.to_u64()]
+        let at = i
+        while at > 0u64 && depths[out[at - 1u64].to_u64()] > y { out[at] = out[at - 1u64]; at -= 1u64 }
+        out[at] = one
+    }
+    out
+}
+
+/// Sorts only when what was given is not in order already.
+priv fn order(mut list: Vec<(f32, u32)>) {
+    for i in 1..list.len() {
+        if realm.scene.before(list[i], list[i - 1u64]) {
+            let was = list.clone()
+            let turn = realm.scene.by_depth([p.0 for p in was])
+            for k in 0..turn.len() { list[k] = was[turn[k].to_u64()] }
+            return
+        }
+    }
+}
+
+fn read(bytes: [u8], at: u64) -> f32 { f32.from_bits(std.bytes.load_u32_le(bytes, at)) }
+
+priv fn add(mut out: Vec<u8>, bytes: [u8], from: u64, count: u64) {
+    if count == 0u64 { return }
+    let at = out.len()
+    out.resize_u8(at + count, 0u8)
+    out.copy_from_slice(at, bytes, from, count)
+}
+
+/// What stands and what walks, in view, back to front, as records, and whether a walk still under way crosses the view:
+/// what stands is taken from what `realm.scene.sprites` declared, and the walkers are put where they are `since` seconds after
+/// that draw, at `now` on the engine's clock.
+priv fn moved(declared: [u8], walking: Walking, view: ui.DoorView, since: f64, now: f64) -> (Vec<u8>, bool) {
+    let (up, down, px) = (walking.up, walking.down, walking.px)
+    let world = walking.world
+    let (left, right) = (view.x, view.x + view.wide)
+    let (top, bottom) = (view.y, view.y + view.high)
+
+    let reach = 0.0f32
+    for c in world.cuts {
+        let (l, r, above, below) = realm.scene.sides(c)
+        reach = std.num.max<f32>(reach, std.num.max<f32>(std.num.max<f32>(l, r), std.num.max<f32>(above, below)) * px)
+    }
+    let under_way = false
+    let walkers: Vec<(f32, u32, realm.scene.Sprite)> = []
+    for i in 0..world.walks.len() {
+        let walk = world.walks[i]
+        let s = realm.scene.walker(walk, world, since, now)
+        let (l, r, above, below) = realm.scene.sides(s.cut)
+        let foot = s.y - s.lift
+        if s.cut.w > 0u16 && s.x + r * px >= left && s.x - l * px <= right && foot + below * px >= top && foot - above * px <= bottom {
+            walkers.push((s.y, i.to_u32(), s))
+        }
+        if walk.off_secs > 0.0 && now < walk.off_since + walk.off_secs.to_f64() { under_way = true }
+        if !under_way && walk.sprite.cut.w > 0u16 && (walk.back is .Some(_) || walk.done.to_f64() + since / std.num.max<f64>(walk.secs.to_f64(), 0.001) < 1.0) {
+            under_way = realm.scene.crosses(walk, world, reach, left, top, right, bottom)
+        }
+    }
+    walkers.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+
+    // The first record that stands low enough to be seen.
+    let n = declared.len() / RECORD
+    let (lo, hi) = (0u64, n)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if realm.scene.read(declared, mid * RECORD + 4u64) < top - down { lo = mid + 1u64 } else { hi = mid }
+    }
+
+    let out: Vec<u8> = []
+    let next: u64 = 0
+    // Records in a row that are seen are copied together.
+    let (from, count) = (0u64, 0u64)
+    for k in lo..n {
+        let at = k * RECORD
+        let foot = realm.scene.read(declared, at + 4u64)
+        if foot > bottom + up { break }
+        let (x, y) = (realm.scene.read(declared, at) + realm.scene.read(declared, at + 16u64), foot - realm.scene.read(declared, at + 8u64) + realm.scene.read(declared, at + 20u64))
+        if x > right || y > bottom || x + realm.scene.read(declared, at + 24u64) < left || y + realm.scene.read(declared, at + 28u64) < top { continue }
+        if next < walkers.len() && walkers[next].0 < foot {
+            realm.scene.add(mut out, declared, from, count)
+            count = 0u64
+            while next < walkers.len() && walkers[next].0 < foot {
+                realm.scene.record(mut out, walkers[next].2, px)
+                next += 1u64
+            }
+        }
+        if count > 0u64 && from + count == at { count += RECORD }
+        else {
+            realm.scene.add(mut out, declared, from, count)
+            from = at
+            count = RECORD
+        }
+    }
+    realm.scene.add(mut out, declared, from, count)
+    while next < walkers.len() {
+        realm.scene.record(mut out, walkers[next].2, px)
+        next += 1u64
+    }
+    (out, under_way)
+}
+
+/// Whether the way of `walk`, taken as wide as the largest piece reaches, meets the view.
+fn crosses(walk: realm.scene.Walk, world: realm.scene.World, reach: f32, left: f32, top: f32, right: f32, bottom: f32) -> bool {
+    let (x0, x1) = (std.num.min<f32>(walk.sprite.x, walk.to_x), std.num.max<f32>(walk.sprite.x, walk.to_x))
+    let (y0, y1) = (std.num.min<f32>(walk.sprite.y, walk.to_y), std.num.max<f32>(walk.sprite.y, walk.to_y))
+    let lift = std.num.max<f32>(walk.sprite.lift, walk.to_lift)
+    let low = std.num.min<f32>(walk.sprite.lift, walk.to_lift)
+    for i in 0..realm.scene.bends_of(walk, world) {
+        let t = world.bends[walk.bend.to_u64() + i]
+        x0 = std.num.min<f32>(x0, t.x)
+        x1 = std.num.max<f32>(x1, t.x)
+        y0 = std.num.min<f32>(y0, t.y)
+        y1 = std.num.max<f32>(y1, t.y)
+        lift = std.num.max<f32>(lift, t.lift)
+        low = std.num.min<f32>(low, t.lift)
+    }
+    x1 + reach >= left && x0 - reach <= right && y1 + reach - low >= top && y0 - reach - lift - std.f32.abs(walk.drop) <= bottom
+}
+
+/// How many bends a walk has: none when it names more than the world holds.
+priv fn bends_of(walk: realm.scene.Walk, world: realm.scene.World) -> u64 {
+    let n = walk.bends.to_u64()
+    if walk.bend.to_u64() + n <= world.bends.len() { n } else { 0u64 }
+}
+
+/// The leg of a walk that a share of the whole way is on: its ends, the share of the leg gone, and its pieces.
+@derive(Copy)
+priv struct Leg { ax: f32, ay: f32, bx: f32, by: f32, al: f32, bl: f32, f: f32, first: u32, back: u32, gone: f32 = 0.0, whole: f32 = 0.0 }
+
+/// How far it is over the ground, which is seen from so low that what goes away from the eye looks half as long.
+priv fn over_ground(dx: f32, dy: f32) -> f32 { std.f32.sqrt(dx * dx + 4.0 * dy * dy) }
+
+priv fn Leg.at(l: Leg) -> (f32, f32, f32) { (l.ax + (l.bx - l.ax) * l.f, l.ay + (l.by - l.ay) * l.f, l.al + (l.bl - l.al) * l.f) }
+
+priv fn leg(walk: realm.scene.Walk, world: realm.scene.World, share: f32) -> Leg {
+    let back = walk.back ?? walk.first
+    let whole = Leg { ax: walk.sprite.x, ay: walk.sprite.y, bx: walk.to_x, by: walk.to_y, al: walk.sprite.lift, bl: walk.to_lift, f: share, first: walk.first, back }
+    let n = realm.scene.bends_of(walk, world)
+    if n == 0u64 {
+        whole.whole = realm.scene.over_ground(walk.to_x - walk.sprite.x, walk.to_y - walk.sprite.y)
+        whole.gone = share * whole.whole
+        return whole
+    }
+    let from = walk.bend.to_u64()
+    let total = 0.0f32
+    let (x, y) = (walk.sprite.x, walk.sprite.y)
+    for i in 0..=n {
+        let (bx, by) = if i < n { (world.bends[from + i].x, world.bends[from + i].y) } else { (walk.to_x, walk.to_y) }
+        total += realm.scene.over_ground(bx - x, by - y)
+        x = bx
+        y = by
+    }
+    let left = share * total
+    let on = whole
+    on.whole = total
+    on.gone = left
+    for i in 0..=n {
+        let (bx, by) = if i < n { (world.bends[from + i].x, world.bends[from + i].y) } else { (walk.to_x, walk.to_y) }
+        let long = realm.scene.over_ground(bx - on.ax, by - on.ay)
+        on.bx = bx
+        on.by = by
+        on.bl = if i < n { world.bends[from + i].lift } else { walk.to_lift }
+        if left <= long || i == n {
+            on.f = if long > 0.0 { std.num.min<f32>(left / long, 1.0) } else { 1.0 }
+            break
+        }
+        left -= long
+        on.ax = bx
+        on.ay = by
+        on.al = on.bl
+        on.first = world.bends[from + i].first
+        on.back = world.bends[from + i].back
+    }
+    on
+}
+
+/// Where a walker is `since` seconds after the draw that said its `done`, at `now` on the engine's clock, and the piece
+/// that shows it.
+fn walker(walk: realm.scene.Walk, world: realm.scene.World, since: f64, now: f64) -> realm.scene.Sprite {
+    let secs = std.num.max<f64>(walk.secs.to_f64(), 0.001)
+    let (going, returning, there): (f64, bool, bool) = if walk.back is .Some(_) {
+        // To and fro goes by the engine's clock, so that a new draw moves nobody.
+        let turns = now / secs + walk.done.to_f64()
+        let part = turns - std.f64.floor(turns / 2.0) * 2.0
+        if part < 1.0 { (part, false, false) } else { (2.0 - part, true, false) }
+    } else {
+        let gone = walk.done.to_f64() + since / secs
+        if gone < 1.0 { (gone, false, false) } else { (1.0, false, true) }
+    }
+    let share = going
+    let s = walk.sprite
+    if walk.wait > 0.0 {
+        if share < walk.wait.to_f64() { return realm.scene.Sprite { cut: realm.scene.nothing(), ..s } }
+        share = (share - walk.wait.to_f64()) / std.num.max<f64>(1.0 - walk.wait.to_f64(), 0.001)
+    }
+    let on = realm.scene.leg(walk, world, (if walk.swell == 1.0 { share } else { 1.0 - (1.0 - share) * (1.0 - share) }).to_f32())
+    if s.cut.figure > 0u8 { return realm.scene.led(walk, world, realm.scene.strider(walk, world, on, share.to_f32(), returning, there, now), on, !there, now) }
+    let cut = if !there && walk.steps > 0u32 {
+        let beat = std.num.max<f64>(walk.beat.to_f64(), 0.001)
+        let step = (std.f64.floor(now / beat) - std.f64.floor(now / beat / walk.steps.to_f64()) * walk.steps.to_f64()).to_u64()
+        let at = (if returning { on.back } else { on.first }).to_u64() + step
+        if at < world.cuts.len() { world.cuts[at] } else { s.cut }
+    } else { s.cut }
+    let at = realm.scene.Sprite { cut, x: on.ax + (on.bx - on.ax) * on.f, y: on.ay + (on.by - on.ay) * on.f, lift: on.al + (on.bl - on.al) * on.f, ..s }
+    realm.scene.led(walk, world, realm.scene.thrown(walk, at, share.to_f32()), on, !there, now)
+}
+
+/// `s`, which is on its way or at the end of it, where it is while it still catches up with that way; and a person's steps
+/// and face as they go there.
+priv fn led(walk: realm.scene.Walk, world: realm.scene.World, s: realm.scene.Sprite, on: Leg, going: bool, now: f64) -> realm.scene.Sprite {
+    if walk.off_secs <= 0.0 { return s }
+    let t = std.num.max<f32>(((now - walk.off_since) / walk.off_secs.to_f64()).to_f32(), 0.0)
+    if t >= 1.0 { return s }
+    // In step at first, slower the nearer they come.
+    let left = (1.0 - t) * (1.0 - t)
+    let out = realm.scene.Sprite { x: s.x + walk.off_x * left, y: s.y + walk.off_y * left, lift: s.lift + walk.off_lift * left, ..s }
+    if s.cut.figure == 0u8 { return out }
+    let pace = 2.0 * (1.0 - t) / walk.off_secs
+    let (vx, vy) = (0.0 - walk.off_x * pace, 0.0 - 2.0 * walk.off_y * pace)
+    let going = going && on.whole >= 1.0
+    if going {
+        let (lx, ly) = (on.bx - on.ax, 2.0 * (on.by - on.ay))
+        let long = std.num.max<f32>(std.f32.sqrt(lx * lx + ly * ly), 0.001)
+        let own = on.whole / std.num.max<f32>(walk.secs, 0.001)
+        vx += lx / long * own
+        vy += ly / long * own
+    }
+    let cut = if !going && walk.first.to_u64() < world.cuts.len() { world.cuts[walk.first.to_u64()] } else { s.cut }
+    let faced = s.cut.x.to_f32() / 65535.0
+    let turn = realm.scene.angle(vx, vy) - faced
+    turn -= std.f32.floor(turn + 0.5)
+    // They turn to it as they set out, and as they come to stand.
+    let some = std.num.clamp<f32>(t * walk.off_secs / 0.25, 0.0, 1.0)
+    if !going { some = std.num.min<f32>(some, (1.0 - t) * walk.off_secs / 0.5) }
+    let kind = cut.figure.to_u32() - 1u32
+    let step = HEIGHT * (if kind == RIDER || kind == CHARGER { 1.033 } else { 0.783 })
+    let steps = (if going { s.cut.y.to_f32() / 65535.0 } else { 0.0 }) + realm.scene.over_ground(walk.off_x, walk.off_y) * (1.0 - left) / step
+    out.cut = realm.scene.Cut { x: realm.scene.share(faced + turn * some), y: realm.scene.share(steps), ..cut }
+    out
+}
+
+/// The share of its time a thing takes to come down; the rest is one bounce, a quarter as fast as it came.
+priv const FALLS: f32 = 0.667
+
+/// `s` as it falls, tumbles, topples, swells and fades, `share` of its time gone.
+priv fn thrown(walk: realm.scene.Walk, s: realm.scene.Sprite, share: f32) -> realm.scene.Sprite {
+    let share = std.num.max<f32>(share, 0.0)
+    let out = s
+    if walk.drop < 0.0 {
+        out.lift -= walk.drop * share * share
+        out.turn = walk.spin * share
+        out.about_middle = true
+        out.tint = ui.Color { a: out.tint.a * std.num.clamp<f32>((1.0 - share) * 1.6, 0.0, 1.0), ..out.tint }
+    }
+    if walk.drop > 0.0 {
+        let t = share / FALLS
+        if t < 1.0 {
+            out.lift += walk.drop * (1.0 - t * t)
+            out.turn = walk.spin * (1.0 - t)
+            out.about_middle = true
+        } else {
+            let u = std.num.min<f32>((share - FALLS) / (1.0 - FALLS), 1.0)
+            out.lift += walk.drop * 0.25 * u * (1.0 - u)
+        }
+    }
+    if walk.topple != 0.0 {
+        // Slowly at first, then faster; it strikes the ground half way through its time and jumps a little.
+        let t = share / 0.45
+        out.turn = if t < 1.0 { walk.topple * t * t * (0.35 * t + 0.65 * t * t) } else {
+            let u = std.num.min<f32>((share - 0.45) / 0.16, 1.0)
+            walk.topple * (1.0 - 0.26 * u * (1.0 - u))
+        }
+    }
+    if walk.fade > 0.0 && share > walk.fade {
+        let left = std.num.max<f32>(1.0 - (share - walk.fade) / std.num.max<f32>(1.0 - walk.fade, 0.001), 0.0)
+        out.tint = ui.Color { a: out.tint.a * left, ..out.tint }
+    }
+    // Quickly at first, as a cloud spreads.
+    out.size = s.size * (1.0 + (walk.swell - 1.0) * (1.0 - (1.0 - share) * (1.0 - share)))
+    out
+}
+
+/// How far to either side of where they are a person looks along their way: a corner is walked in a curve as wide.
+priv const CURVE: f32 = 7.0
+
+/// A person on their way. Nothing here goes by steps: they turn as their way turns, and their legs go as far as they do.
+priv fn strider(walk: realm.scene.Walk, world: realm.scene.World, on: Leg, share: f32, returning: bool, there: bool, now: f64) -> realm.scene.Sprite {
+    let s = walk.sprite
+    let at = (if returning { on.back } else { on.first }).to_u64()
+    let cut = if there || at >= world.cuts.len() { s.cut } else { world.cuts[at] }
+    let (x, y, lift) = on.at()
+    let secs = std.num.max<f32>(walk.secs, 0.001)
+    let tall = HEIGHT
+    // What is done standing, or so slowly that no step would be seen, goes by the clock.
+    let beats = std.num.max<f64>(walk.beat.to_f64() * walk.steps.to_f64(), 0.2)
+    let turn = now / beats + s.seed.to_f64() / 65536.0
+    let phase = (turn - std.f64.floor(turn)).to_f32()
+    // One step of a way that somebody else counts: their legs go on from where the piece has them.
+    let counted = walk.steps == 1u32
+    if on.whole < (if counted { 0.02 } else { 1.0 }) || there { return realm.scene.Sprite { cut: if there { cut } else { realm.scene.Cut { y: realm.scene.share(phase), ..cut } }, x, y, lift, ..s } }
+    let near = std.num.min<f32>(CURVE / on.whole, 0.5)
+    let (ax, ay, al) = realm.scene.leg(walk, world, std.num.max<f32>(share - near, 0.0)).at()
+    let (bx, by, bl) = realm.scene.leg(walk, world, std.num.min<f32>(share + near, 1.0)).at()
+    let way = realm.scene.angle(bx - ax, 2.0 * (by - ay))
+    if returning { way += 0.5 }
+    // Who goes to and fro turns round on their last step and their first.
+    if walk.back is .Some(_) {
+        let left = std.num.min<f32>(on.gone, on.whole - on.gone) / 4.0
+        if left < 1.0 {
+            let ends = (on.gone > on.whole * 0.5) != returning
+            way += (if ends { 0.25 } else { -0.25 }) * (1.0 - left)
+        }
+    }
+    let kind = cut.figure.to_u32() - 1u32
+    let step = tall * (if kind == RIDER || kind == CHARGER { 1.033 } else if kind == 1u32 || kind == 2u32 { 0.60 } else if kind == 20u32 { 1.15 } else { 0.783 })
+    let steps = on.gone / step
+    if returning { steps = (on.whole - on.gone) / step }
+    if counted { steps += cut.y.to_f32() / 65535.0 } else if on.whole / secs < 5.0 { steps = phase }
+    // Half way between the two, so that a corner is a curve; not at the ends of the way, where there is no such thing.
+    let inner = std.num.clamp<f32>(std.num.min<f32>(on.gone, on.whole - on.gone) / CURVE, 0.0, 1.0)
+    let (mx, my, ml) = ((ax + bx) * 0.5, (ay + by) * 0.5, (al + bl) * 0.5)
+    realm.scene.Sprite {
+        cut: realm.scene.Cut { x: realm.scene.share(way), y: realm.scene.share(steps), ..cut }
+        x: x + (mx - x) * 0.5 * inner, y: y + (my - y) * 0.5 * inner, lift: lift + (ml - lift) * 0.5 * inner, ..s
+    }
+}
+
+/// The angle of `x`, `y` as a share of a turn, from the first toward the second.
+priv fn angle(x: f32, y: f32) -> f32 {
+    let (ax, ay) = (std.f32.abs(x), std.f32.abs(y))
+    if ax + ay < 0.0001 { return 0.0 }
+    let k = std.num.min<f32>(ax, ay) / std.num.max<f32>(ax, ay)
+    let q = k * k
+    let a = ((-0.0464964749 * q + 0.15931422) * q - 0.327622764) * q * k + k
+    if ay > ax { a = 1.57079637 - a }
+    if x < 0.0 { a = 3.14159274 - a }
+    if y < 0.0 { a = 0.0 - a }
+    a / 6.28318548
+}
+
+/// What stands at `x`, `y` of the world, the frontmost first, as the eye sees it on ground turned `turn` degrees. The box
+/// of a piece is taken as wide as the narrower side of where it stands, so that a shadow to one side of it takes no finger.
+fn tapped(stands: realm.scene.World, world: realm.scene.World, px: f32, x: f32, y: f32, time: f64, turn: f32) -> realm.scene.Tap {
+    let tap = realm.scene.Tap { x, y, time, turn }
+    let r = realm.scene.Round.of(turn)
+    let (tx, ty) = r.on(x, y)
+    let front = 0.0f32 - std.f32.MAX
+    for i in 0..stands.sprites.len() {
+        let s = stands.sprites[i]
+        if s.flat { continue }
+        let (sx, sy) = r.on(s.x, s.y)
+        if sy > front && realm.scene.holds(s, px, tx - sx, ty - sy + s.lift) {
+            front = sy
+            tap.sprite = .Some(i)
+        }
+    }
+    for i in 0..world.walks.len() {
+        let s = realm.scene.walker(world.walks[i], world, 0.0, time)
+        let (sx, sy) = r.on(s.x, s.y)
+        if sy > front && realm.scene.holds(s, px, tx - sx, ty - sy + s.lift) {
+            front = sy
+            tap.sprite = .None
+            tap.walk = .Some(i)
+        }
+    }
+    tap
+}
+
+/// Whether the picture of `s` is `x` to the right of its foot and `y` below it.
+priv fn holds(s: realm.scene.Sprite, px: f32, x: f32, y: f32) -> bool {
+    let (left, right, above, below) = realm.scene.sides(s.cut)
+    if s.cut.w == 0u16 { return false }
+    if s.cut.figure > 0u8 {
+        // A little more than their body: they are small under a thumb.
+        let tall = TALL.to_f32() * px
+        return std.f32.abs(x) <= tall * 0.5 && y >= 0.0 - tall * 1.1 && y <= tall * 0.3
+    }
+    let half = std.num.min<f32>(left, right) * px * s.size
+    std.f32.abs(x) <= half && y >= 0.0 - above * px * s.size && y <= std.num.min<f32>(below * px * s.size, 6.0)
+}
+
+/// The land's numbers are of a picture: a point down is half as far as a point across, as ground seen from 60 degrees off
+/// straight down lies. The engine's ground is flat, and tilts by itself: this many times as deep.
+pub const DEEP: f32 = 2.0
+/// How high something stands, to the points of the screen it is high.
+pub const STANDS: f32 = 1.1547005
+
+/// The land `wide` by `high` under the fingers, which turn it; `at` is in the middle at first.
+pub fn eye<Msg>(mut v: ui.View<Msg>, most: f32, least: f32, wide: f32, high: f32, at: Option<(f32, f32)>) -> ui.Zoom {
+    v.zoom_by_fingers(most, true, least, wide, high * DEEP, if at is .Some((x, y)) { .Some((x, y * DEEP)) } else { .None }, .Diamond, true, .Some(60.0))
+}
+
+/// The place of the land under a point of the box that `eye` was called in.
+pub fn point(camera: ui.Zoom, rect: ui.Rect, x: f32, y: f32) -> (f32, f32) { let (a, b) = camera.point(rect, x, y); (a, b / DEEP) }
+
+/// What a door of the land shows, in the land's numbers.
+fn level(view: ui.DoorView) -> ui.DoorView { ui.DoorView { y: view.y / DEEP, high: view.high / DEEP, ..view } }
+
+/// How ground that fingers have turned lies before the eye (`door_on_screen`): places keep their numbers, and the eye goes
+/// round them.
+@derive(Copy)
+pub struct Round { pub c: f32 = 1.0, pub s: f32 = 0.0 }
+
+/// Turned so many degrees.
+pub fn Round.of(turn: f32) -> Round { Round { c: std.f32.cos(turn * 0.017453293), s: std.f32.sin(turn * 0.017453293) } }
+
+/// A way on the ground as it is on the screen, at the ground's own size; and back.
+pub fn Round.on(r: Round, x: f32, y: f32) -> (f32, f32) { (r.c * x - 2.0 * r.s * y, 0.5 * r.s * x + r.c * y) }
+pub fn Round.back(r: Round, x: f32, y: f32) -> (f32, f32) { (r.c * x + 2.0 * r.s * y, r.c * y - 0.5 * r.s * x) }

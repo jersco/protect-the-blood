@@ -1,0 +1,401 @@
+/// The villagers: as many as the rules say, each at what the rules say they do. They go by ways the rules find, round
+/// water and walls.
+namespace realm
+
+/// What a villager is doing, for what is said of them.
+@derive(Copy, Eq)
+pub enum Job { Resting, Gathering(rules.Res) }
+
+/// One of those at a site: its lowest tile, when they are there, and how long their way was. Of your own town also who they
+/// are, and since when and how long they walk there from where they were, on the engine's clock.
+@derive(Copy)
+pub struct Builder { pub town: u64, pub at: (u64, u64), pub since: u64, pub walk: u64, pub who: u64 = 0, pub left: f64 = 0.0, pub secs: f32 = 0.0 }
+
+/// Of your own town also who they are, and the way to new work they are on.
+@derive(Copy)
+pub struct Person { pub town: u64, pub job: Job, pub who: u64 = 0, pub left: f64 = 0.0, pub secs: f32 = 0.0 }
+
+/// Who a walk is, for each three of them: a villager, someone of the carts of a party, or of a company of soldiers (its
+/// town and number, the tiles of its way that are not drawn yet, how many are), each so far behind the front; or nobody
+/// to be asked about.
+@derive(Copy)
+pub enum Walker { Villager(Person), Builder(Builder), Party(u64, f32), Company(u64, u64, u64, u64, f32), Other }
+
+/// Points a second on foot.
+priv const PACE: f32 = 14.0
+/// And of who has been told to do something else; no way takes them longer than so many seconds.
+priv const BRISK: f32 = 24.0
+priv const LONGEST: f32 = 12.0
+
+/// What a person looks like: a shade of their town's colour, and hair.
+struct Looks { coat: ui.Color, hair: ui.Color, seed: u16 }
+
+fn looks(owner: u64, n: u64) -> Looks {
+    let shade = 0.78 + (n % 23u64).to_f32() / 100.0
+    let c = colour(owner)
+    let hair = match (n >> 8u64) % 6u64 {
+        0u64 => ui.Color.srgb(48u8, 36u8, 30u8, 1.0)
+        1u64 => ui.Color.srgb(96u8, 62u8, 40u8, 1.0)
+        2u64 => ui.Color.srgb(212u8, 172u8, 96u8, 1.0)
+        3u64 => ui.Color.srgb(164u8, 80u8, 44u8, 1.0)
+        4u64 => ui.Color.srgb(176u8, 174u8, 170u8, 1.0)
+        _ => ui.Color.srgb(70u8, 48u8, 34u8, 1.0)
+    }
+    Looks { coat: ui.Color { r: c.r * shade, g: c.g * shade, b: c.b * shade, a: 1.0 }, hair, seed: ((n % 65536u64 * 40503u64) % 65536u64).to_u16() }
+}
+
+/// Eighths of a turn from toward +x that a walk over `dx`, `dy` tiles faces.
+fn facing(dx: i64, dy: i64) -> u64 {
+    let ax = if dx < 0i64 { 0i64 - dx } else { dx }
+    let ay = if dy < 0i64 { 0i64 - dy } else { dy }
+    if ay * 1000i64 < ax * 414i64 { return if dx > 0i64 { 0u64 } else { 4u64 } }
+    if ax * 1000i64 < ay * 414i64 { return if dy < 0i64 { 2u64 } else { 6u64 } }
+    if dx > 0i64 { if dy < 0i64 { 1u64 } else { 7u64 } } else { if dy < 0i64 { 3u64 } else { 5u64 } }
+}
+
+/// The people's pieces in their three layers, as sheet.blood once had them: the first and the last are of nothing now, and
+/// the middle one, which takes the town's colour, is the whole of a person, whom `scene/folk.blood` dresses.
+pub fn folk_cuts(mut cuts: Vec<scene.Cut>) {
+    for _ in 0..LAYER { cuts.push(scene.nothing()) }
+    for k in 0..LAYER {
+        let (kind, dir, step) = (k / 64u64, k / 8u64 % 8u64, k % 8u64)
+        // Side 0 is along the land's x, which goes down to the right on screen; the next ones turn from it toward up.
+        cuts.push(scene.person(match kind { 15u64 => 17u8, 16u64 => 18u8, _ => kind.to_u8() }, (9u64 - dir).to_f32() / 8.0, step.to_f32() / 8.0))
+    }
+    for _ in 0..LAYER { cuts.push(scene.nothing()) }
+}
+
+/// A piece for who stands still in a pose: at ease, whatever they carry.
+pub fn at_ease(cut: scene.Cut) -> scene.Cut {
+    let kind = match cut.figure { 1u8 => 13u8, 6u8 => 16u8, 8u8 => 17u8, 10u8 | 11u8 => 20u8, k => k }
+    scene.Cut { figure: kind, ..cut }
+}
+
+/// One villager to be put on the map: where they go from and to, what they do on the way out and on the way home, and
+/// whether they stay and work at `to` instead.
+@derive(Copy)
+priv struct Errand { from: (u64, u64), to: (u64, u64), out: Pose, home: Pose, stays: bool }
+
+/// Where in `World.cuts` a pose's pictures for a side begin, in one layer.
+fn run(layer: u64, pose: Pose, dir: u64) -> u32 { (layer * LAYER + pose.at + dir / (8u64 / pose.sides) * pose.steps).to_u32() }
+
+priv struct Around { walls: Vec<(u64, u64)>, seen: Vec<u8>, frame: Frame }
+
+priv fn Around.seen_at(t: Around, at: (u64, u64)) -> bool { t.seen[at.1 * t.frame.size + at.0] != 0u8 }
+
+/// Where a tile is for a person in the lane `lane`.
+priv fn spot(t: Around, at: (u64, u64), lane: (f32, f32)) -> (f32, f32) {
+    let (x, y) = t.frame.place(at.0.to_f32(), at.1.to_f32())
+    (x + lane.0, y + lane.1)
+}
+
+priv fn heading(way: Vec<(u64, u64)>, i: u64) -> u64 {
+    facing(way[i + 1u64].0.to_i64() - way[i].0.to_i64(), way[i + 1u64].1.to_i64() - way[i].1.to_i64())
+}
+
+/// Where one stands to work at `at`, a step to one side and before it, and which side; none when a building is there.
+priv fn beside(t: Around, at: (u64, u64), lane: (f32, f32), n: u64) -> Option<(f32, f32, f32)> {
+    let (x, y) = spot(t, at, lane)
+    let first: f32 = if (n >> 4u64) % 2u64 == 0u64 { -1.0 } else { 1.0 }
+    for side in [first, 0.0 - first] {
+        let (bx, by) = (x + side * 10.0, y + 5.0)
+        if t.frame.tile(bx, by) is .Some(tile) && !rules.among(t.walls, tile) { return .Some((bx, by, side)) }
+    }
+    .None
+}
+
+/// Three walks, one for each layer of a person. Of another town's (`yours` is false) only those whose whole way you see:
+/// the engine walks them on by itself, so nobody could be hidden half way.
+priv fn walk(mut world: scene.World, l: rules.Land, t: Around, e: Errand, look: Looks, n: u64, yours: bool, there: f64 = 0.0) {
+    if !yours && !(t.seen_at(e.from) && t.seen_at(e.to)) { return }
+    // Each has a lane of their own, so that those on one way do not walk as one: within the quarter of a tile that the
+    // ways keep from what is in them.
+    let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
+    let done = ((n >> 16u64) % 2000u64).to_f32() / 1000.0
+    let tints = [ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, look.coat, look.hair]
+    if e.stays && beside(t, e.to, lane, n) is .Some((x, y, side)) {
+        let dir: u64 = if side < 0.0 { 2u64 } else { 4u64 }
+        let dir = if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else { dir }
+        let beat: f32 = if e.out == HOE { 0.22 } else { 0.17 }
+        for layer in 0..3u64 {
+            let first = run(layer, e.out, dir)
+            let body = scene.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: tints[layer] }
+            world.walks.push(scene.Walk { sprite: scene.Sprite { seed: look.seed, ..body }, to_x: x, to_y: y, secs: 1.0, done, first, steps: e.out.steps.to_u32(), beat, back: .Some(first) })
+        }
+        return
+    }
+    let way = rules.path(l, t.walls.clone(), e.from, e.to)
+    if way.len() < 2u64 { return }
+    if !yours { for at in way { if !t.seen_at(at) { return } } }
+    let far = 0.0f32
+    for i in 1..way.len() {
+        let (a, b) = (spot(t, way[i - 1u64], lane), spot(t, way[i], lane))
+        far += std.f32.sqrt((b.0 - a.0) * (b.0 - a.0) + 4.0 * (b.1 - a.1) * (b.1 - a.1))
+    }
+    let secs = std.num.max<f32>(far / PACE, 1.0)
+    // Who came there from elsewhere at `there` goes on from that end of the way.
+    if there > 0.0 {
+        let turns = 1.0 - there / secs.to_f64()
+        done = (turns - std.f64.floor(turns / 2.0) * 2.0).to_f32()
+    }
+    let (x, y) = spot(t, way[0u64], lane)
+    let (bx, by) = spot(t, way[way.len() - 1u64], lane)
+    for layer in 0..3u64 {
+        let bend = world.bends.len().to_u32()
+        for i in 1..(way.len() - 1u64) {
+            let (px, py) = spot(t, way[i], lane)
+            let dir = heading(way, i)
+            world.bends.push(scene.Bend { x: px, y: py, first: run(layer, e.out, dir), back: run(layer, e.home, (dir + 4u64) % 8u64) })
+        }
+        let dir = heading(way, 0u64)
+        let first = run(layer, e.out, dir)
+        let body = scene.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: tints[layer] }
+        world.walks.push(scene.Walk { sprite: scene.Sprite { seed: look.seed, ..body }, to_x: bx, to_y: by, secs, done, first, steps: 6u32, beat: 0.13
+            back: .Some(run(layer, e.home, (dir + 4u64) % 8u64)), bend, bends: (way.len() - 2u64).to_u32() })
+    }
+}
+
+/// Where somebody goes to begin an errand, which side they turn there, and what they do then.
+priv fn begins(t: Around, e: Errand, n: u64) -> (f32, f32, u64, Pose) {
+    let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
+    if e.stays && beside(t, e.to, lane, n) is .Some((x, y, side)) { return (x, y, if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else if side < 0.0 { 2u64 } else { 4u64 }, e.out) }
+    let (x, y) = spot(t, e.to, lane)
+    (x, y, (n >> 24u64) % 8u64, IDLE)
+}
+
+/// Somebody on their way from `x`, `y` to where they begin something else, `done` of it behind them: how long all of it
+/// takes them, or none when there is no way.
+priv fn go_over(mut world: scene.World, l: rules.Land, t: Around, from: (f32, f32), to: (f32, f32, u64, Pose), look: Looks, n: u64, secs: f32, gone: f32) -> Option<f32> {
+    let (x, y) = from
+    let (bx, by, dir, pose) = to
+    let (Option.Some(a), .Some(b)) = (t.frame.tile(x, y), t.frame.tile(bx, by)) else { return .None }
+    let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
+    let way: Vec<(u64, u64)> = if a == b { [a, b] } else { rules.path(l, t.walls.clone(), a, b) }
+    if way.len() < 2u64 { return .None }
+    let far = 0.0f32
+    let (px, py) = (x, y)
+    for i in 1..way.len() {
+        let (qx, qy) = if i + 1u64 == way.len() { (bx, by) } else { spot(t, way[i], lane) }
+        far += std.f32.sqrt((qx - px) * (qx - px) + 4.0 * (qy - py) * (qy - py))
+        px = qx
+        py = qy
+    }
+    if far < 3.0 { return .None }
+    let secs = if secs > 0.0 { secs } else { std.num.max<f32>(far / std.num.max<f32>(BRISK, far / LONGEST), 0.4) }
+    let tints = [WHITE, look.coat, look.hair]
+    for layer in 0..3u64 {
+        let bend = world.bends.len().to_u32()
+        for i in 1..(way.len() - 1u64) {
+            let (qx, qy) = spot(t, way[i], lane)
+            world.bends.push(scene.Bend { x: qx, y: qy, first: run(layer, WALK, heading(way, i)) })
+        }
+        let body = scene.Sprite { cut: world.cuts[run(layer, pose, dir).to_u64()], x, y, tint: tints[layer], seed: look.seed }
+        world.walks.push(scene.Walk { sprite: body, to_x: bx, to_y: by, secs, done: std.num.clamp<f32>(gone / secs, 0.0, 1.0), first: run(layer, WALK, 0u64), steps: WALK.steps.to_u32(), beat: 0.10, bend, bends: (way.len() - 2u64).to_u32() })
+    }
+    .Some(secs)
+}
+
+/// What your people did when they were last drawn, and where they were then.
+priv struct Watchers { roll: Roll, was: Vec<(u64, f32, f32)>, clock: f64, hall: (f32, f32) }
+
+/// Whether somebody of yours is still on their way to what they now do, and then draws them so: since when, and how long
+/// it takes. `what` is what they do, as one number.
+priv fn Watchers.bring(mut o: Watchers, mut world: scene.World, l: rules.Land, t: Around, who: u64, what: u64, to: (f32, f32, u64, Pose), look: Looks, n: u64, secs: f32) -> Option<(f64, f32)> {
+    let k = if o.roll.way_of(who) is .Some(k) { k } else {
+        // Seen for the first time: they stand where they are, or come out of the hall when others were there before them.
+        let first = o.was.len() == 0u64
+        o.roll.ways.push(Way { who, what: if first { what } else { 0u64 } })
+        o.roll.ways.len() - 1u64
+    }
+    let way = o.roll.ways[k]
+    if way.what != what {
+        let (x, y) = o.hall
+        for (one, wx, wy) in o.was { if one == who { x = wx; y = wy } }
+        way = Way { who, what, x, y, since: o.clock }
+        way.secs = go_over(mut world, l, t, (x, y), to, look, n, secs, 0.0) ?? 0.0
+        o.roll.ways[k] = way
+        return if way.secs > 0.0 { .Some((way.since, way.secs)) } else { .None }
+    }
+    if way.secs == 0.0 || way.there > 0.0 { return .None }
+    let gone = o.clock - way.since
+    if gone < way.secs.to_f64() && gone >= 0.0 && go_over(mut world, l, t, (way.x, way.y), to, look, n, way.secs, gone.to_f32()) is .Some(_) { return .Some((way.since, way.secs)) }
+    o.roll.ways[k].there = o.clock
+    .None
+}
+
+/// Where a town's villagers at a resource stand to work: at their dig, or on the shore beside it.
+priv fn at_dig(l: rules.Land, t: rules.Town, res: rules.Res) -> Option<(u64, u64)> {
+    if res.index() >= t.digs.len() || t.digs[res.index()].tile == rules.NOWHERE { return .None }
+    let tile = t.digs[res.index()].tile
+    let (tx, ty) = (tile % l.size, tile / l.size)
+    if l.walkable(tx, ty) { return .Some((tx, ty)) }
+    for (x, y) in [(tx + 1u64, ty), (tx, ty + 1u64), (tx - 1u64, ty), (tx, ty - 1u64)] {
+        if l.walkable(x, y) { return .Some((x, y)) }
+    }
+    .None
+}
+
+/// Somewhere open near the hall, the same for the same number.
+priv fn nearby(l: rules.Land, walls: Vec<(u64, u64)>, hall: (u64, u64), far: u64, n: u64) -> (u64, u64) {
+    for k in 0..12u64 {
+        let m = rules.mix(n, k, l.seed)
+        let at = (hall.0 + m % (far * 2u64 + 1u64) - far, hall.1 + (m >> 8u64) % (far * 2u64 + 1u64) - far)
+        if l.walkable(at.0, at.1) && !rules.among(walls, at) { return at }
+    }
+    rules.door(l, walls, rules.Lot { x0: hall.0, y0: hall.1, x1: hall.0, y1: hall.1 })
+}
+
+/// Where a town's people take what they bring: the first standing building of a kind, else the hall.
+priv fn store_of(t: rules.Town, kind: rules.Kind) -> rules.Lot {
+    for b in t.buildings { if b.kind == kind && b.ready == 0u64 { return b.lot() } }
+    t.hall()
+}
+
+/// What the `j`th villager at a resource does: some are at it, the others on their way there or home with it.
+priv fn errand(l: rules.Land, walls: Vec<(u64, u64)>, t: rules.Town, res: rules.Res, j: u64, spots: Vec<(u64, u64)>, farms: Vec<rules.Lot>, n: u64) -> Errand {
+    let hall = (t.tx, t.ty)
+    let home_door = rules.door(l, walls, t.hall())
+    if res == .Food {
+        if j < farms.len() * 5u64 {
+            // Each to a part of the field of their own.
+            let (mx, my) = farms[j / 5u64].middle()
+            let farm = (mx + (j % 5u64) % 3u64 - 1u64, my + (j % 5u64) / 2u64 - 1u64)
+            let stays = j % 3u64 != 0u64
+            return Errand { from: home_door, to: farm, out: if stays { HOE } else { WALK }, home: SACK, stays }
+        }
+        // Gathering what grows wild.
+        let patch = if spots.len() == 0u64 { nearby(l, walls, hall, 7u64, j / 2u64 + 100u64) } else { spots[0u64] }
+        let stays = j % 3u64 == 1u64
+        return Errand { from: home_door, to: patch, out: if stays { GATHER } else { WALK }, home: SACK, stays }
+    }
+    let drop = store_of(t, if res == .Wood { .LumberCamp } else { .Quarry })
+    let home = if res == .Wood { LOGS } else { SACK }
+    let to = if spots.len() == 0u64 { nearby(l, walls, hall, 8u64, n) } else { spots[(j / 2u64) % spots.len()] }
+    Errand { from: rules.door(l, walls, drop), to, out: if j % 5u64 >= 2u64 { WALK } else if res == .Wood { CHOP } else { PICK }, home, stays: j % 5u64 < 2u64 }
+}
+
+/// Where the `j`th of a crew stands to work on `lot`, in tiles: along the two sides the eye looks at, and at its corners.
+priv fn place_at(lot: rules.Lot, j: u64) -> (f32, f32) {
+    let (x0, y0, x1, y1) = (lot.x0.to_f32(), lot.y0.to_f32(), lot.x1.to_f32(), lot.y1.to_f32())
+    match j {
+        0u64 => (x1 + 0.72, (y0 + y1) / 2.0 + 0.1), 1u64 => ((x0 + x1) / 2.0 - 0.1, y1 + 0.74), 2u64 => (x1 + 0.62, y1 + 0.55)
+        3u64 => (x1 + 0.7, y0 - 0.35), _ => (x0 - 0.35, y1 + 0.7)
+    }
+}
+
+/// Somebody who builds: on their way to the site while the first of them has not come there, and then with a hammer at it.
+priv fn builder(mut world: scene.World, l: rules.Land, t: Around, home: rules.Lot, lot: rules.Lot, b: Builder, j: u64, look: Looks, n: u64, now: u64, speed: u64) -> bool {
+    let (sx, sy) = place_at(lot, j)
+    let (tx, ty) = (std.num.max<f32>(sx + 0.5, 0.0).to_u64(), std.num.max<f32>(sy + 0.5, 0.0).to_u64())
+    if tx >= t.frame.size || ty >= t.frame.size || !t.seen_at((tx, ty)) { return false }
+    let (x, y) = t.frame.place(sx, sy)
+    let to = toward(lot, sx, sy)
+    let tints = [WHITE, look.coat, look.hair]
+    let way: Vec<(u64, u64)> = if b.since > now { rules.path(l, t.walls.clone(), rules.door(l, t.walls.clone(), home), (tx, ty)) } else { [] }
+    if way.len() > 1u64 {
+        // One behind another, and no two in one track.
+        let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
+        let (ax, ay) = spot(t, way[0u64], lane)
+        let secs = std.num.max<f32>(b.walk.to_f32() / speed.to_f32(), 0.5)
+        let done = 1.0 - (b.since - now).to_f32() / b.walk.to_f32()
+        for layer in 0..3u64 {
+            let bend = world.bends.len().to_u32()
+            for i in 1..(way.len() - 1u64) {
+                let (px, py) = spot(t, way[i], lane)
+                world.bends.push(scene.Bend { x: px, y: py, first: run(layer, WALK, heading(way, i)) })
+            }
+            let first = run(layer, WALK, heading(way, 0u64))
+            let there = world.cuts[run(layer, HAMMER, to).to_u64()]
+            let body = scene.Sprite { cut: there, x: ax, y: ay, tint: tints[layer], seed: look.seed }
+            world.walks.push(scene.Walk { sprite: body, to_x: x, to_y: y, secs, done, first, steps: WALK.steps.to_u32(), beat: 0.11, bend, bends: (way.len() - 2u64).to_u32() })
+        }
+        return true
+    }
+    for layer in 0..3u64 {
+        let first = run(layer, HAMMER, to)
+        let body = scene.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: tints[layer], seed: look.seed }
+        world.walks.push(scene.Walk { sprite: body, to_x: x, to_y: y, secs: 1.0, done: ((n >> 16u64) % 2000u64).to_f32() / 1000.0, first, steps: HAMMER.steps.to_u32(), beat: 0.17, back: .Some(first) })
+    }
+    true
+}
+
+/// Puts the towns' villagers on the map, and says in `people` who each walk is. Answers your own by name, as they are now:
+/// `was` is where each of them was at `clock`, on the map before this one.
+pub fn add_people(mut world: scene.World, mut people: Vec<Walker>, l: rules.Land, w: rules.World, move seen: Vec<u8>, f: Frame, speed: u64, move roll: Roll, move was: Vec<(u64, f32, f32)>, clock: f64) -> Roll {
+    let walls = w.walls()
+    let around = Around { walls: walls.clone(), seen, frame: f }
+    let door = rules.door(l, walls.clone(), w.towns[0u64].hall())
+    let mine = Watchers { roll, was, clock, hall: f.place(door.0.to_f32(), door.1.to_f32()) }
+    mine.roll.settle(w.towns[0u64])
+    for i in 0..w.towns.len() {
+        if around.seen[w.towns[i].ty * l.size + w.towns[i].tx] == 0u8 { continue }
+        let hall = (w.towns[i].tx, w.towns[i].ty)
+        let farms: Vec<rules.Lot> = []
+        for b in w.towns[i].buildings { if b.kind == .Farm && b.ready == 0u64 { farms.push(b.lot()) } }
+        let own = i == 0u64
+        let theirs = Roll {}
+        if !own { theirs.settle(w.towns[i]) }
+        let (gangs, posts) = if own { (mine.roll.again().gangs, mine.roll.again().posts) } else { (theirs.again().gangs, theirs.again().posts) }
+        for g in 0..gangs.len() {
+            let res: Option<rules.Res> = if g < rules.FREE { .Some(rules.resources()[g]) } else { .None }
+            let spots: Vec<(u64, u64)> = []
+            if res is .Some(r) && at_dig(l, w.towns[i], r) is .Some(at) { spots.push(at) }
+            for j in 0..gangs[g].len() {
+                let who = gangs[g][j]
+                if who == 0u64 { continue }
+                let n = rules.mix(who - 1u64, i, l.seed + 5u64)
+                let look = looks(i, n >> 3u64)
+                let e = if res is .Some(r) { errand(l, walls, w.towns[i], r, j, spots, farms, n) }
+                    else { Errand { from: nearby(l, walls, hall, 3u64, j), to: nearby(l, walls, hall, 4u64, j + 50u64), out: WALK, home: WALK, stays: false } }
+                let one = Person { town: i, job: if res is .Some(r) { .Gathering(r) } else { .Resting }, who: if own { who } else { 0u64 } }
+                let there = 0.0f64
+                if own {
+                    let what = rules.mix(rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, e.out.at * 2u64 + (if e.stays { 1u64 } else { 0u64 })), g, 23u64)
+                    if mine.bring(mut world, l, around, who, what, begins(around, e, n), look, n, 0.0) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })); continue }
+                    if mine.roll.way_of(who) is .Some(k) { there = mine.roll.ways[k].there }
+                }
+                let before = world.walks.len()
+                walk(mut world, l, around, e, look, n, own, there)
+                if world.walks.len() > before { people.push(.Villager(one)) }
+            }
+        }
+        let open: Vec<(u64, u64)> = [(p.tx, p.ty) for p in w.towns[i].pieces if !p.up]
+        for post in posts {
+            for j in 0..post.who.len() {
+                let who = post.who[j]
+                let n = rules.mix(who - 1u64, i, l.seed + 5u64)
+                // The gang at the walls works at the pieces it sets next.
+                let walls_ = post.at == AT_WALLS
+                if walls_ && j >= open.len() { continue }
+                let lot = if walls_ { rules.Lot { x0: open[j].0, y0: open[j].1, x1: open[j].0, y1: open[j].1 } } else { lot_at(w.towns[i], post.at) }
+                let c = if walls_ { rules.Crew {} } else { w.towns[i].crew_at(post.at.0, post.at.1) ?? rules.Crew {} }
+                let one = Builder { town: i, at: if walls_ { open[j] } else { post.at }, since: c.since, walk: if walls_ { 1u64 } else { w.walk_to(i, post.at.0, post.at.1) }, who: if own { who } else { 0u64 } }
+                let look = looks(i, n >> 3u64)
+                if own {
+                    let (sx, sy) = place_at(lot, j)
+                    let (x, y) = f.place(sx, sy)
+                    let what = rules.mix(one.at.0 * 65536u64 + one.at.1, j, 29u64)
+                    // As long as the rules have them on their way, when that is not over at once.
+                    let secs = if c.since > w.now { std.num.max<f32>((c.since - w.now).to_f32() / speed.to_f32(), 0.6) } else { 0.0 }
+                    if mine.bring(mut world, l, around, who, what, (x, y, toward(lot, sx, sy), HAMMER), look, n, secs) is .Some((left, secs)) { people.push(.Builder(Builder { left, secs, ..one })); continue }
+                    if builder(mut world, l, around, w.towns[i].hall(), lot, Builder { since: 0u64, ..one }, j, look, n, w.now, speed) { people.push(.Builder(Builder { since: 0u64, ..one })) }
+                    continue
+                }
+                if builder(mut world, l, around, w.towns[i].hall(), lot, one, j, look, n, w.now, speed) { people.push(.Builder(one)) }
+            }
+        }
+    }
+    // Who is gone is forgotten.
+    mine.roll.ways = [way for way in mine.roll.ways if mine.roll.has(way.who)]
+    mine.roll
+}
+
+priv fn lot_at(t: rules.Town, at: (u64, u64)) -> rules.Lot {
+    for b in t.buildings { if (b.tx, b.ty) == at { return b.lot() } }
+    t.hall()
+}
+
+/// Which way one who stands at `sx`, `sy` turns to work on `lot`.
+priv fn toward(lot: rules.Lot, sx: f32, sy: f32) -> u64 {
+    facing(((lot.x0 + lot.x1).to_f32() * 50.0 - sx * 100.0).to_i64(), ((lot.y0 + lot.y1).to_f32() * 50.0 - sy * 100.0).to_i64())
+}

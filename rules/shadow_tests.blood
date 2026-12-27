@@ -1,0 +1,305 @@
+/// The assassin: raised, sent, let in, looking through houses, and the fight in the king's house, which a player may
+/// take a hand in.
+namespace realm.rules.rules_tests
+
+/// A realm after the first days, where everybody can pay for what they want.
+priv fn late(l: realm.rules.Land, seed: u64) -> realm.rules.World {
+    let w = realm_of(l)
+    w.seed = seed
+    w.advance(l, realm.rules.HUSH)
+    for t in 0..2u64 {
+        w.towns[t].stock[realm.rules.Res.Gold.index()] = 2000u64 * realm.rules.PART
+        w.towns[t].stock[realm.rules.Res.Food.index()] = 2000u64 * realm.rules.PART
+    }
+    w
+}
+
+priv fn mine(w: realm.rules.World, town: u64) -> Option<realm.rules.Doing> {
+    if w.view(town).assassin is .Some(a) { .Some(a.doing) } else { .None }
+}
+
+/// The second the assassin of a town is done with what they are at.
+priv fn until(w: realm.rules.World, town: u64) -> u64 {
+    match mine(w, town) {
+        .Some(.Raising(t)) | .Some(.Travelling(t)) | .Some(.Entering(t, _)) | .Some(.Probing(t, _, _)) | .Some(.Striking(t)) | .Some(.Fighting(t)) | .Some(.Returning(t)) => t
+        _ => w.now
+    }
+}
+
+priv fn wait(mut w: realm.rules.World, l: realm.rules.Land, town: u64) { w.advance(l, until(w, town)) }
+
+/// Town 1's assassin raised and sent to town 0, standing before it.
+priv fn before(mut w: realm.rules.World, l: realm.rules.Land) {
+    assert court(mut w, l, 1u64, .Raise(hall(w, 1u64))) is .None
+    wait(mut w, l, 1u64)
+    assert mine(w, 1u64) is .Some(.Ready)
+    assert court(mut w, l, 1u64, .Send(0u64, .Woods)) is .None
+    wait(mut w, l, 1u64)
+    assert mine(w, 1u64) is .Some(.Outside)
+}
+
+/// The first of many worlds where the assassin gets in unseen and looks through the king's hall.
+priv fn inside(l: realm.rules.Land) -> realm.rules.World { inside_of(l, false) }
+
+/// `guarded` with an assassin of the king's own at home by then.
+priv fn inside_of(l: realm.rules.Land, guarded: bool) -> realm.rules.World {
+    for seed in 0..60u64 {
+        let w = late(l, seed)
+        if guarded { assert court(mut w, l, 0u64, .Raise(hall(w, 0u64))) is .None }
+        before(mut w, l)
+        assert court(mut w, l, 1u64, .Enter(.Gate)) is .None
+        wait(mut w, l, 1u64)
+        if !(mine(w, 1u64) is .Some(.Inside)) { continue }
+        assert court(mut w, l, 1u64, .Probe(hall(w, 0u64), .Careful)) is .None
+        wait(mut w, l, 1u64)
+        if w.view(1u64).assassin is .Some(a) && a.seen.len() > 0u64 { return w }
+    }
+    assert false
+    late(l, 0u64)
+}
+
+priv fn at_him(w: realm.rules.World) -> realm.rules.Aim { realm.rules.Aim { spot: throne(w, 0u64), entry: .Window } }
+
+/// The assassin of town 1 in the king's house, the fight about to begin.
+priv fn at_arms(l: realm.rules.Land) -> realm.rules.World {
+    let w = inside(l)
+    let aim = at_him(w)
+    assert court(mut w, l, 1u64, .Strike(aim)) is .None
+    wait(mut w, l, 1u64)
+    assert mine(w, 1u64) is .Some(.Fighting(_))
+    w
+}
+
+test "an assassin costs gold, takes a day, and nobody raises one in the first days" {
+    let l = land()
+    let w = realm_of(l)
+    w.towns[1u64].stock[realm.rules.Res.Gold.index()] = 500u64 * realm.rules.PART
+    assert court(mut w, l, 1u64, .Raise(hall(w, 1u64))) is .Some(.Court(.Peace))
+    assert court(mut w, l, 1u64, .Send(0u64, .Highway)) is .Some(.Court(.NoAssassin))
+    let w = late(l, 1u64)
+    let gold = w.towns[1u64].has(.Gold, w.now)
+    assert court(mut w, l, 1u64, .Raise(hall(w, 1u64))) is .None
+    assert w.towns[1u64].has(.Gold, w.now) == gold - realm.rules.ASSASSIN_GOLD
+    assert mine(w, 1u64) is .Some(.Raising(t)) && t == w.now + realm.rules.RAISE
+    assert court(mut w, l, 1u64, .Raise(hall(w, 1u64))) is .Some(.Court(.Already))
+    assert court(mut w, l, 1u64, .Send(0u64, .Highway)) is .Some(.Court(.NotReady))
+}
+
+test "shut gates keep an assassin out, who then waits for night to climb the wall" {
+    let l = land()
+    let w = late(l, 3u64)
+    before(mut w, l)
+    assert court(mut w, l, 0u64, .Gates(true)) is .None
+    assert court(mut w, l, 1u64, .Enter(.Gate)) is .Some(.Court(.GatesShut))
+    assert court(mut w, l, 1u64, .Enter(.Wall)) is .None
+    assert mine(w, 1u64) is .Some(.Entering(t, _)) && realm.rules.night(t - realm.rules.HOUR)
+}
+
+test "looking through a house shows who is where, and only to who sent the assassin" {
+    let l = land()
+    let w = inside(l)
+    let at = throne(w, 0u64)
+    let .Some(a) = w.view(1u64).assassin else { assert false; return }
+    assert a.seen.len() == 4u64
+    let kings = 0u64
+    for r in a.seen { for f in r.faces { if f.who == .King { kings += 1u64; assert r.room == at.room && f.place == at.place } } }
+    assert kings == 1u64
+    assert w.view(2u64).assassin is .None && w.view(2u64).guests.len() == 0u64
+}
+
+test "an assassin remembers rooms as they were, and forgets a house once it is changed" {
+    let l = land()
+    let w = inside(l)
+    let aim = at_him(w)
+    let rooms = w.view(1u64).assassin ?? { assert false; return }
+    assert rooms.seen.len() == 4u64
+    let looked = rooms.seen[0u64].at
+    // Who moves in there afterwards is not told: the memory is what it was, and says when it was.
+    w.enlist(0u64, realm.rules.Troops { archers: 1u64 })
+    assert court(mut w, l, 0u64, .Put(.Guard(.Archer), realm.rules.Spot { room: aim.spot.room, place: realm.rules.Layout.Hall.cell(aim.spot.room, 5u64, 2u64), ..aim.spot })) is .None
+    let later = w.view(1u64).assassin ?? { assert false; return }
+    for r in later.seen {
+        assert r.at == looked
+        for f in r.faces { assert !(f.who is .Guard(_)) }
+    }
+    // The hall is raised a level: nothing of it is known any more, so no blow can be aimed there.
+    w.towns[0u64].level += 1u64
+    let gone = w.view(1u64).assassin ?? { assert false; return }
+    assert gone.seen.len() == 0u64
+    assert court(mut w, l, 1u64, .Strike(aim)) is .Some(.Court(.NotSeen))
+    // Looking again shows it as it is now.
+    assert court(mut w, l, 1u64, .Probe(aim.spot, .Careful)) is .None
+}
+
+test "nobody comes for a king without a sign twelve hours before it, nor in the quiet hours" {
+    let l = land()
+    let w = inside(l)
+    assert court(mut w, l, 0u64, .Quiet(.Some(realm.rules.hour_of(w.now + realm.rules.WARNING)))) is .None
+    assert court(mut w, l, 1u64, .Strike(at_him(w))) is .None
+    let lands = until(w, 1u64)
+    let first = w.view(0u64).signs[0u64].at
+    assert lands >= first + realm.rules.WARNING && !w.quiet_at(0u64, lands)
+}
+
+test "a fight waits for both players for a while, each with their own fighter in hand, and goes on without them" {
+    let l = land()
+    let w = at_arms(l)
+    let .Some(ours) = w.bout(0u64) else { assert false; return }
+    let .Some(theirs) = w.bout(1u64) else { assert false; return }
+    assert !ours.assassin && theirs.assassin && w.bout(2u64) is .None
+    assert theirs.duel.hands[0u64] == 0u64 && ours.duel.king() == .Some(ours.duel.hands[0u64])
+    assert ours.until == w.now + realm.rules.TO_ARMS
+    assert court(mut w, l, 2u64, .StandBack) is .Some(.Court(.NoFight))
+    w.advance(l, w.now + realm.rules.TO_ARMS)
+    assert w.bout(0u64) is .None && w.view(0u64).attempts.len() == 1u64
+}
+
+test "what the fight comes to is so in the realm: a dead king, a wounded one, a guard who fell, an assassin caught" {
+    let l = land()
+    let begun = at_arms(l)
+    begun.enlist(0u64, realm.rules.Troops { archers: 1u64, spearmen: 1u64 })
+    for u in [realm.rules.Unit.Archer, .Spearman] { assert court(mut begun, l, 0u64, .Put(.Guard(u), hall(begun, 0u64))) is .None }
+    let w = begun.clone()
+    assert court(mut w, l, 1u64, .Fought(realm.rules.Outcome { end: .Killed, alarm: true })) is .None
+    assert !alive(w, 0u64) && w.view(1u64).attempts[0u64].end == .Killed
+    let w = begun.clone()
+    let hurt = realm.rules.Outcome { end: .Away, wounded: true, alarm: true, fallen: realm.rules.Troops { archers: 1u64 } }
+    assert court(mut w, l, 0u64, .Fought(hurt)) is .None
+    let .Some(k) = w.view(0u64).king else { assert false; return }
+    assert k.wounded > w.now && k.guard.len() == 1u64 && k.guard[0u64].unit == .Spearman
+    // They are still in town, the house is awake, and the next try is half a day off.
+    assert w.view(1u64).assassin is .Some(a) && a.struck
+    assert court(mut w, l, 1u64, .Strike(at_him(w))) is .None
+    assert until(w, 1u64) >= w.now + realm.rules.WARNING
+    wait(mut w, l, 1u64)
+    // He comes to the next fight with half his strength.
+    let .Some(again) = w.bout(0u64) else { assert false; return }
+    let me = again.duel.all[again.duel.hands[0u64]]
+    assert me.life * 2i64 == me.most
+    let w = begun.clone()
+    assert court(mut w, l, 0u64, .Fought(realm.rules.Outcome { end: .Caught, alarm: true })) is .None
+    assert alive(w, 0u64) && w.view(1u64).assassin is .None && w.view(0u64).confessions.len() == 1u64
+}
+
+test "a double looks like a king to the assassin, and only a blow tells them apart" {
+    let l = land()
+    let w = inside(l)
+    let loft = house(mut w, l, 0u64, .House)
+    assert court(mut w, l, 0u64, .Put(.Double, loft)) is .None
+    assert court(mut w, l, 1u64, .Probe(loft, .Careful)) is .None
+    wait(mut w, l, 1u64)
+    let .Some(a) = w.view(1u64).assassin else { return }
+    let kings = 0u64
+    for r in a.seen { for f in r.faces { assert f.who != .Double; if f.who == .King { kings += 1u64 } } }
+    assert a.seen.len() == 4u64 || kings == 2u64
+    assert w.view(0u64).king is .Some(k) && k.rooms.len() == 6u64
+}
+
+test "a double in the bed is fought like a king, and the king lives" {
+    let l = land()
+    let w = inside(l)
+    let loft = house(mut w, l, 0u64, .House)
+    assert court(mut w, l, 0u64, .Put(.Double, loft)) is .None
+    assert court(mut w, l, 1u64, .Probe(loft, .Careful)) is .None
+    wait(mut w, l, 1u64)
+    let aim = realm.rules.Aim { spot: realm.rules.Spot { room: 1u64, ..loft }, entry: .Window }
+    if court(mut w, l, 1u64, .Strike(aim)) is .Some(_) { return }
+    wait(mut w, l, 1u64)
+    // His player is told nothing: the king is not in there.
+    assert w.bout(0u64) is .None && w.bout(1u64) is .Some(_)
+    assert court(mut w, l, 1u64, .StandBack) is .None
+    let tries = w.view(0u64).attempts
+    assert tries.len() == 1u64 && alive(w, 0u64) && tries[0u64].end != .Killed
+    if tries[0u64].end == .Double { assert w.view(0u64).king is .Some(k) && k.double is .None && k.wounded == 0u64 }
+}
+
+test "a search of the houses catches an assassin in town, who may name who sent them, or lie" {
+    let l = land()
+    let (caught, named, lied) = (0u64, 0u64, 0u64)
+    let start = inside(l)
+    for seed in 0..60u64 {
+        let w = inside(l)
+        w.seed = seed
+        assert court(mut w, l, 0u64, .Rout) is .None
+        assert court(mut w, l, 0u64, .Rout) is .Some(.Court(.Already))
+        if w.view(1u64).assassin is .Some(_) { continue }
+        caught += 1u64
+        let said = w.view(0u64).confessions
+        assert said.len() == 1u64
+        if said[0u64].says is .Some(who) { if who == 1u64 { named += 1u64 } else { lied += 1u64 } }
+    }
+    assert caught > 0u64 && named > 0u64 && lied > 0u64
+    assert start.view(0u64).confessions.len() == 0u64
+}
+
+test "an army on the road is seen coming" {
+    let l = land()
+    let w = at_war(l, realm.rules.Troops { spearmen: 4u64 }, realm.rules.Troops {})
+    assert w.order(l, 0u64, .Send(.Home, realm.rules.Troops { spearmen: 4u64 }, .Town(1u64))) is .None
+    let signs = w.view(1u64).signs
+    assert signs.len() == 1u64 && signs[0u64].omen == .Riders(0u64) && w.view(0u64).signs.len() == 0u64
+}
+
+test "snow shows tracks: an assassin on the way is noticed more often in winter" {
+    let l = land()
+    let (summer, winter) = (0u64, 0u64)
+    for seed in 0..40u64 {
+        for cold in [false, true] {
+            let w = late(l, seed)
+            // The second winter is long enough for an assassin to be raised and arrive inside it.
+            w.advance(l, if cold { realm.rules.turn_at(2u64) } else { realm.rules.turn_at(3u64) })
+            before(mut w, l)
+            assert (w.towns[0u64].lean > 0u64) == cold
+            for s in w.view(0u64).signs { if s.omen == .Tracks { if cold { winter += 1u64 } else { summer += 1u64 } } }
+        }
+    }
+    assert winter > summer
+}
+
+test "a dead king's assassin is paid no longer" {
+    let l = land()
+    let w = inside(l)
+    w.slay(1u64, .Army, .None, w.now)
+    assert w.view(1u64).assassin is .None
+}
+
+
+test "a town's own assassin at home stands with its king when somebody breaks in, and may fall there" {
+    let l = land()
+    assert at_arms(l).bout(0u64) is .Some(b) && b.duel.warden() is .None
+    let w = inside_of(l, true)
+    assert court(mut w, l, 1u64, .Strike(at_him(w))) is .None
+    wait(mut w, l, 1u64)
+    assert mine(w, 1u64) is .Some(.Fighting(_)) && mine(w, 0u64) is .Some(.Ready)
+    let .Some(ours) = w.bout(0u64) else { assert false; return }
+    let .Some(at) = ours.duel.warden() else { assert false; return }
+    assert w.bout(1u64) is .Some(b) && b.duel.warden() == .Some(at)
+    ours.guards()
+    assert ours.duel.hands[0u64] == at && ours.duel.all[at].who == .Assassin
+    // Fallen in the fight, they are gone; the other one lives on, or not, as it ended.
+    let hurt = w.clone()
+    assert court(mut hurt, l, 0u64, .Fought(realm.rules.Outcome { end: .Away, alarm: true, warden: true })) is .None
+    assert hurt.view(0u64).assassin is .None && hurt.view(1u64).assassin is .Some(_)
+    assert court(mut w, l, 0u64, .Fought(realm.rules.Outcome { end: .Caught, alarm: true })) is .None
+    assert w.view(0u64).assassin is .Some(_) && w.view(1u64).assassin is .None
+}
+
+test "two assassins of equal skill: now the one falls, now the other, and every fight ends" {
+    let l = land()
+    let w = inside(l)
+    let caught = 0u64
+    let warden = 0u64
+    for turn in 0..16u64 {
+        let .Some(b) = w.drill(0u64, .Warden, turn) else { assert false; return }
+        let at = b.duel.hands[0u64]
+        // Somebody is played, so both use what they can, but nobody of the two is.
+        b.duel.hands = [99u64]
+        b.duel.all = [b.duel.all[0u64].clone(), b.duel.all[at].clone()]
+        b.duel.all[1u64].wary = realm.rules.SURE
+        b.duel.all[1u64].floor = b.duel.all[0u64].floor
+        while b.duel.over is .None { b.duel.step() }
+        if b.duel.over == .Some(.Caught) { caught += 1u64 }
+        if b.duel.outcome().warden { warden += 1u64 }
+    }
+    assert caught >= 3u64 && warden >= 3u64
+}

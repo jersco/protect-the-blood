@@ -1,0 +1,144 @@
+/// What is being built: a ring over each site that fills as it goes up, the time that is left, and who works there. A tap
+/// on it opens the site, where more are called or some let go.
+namespace realm
+
+/// What a ring stands over.
+@derive(Copy)
+priv struct Pin { key: u64, tx: f32, ty: f32, high: f32, hands: u64, share: u64, ends: u64, at: (u64, u64), unit: Option<rules.Unit> = .None }
+
+priv fn App.pins(s: App) -> Vec<Pin> {
+    let out: Vec<Pin> = []
+    let w = s.kept.world
+    let t = w.towns[0u64]
+    let lines: Vec<rules.Kind> = []
+    for b in t.buildings {
+        let lot = b.lot()
+        let (x, y) = ((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0)
+        let key = b.tx * 1024u64 + b.ty
+        if b.ready > 0u64 { out.push(Pin { key, tx: x, ty: y, high: 14.0 + 10.0 * (lot.x1 - lot.x0).to_f32(), hands: b.crew.hands, share: b.share(w.now), ends: b.ready, at: (b.tx, b.ty) }) }
+        else if b.kind == .Hall && t.raising > 0u64 {
+            let whole = rules.building_price(.Hall, t.level).secs * 100u64
+            out.push(Pin { key, tx: x, ty: y, high: 92.0, hands: t.lift.hands, share: (whole - std.num.min<u64>(t.lift.left_at(w.now), whole)) * 1000u64 / whole, ends: t.raising, at: (b.tx, b.ty) })
+        } else if !lines.contains(b.kind) {
+            // Whom it trains: the first in the line, once for all houses of a kind.
+            lines.push(b.kind)
+            let line = line_at(t, b.kind)
+            if line.len() == 0u64 { continue }
+            let q = t.queue[line[0u64]]
+            out.push(Pin { key: key, tx: x, ty: y, high: if b.kind == .Hall { 92.0 } else { 22.0 + 16.0 * (lot.x1 - lot.x0).to_f32() }, hands: line.len(), share: trained_share(w, q), ends: q.done, at: (b.tx, b.ty), unit: .Some(q.unit) })
+        }
+    }
+    if wall_left(t) is .Some((n, ends, asked, at)) {
+        let whole = std.num.max<u64>(ends.saturating_sub(asked), 1u64)
+        out.push(Pin { key: AT_WALLS.0, tx: at.0.to_f32(), ty: at.1.to_f32(), high: 34.0, hands: t.masons.hands, share: 1000u64 - std.num.min<u64>(ends.saturating_sub(w.now), whole) * 1000u64 / whole, ends, at: AT_WALLS })
+    }
+    out
+}
+
+/// What is still to be set of a town's walls: how many pieces, when the last of them stands and the first was asked for,
+/// and where the next one goes.
+priv fn wall_left(t: rules.Town) -> Option<(u64, u64, u64, (u64, u64))> {
+    let (n, last, asked) = (0u64, 0u64, 0xFFFFFFFFFFFFu64)
+    let next = (0xFFFFFFFFFFFFu64, (0u64, 0u64))
+    for p in t.pieces {
+        if p.up { continue }
+        n += 1u64
+        last = std.num.max<u64>(last, p.done)
+        asked = std.num.min<u64>(asked, p.asked)
+        if p.done < next.0 { next = (p.done, (p.tx, p.ty)) }
+    }
+    if n == 0u64 { .None } else { .Some((n, last, asked, next.1)) }
+}
+
+fn App.site_pins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+    let all = s.pins()
+    if all.len() == 0u64 { return }
+    // Gone where the whole land is seen.
+    v.stack("pins", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        v.follow(camera.scale, [ui.Stop { at: 0.30, opacity: 0.0 }, ui.Stop { at: 0.42, opacity: 1.0 }, ui.Stop { at: 9.0, opacity: 1.0 }])
+        for p in all {
+            let (x, y) = s.map.frame.place(p.tx, p.ty)
+            s.pin(mut v, e, camera, p, x, y, s.map.under.surface.lift(p.tx, p.ty) + p.high)
+        }
+    }
+}
+
+priv fn App.pin(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, p: Pin, x: f32, y: f32, lift: f32) {
+    let said = if p.unit is .Some(u) { "${unit_name(u)} in training, ${p.hands} in line" } else if p.hands == 0u64 { "Nobody builds here" } else { "${p.hands} building, ${p.share / 10u64} in a hundred done" }
+    // The foot of the pin stays over the site.
+    v.col("pin${p.key}", ui.Box { w: .Fixed(76.0), h: .Fixed(70.0), align: .Center, justify: .End }) { mut v =>
+        v.pin(camera, x, y * scene.DEEP, lift * scene.STANDS, 0.5, 1.0)
+        vein.pressable(mut v, e, "site", said, ui.Box { w: .Fixed(76.0), h: .Fixed(66.0), align: .Center }, .Site(p.at.0, p.at.1)) { mut v, down =>
+            v.stack("ring", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+                v.painted(ui.Painted { painter: RING, index: p.share * 2u64 + (if p.hands == 0u64 { 1u64 } else { 0u64 }), press: down })
+                v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    icon(mut v, "who", if p.unit is .Some(u) { unit_picture(u) } else if p.hands == 0u64 { "build" } else { "villager" }, 26.0)
+                }
+                if p.hands > 1u64 {
+                    v.col("many", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ink(BLOOD)), radius: 9.0, pad: ui.Insets.zero() }) }) { mut v =>
+                        v.place(29.0, 28.0)
+                        vein.span(mut v, e, "n", "${p.hands}", .Caption, .Primary)
+                    }
+                }
+            }
+            v.row("time", ui.Box { h: .Fixed(18.0), align: .Center, justify: .Center, pad: ui.Insets { left: 7.0, top: 0.0, right: 7.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DEEP, 0.82)), radius: 4.0 }) }) { mut v =>
+                if p.hands == 0u64 { vein.text(mut v, e, "left", "Waiting", .Caption, .Secondary) }
+                else { vein.ticking(mut v, e, "left", .Down(s.moment(p.ends)), .Caption, .Primary) }
+            }
+        }
+    }
+}
+
+/// The card of a site: how long it takes with those who are at it, more of them or fewer, and all of it taken back.
+fn App.site_card(s: App, mut v: ui.View<Msg>, e: vein.Env, tx: u64, ty: u64) {
+    let town = s.kept.world.towns[0u64]
+    let .Some(crew) = town.crew_at(tx, ty) else { return }
+    let walls = (tx, ty) == AT_WALLS
+    let left = wall_left(town) ?? (0u64, s.kept.world.now, 0u64, (0u64, 0u64))
+    let ends = if walls { left.1 } else { crew.ends() }
+    let name = if walls { if left.0 == 1u64 { "Wall, 1 piece" } else { "Wall, ${left.0} pieces" } } else { for b in town.buildings { if b.tx == tx && b.ty == ty { break if b.kind == .Hall { "A higher hall" } else { kind_name(b.kind) } } } else { "" } }
+    let coming = !walls && crew.hands > 0u64 && crew.since > s.kept.world.now
+    let words = if crew.hands == 0u64 { "It waits for a villager." } else if coming { "On their way there." } else { "More hands build faster." }
+    slab(mut v, e, "site", name, words) { mut v =>
+        v.row("time", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { mut v =>
+            vein.text(mut v, e, "name", if crew.hands == 0u64 { "With one" } else { "Done in" }, .Subheadline, .Secondary)
+            if crew.hands == 0u64 { vein.text(mut v, e, "left", wait_words(crew.left / 100u64 / s.kept.speed), .Title3, .Primary) }
+            else { vein.ticking(mut v, e, "left", .Down(s.moment(ends)), .Title3, .Primary) }
+            v.spacer("gap", .Fill, .Fixed(1.0))
+            for i in 0..rules.CREW {
+                v.col("one$i", ui.Box { w: .Fixed(24.0), h: .Fixed(28.0), style: v.style(ui.Style { opacity: if i < crew.hands { 1.0 } else { 0.22 } }) }) { mut v => icon(mut v, "who", "villager", 26.0) }
+            }
+        }
+        abreast(mut v, e, "do") { mut v =>
+            let no = s.kept.world.refusal(s.land, 0u64, .Crew(tx, ty, crew.hands + 1u64))
+            vein.button(mut v, e, "less", "One less", .Crew(tx, ty, crew.hands.saturating_sub(1u64)), vein.ButtonSpec { style: .Bordered, fill: true, disabled: crew.hands < 2u64 })
+            vein.button(mut v, e, "more", "One more", .Crew(tx, ty, crew.hands + 1u64), vein.ButtonSpec { style: .Prominent, fill: true, disabled: no is .Some(_) })
+        }
+        abreast(mut v, e, "end") { mut v =>
+            vein.button(mut v, e, "close", "Close", .Close, vein.ButtonSpec { style: .Bordered, fill: true })
+            if name != "A higher hall" && !walls { vein.button(mut v, e, "back", "Tear down", .TakeBack(tx, ty), vein.ButtonSpec { style: .Bordered, fill: true }) }
+        }
+    }
+}
+
+/// How many are at one resource, right under the stores: a tap on a store opens it, and each press sends or calls one.
+fn App.hands_card(s: App, mut v: ui.View<Msg>, e: vein.Env, r: rules.Res) {
+    let town = s.kept.world.towns[0u64]
+    let n = town.work[r.index()]
+    v.row("hands", ui.Box { w: .Fill, align: .Center, gap: 10.0, pad: ui.Insets { left: 14.0, top: 9.0, right: 12.0, bottom: 9.0 } }) { mut v =>
+        v.painted(ui.Painted { painter: SLAB, index: 1u64 })
+        icon(mut v, "good", res_name(r), 34.0)
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            vein.span(mut v, e, "n", if n == 1u64 { "1 villager" } else { "$n villagers" }, .Headline, .Primary, 0.75)
+            vein.span(mut v, e, "free", if town.idle() > 0u64 { "${town.idle()} free" } else if town.most_at(r) is .Some(other) { "nobody is free: the next comes from ${res_name(other)}" } else { "nobody is free" }, .Caption, .Secondary, 0.75)
+        }
+        for (key, words, by, off) in [("less", "−", -1i64, n == 0u64), ("more", "+", 1i64, town.idle() == 0u64 && town.most_at(r) is .None)] {
+            vein.pressable(mut v, e.disabled(off), key, if by < 0i64 { "One less at ${res_name(r)}" } else { "One more at ${res_name(r)}" }, ui.Box { w: .Fixed(58.0), h: .Fixed(46.0) }, if by > 0i64 { .More(r) } else { .Work(r, n.to_i64() + by) }) { mut v, down =>
+                v.row("key", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.painted(ui.Painted { painter: KEY, index: if by > 0i64 { 2u64 } else { 1u64 }, press: down, disabled: off })
+                    vein.span(mut v, e, "words", words, .Title2, .Primary)
+                }
+            }
+        }
+    }
+}

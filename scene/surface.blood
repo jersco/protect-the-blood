@@ -1,0 +1,253 @@
+/// A textured surface in a world: ground, a relief, a floor plan, a filled chart. Points with a place, a place in a
+/// texture and a colour, joined into triangles and painted one way or another, under a camera, as `realm.scene.sprites` is.
+/// The graphics chip keeps it: a `draw` that changes nothing in it sends nothing.
+namespace realm.scene
+
+/// A corner of a surface: where it is, in the world's points; which place of its texture shows there, counted in copies
+/// of the texture, so that 2.5 is half way through the third; and what that is multiplied by. `color.a` is the opacity,
+/// or in a layer with an edge of its own (`Paint.soft`, `Paint.ragged`) how far the layer covers here. Red, green and
+/// blue may go up to 2, to brighten what a sun falls on.
+///
+/// A floor plan's room is four of these: `realm.scene.Point { x: 0.0, y: 0.0, u: 0.0, v: 0.0, color: realm.scene.white() }` at one
+/// corner, `u: 3.0` three textures along at the next, and the triangles `[0, 1, 2, 2, 1, 3]`.
+@derive(Copy)
+pub struct Point {
+    pub x: f32, pub y: f32, pub u: f32, pub v: f32
+    /// How far above its place it is drawn, as a sprite's is.
+    pub lift: f32 = 0.0
+    /// Four shares, 0 to 1, as `surface.wgsl` has them: of ground how open the sky is, its tone, its height over 48 steps
+    /// and how far its layer covers; of water how far out it is, how waves break, a spare one, and how far it covers.
+    pub color: ui.Color
+    /// How the ground leans, in tiles up for a tile along x and along y, and how high the sun must stand to be seen from
+    /// here, as a tangent.
+    pub lean_x: f32 = 0.0
+    pub lean_y: f32 = 0.0
+    pub dark: f32 = 0.0
+}
+
+/// Triangles painted by one of `Mesh.paints`: three of `triangles` after another name the corners of one, among `points`.
+pub struct Patch { pub paint: u32 = 0, pub points: Vec<realm.scene.Point>, pub triangles: Vec<u16> }
+
+/// The part of a surface's world that its box showed: its left and top and its size in the world's points, and how many
+/// points of the screen one of them takes.
+@derive(Copy)
+pub struct MeshView { pub x: f32, pub y: f32, pub wide: f32, pub high: f32, pub scale: f32, pub turn: f32 = 0.0 }
+
+/// How the patches that name it are painted. Changing one repaints; no point is sent again.
+@derive(Copy)
+pub struct Paint {
+    /// Which of the pictures in `Textures`, counted left to right and then down.
+    pub texture: u32 = 0
+    /// Multiplied into the colour, opacity included.
+    pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// With `soft` and `ragged` both 0, a point's `color.a` is how opaque it is. Otherwise the layer is there where
+    /// `color.a` is over a half and not where it is under: `soft` is how gradual that edge is, and `ragged` is how far
+    /// the texture's own alpha pushes it to and fro, so that the edge follows the texture and not the triangles.
+    pub soft: f32 = 0.0
+    pub ragged: f32 = 0.0
+    /// Added to every point's `color.a`: snow creeping down, a chart filling up.
+    pub cover: f32 = 0.0
+    /// Above 0, a layer with an edge is only a strip this wide along it, in the same measure as `cover`: a line of
+    /// foam along a shore, a contour.
+    pub band: f32 = 0.0
+    /// How much of the same texture, larger and turned a quarter, is mixed in: 0 to 1. A repeat stops showing at
+    /// about 0.4.
+    pub vary: f32 = 0.0
+    /// Near by it is made anew: waves, the sky on them, the bed where it is shallow.
+    pub water: bool = false
+    /// It is rock: painted upright where it is steep, in beds, and overgrown where it is not.
+    pub rock: bool = false
+    /// Copies of the texture that go by in a second, across and down: water. While there is such a paint the surface is
+    /// painted 30 times a second; it stands still where motion is reduced or power is saved.
+    pub drift_x: f32 = 0.0
+    pub drift_y: f32 = 0.0
+}
+
+/// One picture that holds the textures of a surface, in `across` by `down` squares of `side` pixels each, `side` a power
+/// of two. A texture repeats, so its left edge meets its right one. Its alpha never shows through: it says which parts
+/// come first where a layer's edge is `ragged`. With no `source` the points' colours are painted alone.
+pub struct Textures { pub source: str = "", pub side: u32 = 512, pub across: u32 = 1, pub down: u32 = 1 }
+
+/// A surface. Keep it in your state and change it where something changes: a piece is packed when it is put, and sent to
+/// the screen once, however often `draw` runs. So you need not keep the points you made it from.
+pub struct Mesh {
+    /// Its size in points. Give the camera the same.
+    pub wide: f32
+    pub high: f32
+    pub textures: realm.scene.Textures = realm.scene.Textures {}
+    /// At most 16.
+    pub paints: Vec<realm.scene.Paint> = []
+    /// By their numbers.
+    pieces: Vec<realm.scene.Piece> = []
+}
+
+/// An empty surface `wide` by `high` points.
+pub fn Mesh.new(wide: f32, high: f32) -> realm.scene.Mesh { realm.scene.Mesh { wide, high } }
+
+/// Packs `patches` as the piece numbered `piece`, in place of what it was. A piece is what is sent again when it changes,
+/// so cut a large surface into many. Pieces are painted in the order of their numbers, the patches of one in the order
+/// given, and their triangles in theirs.
+///
+/// A piece holds 65,536 points; a patch that would pass that is left out, as is a triangle that names a point its patch
+/// does not have.
+/// In a door with depth a piece that is `coarser` than another lies under it wherever both are.
+pub fn Mesh.put(mut m: realm.scene.Mesh, piece: u32, patches: Vec<realm.scene.Patch>, coarser: u32 = 0) {
+    let .Some(packed) = realm.scene.pack(piece, patches, coarser) else { m.remove(piece); return }
+    let at = realm.scene.place_of(m.pieces, piece)
+    if at < m.pieces.len() && m.pieces[at].id == piece { m.pieces[at] = packed; return }
+    m.pieces.push(packed)
+    let i = m.pieces.len() - 1u64
+    while i > at { m.pieces.swap(i, i - 1u64); i -= 1u64 }
+}
+
+/// Takes the piece numbered `piece` away.
+pub fn Mesh.remove(mut m: realm.scene.Mesh, piece: u32) {
+    m.pieces.retain { p => p.id != piece }
+}
+
+/// The pieces of `surface` as a door draws them, where what is seen now is `coarse`.
+fn ground_draws<Msg>(v: ui.View<Msg>, surface: realm.scene.Mesh, light: realm.scene.Sky, lamps: realm.scene.Lamps, from: u32, coarse: u32) -> Vec<ui.Draw> {
+    let textured = surface.textures.source.len() > 0u64
+    let numbers = realm.scene.numbers_of(surface, light, textured, lamps, coarse)
+    let draws: Vec<ui.Draw> = Vec.with_capacity<ui.Draw>(surface.pieces.len() + 24u64)
+    let shader = realm.scene.surface_shader()
+    let across = std.num.max<u32>(surface.textures.across, 1u32)
+    let down = std.num.max<u32>(surface.textures.down, 1u32)
+    for i in 0..surface.pieces.len() {
+        if surface.pieces[i].id > 0u32 && surface.pieces[i].id < from { continue }
+        let textures: Vec<ui.Texture> = []
+        if textured {
+            let side = surface.textures.side
+            textures.push(ui.Texture { source: surface.textures.source.clone(), wide: side * across, high: side * down, across, down })
+            textures.push(ui.Texture { source: "asset:grain.png", wide: 256u32, high: 256u32, across: 1u32, down: 1u32 })
+        }
+        let same: Vec<f32> = Vec.with_capacity<f32>(numbers.len())
+        same.append_copy(numbers)
+        draws.push(ui.Draw {
+            shader: ui.Shader { id: shader.id, code: shader.code.clone(), record: shader.record, shape: shader.shape }
+            records: ui.View.held(v, surface.pieces[i].place), vertices: ui.View.held(v, surface.pieces[i].points)
+            indices: ui.View.held(v, surface.pieces[i].indices), textures, numbers: same
+        })
+    }
+    draws
+}
+
+/// The bytes of one point, as `surface.wgsl` reads them.
+const POINT: u64 = 20u64
+priv const POINTS: u64 = 65536u64
+priv const PAINTS: u64 = 16u64
+priv const LAMPS_ROOM: u64 = 160u64
+
+/// A packed piece: where its points count from and in what steps (the record), its points and its triangles.
+struct Piece { id: u32, place: ui.Kept, points: ui.Kept, indices: ui.Kept }
+
+/// What the shader is given of the light and the paints: see `surface.wgsl`.
+priv fn numbers_of(m: realm.scene.Mesh, light: realm.scene.Sky, textured: bool, lamps: realm.scene.Lamps, coarse: u32) -> Vec<f32> {
+    let numbers = light.numbers()
+    for x in [if textured { 1.0f32 } else { 0.0f32 }, coarse.to_f32()] { numbers.push(x) }
+    let lit: Vec<f32> = []
+    realm.scene.lamp_numbers(mut lit, lamps)
+    numbers.push(lit[0u64])
+    numbers.push(lit[1u64])
+    let last = std.num.max<u32>(m.textures.across, 1u32) * std.num.max<u32>(m.textures.down, 1u32) - 1u32
+    for i in 0..PAINTS {
+        let p = if i < m.paints.len() { m.paints[i] } else { realm.scene.Paint {} }
+        for x in [p.tint.r, p.tint.g, p.tint.b, p.tint.a,
+            std.num.min<u32>(p.texture, last).to_f32(), std.num.max<f32>(p.soft, 0.0), std.num.max<f32>(p.ragged, 0.0), p.cover,
+            p.drift_x, p.drift_y, std.num.max<f32>(p.band, 0.0), std.num.clamp<f32>(p.vary, 0.0, 1.0) + (if p.rock { 4.0 } else if p.water { 2.0 } else { 0.0 })] { numbers.push(x) }
+    }
+    for i in 2..lit.len() { numbers.push(lit[i]) }
+    numbers
+}
+
+/// Where the piece numbered `id` is among `pieces`, or belongs.
+priv fn place_of(pieces: Vec<realm.scene.Piece>, id: u32) -> u64 {
+    let (lo, hi) = (0u64, pieces.len())
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if pieces[mid].id < id { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo
+}
+
+/// The smallest step, at least `least` and a power of two times it, in which `extent` counts under 65,535.
+priv fn coarse(extent: f32, least: f32) -> f32 {
+    let step = least
+    while extent / step > 65533.0 && step < 1.0e30 { step *= 2.0 }
+    step
+}
+
+priv fn steps(v: f32, from: f32, step: f32) -> u32 {
+    let x = (v - from) / step + 0.5
+    if x >= 65535.0 { 65535u32 } else if x > 0.0 { x.to_u32() } else { 0u32 }
+}
+
+/// `patches` as piece `id`, or `.None` when nothing of them is left.
+priv fn pack(id: u32, patches: Vec<realm.scene.Patch>, coarser: u32) -> Option<realm.scene.Piece> {
+    let far = std.f32.MAX
+    let (x0, y0, x1, y1) = (far, far, 0.0 - far, 0.0 - far)
+    let (u0, v0, u1, v1) = (far, far, 0.0 - far, 0.0 - far)
+    let points: u64 = 0
+    let taken: Vec<u64> = []
+    for i in 0..patches.len() {
+        let n = patches[i].points.len()
+        if n == 0u64 || points + n > POINTS { continue }
+        points += n
+        taken.push(i)
+        for p in patches[i].points {
+            x0 = std.num.min<f32>(x0, p.x)
+            y0 = std.num.min<f32>(y0, p.y)
+            x1 = std.num.max<f32>(x1, p.x)
+            y1 = std.num.max<f32>(y1, p.y)
+            u0 = std.num.min<f32>(u0, p.u)
+            v0 = std.num.min<f32>(v0, p.v)
+            u1 = std.num.max<f32>(u1, p.u)
+            v1 = std.num.max<f32>(v1, p.v)
+        }
+    }
+    if points == 0u64 || !(x1 >= x0 && y1 >= y0 && u1 >= u0 && v1 >= v0) { return .None }
+    // Pieces of under a thousand points across count in the same steps from the same 0, so that the points two of them
+    // share stay one.
+    let step = realm.scene.coarse(std.num.max<f32>(x1 - x0, y1 - y0), 1.0 / 64.0)
+    x0 = std.f32.floor(x0 / step) * step
+    y0 = std.f32.floor(y0 / step) * step
+    let fine = realm.scene.coarse(std.num.max<f32>(u1 - u0, v1 - v0), 1.0 / 4096.0)
+    u0 = std.f32.floor(u0 / fine) * fine
+    v0 = std.f32.floor(v0 / fine) * fine
+
+    let indices: Vec<u8> = []
+    let first: u64 = 0
+    for i in taken {
+        let n = patches[i].points.len()
+        let corners = patches[i].triangles.len() / 3u64 * 3u64
+        let t: u64 = 0
+        while t < corners {
+            let (a, b, c) = (patches[i].triangles[t].to_u64(), patches[i].triangles[t + 1u64].to_u64(), patches[i].triangles[t + 2u64].to_u64())
+            t += 3u64
+            if a >= n || b >= n || c >= n { continue }
+            indices.push_u16_le((first + a).to_u16())
+            indices.push_u16_le((first + b).to_u16())
+            indices.push_u16_le((first + c).to_u16())
+        }
+        first += n
+    }
+    if indices.len() == 0u64 { return .None }
+
+    let data: Vec<u8> = Vec.with_capacity<u8>(points * POINT)
+    for i in taken {
+        let paint = std.num.min<u32>(patches[i].paint, PAINTS.to_u32() - 1u32)
+        for p in patches[i].points {
+            data.push_u32_le(realm.scene.steps(p.x, x0, step) | (realm.scene.steps(p.y, y0, step) << 16u32))
+            data.push_u32_le(realm.scene.steps(p.u, u0, fine) | (realm.scene.steps(p.v, v0, fine) << 16u32))
+            let c = p.color
+            data.push_u32_le(realm.scene.byte_of(c.r, 255.0) | (realm.scene.byte_of(c.g, 255.0) << 8u32) | (realm.scene.byte_of(c.b, 255.0) << 16u32) | (realm.scene.byte_of(c.a, 255.0) << 24u32))
+            // A lean of 4 tiles to one is the most there is.
+            data.push_u32_le(paint | (realm.scene.byte_of(p.lean_x / 8.0 + 0.50196, 255.0) << 8u32) | (realm.scene.byte_of(p.lean_y / 8.0 + 0.50196, 255.0) << 16u32) | (realm.scene.byte_of(p.dark / 2.5, 255.0) << 24u32))
+            data.push_u32_le((std.num.clamp<f32>(p.lift * 64.0, -32000.0, 32000.0).to_i32() + 65536).to_u32() & 0xFFFFu32)
+        }
+    }
+    let place: Vec<u8> = []
+    // A texture repeats, so only where in it the first place falls matters.
+    for x in [x0, y0, step, fine, u0 - std.f32.floor(u0), v0 - std.f32.floor(v0), coarser.to_f32(), 0.0f32] { place.push_u32_le(x.to_bits()) }
+    .Some(realm.scene.Piece { id, place: ui.Kept.of(place.view_of()), points: ui.Kept.of(data.view_of()), indices: ui.Kept.of(indices.view_of()) })
+}

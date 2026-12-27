@@ -1,0 +1,449 @@
+/// Where the towns stand: land they can all walk, places nature helps to hold, level ground to build on and water to
+/// fish in, and the lair no town is near.
+namespace realm.rules
+
+/// No step between two neighbouring tiles is more than one, two on rock, so that the hills can be climbed.
+fn ease_slopes(mut all: Grid) {
+    let n = all.side.to_i64()
+    for pass in 0..2u64 {
+        for i in 0..(all.side * all.side) {
+            let at = if pass == 0u64 { i } else { all.side * all.side - 1u64 - i }
+            let (x, y) = ((at % all.side).to_i64(), (at / all.side).to_i64())
+            let step = if all.t[at].high >= CRAG.to_i64() { 2i64 } else { 1i64 }
+            let low = all.t[at].high
+            for (ox, oy) in [(-1i64, 0i64), (0i64, -1i64), (1i64, 0i64), (0i64, 1i64)] {
+                let (ax, ay) = (x + ox, y + oy)
+                if ax < 0i64 || ay < 0i64 || ax >= n || ay >= n { continue }
+                let other = all.t[(ay * n + ax).to_u64()]
+                // Water lies low beside any shore.
+                let beside = if other.wet { std.num.max<i64>(other.high, 1i64) } else { other.high }
+                if beside + step < low { low = beside + step }
+            }
+            all.t[at].high = low
+        }
+    }
+}
+
+/// Which tiles one can walk to from `from`.
+fn flood(all: Grid, from: (i64, i64)) -> Vec<bool> {
+    let seen: Vec<bool> = Vec.filled<bool>(all.side * all.side, false)
+    let queue: Vec<(i64, i64)> = [from]
+    seen[all.index(from.0, from.1)] = true
+    let head = 0u64
+    while head < queue.len() {
+        let (x, y) = queue[head]
+        head += 1u64
+        for (dx, dy) in [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64)] {
+            let (nx, ny) = (x + dx, y + dy)
+            if !all.within(nx, ny) || seen[all.index(nx, ny)] || !walks(all.t[all.index(nx, ny)]) { continue }
+            seen[all.index(nx, ny)] = true
+            queue.push((nx, ny))
+        }
+    }
+    seen
+}
+
+/// The largest stretch of land that hangs together.
+fn mainland(all: Grid) -> Vec<bool> {
+    let done: Vec<bool> = Vec.filled<bool>(all.side * all.side, false)
+    let best: Vec<bool> = []
+    let most = 0u64
+    for y in 0..(all.side / 4u64).to_i64() {
+        for x in 0..(all.side / 4u64).to_i64() {
+            let (tx, ty) = (x * 4i64 + 1i64, y * 4i64 + 1i64)
+            if done[all.index(tx, ty)] || !walks(all.t[all.index(tx, ty)]) { continue }
+            let found = flood(all, (tx, ty))
+            let size = 0u64
+            for i in 0..(all.side * all.side) { if found[i] { done[i] = true; size += 1u64 } }
+            if size > most { most = size; best = found }
+        }
+    }
+    best
+}
+
+/// Joins every large stretch of land to the largest, by the shortest way between them.
+fn join(mut all: Grid, seed: u64) {
+    for _ in 0..5u64 {
+        let main = mainland(all)
+        let done: Vec<bool> = main.clone()
+        let most = 0u64
+        let other: Vec<bool> = []
+        for y in 0..(all.side / 4u64).to_i64() {
+            for x in 0..(all.side / 4u64).to_i64() {
+                let (tx, ty) = (x * 4i64 + 1i64, y * 4i64 + 1i64)
+                if done[all.index(tx, ty)] || !walks(all.t[all.index(tx, ty)]) { continue }
+                let found = flood(all, (tx, ty))
+                let size = 0u64
+                for i in 0..(all.side * all.side) { if found[i] { done[i] = true; size += 1u64 } }
+                if size > most { most = size; other = found }
+            }
+        }
+        if most < 500u64 { return }
+        let (here, there): (Vec<(i64, i64)>, Vec<(i64, i64)>) = ([], [])
+        for y in 0..(all.side / 4u64).to_i64() {
+            for x in 0..(all.side / 4u64).to_i64() {
+                let at = (x * 4i64 + 1i64, y * 4i64 + 1i64)
+                if main[all.index(at.0, at.1)] { here.push(at) }
+                if other[all.index(at.0, at.1)] { there.push(at) }
+            }
+        }
+        if here.len() == 0u64 || there.len() == 0u64 { return }
+        let (from, to, least) = (here[0u64], there[0u64], 1000000i64)
+        for a in here {
+            for b in there {
+                let d = (a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1)
+                if d < least { from = a; to = b; least = d }
+            }
+        }
+        cut_through(mut all, seed, from, to)
+        ease_slopes(mut all)
+    }
+}
+
+/// Places a town could stand: the whole square of its home mostly dry, low land that hangs together with the rest.
+priv fn homesteads(all: Grid, main: Vec<bool>, most: u64, seas: u64) -> Vec<(i64, i64)> {
+    // Sums of what is in the way, from the corner, so that any square is counted at once.
+    let wide = all.side + 1u64
+    let sums: Vec<u64> = Vec.filled<u64>(wide * wide, 0u64)
+    let salt: Vec<u64> = Vec.filled<u64>(wide * wide, 0u64)
+    for y in 0..all.side {
+        for x in 0..all.side {
+            let t = all.t[y * all.side + x]
+            let bad: u64 = if t.wet { 8u64 } else if t.high >= 5i64 { 4u64 } else if t.ford || t.high >= 4i64 { 1u64 } else { 0u64 }
+            sums[(y + 1u64) * wide + x + 1u64] = bad + sums[y * wide + x + 1u64] + sums[(y + 1u64) * wide + x] - sums[y * wide + x]
+            let sea: u64 = if t.wet && t.high == 0i64 { 1u64 } else { 0u64 }
+            salt[(y + 1u64) * wide + x + 1u64] = sea + salt[y * wide + x + 1u64] + salt[(y + 1u64) * wide + x] - salt[y * wide + x]
+        }
+    }
+    let out: Vec<(i64, i64)> = []
+    let r = HOME_STEPS
+    for y in 0..all.side / 3u64 {
+        for x in 0..all.side / 3u64 {
+            let (tx, ty) = (x * 3u64 + 16u64, y * 3u64 + 16u64)
+            if tx + r + 4u64 >= all.side || ty + r + 4u64 >= all.side || !main[ty * all.side + tx] { continue }
+            let (x0, y0, x1, y1) = (tx - r, ty - r, tx + r + 1u64, ty + r + 1u64)
+            let bad = sums[y1 * wide + x1] + sums[y0 * wide + x0] - sums[y0 * wide + x1] - sums[y1 * wide + x0]
+            let sea = salt[y1 * wide + x1] + salt[y0 * wide + x0] - salt[y0 * wide + x1] - salt[y1 * wide + x0]
+            if bad <= most && sea <= seas { out.push((tx.to_i64(), ty.to_i64())) }
+        }
+    }
+    out
+}
+
+/// The square of the distance from `at` to the nearest of `others`, leaving out the one at `but`.
+priv fn clearance(at: (i64, i64), others: Vec<(i64, i64)>, but: u64) -> i64 {
+    let least = 1000000i64
+    for k in 0..others.len() {
+        if k == but { continue }
+        let (dx, dy) = (at.0 - others[k].0, at.1 - others[k].1)
+        least = std.num.min<i64>(least, dx * dx + dy * dy)
+    }
+    least
+}
+
+/// What bars each of sixteen ways out of a town: 2 water or rock close by, 1 water or rock farther off or a thick wood,
+/// 0 nothing.
+fn barred(all: Grid, at: (i64, i64)) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..16u64 {
+        let (c, s) = turn(k * 225u64)
+        let (bar, woods) = (0u64, 0u64)
+        for d in 13i64..=32i64 {
+            let (x, y) = (at.0 + c * d / 1024i64, at.1 + s * d / 1024i64)
+            let shut = !all.within(x, y) || all.t[all.index(x, y)].wet || all.t[all.index(x, y)].high >= CRAG.to_i64()
+            if shut { bar = if d <= 22i64 { 2u64 } else { 1u64 }; break }
+            woods = if all.t[all.index(x, y)].wood && all.t[all.index(x, y)].high < 4i64 { woods + 1u64 } else { 0u64 }
+            if woods >= 5u64 { bar = 1u64 }
+        }
+        out.push(bar)
+    }
+    out
+}
+
+/// Whether three ways side by side are barred: a side the wall need not be so strong on.
+fn sided(shut: Vec<u64>) -> bool {
+    let side = false
+    for k in 0..16u64 {
+        if shut[k] > 0u64 && shut[(k + 1u64) % 16u64] > 0u64 && shut[(k + 2u64) % 16u64] > 0u64 { side = true }
+    }
+    side
+}
+
+/// A town can be held, and lived in, when it has such a side and at least four ways that nothing shuts close by.
+priv fn holds(shut: Vec<u64>) -> bool {
+    let open = 0u64
+    for k in 0..16u64 { if shut[k] < 2u64 { open += 1u64 } }
+    sided(shut) && open >= 4u64
+}
+
+/// A thick wood across one side of a town that nature left open all round, on the side that has most of one already.
+fn screen(mut all: Grid, seed: u64, towns: Vec<(i64, i64)>, k: u64) {
+    let at = towns[k]
+    let shut = barred(all, at)
+    let (best, most) = (0u64, -1i64)
+    for way in 0..16u64 {
+        let have = 0i64
+        for j in 14u64..=18u64 { if shut[(way + j) % 16u64] > 0u64 { have += 8i64 } }
+        let worth = have + draw_of(seed, 85u64, k * 16u64 + way, 8u64).to_i64()
+        if worth > most { best = way; most = worth }
+    }
+    let (c, s) = turn(best * 225u64)
+    for dy in -30i64..=30i64 {
+        for dx in -30i64..=30i64 {
+            let (x, y) = (at.0 + dx, at.1 + dy)
+            if !all.within(x, y) { continue }
+            let d = dist(0i64, 0i64, dx, dy)
+            if d < 14i64 + wave(x, y, 6u64, seed + 86u64, 3i64) || d > 26i64 + wave(x, y, 9u64, seed + 87u64, 8i64) { continue }
+            // Within about sixty degrees of the way that is to be shut.
+            if (dx * c + dy * s) / d < 520i64 + wave(x, y, 7u64, seed + 88u64, 200i64) { continue }
+            // Never in a neighbour's home.
+            let theirs = false
+            for j in 0..towns.len() { if j != k && dist(x, y, towns[j].0, towns[j].1) <= 16i64 + wave(x, y, 5u64, seed + 90u64, 4i64) { theirs = true } }
+            let i = all.index(x, y)
+            if theirs || all.t[i].wet || all.t[i].ford || all.t[i].high >= CRAG.to_i64() { continue }
+            all.t[i].wood = true
+            all.t[i].sand = false
+            all.t[i].high = std.num.min<i64>(all.t[i].high, 3i64)
+        }
+    }
+}
+
+/// Towns on isles: one on each before any has two, and none more than two.
+priv fn spread_isles(p: Plan, places: Vec<(i64, i64)>, many: u64, seed: u64) -> Vec<(i64, i64)> {
+    let on: Vec<u64> = [isle_of(p, x, y) for (x, y) in places]
+    let count: Vec<u64> = Vec.filled<u64>(p.isles.len(), 0u64)
+    for k in on { count[k] += 1u64 }
+    let out: Vec<(i64, i64)> = []
+    let whose: Vec<u64> = []
+    for round in 0..2u64 {
+        for _ in 0..p.isles.len() {
+            if out.len() >= many { break }
+            // The roomiest isle that has had no more than the others.
+            let (isle, most) = (p.isles.len(), 0u64)
+            for k in 0..p.isles.len() {
+                let had = 0u64
+                for w in whose { if w == k { had += 1u64 } }
+                if had == round && count[k] > most { isle = k; most = count[k] }
+            }
+            if isle == p.isles.len() { break }
+            let k = isle
+            let (best, room) = ((0i64, 0i64), -1i64)
+            for i in 0..places.len() {
+                if on[i] != k { continue }
+                let there = if out.len() == 0u64 { draw_of(seed, 65u64, i, 1000u64).to_i64() } else { clearance(places[i], out, 1000000u64) }
+                if there > room { best = places[i]; room = there }
+            }
+            out.push(best)
+            whose.push(k)
+        }
+    }
+    for _ in 0..4u64 {
+        for k in 0..out.len() {
+            let room = clearance(out[k], out, k)
+            for i in 0..places.len() {
+                if on[i] != whose[k] { continue }
+                let there = clearance(places[i], out, k)
+                if there > room { room = there; out[k] = places[i] }
+            }
+        }
+    }
+    out
+}
+
+/// The places for the towns: ones that nature helps to hold while there are enough of them far enough apart.
+fn town_sites(p: Plan, all: Grid, main: Vec<bool>) -> Vec<(i64, i64)> {
+    let picked: Vec<(i64, i64)> = []
+    // Whether only places that can be held will do, how rough a home may be, how far apart halls must be, and how
+    // much sea may lie in the square of a home.
+    for (only, most, apart, seas) in [(true, 260u64, 34i64, 8u64), (true, 520u64, 33i64, 16u64), (true, 900u64, 31i64, 32u64), (false, 520u64, 32i64, 32u64), (false, 900u64, 29i64, 48u64), (false, 1500u64, 29i64, 80u64), (false, 2600u64, 27i64, 729u64)] {
+        let places = homesteads(all, main, most, seas)
+        if only {
+            let good: Vec<(i64, i64)> = []
+            for at in places { if holds(barred(all, at)) { good.push(at) } }
+            places = good
+        }
+        picked = if p.shape == .Isles { spread_isles(p, places, p.towns, p.seed) } else { spread(places, p.towns, [], p.mid, p.seed) }
+        let least = 1000000i64
+        for k in 0..picked.len() { least = std.num.min<i64>(least, clearance(picked[k], picked, k)) }
+        if picked.len() == p.towns && least >= apart * apart { break }
+    }
+    picked
+}
+
+/// The highest rock, as far from every town as it can be: left to whatever comes to live there.
+fn lair(all: Grid, towns: Vec<(i64, i64)>) -> (u64, u64) {
+    let (best, most) = ((0i64, 0i64), -1i64)
+    for y in 0..all.side.to_i64() {
+        for x in 0..all.side.to_i64() {
+            let t = all.t[all.index(x, y)]
+            if t.wet || t.high < CRAG.to_i64() { continue }
+            let far = 1000i64
+            for at in towns { far = std.num.min<i64>(far, dist(x, y, at.0, at.1)) }
+            let worth = t.high * 16i64 + std.num.min<i64>(far, 60i64)
+            if worth > most { best = (x, y); most = worth }
+        }
+    }
+    (best.0.to_u64(), best.1.to_u64())
+}
+
+/// `many` of `places`, the first of them by the middle, `mid`, each as far from the others and from `taken` as can be.
+fn spread(places: Vec<(i64, i64)>, many: u64, taken: Vec<(i64, i64)>, mid: i64, seed: u64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    if places.len() == 0u64 { return out }
+    let all: Vec<(i64, i64)> = taken.clone()
+    for k in 0..many {
+        let best = places[draw_of(seed, 61u64, k, places.len())]
+        let most = -1i64
+        for at in places {
+            let d = if all.len() == 0u64 { dist(at.0, at.1, mid, mid) } else { clearance(at, all, 1000000u64) }
+            if d > most { most = d; best = at }
+        }
+        out.push(best)
+        all.push(best)
+    }
+    // Then each moves where it has more room, while any does.
+    for _ in 0..4u64 {
+        for k in 0..out.len() {
+            let mine = taken.len() + k
+            let room = clearance(out[k], all, mine)
+            for at in places {
+                let there = clearance(at, all, mine)
+                if there > room { room = there; out[k] = at; all[mine] = at }
+            }
+        }
+    }
+    out
+}
+
+/// The same places, each followed by the nearest of those left, so that neighbours in the list are neighbours.
+fn chain(places: Vec<(i64, i64)>, first: u64) -> Vec<(i64, i64)> {
+    let left = places.clone()
+    let out: Vec<(i64, i64)> = [left[first]]
+    left[first] = left[left.len() - 1u64]
+    left.truncate(left.len() - 1u64)
+    while left.len() > 0u64 {
+        let last = out[out.len() - 1u64]
+        let best = 0u64
+        for k in 1..left.len() {
+            if dist(last.0, last.1, left[k].0, left[k].1) < dist(last.0, last.1, left[best].0, left[best].1) { best = k }
+        }
+        out.push(left[best])
+        left[best] = left[left.len() - 1u64]
+        left.truncate(left.len() - 1u64)
+    }
+    out
+}
+
+/// A town's home: flat where building needs it, a clearing of uneven outline that keeps what grows at its edge, with
+/// gentle rises round it. Water is filled only where the walls would stand in it.
+fn settle_home(p: Plan, mut all: Grid, at: (i64, i64)) {
+    let seed = p.seed
+    let home = if p.shape == .Isles { isle_of(p, at.0, at.1) } else { 0u64 }
+    for dy in -22i64..=22i64 {
+        for dx in -22i64..=22i64 {
+            let (x, y) = (at.0 + dx, at.1 + dy)
+            if !all.within(x, y) { continue }
+            let i = all.index(x, y)
+            let far = home_far(dx, dy)
+            let flat = 11i64 + wave(x, y, 11u64, seed + 81u64, 5i64) + wave(x, y, 5u64, seed + 82u64, 3i64)
+            // Water is filled only close round the hall, and no edge of it is straight: beyond, a shore stays a shore.
+            let across = p.shape == .Isles && all.t[i].wet && all.t[i].high == 0i64 && isle_of(p, x, y) != home
+            let filled = !across && far <= 14i64 + wave(x, y, 6u64, seed + 89u64, 4i64)
+            // Level ground reaches the corners of what a wall goes round.
+            let r = 13i64 + wave(x, y, 7u64, seed + 91u64, 3i64)
+            let inside = dx * dx * dx * dx + dy * dy * dy * dy <= r * r * r * r
+            if all.t[i].wet && filled || !all.t[i].wet && (far <= flat || inside) {
+                let rise: i64 = if far > 7i64 && noise(x.to_u64(), y.to_u64(), 5u64, seed + 83u64) > 760u64 { 1i64 } else { 0i64 }
+                all.t[i] = Shaped { high: 2i64 + rise, dry: all.t[i].dry, wood: all.t[i].wood && far > 9i64 + wave(x, y, 6u64, seed + 85u64, 4i64) && far > flat - 5i64 && (mix(x.to_u64(), y.to_u64(), seed + 84u64) % 5u64).to_i64() < far - flat + 5i64 }
+            } else if !all.t[i].wet {
+                all.t[i].high = std.num.min<i64>(all.t[i].high, 3i64 + (far - flat) / 2i64)
+            }
+        }
+    }
+}
+
+/// Where a town fishes: the nearest water to it, or a pond dug for it.
+fn fishing(p: Plan, mut all: Grid, at: (i64, i64), k: u64) -> (i64, i64) {
+    let seed = p.seed
+    let r = HOME_STEPS.to_i64()
+    let best = (0i64, 0i64)
+    let least = 1000000i64
+    for dy in -23i64..=23i64 {
+        for dx in -23i64..=23i64 {
+            let (x, y) = (at.0 + dx, at.1 + dy)
+            if !all.within(x, y) || std.num.max<i64>(abs(dx), abs(dy)) <= r + 1i64 || std.num.max<i64>(abs(dx), abs(dy)) > 20i64 || !all.t[all.index(x, y)].wet { continue }
+            let d = dx * dx + dy * dy
+            if d < least { least = d; best = (x, y) }
+        }
+    }
+    if least < 1000000i64 { return best }
+    // None near: a pond, on whichever side is free.
+    for turned in 0..8u64 {
+        let (c, s) = turn(draw_of(seed, 63u64, k, 3600u64) + turned * 450u64)
+        let spot = (at.0 + c * 19i64 / 1024i64, at.1 + s * 19i64 / 1024i64)
+        if !all.within(spot.0, spot.1) || all.t[all.index(spot.0, spot.1)].high >= 5i64 { continue }
+        let (ac, as_) = turn(draw_of(seed, 64u64, k, 3600u64))
+        lake(p, mut all, spot.0, spot.1, 2i64 + draw_of(seed, 66u64, k, 3u64).to_i64(), ac, as_, 300u64 + k)
+        return spot
+    }
+    at
+}
+
+/// A way cut from one place to another for a town the land had shut in: fords over water, a pass through rock.
+fn cut_through(mut all: Grid, seed: u64, from: (i64, i64), to: (i64, i64)) {
+    let way = walk_line(crooked(seed, from, to, 22i64, 901u64))
+    let began = 0u64
+    let wet = false
+    for i in 0..way.len() {
+        let (cx, cy, _) = way[i]
+        if all.within(cx, cy) && all.t[all.index(cx, cy)].wet {
+            if !wet { began = i; wet = true }
+            continue
+        }
+        if wet {
+            wet = false
+            let a = way[if began > 0u64 { began - 1u64 } else { began }]
+            let long = std.num.max<i64>(dist(a.0, a.1, cx, cy), 1i64)
+            let mid = way[(began + i) / 2u64]
+            if !ford(mut all, seed, (mid.0, mid.1), (cx - a.0) * 1024i64 / long, (cy - a.1) * 1024i64 / long, 40i64) || all.t[all.index(mid.0, mid.1)].wet {
+                for k in began..i { patch(mut all, way[k].0, way[k].1) }
+            }
+        }
+        patch(mut all, cx, cy)
+    }
+}
+
+/// Makes the few tiles round a spot ones that can be crossed.
+priv fn patch(mut all: Grid, cx: i64, cy: i64) {
+    for dy in -2i64..=2i64 {
+        for dx in -2i64..=2i64 {
+            let (x, y) = (cx + dx, cy + dy)
+            if !all.within(x, y) { continue }
+            let i = all.index(x, y)
+            if all.t[i].wet { all.t[i] = Shaped { high: 2i64, ford: true } }
+            else if all.t[i].high > 3i64 { all.t[i].high = 3i64; all.t[i].dry = true }
+        }
+    }
+}
+
+/// Places between towns, as near to one as to another, where what is rich lies.
+fn between(all: Grid, main: Vec<bool>, towns: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for slack in [5i64, 10i64, 20i64] {
+        out.clear()
+        for y in 0..(all.side - 32u64) / 4u64 {
+            for x in 0..(all.side - 32u64) / 4u64 {
+                let at = (x.to_i64() * 4i64 + 18i64, y.to_i64() * 4i64 + 18i64)
+                if !all.within(at.0, at.1) || !main[all.index(at.0, at.1)] || all.t[all.index(at.0, at.1)].high >= 5i64 { continue }
+                let (first, second) = (1000i64, 1000i64)
+                for t in towns {
+                    let d = dist(at.0, at.1, t.0, t.1)
+                    if d < first { second = first; first = d } else if d < second { second = d }
+                }
+                if first >= 20i64 && second - first <= slack { out.push(at) }
+            }
+        }
+        if out.len() >= 4u64 * towns.len() { break }
+    }
+    out
+}

@@ -1,0 +1,723 @@
+/// The rules, played without a screen.
+namespace realm.rules.rules_tests
+
+fn land() -> realm.rules.Land { realm.rules.new_land(66u64) }
+
+fn still(mut w: realm.rules.World) { for i in 0..w.towns.len() { w.towns[i].bot = false } }
+
+fn print(w: realm.rules.World) -> str { std.json.encode(w) }
+
+test "stores are counted from the rate, to the second" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    assert w.order(l, 0u64, .Work(.Wood, 6u64)) is .None
+    w.advance(l, realm.rules.HOUR)
+    assert w.towns[0u64].has(.Wood, w.now) == 200u64 + 18u64
+    assert w.towns[0u64].has(.Food, w.now) == 200u64
+}
+
+test "a building is paid at once and stands after its time" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    let .Some((tx, ty)) = w.free_plot(l, 0u64, .House) else { assert false; return }
+    assert w.order(l, 0u64, .Build(.House, tx, ty)) is .None
+    assert w.towns[0u64].has(.Wood, w.now) == 150u64
+    assert w.order(l, 0u64, .Build(.House, tx, ty)) is .Some(.NoPlot)
+    w.advance(l, realm.rules.HOUR - 1u64)
+    assert w.towns[0u64].standing(.House) == 0u64 && w.towns[0u64].room() == 10u64
+    w.advance(l, realm.rules.HOUR)
+    assert w.towns[0u64].standing(.House) == 1u64 && w.towns[0u64].room() == 15u64
+}
+
+test "a building takes its tiles, leaves a street to the next and to the wall, and a field may touch" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    let t = w.towns[0u64]
+    let hall = t.hall()
+    assert hall.x1 == hall.x0 + 3u64 && hall.y1 == hall.y0 + 3u64
+    // Against the hall a house may not stand, and a field may.
+    let next = hall.x1 + 1u64
+    assert !w.plot(l, 0u64, .House, next, hall.y0) && w.plot(l, 0u64, .House, next + 1u64, hall.y0)
+    assert w.plot(l, 0u64, .Farm, next, hall.y0) && !w.plot(l, 0u64, .Farm, hall.x1, hall.y0)
+    // Up to the wall's line, a tile is left free inside it.
+    assert w.plot(l, 0u64, .House, t.tx + realm.rules.RING - 3u64, t.ty)
+    assert !w.plot(l, 0u64, .House, t.tx + realm.rules.RING - 2u64, t.ty)
+    assert w.order(l, 0u64, .Build(.House, next + 1u64, hall.y0)) is .None
+    let walls = w.walls()
+    for at in realm.rules.Kind.House.lot(next + 1u64, hall.y0).tiles() { assert realm.rules.among(walls, at) }
+    assert !w.plot(l, 0u64, .House, next + 3u64, hall.y0) && w.plot(l, 0u64, .House, next + 4u64, hall.y0)
+}
+
+priv fn tile(w: realm.rules.World, l: realm.rules.Land, kind: realm.rules.Kind, x: u64, y: u64) -> Option<realm.rules.Block> {
+    w.blocked(l, 0u64, kind, realm.rules.Lot { x0: x, y0: y, x1: x, y1: y })
+}
+
+test "a tile says why it will not take a building" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    let t = w.towns[0u64]
+    let hall = t.hall()
+    assert tile(w, l, .House, hall.x0, hall.y0) is .Some(.Taken(.Some(.Hall)))
+    assert tile(w, l, .House, hall.x1 + 1u64, hall.y0) is .Some(.Street(.Some(.Hall)))
+    assert tile(w, l, .Farm, hall.x1 + 1u64, hall.y0) is .None
+    assert tile(w, l, .House, t.tx + realm.rules.RING, t.ty) is .Some(.Far)
+}
+
+test "a row runs the longer way with a street between, fields fill a patch, and no row is longer than the queue" {
+    let row = realm.rules.Kind.House.row((10u64, 10u64), (17u64, 11u64))
+    assert row.len() == 3u64 && row[1u64].0 == 13u64 && row[2u64].0 == 16u64 && row[2u64].1 == 10u64
+    let back = realm.rules.Kind.House.row((10u64, 10u64), (10u64, 3u64))
+    assert back.len() == 3u64 && back[2u64].0 == 10u64 && back[2u64].1 == 4u64
+    let fields = realm.rules.Kind.Farm.row((10u64, 10u64), (13u64, 13u64))
+    assert fields.len() == 4u64 && fields[3u64].0 == 13u64 && fields[3u64].1 == 13u64
+    assert realm.rules.Kind.Farm.row((10u64, 10u64), (90u64, 90u64)).len() == realm.rules.QUEUE
+}
+
+test "what a row is told it would be refused is what ordering one by one refuses" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    let .Some(at) = w.free_plot(l, 0u64, .House) else { assert false; return }
+    let spots = realm.rules.Kind.House.row(at, (at.0 + 12u64, at.1))
+    let said = w.row(l, 0u64, .House, spots)
+    let built = 0u64
+    for i in 0..spots.len() {
+        let no = w.order(l, 0u64, .Build(.House, spots[i].0, spots[i].1))
+        assert (no is .None) == (said[i] is .None)
+        if no is .None { built += 1u64 }
+    }
+    assert built >= 1u64 && built <= 4u64
+}
+
+test "whatever is built gets a villager, who walks there; more of them are faster, and go on when it is done" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    w.towns[0u64].stock[realm.rules.Res.Wood.index()] = 2000u64 * realm.rules.PART
+    let first = w.towns[0u64].buildings.len()
+    let last = (0u64, 0u64)
+    for _ in 0..2u64 {
+        let .Some(at) = w.free_plot(l, 0u64, .House) else { assert false; return }
+        assert w.order(l, 0u64, .Build(.House, at.0, at.1)) is .None
+        last = at
+    }
+    let free = w.towns[0u64].idle()
+    let alone = w.towns[0u64].buildings[first].ready
+    assert alone > realm.rules.HOUR && w.towns[0u64].at_sites() == 2u64
+    let b = w.towns[0u64].buildings[first]
+    assert w.order(l, 0u64, .Crew(b.tx, b.ty, 3u64)) is .None
+    assert w.towns[0u64].idle() == free - 2u64 && w.towns[0u64].buildings[first].ready < alone
+    let wood = w.towns[0u64].has(.Wood, w.now)
+    assert w.order(l, 0u64, .Cancel(last.0, last.1)) is .None
+    assert w.towns[0u64].has(.Wood, w.now) == wood + 50u64 && w.towns[0u64].at_sites() == 3u64
+    w.advance(l, 2u64 * realm.rules.HOUR)
+    assert w.towns[0u64].buildings[first].ready == 0u64 && w.towns[0u64].at_sites() == 0u64
+}
+
+/// Orders `n` houses for the first town and answers their lowest tiles.
+priv fn houses(mut w: realm.rules.World, l: realm.rules.Land, n: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for _ in 0..n {
+        let .Some(at) = w.free_plot(l, 0u64, .House) else { assert false; return out }
+        assert w.order(l, 0u64, .Build(.House, at.0, at.1)) is .None
+        out.push(at)
+    }
+    out
+}
+
+test "a building is taken back whole only as a real undo, and never whole after a raid" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    w.towns[0u64].stock[realm.rules.Res.Wood.index()] = 2000u64 * realm.rules.PART
+    let at = houses(mut w, l, 4u64)
+    w.advance(l, realm.rules.UNDO)
+    let wood = realm.rules.Res.Wood.index()
+    let whole = 50u64 * realm.rules.PART
+    let had = w.towns[0u64].stock[wood]
+    assert w.order(l, 0u64, .Cancel(at[3u64].0, at[3u64].1)) is .None
+    assert w.towns[0u64].stock[wood] == had + whole
+    // A second later three quarters come back, of one that is begun as of one that waits.
+    w.advance(l, w.now + 1u64)
+    let late = w.towns[0u64].stock[wood]
+    assert w.order(l, 0u64, .Cancel(at[2u64].0, at[2u64].1)) is .None
+    assert w.towns[0u64].stock[wood] == late + whole * 3u64 / 4u64
+    // Ordered and taken back at once, but raided in between.
+    let more = houses(mut w, l, 1u64)
+    let asked = w.now
+    w.reports.push(realm.rules.Report { id: 1u64, at: asked, attacker: 1u64, defender: 0u64, attackers: realm.rules.Troops {}
+        defenders: realm.rules.Troops {}, wall_level: 0u64, wall: 0u64, rounds: [], taken: realm.rules.Goods {}, won: false })
+    let raided = w.towns[0u64].stock[wood]
+    assert w.order(l, 0u64, .Cancel(more[0u64].0, more[0u64].1)) is .None
+    assert w.towns[0u64].stock[wood] == raided + whole * 3u64 / 4u64
+}
+
+test "when what others wait behind is taken back, they move up and no builder stands idle" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    w.towns[0u64].stock[realm.rules.Res.Wood.index()] = 2000u64 * realm.rules.PART
+    let first = w.towns[0u64].buildings.len()
+    let at = houses(mut w, l, 5u64)
+    let hour = realm.rules.HOUR
+    assert w.towns[0u64].buildings[first + 4u64].ready == 3u64 * hour
+    // One of the two begun goes half way: the first that waits takes its builder from now.
+    w.advance(l, hour / 2u64)
+    assert w.order(l, 0u64, .Cancel(at[0u64].0, at[0u64].1)) is .None
+    let b = w.towns[0u64].buildings
+    assert b[first].ready == hour && b[first + 1u64].ready == hour / 2u64 + hour
+    assert b[first + 2u64].ready == 2u64 * hour && b[first + 3u64].ready == hour / 2u64 + 2u64 * hour
+    // One that waits goes: only those behind it move.
+    assert w.order(l, 0u64, .Cancel(at[2u64].0, at[2u64].1)) is .None
+    let c = w.towns[0u64].buildings
+    assert c[first].ready == hour && c[first + 1u64].ready == hour / 2u64 + hour && c[first + 2u64].ready == 2u64 * hour
+    w.advance(l, hour / 2u64 + 2u64 * hour)
+    assert w.towns[0u64].standing(.House) == 3u64
+}
+
+test "however full a town is built, every door is reached through every gate" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    let placed = 1u64
+    while placed > 0u64 {
+        placed = 0u64
+        for kind in [realm.rules.Kind.House, .Barracks, .Farm, .LumberCamp] {
+            if w.free_plot(l, 0u64, kind) is .Some((tx, ty)) {
+                w.towns[0u64].buildings.push(realm.rules.Building { kind, tx, ty })
+                placed += 1u64
+            }
+        }
+    }
+    assert w.towns[0u64].buildings.len() > 24u64
+    w.towns[0u64].wall = 1u64
+    let t = w.towns[0u64]
+    let walls = w.walls()
+    let out = realm.rules.RING + 1u64
+    for gate in [(t.tx + out, t.ty), (t.tx - out, t.ty), (t.tx, t.ty + out), (t.tx, t.ty - out)] {
+        for b in t.buildings {
+            let to = realm.rules.door(l, walls, b.lot())
+            assert realm.rules.path(l, walls, gate, to).len() > 1u64
+        }
+    }
+}
+
+test "an order sent twice counts once" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    let sent = realm.rules.Sent { id: 41u64, town: 0u64, order: .Train(.Villager) }
+    assert w.take(l, sent) is .None
+    assert w.take(l, sent) is .Some(.Again)
+    assert w.towns[0u64].queue.len() == 1u64
+}
+
+test "without food the soldiers go home one an hour" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    w.enlist(0u64, realm.rules.Troops { spearmen: 3u64 })
+    w.towns[0u64].stock[realm.rules.Res.Food.index()] = 0u64
+    w.advance(l, realm.rules.HOUR)
+    assert w.towns[0u64].soldiers() == 2u64
+    w.advance(l, 3u64 * realm.rules.HOUR)
+    assert w.towns[0u64].soldiers() == 0u64
+}
+
+test "time taken in steps or all at once gives the same world" {
+    let l = land()
+    let a = realm.rules.new_world(l)
+    let b = realm.rules.new_world(l)
+    a.advance(l, 12u64 * realm.rules.DAY)
+    for k in 1..=288u64 { b.advance(l, k * realm.rules.HOUR) }
+    assert print(a) == print(b)
+    // Long enough for the neighbours to fall out.
+    assert a.reports.len() > 0u64
+}
+
+/// A world where nobody acts on their own, and town 0 has `mine` and town 1 has `theirs`.
+fn at_war(l: realm.rules.Land, mine: realm.rules.Troops, theirs: realm.rules.Troops) -> realm.rules.World {
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    w.enlist(0u64, mine)
+    w.enlist(1u64, theirs)
+    for t in 0..2u64 { w.towns[t].stock[realm.rules.Res.Food.index()] = 5000u64 * realm.rules.PART }
+    w
+}
+
+test "spears stop riders, riders run down archers, archers thin spears" {
+    let w = realm.rules.new_world(land())
+    let spears = realm.rules.Troops { spearmen: 12u64 }
+    let riders = realm.rules.Troops { riders: 12u64 }
+    let archers = realm.rules.Troops { archers: 12u64 }
+    for (won, lost) in [(spears, riders), (riders, archers), (archers, spears)] {
+        let f = w.fight(won, lost, 0u64)
+        assert f.attackers.total() > f.defenders.total()
+        let g = w.fight(lost, won, 0u64)
+        assert g.defenders.total() > g.attackers.total()
+    }
+}
+
+test "a wall holds off what would have carried an open town" {
+    let w = realm.rules.new_world(land())
+    let come = realm.rules.Troops { spearmen: 12u64 }
+    let stand = realm.rules.Troops { spearmen: 7u64 }
+    let open = w.fight(come, stand, 0u64)
+    assert open.defenders.total() == 0u64
+    let walled = w.fight(come, stand, realm.rules.wall_health(2u64))
+    assert walled.defenders.total() > 0u64 && walled.wall < realm.rules.wall_health(2u64)
+}
+
+/// Plays on until no group of `town` is walking or fighting.
+fn rest(mut w: realm.rules.World, l: realm.rules.Land, town: u64) {
+    for _ in 0..20000u64 {
+        if !moving(w, town) { return }
+        w.advance(l, w.now + 60u64)
+    }
+    assert false
+}
+
+priv fn moving(w: realm.rules.World, town: u64) -> bool {
+    for g in w.towns[town].groups { if g.next > 0u64 || g.battle != 0u64 { return true } }
+    false
+}
+
+/// Where a group is in its town's list.
+fn index_of(w: realm.rules.World, town: u64, id: u64) -> u64 {
+    if w.group_at(town, id) is .Some(i) { i } else { assert false; 0u64 }
+}
+
+/// Sends from home, and returns the number of the group that went.
+fn send(mut w: realm.rules.World, l: realm.rules.Land, town: u64, troops: realm.rules.Troops, goal: realm.rules.Goal) -> u64 {
+    assert w.order(l, town, .Send(.Home, troops, goal)) is .None
+    // Those by the hall go as the group they are when all of them are sent.
+    let id = 0u64
+    for g in w.towns[town].groups { if g.goal == goal && g.left == w.now { id = g.id } }
+    assert id > 0u64
+    id
+}
+
+test "a raid takes hours, is fought out round by round, and takes no more than a third" {
+    let l = land()
+    let w = at_war(l, realm.rules.Troops { spearmen: 20u64 }, realm.rules.Troops { archers: 2u64 })
+    w.towns[1u64].stock[realm.rules.Res.Wood.index()] = 900u64 * realm.rules.PART
+    let people = w.towns[1u64].villagers
+    let buildings = w.towns[1u64].buildings.len()
+    let before = w.towns[0u64].has(.Wood, w.now)
+    let id = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 15u64 }, .Town(1u64))
+    assert w.towns[0u64].soldiers() == 5u64 && w.towns[0u64].armed() == 20u64 && w.towns[0u64].groups.len() == 2u64
+    assert w.group_at(0u64, id) is .Some(i) && w.due(l, 0u64, i) > 2u64 * realm.rules.HOUR
+    w.advance(l, 2u64 * realm.rules.HOUR)
+    assert w.battles.len() == 0u64 && w.reports.len() == 0u64
+    while w.battles.len() == 0u64 && w.now < realm.rules.DAY { w.advance(l, w.now + 60u64) }
+    // At the wall it takes rounds, and the defender has word of it while it can still be helped.
+    assert w.battles.len() == 1u64 && w.battles[0u64].defender == 1u64 && w.at_war(1u64, 0u64)
+    let first = w.battles[0u64].next
+    assert first == w.battles[0u64].began + realm.rules.ROUND
+    w.advance(l, first)
+    assert w.battles.len() == 0u64 || w.battles[0u64].rounds.len() == 1u64
+    while w.reports.len() == 0u64 && w.now < realm.rules.DAY { w.advance(l, w.now + 60u64) }
+    assert w.reports.len() == 1u64 && w.reports[0u64].won && w.reports[0u64].rounds.len() > 0u64
+    assert w.reports[0u64].taken.wood > 0u64 && w.reports[0u64].taken.wood <= 300u64
+    assert w.towns[1u64].armed() == 0u64 && w.towns[1u64].villagers == people && w.towns[1u64].buildings.len() == buildings
+    rest(mut w, l, 0u64)
+    assert w.towns[0u64].groups.len() == 1u64 && w.towns[0u64].soldiers() > 17u64
+    assert w.towns[0u64].has(.Wood, w.now) == before + w.reports[0u64].taken.wood
+}
+
+test "a group walks tile by tile, fast within its own wall, and takes a new goal from where it is" {
+    let l = land()
+    let w = at_war(l, realm.rules.Troops { spearmen: 6u64, riders: 4u64 }, realm.rules.Troops {})
+    let (hx, hy) = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let near = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 2u64 }, .Town(1u64))
+    let step = w.towns[0u64].groups[index_of(w, 0u64, near)].next - w.now
+    assert step >= realm.rules.INSIDE && step < realm.rules.PACE / 2u64
+    // Well outside the wall a tile is ten minutes or more, and riders alone take half.
+    let far = realm.rules.Troops { spearmen: 1u64 }
+    let fast = realm.rules.Troops { riders: 1u64 }
+    let out = (hx + realm.rules.RING + 5u64, hy)
+    let on = (out.0 + 1u64, out.1)
+    assert w.step_secs(l, 0u64, out, on, far) >= realm.rules.PACE
+    assert w.step_secs(l, 0u64, out, on, fast) * 2u64 <= w.step_secs(l, 0u64, out, on, far) + 1u64
+    w.advance(l, realm.rules.HOUR)
+    let gone = index_of(w, 0u64, near)
+    assert w.towns[0u64].groups[gone].tx != hx || w.towns[0u64].groups[gone].ty != hy
+    // Turned round, it walks home and is one with those there.
+    assert w.order(l, 0u64, .Send(.Group(near), realm.rules.Troops { spearmen: 2u64 }, .Home)) is .None
+    assert w.towns[0u64].groups.len() == 2u64
+    rest(mut w, l, 0u64)
+    assert w.towns[0u64].groups.len() == 1u64 && w.towns[0u64].soldiers() == 10u64
+}
+
+test "a part of a group goes off on its own; own groups on a tile join only with the same goal" {
+    let l = land()
+    let w = at_war(l, realm.rules.Troops { spearmen: 8u64 }, realm.rules.Troops {})
+    let (hx, hy) = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let gate = realm.rules.Goal.Tile(hx, hy + realm.rules.RING)
+    let guard = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 3u64 }, gate)
+    rest(mut w, l, 0u64)
+    // A guard at the gate is still at home, and no one with those by the hall.
+    assert w.towns[0u64].groups.len() == 2u64 && w.towns[0u64].soldiers() == 8u64
+    let more = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 2u64 }, gate)
+    rest(mut w, l, 0u64)
+    assert w.towns[0u64].groups.len() == 2u64 && w.group_at(0u64, more) is .None
+    assert w.group_at(0u64, guard) is .Some(i) && w.towns[0u64].groups[i].troops.spearmen == 5u64
+    assert w.order(l, 0u64, .Send(.Group(guard), realm.rules.Troops { spearmen: 6u64 }, .Home)) is .Some(.NoHands)
+    assert w.order(l, 0u64, .Send(.Group(99u64), realm.rules.Troops { spearmen: 1u64 }, .Home)) is .Some(.Nobody)
+    // Split to the last soldier, and no further than a town can lead.
+    for k in 1..=10u64 {
+        let spot = realm.rules.Goal.Tile(hx + k, hy + realm.rules.RING)
+        if w.order(l, 0u64, .Send(.Group(guard), realm.rules.Troops { spearmen: 1u64 }, spot)) is .Some(no) {
+            assert no == .NoHands || no == .Groups
+        }
+    }
+    assert w.towns[0u64].groups.len() <= realm.rules.GROUPS
+}
+
+test "a guard stops who is at war with its town, and strangers walk by" {
+    let l = land()
+    let w = at_war(l, realm.rules.Troops { spearmen: 6u64 }, realm.rules.Troops { spearmen: 6u64 })
+    let (ax, ay) = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let spot = (ax, ay + realm.rules.RING + 2u64)
+    let guard = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 6u64 }, .Tile(spot.0, spot.1))
+    rest(mut w, l, 0u64)
+    assert w.group_at(0u64, guard) is .Some(_)
+    // A stranger comes to the very tile: no fight, and no word of one.
+    let by = send(mut w, l, 1u64, realm.rules.Troops { spearmen: 2u64 }, .Tile(spot.0, spot.1))
+    rest(mut w, l, 1u64)
+    assert w.battles.len() == 0u64 && w.reports.len() == 0u64
+    assert w.order(l, 1u64, .Send(.Group(by), realm.rules.Troops { spearmen: 2u64 }, .Home)) is .None
+    rest(mut w, l, 1u64)
+    // Struck once, they are at war, and the guard stops them.
+    w.fall_out(1u64, 0u64)
+    let again = send(mut w, l, 1u64, realm.rules.Troops { spearmen: 2u64 }, .Tile(spot.0, spot.1))
+    rest(mut w, l, 1u64)
+    assert w.reports.len() == 1u64 && w.group_at(1u64, again) is .None
+    // A pact holds it off, and time does too.
+    assert w.order(l, 0u64, .Court(.Welcome(1u64, true))) is .None && w.at_war(0u64, 1u64)
+    assert w.order(l, 1u64, .Court(.Welcome(0u64, true))) is .None && !w.at_war(0u64, 1u64)
+    assert w.order(l, 0u64, .Court(.Welcome(1u64, false))) is .None
+    w.advance(l, w.now + realm.rules.FEUD)
+    assert !w.at_war(0u64, 1u64)
+}
+
+test "help comes to a fight that is going on, and who is called out of it takes a blow" {
+    let l = land()
+    let w = at_war(l, realm.rules.Troops { spearmen: 60u64 }, realm.rules.Troops { spearmen: 60u64 })
+    let (ax, ay) = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let guard = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 30u64 }, .Tile(ax, ay + realm.rules.RING + 1u64))
+    rest(mut w, l, 0u64)
+    let come = send(mut w, l, 1u64, realm.rules.Troops { spearmen: 45u64 }, .Group(0u64, guard))
+    while w.battles.len() == 0u64 && w.now < 3u64 * realm.rules.DAY { w.advance(l, w.now + 60u64) }
+    assert w.battles.len() == 1u64 && w.battles[0u64].attacker == 1u64 && w.battles[0u64].stood.spearmen == 30u64
+    let help = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 20u64 }, .Group(1u64, come))
+    w.advance(l, w.now + 2u64 * realm.rules.ROUND)
+    assert w.battles.len() == 1u64 && w.battles[0u64].stood.spearmen == 50u64
+    let had = w.towns[0u64].groups[index_of(w, 0u64, help)].troops
+    assert w.order(l, 0u64, .Send(.Group(help), had, .Home)) is .None
+    let out = w.towns[0u64].groups[index_of(w, 0u64, help)]
+    assert out.battle == 0u64 && out.troops.spearmen < had.spearmen
+    for _ in 0..600u64 { w.advance(l, w.now + 60u64) }
+    assert w.battles.len() == 0u64 && w.reports.len() >= 1u64
+}
+
+test "carts bring what is asked for a fair load, and bring an unfair one home" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    w.towns[0u64].carts = 2u64
+    w.towns[1u64].stock[realm.rules.Res.Stone.index()] = 600u64 * realm.rules.PART
+    let give = realm.rules.goods(.Wood, 150u64)
+    assert w.order(l, 0u64, .Trade(1u64, give, realm.rules.goods(.Stone, 90u64))) is .None
+    assert w.order(l, 0u64, .Trade(1u64, realm.rules.goods(.Food, 100u64), realm.rules.goods(.Gold, 100u64))) is .None
+    assert w.towns[0u64].carts == 0u64
+    w.advance(l, realm.rules.DAY * 2u64)
+    assert w.towns[0u64].carts == 2u64 && w.parties.len() == 0u64
+    assert w.towns[0u64].has(.Stone, w.now) == 100u64 + 90u64
+    assert w.towns[0u64].has(.Food, w.now) == 200u64 && w.towns[0u64].has(.Gold, w.now) == 50u64
+}
+
+test "a raised wall lets the villagers through its gates and nowhere else" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    w.towns[0u64].stock[realm.rules.Res.Wood.index()] = 900u64 * realm.rules.PART
+    assert w.order(l, 0u64, .Wall) is .None
+    assert w.towns[0u64].wall == 0u64
+    w.advance(l, 4u64 * realm.rules.HOUR)
+    assert w.towns[0u64].wall == 1u64
+    let t = w.towns[0u64]
+    let walls = w.walls()
+    let inside = realm.rules.door(l, walls, t.hall())
+    let way = realm.rules.path(l, walls, inside, (t.tx + realm.rules.RING + 2u64, t.ty + 3u64))
+    assert way.len() > 1u64
+    let through = false
+    for i in 1..way.len() {
+        let (ax, ay) = (way[i - 1u64].0.to_f32(), way[i - 1u64].1.to_f32())
+        let (bx, by) = (way[i].0.to_f32(), way[i].1.to_f32())
+        for s in 0..=64u64 {
+            let f = s.to_f32() / 64.0
+            let x = std.f32.floor(ax + (bx - ax) * f + 0.5).to_u64()
+            let y = std.f32.floor(ay + (by - ay) * f + 0.5).to_u64()
+            assert !realm.rules.among(walls, (x, y))
+            if t.gate(x, y) { through = true }
+        }
+    }
+    assert through
+}
+
+test "a way goes round water and never across it" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    let t = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let found = 0u64
+    for k in 0..200u64 {
+        let to = (t.0 + (realm.rules.mix(k, 1u64, 2u64) % 25u64) - 12u64, t.1 + (realm.rules.mix(k, 3u64, 4u64) % 25u64) - 12u64)
+        if l.at(to.0, to.1) == .Water { continue }
+        let way = realm.rules.path(l, [], t, to)
+        if way.len() == 0u64 { continue }
+        found += 1u64
+        for i in 1..way.len() {
+            let (ax, ay) = (way[i - 1u64].0.to_f32(), way[i - 1u64].1.to_f32())
+            let (bx, by) = (way[i].0.to_f32(), way[i].1.to_f32())
+            for s in 0..=32u64 {
+                let f = s.to_f32() / 32.0
+                let x = std.f32.floor(ax + (bx - ax) * f + 0.5).to_u64()
+                let y = std.f32.floor(ay + (by - ay) * f + 0.5).to_u64()
+                assert l.at(x, y) != .Water
+            }
+        }
+    }
+    assert found > 50u64
+}
+
+/// Thirty days in which every town takes random orders every hour, and the computer neighbours play on.
+priv fn random_month(seed: u64) -> realm.rules.World {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    // The month is played out: no season ends it early.
+    w.ends = 40u64 * realm.rules.DAY
+    let n = 0u64
+    for hour in 1..=(30u64 * 24u64) {
+        w.advance(l, hour * realm.rules.HOUR)
+        for town in 0..w.towns.len() {
+            n += 1u64
+            let r = realm.rules.mix(seed, n, 1u64)
+            let res = realm.rules.resources()[r % 4u64]
+            let other = (r >> 40u64) % 6u64
+            if (r >> 56u64) % 8u64 == 0u64 && w.towns[town].groups.len() > 0u64 {
+                let k = (r >> 44u64) % w.towns[town].groups.len()
+                let (id, troops) = (w.towns[town].groups[k].id, w.towns[town].groups[k].troops)
+                let _ = w.take(l, realm.rules.Sent { id: n + 1000000u64, town, order: .Send(.Group(id), troops, .Home) })
+            }
+            let _ = w.take(l, realm.rules.Sent { id: n + 2000000u64, town, order: .Court(random_deed(w, town, realm.rules.mix(seed, n, 2u64))) })
+            let order: realm.rules.Order = match (r >> 8u64) % 7u64 {
+                0u64 => .Work(res, (r >> 16u64) % 12u64)
+                1u64 => .Build(rules_kind((r >> 16u64) % 7u64), (w.towns[town].tx + (r >> 24u64) % 19u64).saturating_sub(9u64), (w.towns[town].ty + (r >> 32u64) % 19u64).saturating_sub(9u64))
+                2u64 => .Upgrade
+                3u64 => if (r >> 50u64) % 3u64 == 0u64 { .Wall } else { random_fence(w, town, r >> 12u64) }
+                4u64 => .Send(random_source(w, town, r >> 20u64), realm.rules.Troops { spearmen: (r >> 16u64) % 4u64, archers: (r >> 24u64) % 3u64, riders: (r >> 32u64) % 2u64 }, random_goal(w, town, r >> 36u64))
+                5u64 => .Trade(other, realm.rules.goods(res, (r >> 16u64) % 300u64), realm.rules.goods(realm.rules.resources()[(r >> 24u64) % 4u64], (r >> 32u64) % 200u64))
+                _ => .Train(realm.rules.units()[(r >> 16u64) % 6u64])
+            }
+            let _ = w.take(l, realm.rules.Sent { id: n, town, order })
+            check(w, town)
+        }
+    }
+    w
+}
+
+priv fn edge(n: u64) -> u64 { if n % 2u64 == 0u64 { 0u64 } else { 20u64 } }
+
+priv fn random_fence(w: realm.rules.World, town: u64, r: u64) -> realm.rules.Order {
+    let (x, y) = (w.towns[town].tx.saturating_sub(10u64), w.towns[town].ty.saturating_sub(10u64))
+    let what: realm.rules.Mason = match r % 5u64 { 0u64 => .Stone, 1u64 => .Gate, 2u64 => .Nothing, _ => .Palisade }
+    // Often along the edge of what can be walled, so that lines close now and then.
+    .Fence(realm.rules.Fence { what, x0: x + edge(r >> 4u64), y0: y + edge(r >> 5u64), x1: x + edge(r >> 6u64), y1: y + edge(r >> 7u64) })
+}
+
+priv fn random_source(w: realm.rules.World, town: u64, r: u64) -> realm.rules.Source {
+    let many = w.towns[town].groups.len()
+    if r % 3u64 != 0u64 || many == 0u64 { .Home } else { .Group(w.towns[town].groups[(r >> 2u64) % many].id) }
+}
+
+priv fn random_goal(w: realm.rules.World, town: u64, r: u64) -> realm.rules.Goal {
+    let other = (r >> 4u64) % 6u64
+    match r % 6u64 {
+        0u64 | 1u64 => .Shrine(other % 3u64)
+        2u64 => .Town(other)
+        3u64 => .Home
+        4u64 => .Tile((w.towns[town].tx + (r >> 8u64) % 41u64).saturating_sub(20u64), (w.towns[town].ty + (r >> 16u64) % 41u64).saturating_sub(20u64))
+        _ => .Group(other, if w.towns[other].groups.len() > 0u64 { w.towns[other].groups[0u64].id } else { 0u64 })
+    }
+}
+
+priv fn rules_kind(k: u64) -> realm.rules.Kind {
+    match k { 0u64 => .House, 1u64 => .Farm, 2u64 => .LumberCamp, 3u64 => .Quarry, 4u64 => .Storehouse, 5u64 => .Barracks, _ => .Stable }
+}
+
+/// Any deed at all, on any house, legal or not.
+priv fn random_deed(w: realm.rules.World, town: u64, r: u64) -> realm.rules.Deed {
+    let other = (r >> 40u64) % w.towns.len()
+    let house = w.towns[(if r % 5u64 == 0u64 { other } else { town })].buildings
+    let b = house[(r >> 16u64) % house.len()]
+    let room = if (r >> 24u64) % 3u64 == 0u64 { realm.rules.ANY } else { (r >> 24u64) % 8u64 }
+    let spot = realm.rules.Spot { tx: b.tx, ty: b.ty, room, place: (r >> 32u64) % 128u64 }
+    let unit = [realm.rules.Unit.Spearman, .Archer, .Rider][(r >> 48u64) % 3u64]
+    let troops = realm.rules.Troops { spearmen: (r >> 16u64) % 5u64, archers: (r >> 20u64) % 3u64 }
+    match (r >> 8u64) % 16u64 {
+        0u64 => .Put(.King, spot)
+        1u64 | 2u64 => .Put(.Guard(unit), spot)
+        3u64 => .Put(if (r >> 50u64) % 2u64 == 0u64 { .Servant } else { .Double }, spot)
+        4u64 => .Put(.Nobody, spot)
+        5u64 => .Refuge(spot)
+        6u64 => .Welcome(other, (r >> 50u64) % 3u64 != 0u64)
+        7u64 => .Shelter(other)
+        8u64 => .Ride(other, troops)
+        9u64 => .Gates((r >> 50u64) % 2u64 == 0u64)
+        10u64 => .Quiet(if (r >> 50u64) % 2u64 == 0u64 { .Some((r >> 52u64) % 24u64) } else { .None })
+        11u64 => if (r >> 50u64) % 2u64 == 0u64 { .Swear(if (r >> 51u64) % 2u64 == 0u64 { .Some(other) } else { .None }) } else { .Hire(other, troops) }
+        _ => random_blade(w, town, spot, r)
+    }
+}
+
+/// Any deed of an assassin: mostly the one that takes them further.
+priv fn random_blade(w: realm.rules.World, town: u64, spot: realm.rules.Spot, r: u64) -> realm.rules.Deed {
+    let other = (r >> 40u64) % w.towns.len()
+    let pick = (r >> 52u64) % 8u64
+    if pick == 0u64 { return .Rout }
+    if pick == 1u64 { return .Withdraw }
+    let .Some(a) = w.view(town).assassin else { return .Raise(spot) }
+    match a.doing {
+        .Ready => .Send(other, if pick % 2u64 == 0u64 { .Highway } else { .Woods })
+        .Outside => .Enter(if pick % 2u64 == 0u64 { .Gate } else { .Wall })
+        _ => {
+            let there = w.towns[a.target].buildings
+            let b = there[(r >> 24u64) % there.len()]
+            if a.seen.len() > 0u64 && pick % 2u64 == 0u64 {
+                let room = a.seen[(r >> 28u64) % a.seen.len()]
+                .Strike(realm.rules.Aim { spot: realm.rules.Spot { tx: room.tx, ty: room.ty, room: room.room, place: 0u64 }, entry: realm.rules.entries()[(r >> 60u64) % 3u64] })
+            } else {
+                .Probe(realm.rules.Spot { tx: b.tx, ty: b.ty }, if pick > 4u64 { .Careful } else { .Hasty })
+            }
+        }
+    }
+}
+
+priv fn check(w: realm.rules.World, town: u64) {
+    let busy = 0u64
+    for i in 0..4u64 { busy += w.towns[town].work[i] }
+    assert busy <= w.towns[town].villagers
+    assert w.towns[town].people() <= w.towns[town].room()
+    // Carts counted as out are out, and the king's guard are set aside unless they are on the road with him.
+    let carting = 0u64
+    for p in w.parties { if p.town == town { carting += p.carts } }
+    assert w.towns[town].carting == carting
+    assert w.towns[town].drafted == if w.kings[town].riding == 0u64 { w.kings[town].guard.len() } else { 0u64 }
+    assert w.towns[town].groups.len() <= realm.rules.GROUPS + 1u64
+    for g in w.towns[town].groups {
+        assert g.troops.total() > 0u64 || g.battle != 0u64
+        assert g.battle == 0u64 || w.battle_at(g.battle) is .Some(_)
+        assert g.next == 0u64 || g.next >= w.now && g.way.len() > 0u64
+    }
+    assert w.busy(town) <= realm.rules.QUEUE
+    for r in realm.rules.resources() { assert w.towns[town].has(r, w.now) < 1000000u64 }
+}
+
+test "a month of random orders breaks nothing and is the same again" {
+    let a = random_month(5u64)
+    let b = random_month(5u64)
+    assert print(a) == print(b)
+    // The neighbours did not stand still.
+    let grown = 0u64
+    for t in a.towns { if t.villagers > 6u64 { grown += 1u64 } }
+    assert grown >= 4u64
+}
+
+test "fights come out the same on every machine" {
+    let w = realm.rules.new_world(land())
+    w.seed = 7u64
+    w.rolls = 0u64
+    let sum = 0u64
+    for n in 1..=40u64 {
+        let come = realm.rules.Troops { spearmen: n, archers: (n * 7u64) % 23u64, riders: n % 5u64 }
+        let stand = realm.rules.Troops { spearmen: (n * 3u64) % 31u64, archers: n % 11u64, riders: (n * 5u64) % 7u64 }
+        let fought = w.fight(come, stand, if n % 3u64 == 0u64 { realm.rules.wall_health(1u64) } else { 0u64 })
+        for r in fought.rounds {
+            sum = realm.rules.mix(sum, r.attackers_lost.total() * 65536u64 + r.defenders_lost.total(), r.wall)
+        }
+    }
+    // Played on Linux and on a Mac: the dice and the fight are whole numbers, and this is what they make.
+    assert sum == 17727244409150009506u64
+}
+
+test "a shrine is taken, gives its gift to who holds it, and is stormed or given up" {
+    let l = land()
+    let w = at_war(l, realm.rules.Troops { spearmen: 8u64 }, realm.rules.Troops { spearmen: 20u64 })
+    let first = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 3u64 }, .Shrine(0u64))
+    rest(mut w, l, 0u64)
+    let there = w.now
+    assert w.shrines[0u64].holder is .Some(h) && h == 0u64 && w.guard(0u64).spearmen == 3u64
+    assert w.towns[0u64].armed() == 8u64 && w.towns[0u64].soldiers() == 5u64
+    w.advance(l, there + 10u64 * realm.rules.HOUR)
+    assert w.has_gift(0u64, realm.rules.shrine_gift(0u64)) && !w.has_gift(1u64, realm.rules.shrine_gift(0u64))
+    // More of its own join the guard; a stronger army takes it from them.
+    let _ = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 2u64 }, .Shrine(0u64))
+    rest(mut w, l, 0u64)
+    assert w.guard(0u64).spearmen == 5u64 && w.group_at(0u64, first) is .Some(_)
+    let _ = send(mut w, l, 1u64, realm.rules.Troops { spearmen: 20u64 }, .Shrine(0u64))
+    rest(mut w, l, 1u64)
+    assert w.shrines[0u64].holder is .Some(h) && h == 1u64
+    assert w.reports[0u64].shrine is .Some(k) && k == 0u64 && w.reports[0u64].won
+    assert w.towns[0u64].armed() == 3u64
+    let held = w.towns[1u64].groups[w.towns[1u64].groups.len() - 1u64].id
+    assert w.order(l, 1u64, .Send(.Group(held), w.guard(0u64), .Home)) is .None
+    assert w.shrines[0u64].holder is .None
+    rest(mut w, l, 1u64)
+    assert w.towns[1u64].groups.len() == 1u64
+}
+
+test "a realm that is over stands still and takes no orders" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    // Somebody goes for a shrine at some time or other.
+    let held = 0u64
+    while !w.over() && w.now < realm.rules.REALM {
+        w.advance(l, w.now + realm.rules.DAY)
+        for s in w.shrines { if s.holder is .Some(_) { held += 1u64 } }
+    }
+    assert held > 0u64
+    w.advance(l, 2u64 * realm.rules.REALM)
+    assert w.over() && w.done && w.now <= realm.rules.REALM
+    let was = print(w)
+    w.advance(l, 3u64 * realm.rules.REALM)
+    assert print(w) == was
+    assert w.order(l, 0u64, .Train(.Villager)) is .Some(.Over)
+}
+
+test "the next map lets everyone reach everyone" {
+    let seed = realm.rules.next_seed(66u64, realm.rules.TOWNS)
+    assert seed > 66u64
+    let l = realm.rules.new_land(seed)
+    let w = realm.rules.new_world(l)
+    for t in 1..6u64 { assert w.way(l, 0u64, .Town(t), realm.rules.PACE) is .Some(_) }
+    for k in 0..realm.rules.SHRINES { assert w.way(l, 0u64, .Shrine(k), realm.rules.PACE) is .Some(_) }
+}
+
+test "an order with numbers beyond all reason is refused, and the world goes on" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    w.towns[0u64].carts = 2u64
+    let huge = 18446744073709551615u64
+    let asked = realm.rules.Goods { wood: huge, food: huge }
+    assert w.order(l, 0u64, .Trade(1u64, realm.rules.goods(.Wood, 100u64), asked)) is .Some(.TooMuch)
+    assert w.order(l, 0u64, .Trade(1u64, asked, realm.rules.goods(.Wood, 1u64))) is .Some(.TooMuch)
+    assert w.order(l, 0u64, .Send(.Home, realm.rules.Troops { spearmen: huge, archers: 1u64 }, .Town(1u64))) is .Some(.TooMuch)
+    w.advance(l, realm.rules.DAY)
+    assert w.now == realm.rules.DAY
+}

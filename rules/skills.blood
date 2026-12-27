@@ -1,0 +1,289 @@
+/// What a fighter can do besides plain blows and leaps, each with a rest after it, and what doors are good for: they
+/// can be barred behind one, whoever slips through is safe for a moment, and whoever waits on the other side strikes
+/// twice as hard.
+namespace realm.rules
+
+@derive(Copy, Eq)
+pub enum Skill {
+    /// The next blow is a great one: slower, much harder, and it throws back whoever it hits.
+    Heavy
+    /// A knife at whoever is being fought. It breaks into what they are about to do.
+    Throw
+    /// A shield held up for a moment: blows and arrows from before one do nothing, and whoever struck is thrown off.
+    Guard
+    /// Out of sight, a few steps through whatever stands there. The next blow comes out of the dark.
+    Vanish
+    /// The king calls everybody in the house to him; on open land his cry throws back whoever is near.
+    Call
+    /// The door beside one is barred. Whoever wants through has to break it, or goes round.
+    Bar
+    /// A stone thrown ahead: whoever of the watch hears it fall goes to look.
+    Lure
+    /// A draught that heals. It takes a moment, and a blow spoils the moment but not the draught.
+    Drink
+}
+
+pub const SKILLS: u64 = 8u64
+fn Skill.number(k: Skill) -> u64 { match k { .Heavy => 0u64, .Throw => 1u64, .Guard => 2u64, .Vanish => 3u64, .Call => 4u64, .Bar => 5u64, .Drink => 6u64, .Lure => 7u64 } }
+
+/// What somebody played by hand has, in the order of the bar. On open land there are no doors.
+pub fn skills(c: Cast, open: bool) -> Vec<Skill> {
+    let all: Vec<Skill> = match c {
+        .Assassin => if open { [.Heavy, .Throw, .Vanish, .Lure, .Drink] } else { [.Heavy, .Throw, .Vanish, .Bar, .Drink] }
+        .King => [.Heavy, .Guard, .Call, .Bar, .Drink]
+        _ => []
+    }
+    if open { [k for k in all if k != .Bar] } else { all }
+}
+
+/// Beats until a skill can be used again.
+pub fn Skill.rest(k: Skill) -> u64 {
+    match k {
+        .Heavy => 7u64 * BEATS
+        .Throw => 6u64 * BEATS
+        .Guard => 8u64 * BEATS
+        .Vanish => 25u64 * BEATS
+        .Call => 40u64 * BEATS
+        .Bar => 16u64 * BEATS
+        .Drink => 5u64 * BEATS
+        .Lure => 9u64 * BEATS
+    }
+}
+
+/// How many draughts somebody carries into a fight, and what one heals of a hundred of their scene.
+pub const DRAUGHTS: u64 = 2u64
+const HEALS: i64 = 35i64
+const SIP: u64 = 18u64
+/// A great blow takes so many tenths of a plain one, and this many beats more before it lands.
+const GREAT: i64 = 24i64
+const GREAT_BEFORE: u64 = 7u64
+const HOLD: u64 = 28u64
+const KNIFE: i64 = 16i64
+const KNIFE_REACH: i64 = 900i64
+/// What a barred door withstands.
+const BARRED: i64 = 56i64
+/// Whoever comes through a door cannot be struck for the first beats, and is struck harder in those after by one who
+/// has been waiting there. Whoever is after them is through it no sooner than `HEELS` beats later.
+const SAFE: u64 = 6u64
+const AMBUSH: u64 = 26u64
+const HEELS: u64 = 16u64
+
+/// A door that is barred, between two floors, and what it still withstands.
+@derive(Copy)
+pub struct Barred { pub a: u64, pub b: u64, pub left: i64, pub by: u64, pub struck: u64 = 0 }
+
+@derive(Copy, Eq)
+pub enum Blow {
+    Plain, Great, Unseen, Ambush, Blocked, Healed
+    /// Leapt out of: the next blow finds an opening; and that blow.
+    Opening, Riposte
+}
+
+/// Something that has just happened to somebody, for what is shown over them.
+@derive(Copy)
+pub struct Hit { pub who: u64, pub much: i64, pub blow: Blow, pub beat: u64 }
+
+const TOLD: u64 = 24u64
+
+fn Duel.note(mut d: Duel, who: u64, much: i64, blow: Blow) {
+    let now = d.beat
+    let still: Vec<Hit> = [h for h in d.hits if h.beat + TOLD > now]
+    still.push(Hit { who, much, blow, beat: now })
+    d.hits = move still
+}
+
+/// Beats until a fighter can use a skill again; none for one they have not got.
+pub fn Duel.rests(d: Duel, i: u64, k: Skill) -> Option<u64> {
+    if !skills(d.all[i].who, d.open).contains(k) || k == .Drink && d.all[i].draughts == 0u64 { return .None }
+    .Some(d.all[i].cool[k.number()].saturating_sub(d.beat))
+}
+
+/// Whether a skill can be used at this beat, with what it needs at hand.
+pub fn Duel.may_use(d: Duel, i: u64, k: Skill) -> bool {
+    if d.rests(i, k) != .Some(0u64) || !d.standing(i) { return false }
+    match k {
+        .Heavy => !d.all[i].great
+        .Bar => d.door_beside(i) is .Some(_)
+        .Drink => d.all[i].life < d.all[i].most && d.all[i].act is .Stand
+        .Guard => d.all[i].act is .Stand | .Swing(_)
+        .Throw => d.mark_for(i) is .Some(_) && d.all[i].act is .Stand | .Swing(_)
+        _ => true
+    }
+}
+
+fn Duel.use_skill(mut d: Duel, i: u64, k: Skill) {
+    if !d.may_use(i, k) { return }
+    let now = d.beat
+    match k {
+        // It rests from the blow on.
+        .Heavy => { d.all[i].great = true; return }
+        .Throw => {
+            let .Some(foe) = d.mark_for(i) else { return }
+            d.turn_to(i, d.all[foe].x, d.all[foe].z)
+            let (dx, dz) = (d.all[foe].x - d.all[i].x, d.all[foe].z - d.all[i].z)
+            let off = std.num.max<i64>(far(dx, dz, 0i64, 0i64), 1i64)
+            d.shots.push(Shot { floor: d.all[i].floor, x: d.all[i].x, z: d.all[i].z, dx: dx * ARROW / off, dz: dz * ARROW / off, hurt: KNIFE, left: 24u64, by: i })
+            d.all[i].thrown = now
+        }
+        .Guard => d.begin(i, .Brace, HOLD)
+        .Vanish => d.shadow_step(i)
+        .Lure => {
+            // As far ahead as it flies free.
+            let k = 9i64
+            while k > 1i64 && !d.floors[d.all[i].floor].open(d.all[i].x + d.all[i].fx * k, d.all[i].z + d.all[i].fz * k) { k -= 1i64 }
+            d.noise = .Some((d.all[i].x + d.all[i].fx * k, d.all[i].z + d.all[i].fz * k, now))
+        }
+        .Call => if d.open { d.roar(i) } else { d.call(i) }
+        .Bar => {
+            let .Some(to) = d.door_beside(i) else { return }
+            d.bars.push(Barred { a: d.all[i].floor, b: to, left: BARRED, by: i })
+        }
+        .Drink => { d.begin(i, .Drink, SIP); d.all[i].intent = .Rest }
+    }
+    d.all[i].cool[k.number()] = now + k.rest()
+}
+
+/// What a draught does once it is down.
+fn Duel.drunk(mut d: Duel, i: u64) {
+    let much = std.num.min<i64>(d.all[i].most * HEALS / 100i64, d.all[i].most - d.all[i].life)
+    d.all[i].life += much
+    d.all[i].draughts -= 1u64
+    d.note(i, much, .Healed)
+}
+
+/// Whom somebody would throw at: whoever they are after, or the nearest they see, with nothing standing between.
+fn Duel.mark_for(d: Duel, i: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = KNIFE_REACH
+    for k in 0..d.all.len() {
+        if (i == 0u64) == (k == 0u64) || !d.standing(k) || d.all[k].floor != d.all[i].floor || i > 0u64 && !d.sees(i) || i == 0u64 && !d.shows(true, k) { continue }
+        let off = far(d.all[k].x, d.all[k].z, d.all[i].x, d.all[i].z)
+        if off > KNIFE_REACH { continue }
+        if d.all[i].intent == .At(k) { return .Some(k) }
+        if off < least && d.all[k].who != .Folk && (i > 0u64 || d.all[k].wary >= SURE) { least = off; best = .Some(k) }
+    }
+    best
+}
+
+/// The floor behind the door somebody stands by, or has just come through, if it is not barred yet.
+pub fn Duel.door_beside(d: Duel, i: u64) -> Option<u64> {
+    let b = d.all[i]
+    let best: Option<u64> = .None
+    let least = 170i64
+    for g in d.floors[b.floor].gaps {
+        let .Some(to) = g.to else { continue }
+        let off = far(g.x, g.z, b.x, b.z)
+        if off < least && d.barred(b.floor, to) is .None { least = off; best = .Some(to) }
+    }
+    best
+}
+
+/// Whether nobody of the other side who is up is on the floor somebody is on.
+pub fn Duel.last_foe_gone(d: Duel, i: u64) -> bool {
+    for k in 0..d.all.len() { if (k == 0u64) != (i == 0u64) && d.standing(k) && d.all[k].floor == d.all[i].floor && (i > 0u64 || d.all[k].wary >= SURE && d.all[k].who != .Folk) { return false } }
+    true
+}
+
+/// Which of the barred doors is the one between two floors.
+pub fn Duel.barred(d: Duel, a: u64, b: u64) -> Option<u64> {
+    for k in 0..d.bars.len() { if d.bars[k].a == a && d.bars[k].b == b || d.bars[k].a == b && d.bars[k].b == a { return .Some(k) } }
+    .None
+}
+
+/// Whether the one who barred a door and somebody else are on one side in this fight.
+fn Duel.with(d: Duel, i: u64, k: u64) -> bool { (i == 0u64) == (d.bars[k].by == 0u64) }
+
+/// Somebody stands before the door to a floor. Says whether they are through; else they strike at what bars it, or
+/// wait for it to swing back behind whoever they are after.
+fn Duel.passes(mut d: Duel, i: u64, to: u64) -> bool {
+    let (here, now) = (d.all[i].floor, d.beat)
+    if d.barred(here, to) is .Some(k) {
+        if d.with(i, k) { let _ = (try d.bars.remove(k)).ok() }
+        else {
+            let p = prowess(d.all[i].who)
+            if p.blow > 0i64 && now >= d.all[i].ready {
+                d.begin(i, .Batter, p.before + p.after)
+                d.all[i].ready = now + p.before + p.after
+                d.bars[k].left -= p.blow
+                d.bars[k].struck = now
+                if d.bars[k].left <= 0i64 { let _ = (try d.bars.remove(k)).ok() }
+            }
+            return false
+        }
+    }
+    if d.last_through is .Some((who, a, b, at)) && (who == 0u64) != (i == 0u64) && now < at + HEELS && a == here && b == to { return false }
+    // Whoever is after the assassin and sees them slip out knows which way.
+    if i == 0u64 {
+        for k in 1..d.all.len() {
+            if d.all[k].wary < SURE || !d.sees(k) { continue }
+            for g in d.floors[to].gaps { if g.to == .Some(here) { d.known = .Some((to, g.x, g.z)); d.known_at = now } }
+            break
+        }
+    }
+    d.last_through = .Some((i, here, to, now))
+    d.all[i].came = now
+    true
+}
+
+/// How many times as much a blow takes from somebody at this beat, and what is said of it. `None` is nothing at all.
+fn Duel.worth(d: Duel, i: u64, foe: u64) -> Option<(i64, Blow)> {
+    let a = d.all[i]
+    let b = d.all[foe]
+    if b.act == .Brace && (a.x - b.x) * b.fx + (a.z - b.z) * b.fz > 0i64 { return .None }
+    if foe != 0u64 && b.act == .Sleep { return .Some((ASLEEP, .Unseen)) }
+    if foe != 0u64 && b.wary < SURE { return .Some((SLY, .Unseen)) }
+    if a.dark && a.veiled > d.beat { return .Some((2i64, .Unseen)) }
+    // One assassin at another's back, who is not after them.
+    if i > 0u64 && a.who == .Assassin && b.intent != .At(i) && (a.x - b.x) * b.fx + (a.z - b.z) * b.fz < 0i64 { return .Some((2i64, .Unseen)) }
+    // Whoever waited on this side strikes harder at one who comes through.
+    if b.came > 0u64 && d.beat < b.came + AMBUSH && a.came < b.came { return .Some((2i64, .Ambush)) }
+    .Some((1i64, .Plain))
+}
+
+/// The skills of a fighter whom nobody plays, in a fight in which somebody else is played: each when it is of use.
+fn Duel.wits(mut d: Duel, i: u64) {
+    if d.hands.len() == 0u64 || !(d.all[i].act is .Stand) { return }
+    let b = d.all[i].clone()
+    if b.who != .King && b.who != .Assassin { return }
+    let foe: Option<u64> = if b.intent is .At(k) && d.standing(k) && d.all[k].floor == b.floor { .Some(k) } else { .None }
+    // Somebody who has got away behind a door bars it, and drinks.
+    let hurt = b.life * 10i64 < b.most * 6i64
+    if hurt && b.came > 0u64 && d.beat < b.came + 8u64 && d.may_use(i, .Bar) { d.use_skill(i, .Bar); return }
+    let near = false
+    for k in 0..d.all.len() { if (k == 0u64) != (i == 0u64) && d.standing(k) && d.all[k].floor == b.floor && (i > 0u64 || d.all[k].wary >= SURE) && far(d.all[k].x, d.all[k].z, b.x, b.z) < 350i64 { near = true } }
+    if hurt && !near && d.may_use(i, .Drink) { d.use_skill(i, .Drink); return }
+    let .Some(k) = foe else { return }
+    let off = far(d.all[k].x, d.all[k].z, b.x, b.z)
+    let dice = mix(d.seed, d.beat / 6u64, i + 40u64) % 100u64
+    // A blow is on its way.
+    if d.all[k].act == .Swing(i) && d.beat < d.all[k].until && dice < 45u64 && d.may_use(i, .Guard) { d.turn_to(i, d.all[k].x, d.all[k].z); d.use_skill(i, .Guard); return }
+    if off > 260i64 && dice < 50u64 && d.may_use(i, .Throw) { d.use_skill(i, .Throw); return }
+    if off < 260i64 && dice < 30u64 && d.may_use(i, .Heavy) { d.use_skill(i, .Heavy) }
+    if b.who == .Assassin && b.life * 2i64 < b.most && near && d.may_use(i, .Vanish) { d.use_skill(i, .Vanish) }
+}
+
+/// An assassin nobody plays, badly hurt with a draught left, slips through the nearest door before they come back.
+fn Duel.slips_off(mut d: Duel) -> bool {
+    let b = d.all[0u64].clone()
+    if d.hands.len() == 0u64 || d.open || b.draughts == 0u64 || b.life * 10i64 >= b.most * 5i64 { return false }
+    if b.act == .Drink { return true }
+    let chased = false
+    for k in 1..d.all.len() { if d.standing(k) && d.all[k].floor == b.floor && d.all[k].wary >= SURE { chased = true } }
+    if !chased {
+        // Behind a door: the draught, as soon as it can be had.
+        d.all[0u64].intent = .Rest
+        return true
+    }
+    let best: Option<u64> = .None
+    let least = 0x7FFFFFFFi64
+    for g in d.floors[b.floor].gaps {
+        let .Some(to) = g.to else { continue }
+        // Not to where others stand.
+        let held = for k in 1..d.all.len() { if d.standing(k) && d.all[k].floor == to { break true } } else { false }
+        let off = far(g.x, g.z, b.x, b.z) + (if held { 2000i64 } else { 0i64 })
+        if off < least { least = off; best = .Some(to) }
+    }
+    let .Some(to) = best else { return false }
+    for g in d.floors[to].gaps { if g.to == .Some(b.floor) { d.all[0u64].intent = .To(to, g.x, g.z) } }
+    true
+}

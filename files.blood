@@ -1,0 +1,161 @@
+/// Who is who among the soldiers drawn. The rules only count them; here each has a number of their own, so that whoever is
+/// told to go, comes to stand, changes company or has just been trained is seen to walk there from where they were.
+namespace realm
+
+/// One soldier drawn: whose, in which company, the how manieth of their kind in it; their walk on the map, if they are on
+/// it; where they were when last looked at, and where they would have been without the way they still had to catch up.
+@derive(Copy)
+pub struct Man {
+    pub who: u64, pub town: u64, pub group: u64, pub unit: rules.Unit, pub nth: u64
+    pub walk: Option<u64> = .None, pub fresh: bool = false
+    pub x: f32 = 0.0, pub y: f32 = 0.0, pub lift: f32 = 0.0, pub bx: f32 = 0.0, pub by: f32 = 0.0
+    pub since: f64 = 0.0, pub secs: f32 = 0.0, pub dx: f32 = 0.0, pub dy: f32 = 0.0, pub dl: f32 = 0.0
+}
+
+/// All of them, company by company, and how many there ever were.
+pub struct Files { pub men: Vec<Man> = [], pub made: u64 = 0 }
+
+/// One who stands: which of the soldiers, and where.
+@derive(Copy)
+struct Posted { man: u64, x: f32, y: f32 }
+
+/// Points over the ground a second of who has somewhere to catch up, as they set out; and the longest that takes.
+const HURRY: f32 = 36.0
+const CATCH: f32 = 9.0
+/// From farther than this nobody walks: the map shows them there at once.
+const TOO_FAR: f32 = 900.0
+
+/// Those the world now has, each the one they were in `was` as far as that goes.
+fn files_of(w: rules.World, was: Files) -> Files {
+    let taken: Vec<bool> = [false for _ in was.men]
+    let men: Vec<Man> = []
+    let next = 0u64
+    for t in 0..w.towns.len() {
+        for g in w.towns[t].groups {
+            let had = rules.Troops {}
+            for unit in ranks(g.troops, std.num.max<u64>(shown(g.troops.total(), SHOWN), 1u64)) {
+                let nth = had.of(unit)
+                had = had.with(unit, nth + 1u64)
+                let man = Man { who: 0u64, town: t, group: g.id, unit, nth }
+                // Mostly they come in the order they had.
+                for back in 0..was.men.len() {
+                    let i = (next + back) % was.men.len()
+                    let m = was.men[i]
+                    if m.town == t && m.group == g.id && m.nth == nth && m.unit == unit { man = m; taken[i] = true; next = i + 1u64; break }
+                }
+                men.push(man)
+            }
+        }
+    }
+    let made = was.made
+    for k in 0..men.len() {
+        if men[k].who != 0u64 { men[k].fresh = false; continue }
+        // Out of a company that has fewer now, or else somebody new.
+        for i in 0..was.men.len() {
+            let m = was.men[i]
+            if taken[i] || m.town != men[k].town || m.unit != men[k].unit { continue }
+            taken[i] = true
+            men[k] = Man { group: men[k].group, nth: men[k].nth, fresh: false, ..m }
+            break
+        }
+        if men[k].who == 0u64 { made += 1u64; men[k].who = made; men[k].fresh = was.made > 0u64 }
+    }
+    Files { men, made }
+}
+
+/// Where the soldiers of a company begin among all of them.
+fn Files.first(s: Files, town: u64, group: u64) -> u64 {
+    for i in 0..s.men.len() { if s.men[i].town == town && s.men[i].group == group { return i } }
+    s.men.len()
+}
+
+fn man_looks(m: Man) -> Looks { looks(m.town, rules.mix(m.who, m.town, 17u64)) }
+
+/// Puts those who stand on the map, as walks that go nowhere.
+fn stand_up(mut world: scene.World, mut walkers: Vec<Walker>, mut files: Files, posted: Vec<Posted>) {
+    let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    for p in posted {
+        let m = files.men[p.man]
+        let pose = standing_pose(m.unit)
+        let look = man_looks(m)
+        files.men[p.man].walk = .Some(world.walks.len())
+        for layer in 0..3u64 {
+            let first = run(layer, pose, 6u64)
+            let body = scene.Sprite { cut: at_ease(world.cuts[first.to_u64()]), x: p.x, y: p.y, tint: [white, look.coat, look.hair][layer], seed: look.seed }
+            world.walks.push(scene.Walk { sprite: body, to_x: p.x, to_y: p.y, secs: 1.0, done: 1.0, first, steps: pose.steps.to_u32() })
+        }
+        walkers.push(.Company(m.town, m.group, 0u64, 1u64, 0.0))
+    }
+}
+
+/// Gives everybody who is not where they were the way there still to walk. Once all are on the ground they stand on.
+fn catch_up_all(mut world: scene.World, mut files: Files, l: rules.Land, w: rules.World, land: Surface, f: Frame, clock: f64) {
+    for i in 0..files.men.len() {
+        let m = files.men[i]
+        let .Some(k) = m.walk else { continue }
+        let at = scene.walker(world.walks[k], world, 0.0, clock)
+        let secs = 0.0f32
+        let (dx, dy, dl, since) = (0.0f32, 0.0f32, 0.0f32, clock)
+        if m.fresh {
+            // Out of the door of where they were trained.
+            if m.town != 0u64 { continue }
+            let from = w.towns[0u64].hall()
+            for b in w.towns[0u64].buildings { if b.ready == 0u64 && b.kind == m.unit.trained_at() { from = b.lot() } }
+            let (tx, ty) = rules.door(l, w.walls(), from)
+            let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+            dx = x - at.x
+            dy = y - at.y
+            dl = land.lift_at(f, x, y) - at.lift
+        } else {
+            if m.bx == 0.0 && m.by == 0.0 { continue }
+            if std.f32.abs(m.bx - at.x) + std.f32.abs(m.by - at.y) < 3.0 {
+                // Bound where they were bound: what is left of the way goes on.
+                if m.secs > 0.0 && clock < m.since + m.secs.to_f64() { dx = m.dx; dy = m.dy; dl = m.dl; since = m.since; secs = m.secs }
+                else { continue }
+            } else { dx = m.x - at.x; dy = m.y - at.y; dl = m.lift - at.lift }
+        }
+        let far = std.f32.sqrt(dx * dx + 4.0 * dy * dy)
+        if far < 2.0 || far > TOO_FAR { continue }
+        if secs == 0.0 { secs = std.num.clamp<f32>(2.0 * far / HURRY, 0.35, CATCH) }
+        files.men[i] = Man { since, secs, dx, dy, dl, ..m }
+        for layer in 0..3u64 { world.walks[k + layer] = scene.Walk { off_x: dx, off_y: dy, off_lift: dl, off_since: since, off_secs: secs, ..world.walks[k + layer] } }
+    }
+}
+
+/// The soldiers of this map with where each of them is at `clock`.
+fn Map.files_at(m: Map, clock: f64) -> Files {
+    let men: Vec<Man> = Vec.with_capacity<Man>(m.files.men.len())
+    for one in m.files.men {
+        let man = Man { fresh: false, walk: .None, bx: 0.0, by: 0.0, ..one }
+        if one.walk is .Some(k) {
+            let walk = m.world.walks[k]
+            let now = scene.walker(walk, m.world, clock - m.at, clock)
+            let bound = scene.walker(scene.Walk { off_secs: 0.0, ..walk }, m.world, clock - m.at, clock)
+            man = Man { x: now.x, y: now.y, lift: now.lift, bx: bound.x, by: bound.y, ..man }
+        }
+        men.push(man)
+    }
+    Files { men, made: m.files.made }
+}
+
+/// Where a company that has been sent somewhere stands: in rows of six, the first toward the eye.
+fn drawn_ranks(n: u64, at: (u64, u64), l: rules.Land, rings: Vec<(u64, u64)>, walls: Vec<(u64, u64)>, seen: Vec<u8>, f: Frame) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for i in 0..60u64 {
+        if out.len() >= n { break }
+        let (row, col) = (i / 6u64, i % 6u64)
+        // Rows go across the eye, each half a step aside from the one before.
+        let along = (col.to_f32() - 2.5 + (if row % 2u64 == 0u64 { 0.0f32 } else { 0.35 })) * 0.30
+        let deep = 0.62 - row.to_f32() * 0.46
+        let (x, y) = f.place(at.0.to_f32() + along + deep, at.1.to_f32() - along + deep)
+        let .Some((tx, ty)) = f.tile(x, y) else { continue }
+        if (tx, ty) != at && (seen[ty * l.size + tx] == 0u8 || !l.walkable(tx, ty) || rules.among(walls, (tx, ty))) { continue }
+        // All on one side of a town's wall.
+        let through = false
+        for (cx, cy) in rings { if far_of((tx, ty), (cx, cy)) == rules.RING || (far_of((tx, ty), (cx, cy)) < rules.RING) != (far_of(at, (cx, cy)) <= rules.RING) { through = true } }
+        if !through { out.push((x, y)) }
+    }
+    out
+}
+
+priv fn far_of(a: (u64, u64), b: (u64, u64)) -> u64 { std.num.max<u64>(if a.0 > b.0 { a.0 - b.0 } else { b.0 - a.0 }, if a.1 > b.1 { a.1 - b.1 } else { b.1 - a.1 }) }

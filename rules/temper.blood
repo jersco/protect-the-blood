@@ -1,0 +1,254 @@
+/// How the computer neighbours play their kings and assassins, each with a character of its own. They give the same
+/// orders a person does, and go by what their own player would see: their king, their assassin, their signs and what
+/// everybody has heard.
+namespace realm.rules
+
+@derive(Copy, Eq, std.Json)
+pub enum Temper {
+    /// Small guard, sleeps in the hall, rides with the army, and strikes at once.
+    Bold
+    /// Guards the rooms, keeps a servant, moves and searches at a sign, and strikes when sure.
+    Careful
+    /// Lays a double in the hall and sleeps elsewhere, and sends assassin after assassin, at the wounded first.
+    Treacherous
+}
+
+pub fn World.temper(w: World, town: u64) -> Temper {
+    match mix(w.seed, town, 77u64) % 3u64 { 0u64 => .Bold, 1u64 => .Careful, _ => .Treacherous }
+}
+
+fn World.court_habit(mut w: World, land: Land, town: u64) {
+    if !w.crowned(town) { w.follower_habit(land, town); return }
+    w.hide_habit(land, town)
+    w.guard_habit(land, town)
+    w.assassin_habit(land, town)
+}
+
+/// Whether a sign of an assassin reached a town in the last `within` seconds.
+priv fn World.alarmed(w: World, town: u64, within: u64) -> bool {
+    for s in w.signs {
+        if s.town != town || s.at + within <= w.now { continue }
+        match s.omen {
+            .Riders(_) | .Gold(_) => {}
+            _ => return true
+        }
+    }
+    false
+}
+
+/// Where a guard is set, the most telling cell first: on the ways an assassin would take.
+fn posts(plan: Layout) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = match plan {
+        .Single => [(0u64, plan.cell(0u64, 9u64, 2u64)), (0u64, plan.cell(0u64, 6u64, 3u64))]
+        .House => [(1u64, plan.cell(1u64, 6u64, 3u64)), (0u64, plan.cell(0u64, 8u64, 1u64)), (0u64, plan.cell(0u64, 9u64, 4u64))]
+        .Hall => [(2u64, plan.cell(2u64, 5u64, 2u64)), (0u64, plan.cell(0u64, 13u64, 5u64)), (1u64, plan.cell(1u64, 9u64, 3u64)), (3u64, plan.cell(3u64, 11u64, 4u64)), (0u64, plan.cell(0u64, 3u64, 6u64))]
+        .Keep => [(5u64, plan.cell(5u64, 6u64, 1u64)), (5u64, plan.cell(5u64, 5u64, 4u64)), (4u64, plan.cell(4u64, 10u64, 3u64)), (4u64, plan.cell(4u64, 6u64, 5u64)),
+            (3u64, plan.cell(3u64, 6u64, 6u64)), (1u64, plan.cell(1u64, 3u64, 6u64)), (0u64, plan.cell(0u64, 7u64, 2u64)), (6u64, plan.cell(6u64, 11u64, 4u64))]
+    }
+    out
+}
+
+/// Another house of the town than the one the king is in.
+priv fn World.other_house(mut w: World, town: u64) -> Option<Spot> {
+    let here = w.kings[town].at
+    let all: Vec<Spot> = []
+    for b in w.towns[town].buildings {
+        if b.ready > 0u64 || (b.kind != .Hall && b.kind != .House && b.kind != .Storehouse) { continue }
+        if b.tx == here.tx && b.ty == here.ty && w.kings[town].host == town { continue }
+        all.push(Spot { tx: b.tx, ty: b.ty })
+    }
+    if all.len() == 0u64 { .None } else { .Some(all[w.roll(all.len())]) }
+}
+
+priv fn World.decree(mut w: World, land: Land, town: u64, deed: Deed) -> bool { w.order(land, town, .Court(deed)) is .None }
+
+/// Sets guards up to so many: at the posts of the house the king is in, or all of them at its door.
+priv fn World.post_guard(mut w: World, land: Land, town: u64, want: u64, at_door: bool = false) {
+    if !w.housed(town) { return }
+    let at = w.kings[town].at
+    let many = w.kings[town].guard.len()
+    let waiting = false
+    for p in w.kings[town].guard { if p.room == ANY && !at_door { waiting = true } }
+    if many >= want && !waiting { return }
+    // Some soldiers stay for the walls.
+    if !waiting && w.towns[town].soldiers() < 3u64 { return }
+    for unit in [Unit.Archer, .Spearman, .Rider] {
+        if at_door {
+            if w.decree(land, town, .Put(.Guard(unit), Spot { tx: at.tx, ty: at.ty })) { return }
+            continue
+        }
+        for (room, place) in posts(w.king_plan(town)) {
+            if w.decree(land, town, .Put(.Guard(unit), Spot { tx: at.tx, ty: at.ty, room, place })) { return }
+        }
+    }
+}
+
+priv fn World.guard_habit(mut w: World, land: Land, town: u64) {
+    if !w.housed(town) { return }
+    let temper = w.temper(town)
+    let now = w.now
+    // News since they last looked.
+    let news = w.alarmed(town, THINK)
+    let uneasy = w.alarmed(town, 2u64 * DAY)
+    let gold = w.towns[town].has(.Gold, now)
+    let hall = w.towns[town].buildings[0u64]
+    let in_hall = w.kings[town].at.tx == hall.tx && w.kings[town].at.ty == hall.ty && w.kings[town].host == town
+    match temper {
+        .Bold => {
+            if w.roll(12u64) == 0u64 { w.post_guard(land, town, 2u64, true) }
+            if news && w.roll(4u64) == 0u64 { let _ = w.decree(land, town, .Rout) }
+        }
+        .Careful => {
+            w.post_guard(land, town, 6u64)
+            if uneasy != w.shut_gates(town) { let _ = w.decree(land, town, .Gates(uneasy)) }
+            if w.kings[town].servant is .None && uneasy && gold >= SERVANT_GOLD {
+                let _ = w.decree(land, town, .Put(.Servant, Spot { room: ANY, ..w.kings[town].at }))
+            }
+            if news {
+                let _ = w.decree(land, town, .Rout)
+                if w.other_house(town) is .Some(to) && w.roll(2u64) == 0u64 { let _ = w.decree(land, town, .Put(.King, to)) }
+            }
+            if w.kings[town].refuge is .None && w.roll(24u64) == 0u64 {
+                if w.other_house(town) is .Some(to) { let _ = w.decree(land, town, .Refuge(to)) }
+            }
+        }
+        .Treacherous => {
+            w.post_guard(land, town, 3u64)
+            // A double in the hall's bed, and the king in a house.
+            if in_hall && w.roll(24u64) == 0u64 && w.other_house(town) is .Some(to) { let _ = w.decree(land, town, .Put(.King, to)) }
+            if !in_hall && w.kings[town].double is .None && gold >= DOUBLE_GOLD + ASSASSIN_GOLD && w.roll(96u64) == 0u64 {
+                let _ = w.decree(land, town, .Put(.Double, Spot { tx: hall.tx, ty: hall.ty }))
+            }
+            if news {
+                let _ = w.decree(land, town, .Rout)
+                if w.other_house(town) is .Some(to) && w.roll(3u64) == 0u64 { let _ = w.decree(land, town, .Put(.King, to)) }
+            }
+        }
+    }
+}
+
+/// Whom an assassin is sent after: a king who has just been struck, who named them, or one of the nearer ones.
+priv fn World.quarry_for(mut w: World, town: u64) -> Option<u64> {
+    let temper = w.temper(town)
+    for t in w.chronicle {
+        if temper == .Treacherous && t.at + DAY > w.now && t.told is .Attacked(hurt) && hurt != town && w.crowned(hurt) { return .Some(hurt) }
+        if temper == .Bold && t.at + 4u64 * DAY > w.now && t.told is .Named(at, who) && at == town && w.crowned(who) { return .Some(who) }
+    }
+    let near = [t for t in w.neighbours(town) if w.crowned(t) && w.kings[town].liege != .Some(t)]
+    if near.len() == 0u64 { return .None }
+    let a = w.roll(near.len())
+    let b = w.roll(near.len())
+    .Some(near[std.num.min<u64>(a, b)])
+}
+
+priv fn World.assassin_habit(mut w: World, land: Land, town: u64) {
+    let temper = w.temper(town)
+    let .Some(i) = w.blade_of(town) else {
+        if w.now < HUSH || w.towns[town].has(.Gold, w.now) < ASSASSIN_GOLD { return }
+        let eager: u64 = match temper { .Treacherous => 24u64, .Bold => 48u64, .Careful => 96u64 }
+        if w.roll(eager) != 0u64 { return }
+        let hall = w.towns[town].buildings[0u64]
+        let _ = w.decree(land, town, .Raise(Spot { tx: hall.tx, ty: hall.ty }))
+        return
+    }
+    let target = w.blades[i].target
+    match w.blades[i].doing {
+        .Ready => {
+            // The bold come first of all, and the careful once their walls stand.
+            if w.now < (match temper { .Bold => 2u64, .Treacherous => 4u64, .Careful => 8u64 }) * DAY { return }
+            // They lie low for a day or so between two errands.
+            if w.roll(48u64) != 0u64 { return }
+            let .Some(to) = w.quarry_for(town) else { return }
+            let road: Road = if temper == .Bold { .Highway } else { .Woods }
+            let _ = w.decree(land, town, .Send(to, road))
+        }
+        .Outside => {
+            if !w.crowned(target) { let _ = w.decree(land, town, .Withdraw); return }
+            let how: Sneak = if w.shut_gates(target) || (temper != .Bold && w.towns[target].guarded() == 0u64) { .Wall } else { .Gate }
+            let _ = w.decree(land, town, .Enter(how))
+        }
+        .Inside => w.stalk(land, town, i)
+        .Roaming(at) => w.seek_habit(land, town, i, at)
+        _ => {}
+    }
+}
+
+/// In the town: strike where the king has been seen, or look through another house for him.
+priv fn World.stalk(mut w: World, land: Land, town: u64, i: u64) {
+    let temper = w.temper(town)
+    let target = w.blades[i].target
+    if !w.crowned(target) { let _ = w.decree(land, town, .Withdraw); return }
+    // Where a king was seen, unless a try there since has found the bed empty or a double in it.
+    let best: Option<Aim> = .None
+    let most = 0u64
+    let seen_at = 0u64
+    let hidden = w.hides(town)
+    // What is forgotten is as if it had never been seen.
+    let there = w.remembered(i)
+    for r in there {
+        let king = false
+        let place = 0u64
+        for f in r.faces { if f.who == .King { king = true; place = f.place } }
+        if !king || w.found_empty(town, r.tx, r.ty, r.at) { continue }
+        let spot = Spot { tx: r.tx, ty: r.ty, room: r.room, place }
+        for entry in entries() {
+            let aim = Aim { spot, entry }
+            if reckon(there, aim, w.blades[i].struck, hidden) is .Some(o) && o > most { most = o; best = .Some(aim); seen_at = r.at }
+        }
+    }
+    let enough: u64 = match temper { .Bold => 10u64, .Treacherous => 30u64, .Careful => 45u64 }
+    if best is .Some(aim) {
+        if most >= enough { let _ = w.decree(land, town, .Strike(aim)); return }
+        // The odds are poor: another look when what was seen is old, or try after all.
+        if seen_at + 2u64 * DAY > w.now || most >= enough / 2u64 { let _ = w.decree(land, town, .Strike(aim)); return }
+    }
+    let haste: Haste = if temper == .Bold { .Hasty } else { .Careful }
+    // The hall first, then the houses, in an order of the town's own.
+    let houses: Vec<Spot> = []
+    for b in w.towns[target].buildings {
+        if b.ready > 0u64 || (b.kind != .Hall && b.kind != .House && b.kind != .Storehouse) { continue }
+        let looked = false
+        for r in there { if r.tx == b.tx && r.ty == b.ty && r.at + 2u64 * DAY > w.now { looked = true } }
+        if !looked { houses.push(Spot { tx: b.tx, ty: b.ty }) }
+    }
+    if houses.len() == 0u64 && w.abroad(target) is .Some(_) { w.begins_to_seek(land, i); return }
+    if houses.len() == 0u64 { let _ = w.decree(land, town, .Withdraw); return }
+    let hall = w.towns[target].buildings[0u64]
+    let pick = if houses[0u64].tx == hall.tx && houses[0u64].ty == hall.ty { 0u64 } else { w.roll(houses.len()) }
+    let _ = w.decree(land, town, .Probe(houses[pick], haste))
+}
+
+priv fn World.found_empty(w: World, owner: u64, tx: u64, ty: u64, since: u64) -> bool {
+    for p in w.attempts {
+        let a = p.attempt
+        if p.by == owner && a.aim.spot.tx == tx && a.aim.spot.ty == ty && a.at >= since && (a.end == .Empty || a.end == .Double) { return true }
+    }
+    false
+}
+
+/// With no king left to guard: a bold town swears to the strongest, a careful one to its nearest, and a treacherous one
+/// sells its soldiers to whoever hires them.
+priv fn World.follower_habit(mut w: World, land: Land, town: u64) {
+    if w.kings[town].liege is .Some(_) || w.roll(48u64) != 0u64 { return }
+    match w.temper(town) {
+        .Bold => {
+            let best: Option<u64> = .None
+            for k in w.crowns() { if best is .None || w.towns[k].soldiers() > w.towns[best ?? 0u64].soldiers() { best = .Some(k) } }
+            if best is .Some(k) { let _ = w.decree(land, town, .Swear(.Some(k))) }
+        }
+        .Careful => {
+            for t in w.neighbours(town) {
+                if !w.crowned(t) { continue }
+                let _ = w.decree(land, town, .Swear(.Some(t)))
+                break
+            }
+        }
+        .Treacherous => {}
+    }
+}
+
+/// How a neighbour with a king marches on another town: now and then the bold ride at the head of the army.
+fn World.war_on(mut w: World, land: Land, town: u64, other: u64, send: Troops) {
+    if w.temper(town) == .Bold && w.crowned(town) && w.roll(2u64) == 0u64 && w.decree(land, town, .Ride(other, send)) { return }
+    let _ = w.order(land, town, .Send(.Home, send, .Town(other)))
+}

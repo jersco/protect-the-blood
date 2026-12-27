@@ -1,0 +1,654 @@
+/// The assassin (a `Blade` in here): raised in a house that looks like any other, sent over the land, got in by gate or
+/// wall, looking through houses and striking. Everything they do can leave a sign, and no blow lands without one
+/// twelve hours before it.
+namespace realm.rules
+
+@derive(Copy, Eq, std.Json)
+pub enum Road { Highway, Woods }
+
+/// How an assassin gets into a town.
+@derive(Copy, Eq, std.Json)
+pub enum Sneak { Gate, Wall }
+
+@derive(Copy, Eq, std.Json)
+pub enum Haste { Careful, Hasty }
+
+/// What an assassin is at, and until when.
+@derive(Copy, Eq, std.Json)
+pub enum Doing {
+    Raising(u64)
+    /// At home, to be sent.
+    Ready
+    Travelling(u64)
+    /// Before the town.
+    Outside
+    Entering(u64, Sneak)
+    /// In the town, unseen.
+    Inside
+    Probing(u64, Spot, Haste)
+    /// The blow is set, and they go in then.
+    Striking(u64)
+    /// In the house: a player may fight it out until then.
+    Fighting(u64)
+    Returning(u64)
+    /// Out on the open land, in their player's hands.
+    Roaming(Stray)
+}
+
+@derive(std.Json)
+priv struct Blade {
+    priv owner: u64
+    priv target: u64
+    priv doing: Doing
+    priv road: Road = .Highway
+    priv seen: Vec<RoomView> = []
+    priv aim: Option<Aim> = .None
+    /// The first sign of this stay, or the last wound: a blow lands twelve hours later at the soonest.
+    priv warned: u64 = 0
+    /// They have wounded a king there, and know the house is awake.
+    priv struck: bool = false
+    /// The mission of this one, in the order of `World.missions`.
+    priv mission: u64 = 0
+    /// Where they stood when they went into a house by hand: there they come out again. And since when they have been
+    /// looking for a king who is not at home.
+    priv street: Option<Stray> = .None
+    priv seeks: u64 = 0
+}
+
+/// What is noticed.
+@derive(Copy, Eq, std.Json)
+pub enum Omen {
+    Stranger
+    DeadDog
+    MissingKey
+    Tracks
+    /// A scout saw gold go into a house of that town and nobody come out.
+    Gold(u64)
+    /// An army of that town is on its way to you.
+    Riders(u64)
+    /// Your king was struck.
+    Blood
+}
+
+@derive(Copy, std.Json)
+pub struct Sign { pub at: u64, pub town: u64, pub omen: Omen, pub house: Option<Spot> = .None }
+
+/// How a try ended.
+@derive(Copy, Eq, std.Json)
+pub enum End {
+    Killed
+    Caught
+    /// They got away and the king lives.
+    Away
+    /// No king was there, and nobody saw them.
+    Empty
+    /// It was the double.
+    Double
+}
+
+/// A try as both sides know of it. Who sent it is not in it.
+@derive(Copy, std.Json)
+pub struct Attempt { pub at: u64, pub town: u64, pub aim: Aim, pub end: End, pub wounded: bool = false }
+
+@derive(std.Json)
+priv struct Past { priv by: u64, priv attempt: Attempt }
+
+/// What a caught assassin said: who sent them, truly or not, or nothing.
+@derive(Copy, std.Json)
+pub struct Confession { pub at: u64, pub town: u64, pub says: Option<u64> = .None }
+
+/// What became of one sending, kept for when the realm is over.
+@derive(Copy, std.Json)
+pub struct Mission { pub owner: u64, pub target: u64, pub reached: bool = false, pub killed: bool = false, pub failed: bool = false }
+
+/// How many of each are kept for one town.
+pub const SIGNS: u64 = 12u64
+pub const ATTEMPTS: u64 = 6u64
+
+/// An assassin at home and ready, there and then: only for trying things out.
+pub fn World.lend(mut w: World, town: u64) {
+    match w.blade_of(town) {
+        .Some(i) => w.blades[i].doing = .Ready
+        .None => w.blades.push(Blade { owner: town, target: town, doing: .Ready })
+    }
+}
+
+/// The king in his hall with guards at every post and a servant at the hearth, there and then: only for trying things out.
+pub fn World.manned(mut w: World, town: u64) {
+    let hall = w.towns[town].buildings[0u64]
+    let plan = w.plan_at(town, hall.tx, hall.ty) ?? .Hall
+    let (room, place) = plan.bed()
+    w.kings[town].at = Spot { tx: hall.tx, ty: hall.ty, room, place }
+    let kinds: [Unit; 3] = [.Spearman, .Archer, .Rider]
+    w.kings[town].guard = []
+    for (room, place) in posts(plan) {
+        if w.kings[town].guard.len() < 6u64 { w.kings[town].guard.push(Post { unit: kinds[w.kings[town].guard.len() % 3u64], room, place }) }
+    }
+    let (room, place) = plan.hearth()
+    w.kings[town].servant = .Some(Spot { tx: hall.tx, ty: hall.ty, room, place })
+}
+
+fn World.blade_of(w: World, owner: u64) -> Option<u64> {
+    for i in 0..w.blades.len() { if w.blades[i].owner == owner { return .Some(i) } }
+    .None
+}
+
+fn World.notice(mut w: World, town: u64, omen: Omen, house: Option<Spot>) {
+    w.signs.push(Sign { at: w.now, town, omen, house })
+    let theirs = [i for i in 0..w.signs.len() if w.signs[i].town == town]
+    if theirs.len() > SIGNS { let _ = (try w.signs.remove(theirs[0u64])).ok() }
+}
+
+/// An army set out against a town: it is seen coming.
+fn World.sighted(mut w: World, town: u64, from: u64) { w.notice(town, .Riders(from), .None) }
+
+/// A sign of an assassin: the clock to a blow starts with the first.
+priv fn World.betray(mut w: World, i: u64, omen: Omen, house: Option<Spot>) {
+    if w.blades[i].warned == 0u64 { w.blades[i].warned = w.now }
+    w.notice(w.blades[i].target, omen, house)
+}
+
+fn World.drop_blade(mut w: World, i: u64) {
+    w.kings[w.blades[i].owner].lost += 1u64
+    let _ = (try w.blades.remove(i)).ok()
+}
+
+/// Seen: caught, or away. Says whether the assassin is gone for good.
+priv fn World.seen_by_them(mut w: World, land: Land, i: u64) -> bool {
+    if w.roll(100u64) >= CAUGHT {
+        w.go_home(land, i)
+        return false
+    }
+    w.caught(i)
+    true
+}
+
+fn World.caught(mut w: World, i: u64) {
+    let b_owner = w.blades[i].owner
+    let town = w.blades[i].target
+    w.give_up(i)
+    let dice = w.roll(100u64)
+    let says: Option<u64> = .None
+    if dice < TALKS_TRUE { says = .Some(b_owner) }
+    else if dice < TALKS_TRUE + TALKS_FALSE {
+        let others = [t for t in 0..w.towns.len() if t != town && t != b_owner]
+        if others.len() > 0u64 { says = .Some(others[w.roll(others.len())]) }
+    }
+    w.confessions.push(Confession { at: w.now, town, says })
+    let theirs = [c for c in 0..w.confessions.len() if w.confessions[c].town == town]
+    if theirs.len() > ATTEMPTS { let _ = (try w.confessions.remove(theirs[0u64])).ok() }
+    if says is .Some(who) { w.tell_all(.Named(town, who)) }
+    w.drop_blade(i)
+}
+
+/// A sending that ends with its king alive and never reached has failed.
+priv fn World.give_up(mut w: World, i: u64) {
+    let m = w.blades[i].mission
+    if m < w.missions.len() && !w.missions[m].reached && w.crowned(w.blades[i].target) { w.missions[m].failed = true }
+}
+
+fn World.go_home(mut w: World, land: Land, i: u64) {
+    if w.blades[i].doing is .Roaming(at) {
+        let t = w.blades[i].owner
+        w.blades[i].doing = .Returning(w.now + isqrt(far_sq(at.tx, at.ty, w.towns[t].tx, w.towns[t].ty)) * HERO_PACE)
+        return
+    }
+    w.give_up(i)
+    let owner = w.blades[i].owner
+    let secs = if w.way(land, owner, .Town(w.blades[i].target), PACE) is .Some(way) { way.secs } else { DAY }
+    w.blades[i].doing = .Returning(w.now + secs)
+    w.blades[i].aim = .None
+}
+
+/// The room a house's front door leads to: who is set to guard with no place stands there.
+priv fn door_room(plan: Layout) -> u64 { plan.entry(.Door) ?? 0u64 }
+
+/// What a house is, in one number that is another once it was raised higher, torn down or built anew; 0 where none is.
+fn World.mark_of(w: World, tx: u64, ty: u64) -> u64 {
+    for t in w.towns {
+        for b in t.buildings {
+            if b.tx != tx || b.ty != ty { continue }
+            return mix(b.tx * 65536u64 + b.ty, b.asked * 2u64 + (if b.ready > 0u64 { 1u64 } else { 0u64 }), if b.kind == .Hall { t.level } else { 0u64 }) | 1u64
+        }
+    }
+    0u64
+}
+
+/// What an assassin still knows: rooms as they were when looked into, of houses that nobody has changed since. Who has
+/// moved about in there is not told, so that a memory may be wrong.
+fn World.remembered(w: World, i: u64) -> Vec<RoomView> {
+    let out: Vec<RoomView> = []
+    for r in w.blades[i].seen { if r.built == w.mark_of(r.tx, r.ty) { out.push(r.clone()) } }
+    out
+}
+
+/// Every room of a standing house of a town with whoever is in it now; nothing for a house that is not there.
+fn World.house_of(w: World, town: u64, tx: u64, ty: u64) -> Vec<RoomView> {
+    let out: Vec<RoomView> = []
+    let .Some(plan) = w.plan_at(town, tx, ty) else { return out }
+    let built = w.mark_of(tx, ty)
+    for room in 0..plan.rooms().len() { out.push(RoomView { tx, ty, plan, room, at: w.now, built }) }
+    for k in 0..w.kings.len() {
+        let king = w.kings[k]
+        if !w.crowned(k) { continue }
+        if king.double is .Some(d) && k == town && d.tx == tx && d.ty == ty { out[d.room].faces.push(Face { place: d.place, who: .Double }) }
+        if king.host != town || king.at.tx != tx || king.at.ty != ty || king.moving > w.now || king.riding > 0u64 { continue }
+        out[king.at.room].faces.push(Face { place: king.at.place, who: .King })
+        for p in king.guard {
+            let room = if p.room == ANY { door_room(plan) } else { p.room }
+            out[room].faces.push(Face { place: if p.room == ANY { ANY } else { p.place }, who: .Guard(p.unit) })
+        }
+        if king.servant is .Some(t) { out[t.room].faces.push(Face { place: t.place, who: .Servant }) }
+    }
+    out
+}
+
+/// The king who is in a house of a town, if one is.
+priv fn World.king_in(w: World, town: u64, tx: u64, ty: u64) -> Option<u64> {
+    for k in 0..w.kings.len() {
+        let king = w.kings[k]
+        if w.crowned(k) && king.host == town && king.at.tx == tx && king.at.ty == ty && king.moving <= w.now && king.riding == 0u64 { return .Some(k) }
+    }
+    .None
+}
+
+priv fn World.double_in(w: World, town: u64, tx: u64, ty: u64) -> Option<Spot> {
+    if !w.crowned(town) { return .None }
+    if w.kings[town].double is .Some(d) && d.tx == tx && d.ty == ty { return .Some(d) }
+    .None
+}
+
+/// The first second from `at` on when no king who sleeps in a town is in quiet hours.
+priv fn World.all_awake(w: World, town: u64, at: u64) -> u64 {
+    let t = w.wakes(town, at)
+    for _ in 0..3u64 {
+        for k in 0..w.kings.len() { if w.crowned(k) && w.kings[k].host == town { t = w.wakes(k, t) } }
+        t = w.wakes(town, t)
+    }
+    t
+}
+
+/// The assassin's deeds, as `court_refusal` asks of them.
+fn World.blade_refusal(w: World, land: Land, town: u64, deed: Deed) -> Option<Refused> {
+    let mine = w.blade_of(town)
+    match deed {
+        .Raise(spot) => {
+            if !w.crowned(town) { return .Some(.Court(.NoKing)) }
+            if mine is .Some(_) { return .Some(.Court(.Already)) }
+            if w.now < HUSH { return .Some(.Court(.Peace)) }
+            if w.plan_at(town, spot.tx, spot.ty) is .None { return .Some(.Court(.NotYours)) }
+            w.towns[town].lacks(Price { gold: ASSASSIN_GOLD, secs: 0u64 }, w.now)
+        }
+        .Rout => {
+            if w.kings[town].routed > 0u64 && w.now < w.kings[town].routed + ROUT_EVERY { return .Some(.Court(.Already)) }
+            w.towns[town].lacks(Price { food: ROUT_FOOD, secs: 0u64 }, w.now)
+        }
+        _ => {
+            let .Some(i) = mine else { return .Some(.Court(.NoAssassin)) }
+            let b = w.blades[i]
+            match deed {
+                .Send(t, _) => {
+                    if b.doing != .Ready { return .Some(.Court(.NotReady)) }
+                    if t >= w.towns.len() || t == town || w.way(land, town, .Town(t), PACE) is .None { return .Some(.NoRoad) }
+                    .None
+                }
+                .Enter(how) => {
+                    if b.doing != .Outside { return .Some(.Court(.NotReady)) }
+                    if how == .Gate && w.shut_gates(b.target) { return .Some(.Court(.GatesShut)) }
+                    .None
+                }
+                .Probe(spot, _) => {
+                    if b.doing != .Inside { return .Some(.Court(.NotReady)) }
+                    if w.plan_at(b.target, spot.tx, spot.ty) is .None { return .Some(.Court(.NoHouse)) }
+                    .None
+                }
+                .Strike(aim) => {
+                    if b.doing != .Inside { return .Some(.Court(.NotReady)) }
+                    if reckon(w.remembered(i), aim, b.struck, false) is .None { return .Some(.Court(.NotSeen)) }
+                    .None
+                }
+                _ => {
+                    if b.doing is .Raising(_) | .Ready | .Returning(_) | .Fighting(_) { return .Some(.Court(.Already)) }
+                    .None
+                }
+            }
+        }
+    }
+}
+
+/// Does an assassin's deed that was let through.
+fn World.blade_deed(mut w: World, land: Land, town: u64, deed: Deed) {
+    let now = w.now
+    match deed {
+        .Raise(_) => {
+            w.towns[town].pay(Price { gold: ASSASSIN_GOLD, secs: 0u64 }, now)
+            w.blades.push(Blade { owner: town, target: town, doing: .Raising(now + w.raising(town)) })
+            for t in 0..w.towns.len() {
+                if t != town && w.towns[t].scouts > 0u64 && w.roll(100u64) < GOLD_SEEN { w.notice(t, .Gold(town), .None) }
+            }
+        }
+        .Rout => {
+            w.towns[town].pay(Price { food: ROUT_FOOD, secs: 0u64 }, now)
+            w.kings[town].routed = now
+            let i = 0u64
+            while i < w.blades.len() {
+                let b_target = w.blades[i].target
+                if b_target == town && w.blades[i].doing is .Inside | .Probing(_, _, _) | .Striking(_) && w.roll(100u64) < ROUT_CATCHES { w.caught(i) }
+                else { i += 1u64 }
+            }
+        }
+        _ => {
+            let .Some(i) = w.blade_of(town) else { return }
+            match deed {
+                .Send(t, road) => {
+                    let .Some(way) = w.way(land, town, .Town(t), PACE) else { return }
+                    let secs = if road == .Woods { way.secs * 3u64 / 2u64 } else { way.secs }
+                    w.missions.push(Mission { owner: town, target: t })
+                    w.blades[i] = Blade { owner: town, target: t, doing: .Travelling(now + secs), road, mission: w.missions.len() - 1u64 }
+                }
+                .Enter(how) => {
+                    let from = now
+                    // A wall is climbed by night.
+                    if how == .Wall { while !night(from) { from = (from / HOUR + 1u64) * HOUR } }
+                    w.blades[i].doing = .Entering(from + HOUR, how)
+                }
+                .Probe(spot, haste) => w.blades[i].doing = .Probing(now + (if haste == .Careful { PROBE_CAREFUL } else { PROBE_HASTY }), spot, haste)
+                .Strike(aim) => {
+                    if w.blades[i].warned == 0u64 {
+                        let omen: Omen = [Omen.Stranger, .DeadDog, .MissingKey][w.roll(3u64)]
+                        w.betray(i, omen, .None)
+                    }
+                    let lands = std.num.max<u64>(now + HOUR, w.blades[i].warned + WARNING)
+                    w.blades[i].aim = .Some(aim)
+                    w.blades[i].doing = .Striking(w.all_awake(w.blades[i].target, lands))
+                }
+                _ => w.go_home(land, i)
+            }
+        }
+    }
+}
+
+/// The second the next assassin is done with what they are at.
+fn World.blade_due(w: World) -> Option<u64> {
+    let soonest: Option<u64> = .None
+    for b in w.blades {
+        let at: u64 = match b.doing {
+            .Raising(t) | .Travelling(t) | .Entering(t, _) | .Probing(t, _, _) | .Striking(t) | .Fighting(t) | .Returning(t) => t
+            _ => continue
+        }
+        if soonest is .None || at < (soonest ?? 0u64) { soonest = .Some(at) }
+    }
+    soonest
+}
+
+/// Whatever the assassins have finished by now.
+fn World.blades_act(mut w: World, land: Land) {
+    let i = 0u64
+    while i < w.blades.len() {
+        let many = w.blades.len()
+        match w.blades[i].doing {
+            .Raising(t) => if t <= w.now { w.blades[i].doing = .Ready }
+            .Returning(t) => if t <= w.now { w.blades[i].doing = .Ready }
+            .Travelling(t) => if t <= w.now { w.arrives_unseen(i) }
+            .Entering(t, how) => if t <= w.now { w.slips_in(land, i, how) }
+            .Probing(t, spot, haste) => if t <= w.now { w.looks_through(land, i, spot, haste) }
+            .Striking(t) => if t <= w.now { w.strikes(land, i) }
+            .Fighting(t) => if t <= w.now { w.fought_alone(land, i) }
+            _ => {}
+        }
+        if w.blades.len() == many { i += 1u64 }
+    }
+}
+
+/// One who walked there by hand is before a town as one who was sent.
+fn World.lurk(mut w: World, town: u64, t: u64) {
+    let .Some(i) = w.blade_of(town) else { return }
+    w.missions.push(Mission { owner: town, target: t })
+    w.blades[i] = Blade { owner: town, target: t, doing: .Outside, road: .Woods, mission: w.missions.len() - 1u64 }
+    w.arrives_unseen(i)
+}
+
+priv fn World.arrives_unseen(mut w: World, i: u64) {
+    w.blades[i].doing = .Outside
+    let chance = if w.blades[i].road == .Highway { ROAD_SEEN } else { WOODS_SEEN }
+    let chance = chance + w.watchfulness(w.blades[i].target)
+    if w.roll(100u64) < chance { w.betray(i, .Tracks, .None) }
+}
+
+priv fn World.slips_in(mut w: World, land: Land, i: u64, how: Sneak) {
+    let town = w.blades[i].target
+    if how == .Gate && w.shut_gates(town) { w.blades[i].doing = .Outside; return }
+    let chance = match how {
+        .Gate => std.num.min<u64>(GATE + GATE_PER_SOLDIER * w.towns[town].soldiers(), GATE_MOST)
+        .Wall => CLIMB + CLIMB_PER_WALL * w.towns[town].guarded()
+    }
+    w.blades[i].doing = .Inside
+    if w.roll(100u64) < chance { let _ = w.seen_by_them(land, i); return }
+    if w.roll(100u64) < SIGN_ENTER {
+        let omen: Omen = if how == .Gate { .Stranger } else { .MissingKey }
+        w.betray(i, omen, .None)
+    }
+}
+
+/// Goes through a house from its front door, room by room, and remembers who was in each.
+priv fn World.looks_through(mut w: World, land: Land, i: u64, spot: Spot, haste: Haste) {
+    w.blades[i].doing = .Inside
+    let town = w.blades[i].target
+    let rooms = w.house_of(town, spot.tx, spot.ty)
+    if rooms.len() == 0u64 { return }
+    let plan = rooms[0u64].plan
+    // What was seen of this house before is seen anew.
+    let kept: Vec<RoomView> = []
+    for r in w.remembered(i) { if r.tx != spot.tx || r.ty != spot.ty { kept.push(r.clone()) } }
+    let risk = if haste == .Careful { CAREFUL_OF } else { HASTY_OF }
+    for room in 0..rooms.len() {
+        // From the door they come in by to the middle of the floor.
+        let way = plan.route(.Door, room) ?? [room]
+        let step = plan.steps(.Door, way, plan.cell(room, plan.wide(room) / 2u64, DEEP / 2u64))
+        let seen = watched(plan, rooms, spot, room, step[step.len() - 1u64])
+        if w.roll(100u64) < seen / risk { let _ = w.seen_by_them(land, i); return }
+        // From outside a double is a king: only a blow tells them apart.
+        let as_seen = rooms[room].clone()
+        for f in 0..as_seen.faces.len() { if as_seen.faces[f].who == .Double { as_seen.faces[f] = Face { who: .King, ..as_seen.faces[f] } } }
+        kept.push(move as_seen)
+    }
+    w.blades[i].seen = move kept
+    let chance = if haste == .Careful { SIGN_PROBE } else { SIGN_HASTE }
+    if w.roll(100u64) < chance {
+        let omen: Omen = [Omen.Stranger, .DeadDog, .MissingKey][w.roll(3u64)]
+        w.betray(i, omen, .Some(spot))
+    }
+}
+
+/// The hour of the blow. Where a player has a hand in it, it waits for them a while; else it is fought at once.
+priv fn World.strikes(mut w: World, land: Land, i: u64) {
+    if w.blades[i].aim is .None { w.blades[i].doing = .Inside; return }
+    w.blades[i].doing = .Fighting(w.now + TO_ARMS)
+    let mine = !w.towns[w.blades[i].owner].bot
+    let theirs = if w.struck_at(i) is .Some(k) { !w.towns[k].bot } else { false }
+    if !mine && !theirs { w.fought_alone(land, i) }
+}
+
+/// The king in the house an assassin has gone into.
+priv fn World.struck_at(w: World, i: u64) -> Option<u64> {
+    let .Some(aim) = w.blades[i].aim else { return .None }
+    w.king_in(w.blades[i].target, aim.spot.tx, aim.spot.ty)
+}
+
+/// Whose part a player takes in a fight.
+@derive(Copy, Eq)
+pub enum Part {
+    King
+    /// Whoever breaks in.
+    Assassin
+    /// The house's own assassin, against the other.
+    Warden
+}
+
+/// The assassin of a town who is at home while its king's house is broken into.
+priv fn World.warden_of(w: World, i: u64) -> Option<u64> {
+    let town = w.blades[i].target
+    let .Some(k) = w.struck_at(i) else { return .None }
+    if w.kings[k].host != town { return .None }
+    if w.blade_of(town) is .Some(at) && at != i && w.blades[at].doing == .Ready { .Some(at) } else { .None }
+}
+
+/// A fight that waits for a player.
+pub struct Bout {
+    /// Whether they are the assassin, or the king.
+    pub assassin: bool
+    pub town: u64
+    pub spot: Spot
+    pub plan: Layout
+    /// When it is fought without them.
+    pub until: u64
+    /// How it stands as the assassin comes in, the player's fighter in their hands.
+    pub duel: Duel
+}
+
+/// The fight as the assassin comes in. The same however often it is asked for.
+priv fn World.duel_of(w: World, i: u64) -> Option<Duel> {
+    let .Some(aim) = w.blades[i].aim else { return .None }
+    let town = w.blades[i].target
+    let .Some(plan) = w.plan_at(town, aim.spot.tx, aim.spot.ty) else { return .None }
+    if aim.spot.room >= plan.rooms().len() { return .None }
+    let weak = if w.struck_at(i) is .Some(k) { w.kings[k].wounded > w.now } else { false }
+    let seed = mix(w.seed, w.blades[i].mission, w.blades[i].warned)
+    .Some(duel_in(plan, w.house_of(town, aim.spot.tx, aim.spot.ty), aim, w.blades[i].struck || weak, weak, w.hides(w.blades[i].owner), seed))
+}
+
+/// The assassin whose fight a player has a hand in: their own, or the one who came for their king.
+fn World.fight_for(w: World, me: u64) -> Option<u64> {
+    for i in 0..w.blades.len() {
+        if !(w.blades[i].doing is .Fighting(_)) { continue }
+        if w.blades[i].owner == me || w.struck_at(i) == .Some(me) { return .Some(i) }
+    }
+    .None
+}
+
+/// The fight that waits for a player now, if one does.
+pub fn World.bout(w: World, me: u64) -> Option<Bout> {
+    let .Some(i) = w.fight_for(me) else { return .None }
+    let .Fighting(until) = w.blades[i].doing else { return .None }
+    let .Some(aim) = w.blades[i].aim else { return .None }
+    let .Some(duel) = w.duel_of(i) else { return .None }
+    let assassin = w.blades[i].owner == me
+    if w.warden_of(i) is .Some(_) { let _ = duel.watch() }
+    if assassin { duel.hands = [0u64] }
+    else if duel.king() is .Some(k) {
+        duel.hands = [k]
+        // Something woke him.
+        duel.rouse(k)
+    }
+    .Some(Bout { assassin, town: w.blades[i].target, spot: aim.spot, plan: w.plan_at(w.blades[i].target, aim.spot.tx, aim.spot.ty) ?? .Single, until, duel })
+}
+
+/// A fight for practice in a player's own house as it stands, by one of its ways in, as the king, as whoever comes for
+/// him or as the assassin who guards him. Nothing comes of it.
+pub fn World.drill(w: World, me: u64, part: Part, turn: u64) -> Option<Bout> {
+    if !w.housed(me) || w.kings[me].host != me { return .None }
+    let at = w.kings[me].at
+    let .Some(plan) = w.plan_at(me, at.tx, at.ty) else { return .None }
+    let ways = [e for e in entries() if plan.entry(e) is .Some(_)]
+    // Not right beside his bed, if there is another way in: the house is to be learned.
+    let far = [e for e in ways if plan.entry(e) != .Some(at.room)]
+    let ways = if far.len() > 0u64 { far } else { ways }
+    let aim = Aim { spot: at, entry: ways[mix(w.seed, turn, 5u64) % ways.len()] }
+    let duel = duel_in(plan, w.house_of(me, at.tx, at.ty), aim, false, false, false, mix(w.seed, turn, 9u64))
+    let .Some(k) = duel.king() else { return .None }
+    duel.hands = match part { .Assassin => [0u64], .King => [k], .Warden => [duel.watch()] }
+    if part == .King { duel.rouse(k) }
+    if part == .Warden { duel.rouse(duel.hands[0u64]) }
+    .Some(Bout { assassin: part == .Assassin, town: me, spot: at, plan, until: w.now, duel })
+}
+
+/// The player takes the part of the house's own assassin, if they are there, and leaves the king to himself.
+pub fn Bout.guards(mut b: Bout) {
+    let .Some(i) = b.duel.warden() else { return }
+    b.duel.hands = [i]
+    b.duel.rouse(i)
+}
+
+/// Nobody's hand in it: everybody does what they do by themselves, to the end.
+fn World.fought_alone(mut w: World, land: Land, i: u64) {
+    if w.blades[i].aim is .None { w.camp_fight(land, i); return }
+    let .Some(duel) = w.duel_of(i) else { w.blades[i].doing = .Inside; w.blades[i].aim = .None; return }
+    duel.play_out()
+    w.settle_fight(land, i, duel.outcome())
+}
+
+/// What a fight comes to: who fell is gone, and the king is dead, wounded or neither.
+fn World.settle_fight(mut w: World, land: Land, i: u64, o: Outcome) {
+    let .Some(aim) = w.blades[i].aim else { w.blades[i].doing = .Inside; return }
+    let i = i
+    if o.warden && w.warden_of(i) is .Some(at) {
+        // They fell for their king.
+        w.drop_blade(at)
+        if at < i { i -= 1u64 }
+    }
+    let town = w.blades[i].target
+    let owner = w.blades[i].owner
+    let warned = w.blades[i].warned
+    let king = w.struck_at(i)
+    let street = w.blades[i].street
+    w.saw_rooms(i, aim.spot, o.rooms)
+    // Whoever came by hand is in the street again.
+    w.blades[i].doing = if street is .Some(at) { .Roaming(Stray { since: w.now, ..at }) } else { .Inside }
+    w.blades[i].street = .None
+    w.blades[i].aim = .None
+    if o.double { w.kings[town].double = .None }
+    if king is .Some(k) {
+        if o.fallen.total() > 0u64 {
+            let all = guard_troops(w.kings[k].guard)
+            let left = all
+            for u in soldiery() { left = left.with(u, all.of(u).saturating_sub(o.fallen.of(u))) }
+            w.guard_fell(k, left)
+        }
+        if o.servant { w.kings[k].servant = .None }
+    }
+    let end: End = match o.end {
+        .Killed => .Killed
+        .Caught => .Caught
+        .Away => if o.double { .Double } else if o.alarm || king is .Some(_) { .Away } else { .Empty }
+    }
+    w.attempts.push(Past { by: owner, attempt: Attempt { at: w.now, town, aim, end, wounded: o.wounded } })
+    let theirs = [a for a in 0..w.attempts.len() if w.attempts[a].attempt.town == town]
+    if theirs.len() > ATTEMPTS { let _ = (try w.attempts.remove(theirs[0u64])).ok() }
+    if end == .Killed && king is .Some(k) {
+        let mission = w.blades[i].mission
+        w.missions[mission].reached = true
+        w.tell_all(.Attacked(w.kings[k].host))
+        // The dead king's own assassin goes with him, and that may move this one in the list.
+        w.slay(k, .Assassin, .Some(owner), warned)
+        if w.blade_of(owner) is .Some(at) {
+            w.missions[mission].killed = true
+            if street is .None { w.go_home(land, at) }
+        }
+        return
+    }
+    if o.alarm || o.fallen.total() > 0u64 { w.tell_all(.Attacked(town)) }
+    if o.wounded && king is .Some(k) {
+        w.kings[k].wounded = w.now + w.heal_time(k)
+        w.missions[w.blades[i].mission].reached = true
+        w.notice(w.kings[k].host, .Blood, .None)
+    }
+    if end == .Caught { w.caught(i); return }
+    if o.alarm || o.wounded {
+        // The house is awake, and the next try is twelve hours off at the soonest.
+        w.blades[i].warned = w.now
+        w.blades[i].struck = true
+    }
+}
+
+/// How much more likely a town is to notice an assassin on the way.
+priv fn World.watchfulness(w: World, town: u64) -> u64 {
+    let scouts = if w.towns[town].scouts > 0u64 { SCOUT_SEEN } else { 0u64 }
+    let sight = if w.has_gift(town, .Sight) { SIGHT_SEEN } else { 0u64 }
+    // Whoever walks in winter leaves tracks.
+    let snow = if w.towns[town].lean > 0u64 { SNOW_SEEN } else { 0u64 }
+    let towers = TOWER_SEEN * std.num.min<u64>(w.towns[town].standing(.Tower), 2u64)
+    scouts + sight + snow + towers
+}
+
+/// Whether a town's assassin is harder to see than others.
+fn World.hides(w: World, town: u64) -> bool { w.has_gift(town, .Hiding) }

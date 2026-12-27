@@ -1,0 +1,60 @@
+# The art
+
+Every picture on the map is modelled, textured and lit by the code in this folder, and drawn by
+[bloodshot](https://github.com/anomalyco/bloodshot) (MIT), a path tracer, at the game's angle. Nothing is taken from
+another game or from any pack of models or textures: the textures are painted by `textures.py` from noise.
+
+    sh make.sh /tmp/realm-art          # writes ../assets/sheet.webp and ../sheet.blood
+    sh make.sh /tmp/realm-art stills   # a sample town, to judge a look by
+
+`realm_art.film` is the renderer and knows nothing of the game: it reads a job (textures, meshes, materials and
+where they stand) and draws it. It is not named `.blood`, as `vein` would take it for part of the app. So a changed
+picture compiles nothing.
+
+- **What is drawn:** `roster.py` lists every picture and the room it needs. The models: `homes.py` (houses, hall,
+  tower, temple), `works.py` (the workshops and fields), `walls.py`, `sites.py` (building sites, rubble, fire),
+  `nature.py`, `mountain.py`, `people.py` (people and beasts, posed by their joints), with `parts.py`, `props.py` and
+  `mesh.py` under them.
+- **Shapes drawn live:** `solid.py` (with `look.c`) makes the buildings, walls and rocks into shapes for the graphics chip,
+  `life.py` the wild animals, `folk.py` the townsfolk, soldiers and horses, and `models.py FOLDER [NAME ...]` the figures
+  seen up close (king, guards, archers, servants, assassin, outlaws, monsters). `make.sh` does not run these.
+- **Only a shape:** the watchtower has no picture in the sheet. `portrait.py` draws the one its panels show from the shape,
+  and how high its lookout stands is in `DECKS` in `homes.py` and `deck_of` in `../map.blood`: change both together.
+- **The banners:** `banners.py` paints the banner over a company, its cloth in grey for the town's colour.
+- **The meadows:** `meadow.py` paints tall grass, flowers and heather, blade by blade.
+- **The castle:** `castle.py` is the town's hall in three steps, timber hall, stone hall and keep, in limestone (on the
+  map), red sandstone or basalt. `interior.py` is the rooms inside, cut open for the lens: floor, the two far walls,
+  furniture, and where the king lies or sits. A room is lit by its own hearth and candles, which a shot carries as lamps
+  (`job.Shot.lamp`). `rooms.py` draws them with those who stand in them into a sheet of their own,
+  `../assets/rooms.webp` with `../rooms.blood`. Where furniture stands is also written in `rules/rooms.blood`
+  (`Layout.furniture`), by cells: change both together.
+- **Gothic parts:** `gothic.py` has the pointed windows, doors, roses, spires, pinnacles and buttresses that the buildings
+  and rooms share.
+- **Pictures in the panels:** `python3 icons.py ..` cuts them out of the sheet into `../assets/pictures`.
+- **The look:** `mats.py` holds every material, the two looks and the sun. `ground.py` paints the land.
+- **Cut and packed:** `pack.py` has the renderer's matte say how much of each pixel is the thing, takes its shadow as
+  how much darker the ground is than bare ground, saves the parts in a player's colour again as a pale layer the game
+  tints, lays the flat pieces (`flat.py`) and packs all into one sheet; `table.py` writes where each is.
+- **Ages:** every building is drawn three times: wood and thatch, stone and tile, pale stone and slate.
+- **The sheet's limit:** 4096 pixels a side, as phones and the web take. What the rules do not have yet
+  (`roster.LATER`) is modelled but left out. If the rest is still too large, `pack.py` holds pictures back in the order
+  of `HELD` (building ages first) and the table points at the age drawn in their place; it says which.
+- **The sheet's weight:** it is a WebP of quality 92 (under half the PNG's size, alpha exact), which the Mac, iOS,
+  Android and browsers all decode to the full four bytes a pixel in memory. Not done: textures that the graphics chip
+  keeps compressed (ASTC on phones) would cut memory by four or more, but need a second file and a fallback.
+- **Shadows:** what walks or is low has its shadow in its own picture. Buildings, trees, mountains and walls have it as a
+  picture of its own, which the map orders `SHADOW_DROP` down the world as a flat sprite and lifts back by as much
+  (`Sprite.lift`): it then comes after the ground of the rows it falls on and under all that stands. Sprites are not
+  scaled, so shadows do not lengthen toward evening.
+- **Ground** is not in the sheet: the map draws one surface (`ground.blood`) with the textures of `ground.webp`.
+- **Mountains:** `peak_cut(n)` for a square of rock 2 (0, 1), 3 (2, 3) or 4 (4, 5) tiles a side, `foothill_cut(n)` for
+  a single tile; each with `_snow_cut` to lie over it in winter and `_shadow_cut`. The scree at their feet thins out into the
+  ground, so that a piece has no rim; pieces overlap into ranges.
+- **Feet:** a building has a little earth and stone against its walls, and paving is ragged at its edge, so that
+  neither sits on the ground like a block.
+- **The continuous ground's textures:** `python3 surface.py` paints nine textures in a square of three by three into
+  `../assets/ground.webp`, each a square that repeats
+  over 7 by 7 tiles, lit from its left. Alpha is not clearness: it says which parts show first where a layer fades in.
+- **A building's foot** is the middle of its footprint; `<name>_cells()` in the table says how many tiles it covers.
+- **The placing board** (`../assets/board.png`) is drawn by `board.py`, apart from the rest: `python3 board.py ../assets/board.png`
+  (Pillow).

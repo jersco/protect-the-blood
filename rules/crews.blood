@@ -1,0 +1,255 @@
+/// Who builds. Whatever is asked for gets a villager with nothing to do, or else one lent by the largest gang, and they
+/// walk there and build it. More of them build faster, each a little less than the one before. When it is done they go
+/// on to what nobody is at yet, then back to where they were lent from, or into the field they have just made.
+namespace realm.rules
+
+/// The most who find room at one site.
+pub const CREW: u64 = 5u64
+/// When a site nobody is at will be done.
+pub const NEVER: u64 = 0xFFFFFFFFFFFFu64
+/// Seconds of the world a tile takes on the way to a site, which is walked faster than a load is carried.
+pub const TO_WORK: u64 = 90u64
+/// Who was with no gang when they were called.
+pub const FREE: u64 = 4u64
+
+/// Work that somebody can be sent to: a resource, the site whose lowest tile this is, or none.
+@derive(Copy, Eq)
+pub enum Duty { Gang(Res), Site(u64, u64), Rest }
+priv const NOBODY: u64 = 5u64
+/// The site that a wall being drawn is, all its pieces together: it has no lowest tile.
+pub const WALLS: (u64, u64) = (1000000u64, 0u64)
+
+/// Those at one site. `left` is what was still to do at `since`, when the first of them got there, in hundredths of a
+/// second of one pair of hands; `lent` of them came from the gang of the resource `of`.
+@derive(Copy, Eq, std.Json)
+pub struct Crew { pub hands: u64 = 0, pub left: u64 = 0, pub since: u64 = 0, pub lent: u64 = 0, pub of: u64 = 0 }
+
+/// How fast so many build, one alone being 100.
+pub fn crew_speed(hands: u64) -> u64 { match hands { 0u64 => 0u64, 1u64 => 100u64, 2u64 => 180u64, 3u64 => 250u64, 4u64 => 310u64, _ => 360u64 } }
+
+pub fn Crew.left_at(c: Crew, now: u64) -> u64 { c.left.saturating_sub(now.saturating_sub(c.since) * crew_speed(c.hands)) }
+
+/// The second they are done.
+pub fn Crew.ends(c: Crew) -> u64 {
+    if c.hands == 0u64 { return NEVER }
+    let fast = crew_speed(c.hands)
+    c.since + std.num.max<u64>((c.left + fast - 1u64) / fast, 1u64)
+}
+
+/// The same site with so many at it. The first of them have the way to walk.
+priv fn Crew.of_hands(c: Crew, hands: u64, now: u64, walk: u64) -> Crew {
+    Crew { hands, left: c.left_at(now), since: if c.hands == 0u64 { now + walk } else { std.num.max<u64>(now, c.since) }, ..c }
+}
+
+priv fn Crew.joined(c: Crew, who: u64, now: u64, walk: u64) -> Crew {
+    let more = c.of_hands(c.hands + 1u64, now, walk)
+    if who < FREE { Crew { lent: c.lent + 1u64, of: if c.lent > 0u64 { c.of } else { who }, ..more } } else { more }
+}
+
+/// How much of a building is done, in thousandths.
+pub fn Building.share(b: Building, now: u64) -> u64 {
+    if b.ready == 0u64 { return 1000u64 }
+    let whole = building_price(b.kind, 1u64).secs * 100u64
+    (whole - std.num.min<u64>(b.crew.left_at(now), whole)) * 1000u64 / whole
+}
+
+/// How many of a town's villagers build.
+pub fn Town.at_sites(t: Town) -> u64 {
+    let n = t.lift.hands + t.masons.hands
+    for b in t.buildings { n += b.crew.hands }
+    n
+}
+
+/// Whether anybody could still be sent to build.
+priv fn Town.hands_to_lend(t: Town) -> bool { t.idle() > 0u64 || t.work[0u64] + t.work[1u64] + t.work[2u64] + t.work[3u64] > 0u64 }
+
+/// The largest gang other than that at `r`, if there is any.
+pub fn Town.most_at(t: Town, r: Res) -> Option<Res> {
+    let best: Option<Res> = .None
+    let most = 0u64
+    for one in resources() { if one != r && t.work[one.index()] > most { most = t.work[one.index()]; best = .Some(one) } }
+    best
+}
+
+/// Takes somebody for a site: a villager with nothing to do, else one of the largest gang. Answers whose they were.
+priv fn World.hire(mut w: World, land: Land, town: u64) -> u64 {
+    if w.towns[town].idle() > 0u64 { return FREE }
+    let most = 0u64
+    for r in 1..4u64 { if w.towns[town].work[r] > w.towns[town].work[most] { most = r } }
+    if w.towns[town].work[most] == 0u64 { return NOBODY }
+    let now = w.now
+    w.towns[town].settle(now)
+    w.towns[town].work[most] -= 1u64
+    w.tend(land, town)
+    most
+}
+
+/// Seconds from the hall to a site.
+pub fn World.walk_to(w: World, town: u64, tx: u64, ty: u64) -> u64 { std.num.max<u64>(w.towns[town].steps(tx, ty), 1u64) * TO_WORK }
+
+/// A site for work of `secs` that lies at `tx`, `ty`, with somebody on their way to it if there is anybody.
+fn World.crew_for(mut w: World, land: Land, town: u64, secs: u64, tx: u64, ty: u64) -> Crew {
+    let site = Crew { left: secs * 100u64, since: w.now }
+    let who = w.hire(land, town)
+    if who == NOBODY { site } else { site.joined(who, w.now, w.walk_to(town, tx, ty)) }
+}
+
+/// Those at the site a tile of whose own this is: the lowest of a building, or of the hall while it is raised.
+pub fn Town.crew_at(t: Town, tx: u64, ty: u64) -> Option<Crew> {
+    if (tx, ty) == WALLS { return if t.fenced_at() is .Some(_) { .Some(t.masons) } else { .None } }
+    for b in t.buildings {
+        if b.tx != tx || b.ty != ty { continue }
+        if b.ready > 0u64 { return .Some(b.crew) }
+        if b.kind == .Hall && t.raising > 0u64 { return .Some(t.lift) }
+    }
+    .None
+}
+
+priv fn Town.set_crew(mut t: Town, tx: u64, ty: u64, c: Crew) {
+    for k in 0..t.buildings.len() {
+        if t.buildings[k].tx != tx || t.buildings[k].ty != ty { continue }
+        if t.buildings[k].ready > 0u64 { t.buildings[k].crew = c; t.buildings[k].ready = c.ends() }
+        else { t.lift = c; t.raising = c.ends() }
+        return
+    }
+}
+
+fn World.crew_refusal(w: World, town: u64, was: Option<Crew>, hands: u64) -> Option<Refused> {
+    let .Some(c) = was else { return .Some(.Gone) }
+    if hands > CREW { return .Some(.TooMuch) }
+    if hands > c.hands && !w.towns[town].hands_to_lend() { return .Some(.NoHands) }
+    .None
+}
+
+/// Puts `hands` at a crew's site, calling them or letting them go, at least one of them staying.
+priv fn World.crew_of(mut w: World, land: Land, town: u64, was: Crew, hands: u64, walk: u64) -> Crew {
+    let c = was
+    while c.hands < std.num.min<u64>(hands, CREW) {
+        let who = w.hire(land, town)
+        if who == NOBODY { break }
+        // Counted at the site before the next is looked for, who would else be the same one.
+        c = c.joined(who, w.now, walk)
+        w.towns[town].called += 1u64
+    }
+    w.towns[town].called = 0u64
+    let stay = std.num.max<u64>(hands, 1u64)
+    if c.hands > stay {
+        let go = c.hands - stay
+        let back = std.num.min<u64>(go, c.lent)
+        c = Crew { lent: c.lent - back, ..c.of_hands(stay, w.now, walk) }
+        w.go_back(land, town, c.of, back)
+    }
+    c
+}
+
+priv fn World.go_back(mut w: World, land: Land, town: u64, of: u64, many: u64) {
+    if many == 0u64 { return }
+    let now = w.now
+    w.towns[town].settle(now)
+    w.towns[town].work[of] += many
+    w.tend(land, town)
+}
+
+fn World.shift_refusal(w: World, town: u64, from: u64, many: u64, duty: Duty) -> Option<Refused> {
+    if many == 0u64 || from > FREE { return .Some(.Nobody) }
+    if many > (if from == FREE { w.towns[town].idle() } else { w.towns[town].work[from] }) { return .Some(.NoHands) }
+    if duty is .Site(tx, ty) {
+        let .Some(c) = w.towns[town].crew_at(tx, ty) else { return .Some(.Gone) }
+        if c.hands + many > CREW { return .Some(.Crowded) }
+    }
+    .None
+}
+
+/// Sends `many` of the gang of the resource `from`, or of those with nothing to do when that is `FREE`, to other work.
+fn World.shift(mut w: World, land: Land, town: u64, from: u64, many: u64, duty: Duty) {
+    let now = w.now
+    w.towns[town].settle(now)
+    if from < FREE { w.towns[town].work[from] -= many }
+    match duty {
+        .Gang(r) => w.towns[town].work[r.index()] += many
+        .Rest => {}
+        .Site(tx, ty) => {
+            if (tx, ty) == WALLS {
+                let c = w.towns[town].masons
+                for _ in 0..many { c = c.joined(from, now, 0u64) }
+                w.masons_are(town, c)
+                w.tend(land, town)
+                return
+            }
+            let walk = w.walk_to(town, tx, ty)
+            for _ in 0..many {
+                let .Some(c) = w.towns[town].crew_at(tx, ty) else { break }
+                w.towns[town].set_crew(tx, ty, c.joined(from, now, walk))
+            }
+        }
+    }
+    w.tend(land, town)
+}
+
+fn World.man_site(mut w: World, land: Land, town: u64, tx: u64, ty: u64, hands: u64) {
+    if (tx, ty) == WALLS { w.man_walls(land, town, hands); return }
+    let .Some(was) = w.towns[town].crew_at(tx, ty) else { return }
+    let walk = w.walk_to(town, tx, ty)
+    let c = w.crew_of(land, town, was, hands, walk)
+    w.towns[town].set_crew(tx, ty, c)
+}
+
+/// The gang at the walls, and with them when each piece will stand.
+fn World.man_walls(mut w: World, land: Land, town: u64, hands: u64) {
+    let was = w.towns[town].masons
+    let c = w.crew_of(land, town, was, hands, 0u64)
+    w.masons_are(town, c)
+}
+
+/// So many at the walls from now on: what is still to be set is done as much sooner or later.
+priv fn World.masons_are(mut w: World, town: u64, c: Crew) {
+    let was = w.towns[town].masons
+    let now = w.now
+    let (from, to) = (crew_speed(std.num.max<u64>(was.hands, 1u64)), crew_speed(std.num.max<u64>(c.hands, 1u64)))
+    for i in 0..w.towns[town].pieces.len() {
+        let p = w.towns[town].pieces[i]
+        if !p.up && p.done > now { w.towns[town].pieces[i].done = now + std.num.max<u64>((p.done - now) * from / to, 1u64) }
+    }
+    w.towns[town].masons = c
+}
+
+/// The next site nobody is at, by its lowest tile, in the order they were asked for.
+priv fn Town.unmanned(t: Town) -> Option<(u64, u64)> {
+    for b in t.buildings { if b.ready > 0u64 && b.crew.hands == 0u64 { return .Some((b.tx, b.ty)) } }
+    if t.raising > 0u64 && t.lift.hands == 0u64 { for b in t.buildings { if b.kind == .Hall { return .Some((b.tx, b.ty)) } } }
+    .None
+}
+
+/// Sends those with nothing to do to the sites nobody is at.
+fn World.man_waiting(mut w: World, town: u64) {
+    while w.towns[town].idle() > 0u64 {
+        let .Some((tx, ty)) = w.towns[town].unmanned() else { return }
+        let .Some(site) = w.towns[town].crew_at(tx, ty) else { return }
+        let c = site.joined(FREE, w.now, w.walk_to(town, tx, ty))
+        w.towns[town].set_crew(tx, ty, c)
+    }
+}
+
+/// A crew whose site is done, or gone, goes on; `made` is what they have built. They no longer count at it.
+fn World.pass_on(mut w: World, land: Land, town: u64, c: Crew, made: Option<Kind>) {
+    let (hands, lent) = (c.hands, c.lent)
+    while hands > 0u64 {
+        let .Some((tx, ty)) = w.towns[town].unmanned() else { break }
+        let .Some(site) = w.towns[town].crew_at(tx, ty) else { break }
+        let next = site.joined(if lent > 0u64 { c.of } else { FREE }, w.now, w.walk_to(town, tx, ty))
+        w.towns[town].set_crew(tx, ty, next)
+        hands -= 1u64
+        lent = lent.saturating_sub(1u64)
+    }
+    let back = std.num.min<u64>(lent, hands)
+    w.go_back(land, town, c.of, back)
+    hands -= back
+    // Those who have made a field, a camp or a quarry are the first to work there.
+    let (at, room) = match made {
+        .Some(.Farm) => (Res.Food.index(), (5u64 * w.towns[town].standing(.Farm)).saturating_sub(w.towns[town].work[Res.Food.index()]))
+        .Some(.LumberCamp) => (Res.Wood.index(), CREW)
+        .Some(.Quarry) => (Res.Stone.index(), CREW)
+        _ => (0u64, 0u64)
+    }
+    w.go_back(land, town, at, std.num.min<u64>(hands, room))
+}

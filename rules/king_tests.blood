@@ -1,0 +1,262 @@
+/// The king: where he sleeps, who stands by him, how he is wounded and dies, and how a realm ends with him.
+namespace realm.rules.rules_tests
+
+fn court(mut w: realm.rules.World, l: realm.rules.Land, town: u64, deed: realm.rules.Deed) -> Option<realm.rules.Refused> {
+    w.order(l, town, .Court(deed))
+}
+
+/// A realm where nobody acts on their own.
+fn realm_of(l: realm.rules.Land) -> realm.rules.World {
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    w
+}
+
+/// A house that stands at once, and where it is.
+fn house(mut w: realm.rules.World, l: realm.rules.Land, town: u64, kind: realm.rules.Kind) -> realm.rules.Spot {
+    let .Some((tx, ty)) = w.free_plot(l, town, kind) else { assert false; return realm.rules.Spot { tx: 0u64, ty: 0u64 } }
+    w.towns[town].buildings.push(realm.rules.Building { kind, tx, ty })
+    realm.rules.Spot { tx, ty }
+}
+
+fn hall(w: realm.rules.World, town: u64) -> realm.rules.Spot {
+    let b = w.towns[town].buildings[0u64]
+    realm.rules.Spot { tx: b.tx, ty: b.ty }
+}
+
+fn throne(w: realm.rules.World, town: u64) -> realm.rules.Spot {
+    if w.view(town).king is .Some(k) { k.at } else { assert false; realm.rules.Spot { tx: 0u64, ty: 0u64 } }
+}
+
+fn alive(w: realm.rules.World, town: u64) -> bool { w.view(0u64).crowns[town].alive }
+
+test "a king sleeps in his hall; to another house he takes the road, and everybody there takes his place anew" {
+    let l = land()
+    let w = realm_of(l)
+    let home = house(mut w, l, 0u64, .House)
+    let at = throne(w, 0u64)
+    assert at.tx == hall(w, 0u64).tx && at.ty == hall(w, 0u64).ty
+    w.enlist(0u64, realm.rules.Troops { spearmen: 2u64 })
+    assert court(mut w, l, 0u64, .Put(.Guard(.Spearman), realm.rules.Spot { room: 0u64, place: 1u64, ..at })) is .None
+    assert court(mut w, l, 0u64, .Put(.King, home)) is .None
+    let k = w.view(0u64).king
+    assert k is .Some(t) && t.moving == w.now + realm.rules.MOVE && t.guard[0u64].room == realm.rules.ANY
+    assert court(mut w, l, 0u64, .Put(.King, hall(w, 0u64))) is .Some(.Court(.Away))
+    w.advance(l, realm.rules.MOVE)
+    let now = throne(w, 0u64)
+    // A house has its bed in the loft.
+    assert now.tx == home.tx && now.room == 1u64
+    assert w.view(0u64).king is .Some(t) && t.moving == 0u64
+}
+
+test "a guard are soldiers set aside: they stand one to a place, eat as before and go home when sent away" {
+    let l = land()
+    let w = realm_of(l)
+    w.enlist(0u64, realm.rules.Troops { spearmen: 3u64 })
+    let at = throne(w, 0u64)
+    let eats = w.towns[0u64].rate(.Food)
+    // Beside the king's bed.
+    let bed = realm.rules.Spot { room: 2u64, place: realm.rules.Layout.Hall.cell(2u64, 5u64, 3u64), ..at }
+    assert court(mut w, l, 0u64, .Put(.Guard(.Spearman), bed)) is .None
+    assert w.towns[0u64].soldiers() == 2u64 && w.towns[0u64].drafted == 1u64 && w.towns[0u64].rate(.Food) == eats
+    assert court(mut w, l, 0u64, .Put(.Guard(.Spearman), bed)) is .Some(.Court(.Taken))
+    assert court(mut w, l, 0u64, .Put(.Guard(.Archer), realm.rules.Spot { room: 0u64, ..at })) is .Some(.NoHands)
+    assert court(mut w, l, 0u64, .Put(.Nobody, bed)) is .None
+    assert w.towns[0u64].soldiers() == 3u64 && w.towns[0u64].drafted == 0u64
+    // Not in the bed itself, nor where the chest stands.
+    for (x, z) in [(1u64, 1u64), (5u64, 0u64)] {
+        assert court(mut w, l, 0u64, .Put(.Guard(.Spearman), realm.rules.Spot { room: 2u64, place: realm.rules.Layout.Hall.cell(2u64, x, z), ..at })) is .Some(.Court(.NoPlace))
+    }
+    // A double goes anywhere, to the bed if nothing is said, and costs gold once.
+    let gold = w.towns[0u64].has(.Gold, w.now)
+    let loft = house(mut w, l, 0u64, .House)
+    assert court(mut w, l, 0u64, .Put(.Double, realm.rules.Spot { room: 0u64, place: 0u64, ..loft })) is .None
+    assert court(mut w, l, 0u64, .Put(.Double, loft)) is .None
+    assert w.towns[0u64].has(.Gold, w.now) == gold - realm.rules.DOUBLE_GOLD
+    assert w.view(0u64).king is .Some(k) && k.double is .Some(d) && d.room == 1u64
+}
+
+test "the first blow wounds, a wound heals in two days, and a second blow before that kills" {
+    let l = land()
+    let w = realm_of(l)
+    w.towns[0u64].stock[realm.rules.Res.Gold.index()] = 40u64 * realm.rules.PART
+    assert !w.blow(0u64, .Army, 1u64, w.now)
+    assert alive(w, 0u64)
+    w.enlist(0u64, realm.rules.Troops { spearmen: 2u64 })
+    assert court(mut w, l, 0u64, .Ride(1u64, realm.rules.Troops { spearmen: 2u64 })) is .Some(.Court(.Wounded))
+    w.advance(l, realm.rules.HEAL)
+    assert w.view(0u64).king is .Some(k) && k.wounded == 0u64
+    assert !w.blow(0u64, .Army, 1u64, w.now)
+    w.advance(l, w.now + realm.rules.HEAL - 1u64)
+    let gold = w.towns[1u64].has(.Gold, w.now)
+    assert w.blow(0u64, .Army, 1u64, w.now)
+    assert !alive(w, 0u64) && w.view(0u64).king is .None
+    // His killer takes what was in the treasury, and his town stands.
+    assert w.towns[1u64].has(.Gold, w.now) == gold + 40u64 && w.towns[0u64].has(.Gold, w.now) == 0u64
+    assert w.towns[0u64].buildings.len() > 0u64
+    assert court(mut w, l, 0u64, .Put(.King, hall(w, 0u64))) is .Some(.Court(.NoKing))
+    assert w.order(l, 0u64, .Work(.Wood, 1u64)) is .None
+}
+
+test "when the keep falls the guard fight; wounded, he gets out by night to another house, or dies where there is none" {
+    let l = land()
+    let fled = 0u64
+    let died = 0u64
+    for seed in 0..12u64 {
+        let w = realm_of(l)
+        w.seed = seed
+        w.towns[0u64].level = 3u64
+        let other = house(mut w, l, 0u64, .House)
+        let left = w.sack(l, 0u64, 1u64, realm.rules.Troops { spearmen: 30u64 }, 0u64)
+        assert left.total() == 30u64
+        if alive(w, 0u64) {
+            fled += 1u64
+            assert w.view(0u64).king is .Some(k) && k.wounded > w.now && k.at.tx == other.tx && k.moving > w.now
+        } else { died += 1u64 }
+    }
+    assert fled > 0u64 && died > 0u64
+    let w = realm_of(l)
+    w.towns[0u64].level = 3u64
+    let _ = w.sack(l, 0u64, 1u64, realm.rules.Troops { spearmen: 30u64 }, 0u64)
+    assert !alive(w, 0u64)
+    // A guard that is strong enough holds him safe.
+    let held = realm_of(l)
+    held.towns[0u64].level = 3u64
+    held.enlist(0u64, realm.rules.Troops { archers: 10u64 })
+    let at = hall(held, 0u64)
+    for _ in 0..10u64 { assert court(mut held, l, 0u64, .Put(.Guard(.Archer), at)) is .None }
+    let _ = held.sack(l, 0u64, 1u64, realm.rules.Troops { spearmen: 4u64 }, 0u64)
+    assert alive(held, 0u64) && held.view(0u64).king is .Some(k) && k.wounded == 0u64
+}
+
+test "a king who rides fights a fifth better with his guard, and comes home to them" {
+    let l = land()
+    let come = realm.rules.Troops { spearmen: 12u64 }
+    let stand = realm.rules.Troops { spearmen: 12u64 }
+    let (without, led) = (0u64, 0u64)
+    for seed in 0..20u64 {
+        let w = realm_of(l)
+        w.seed = seed
+        without += w.fight(come, stand, 0u64).attackers.total()
+        let v = realm_of(l)
+        v.seed = seed
+        led += v.fight_led(come, stand, 0u64, true).attackers.total()
+    }
+    assert led > without
+    let w = at_war(l, realm.rules.Troops { spearmen: 20u64 }, realm.rules.Troops {})
+    let at = throne(w, 0u64)
+    assert court(mut w, l, 0u64, .Put(.Guard(.Spearman), realm.rules.Spot { room: realm.rules.ANY, ..at })) is .None
+    assert court(mut w, l, 0u64, .Ride(1u64, realm.rules.Troops { spearmen: 10u64 })) is .None
+    assert w.towns[0u64].groups.len() == 2u64 && w.towns[0u64].groups[1u64].troops.spearmen == 11u64
+    assert w.view(0u64).king is .Some(k) && k.riding is .Some(_)
+    assert court(mut w, l, 0u64, .Put(.King, at)) is .Some(.Court(.Away))
+    rest(mut w, l, 0u64)
+    assert w.view(0u64).king is .Some(k) && k.riding is .None && k.guard.len() == 1u64
+    assert w.towns[0u64].drafted == 1u64 && w.towns[0u64].soldiers() == 19u64
+}
+
+test "an army that is wiped out leaves its king wounded, to walk home alone" {
+    let l = land()
+    let w = at_war(l, realm.rules.Troops { spearmen: 2u64 }, realm.rules.Troops { archers: 30u64 })
+    assert court(mut w, l, 0u64, .Ride(1u64, realm.rules.Troops { spearmen: 2u64 })) is .None
+    while w.reports.len() == 0u64 && w.now < 2u64 * realm.rules.DAY { w.advance(l, w.now + 60u64) }
+    assert w.towns[0u64].groups.len() == 0u64
+    assert w.view(0u64).king is .Some(k) && k.riding is .None && k.wounded > w.now && k.moving > w.now
+}
+
+test "a friend who welcomes him shelters a king, and knows where he sleeps" {
+    let l = land()
+    let w = realm_of(l)
+    assert court(mut w, l, 0u64, .Shelter(1u64)) is .Some(.Court(.NotWelcome))
+    assert court(mut w, l, 1u64, .Welcome(0u64, true)) is .None
+    assert court(mut w, l, 0u64, .Shelter(1u64)) is .None
+    let there = w.view(0u64).king
+    assert there is .Some(k) && k.host == 1u64 && k.moving > w.now + realm.rules.MOVE
+    assert w.view(1u64).guests.len() == 1u64 && w.view(1u64).guests[0u64].town == 0u64
+    assert w.view(2u64).guests.len() == 0u64
+}
+
+test "a king is dead: his town swears to another or stays a free company that is hired" {
+    let l = land()
+    let w = realm_of(l)
+    assert court(mut w, l, 0u64, .Swear(.Some(1u64))) is .Some(.Court(.Crowned))
+    assert !w.blow(1u64, .Army, 2u64, 0u64) && w.blow(1u64, .Army, 2u64, 0u64)
+    w.enlist(1u64, realm.rules.Troops { spearmen: 4u64 })
+    w.towns[0u64].stock[realm.rules.Res.Gold.index()] = 100u64 * realm.rules.PART
+    let three = realm.rules.Troops { spearmen: 3u64 }
+    assert court(mut w, l, 0u64, .Hire(1u64, three)) is .None
+    assert w.towns[1u64].soldiers() == 1u64 && w.towns[0u64].armed() == 3u64
+    assert w.towns[0u64].has(.Gold, w.now) == 100u64 - 3u64 * realm.rules.HIRE_GOLD
+    rest(mut w, l, 0u64)
+    assert w.towns[0u64].soldiers() == 3u64 && w.towns[0u64].groups.len() == 1u64
+    assert court(mut w, l, 1u64, .Swear(.Some(0u64))) is .None
+    assert court(mut w, l, 0u64, .Hire(1u64, realm.rules.Troops { spearmen: 1u64 })) is .Some(.Court(.NotACompany))
+}
+
+test "the last king alive wins the realm, those sworn to him with him, and then it stands still" {
+    let l = land()
+    let w = realm_of(l)
+    for t in 1..w.towns.len() {
+        assert !w.over()
+        let _ = w.blow(t, .Army, 0u64, 0u64)
+        let _ = w.blow(t, .Army, 0u64, 0u64)
+        if t == 1u64 { assert court(mut w, l, 1u64, .Swear(.Some(0u64))) is .None }
+    }
+    assert w.over() && w.winner is .Some(k) && k == 0u64
+    assert w.wins(0u64) && w.wins(1u64) && !w.wins(2u64)
+    let was = print(w)
+    w.advance(l, w.now + 3u64 * realm.rules.DAY)
+    assert print(w) == was
+    assert w.order(l, 0u64, .Train(.Villager)) is .Some(.Over)
+}
+
+test "an army that comes in the quiet hours waits outside until they end" {
+    let l = land()
+    let w = at_war(l, realm.rules.Troops { spearmen: 20u64 }, realm.rules.Troops {})
+    let _ = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 10u64 }, .Town(1u64))
+    while w.battles.len() == 0u64 && w.now < 2u64 * realm.rules.DAY { w.advance(l, w.now + 60u64) }
+    // The second they come to the wall in a world with no quiet hours.
+    let there = w.now
+    w = at_war(l, realm.rules.Troops { spearmen: 20u64 }, realm.rules.Troops {})
+    let id = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 10u64 }, .Town(1u64))
+    let from = realm.rules.hour_of(there)
+    assert court(mut w, l, 1u64, .Quiet(.Some(from))) is .None
+    w.advance(l, there + realm.rules.HOUR)
+    assert w.reports.len() == 0u64 && w.battles.len() == 0u64
+    let next = w.towns[0u64].groups[index_of(w, 0u64, id)].next
+    assert next >= there + 7u64 * realm.rules.HOUR && !w.quiet_at(1u64, next)
+    rest(mut w, l, 0u64)
+    assert w.reports.len() == 1u64
+}
+
+test "a refuge is a house: he goes to its bed, whatever room was named" {
+    let l = land()
+    let w = realm_of(l)
+    w.towns[0u64].level = 3u64
+    let other = house(mut w, l, 0u64, .House)
+    assert court(mut w, l, 0u64, .Refuge(realm.rules.Spot { room: 4u64, ..other })) is .None
+    assert w.view(0u64).king is .Some(k) && k.refuge is .Some(r) && r.room == realm.rules.ANY
+}
+
+test "a guard riding with the king cannot be sent home from the road" {
+    let l = land()
+    let w = at_war(l, realm.rules.Troops { spearmen: 20u64 }, realm.rules.Troops {})
+    let at = throne(w, 0u64)
+    let door = realm.rules.Spot { room: realm.rules.ANY, ..at }
+    assert court(mut w, l, 0u64, .Put(.Guard(.Spearman), door)) is .None
+    assert court(mut w, l, 0u64, .Ride(1u64, realm.rules.Troops { spearmen: 10u64 })) is .None
+    assert court(mut w, l, 0u64, .Put(.Nobody, door)) is .Some(.Court(.Empty))
+    assert w.towns[0u64].soldiers() == 9u64 && w.towns[0u64].armed() == 20u64
+}
+
+test "shut gates turn traders away" {
+    let l = land()
+    let w = realm_of(l)
+    w.towns[0u64].carts = 2u64
+    assert court(mut w, l, 1u64, .Gates(true)) is .None
+    assert w.order(l, 0u64, .Trade(1u64, realm.rules.goods(.Wood, 100u64), realm.rules.goods(.Food, 50u64))) is .None
+    let had = w.towns[1u64].has(.Wood, w.parties[0u64].arrives)
+    w.advance(l, w.parties[0u64].arrives)
+    assert w.parties[0u64].load.wood == 100u64 && w.towns[1u64].has(.Wood, w.now) == had
+}
+

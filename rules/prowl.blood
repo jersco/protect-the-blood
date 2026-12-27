@@ -1,0 +1,553 @@
+/// The three ways to win, where they meet on the open land: an assassin walks by hand into another king's town, past its
+/// watch, over its wall and through a door; a king leaves his house and hides by a fire somewhere out there; and whoever
+/// looks for him goes by his tracks, by the light of the fire and by what a full moon shows.
+namespace realm.rules
+
+/// A king's tracks on a tile, and when he made them.
+@derive(Copy, std.Json)
+pub struct Track { pub town: u64, pub tile: u64, pub at: u64 }
+
+/// Another king's fire that somebody of a town has seen, and when.
+@derive(Copy, std.Json)
+pub struct Fire { pub by: u64, pub town: u64, pub tile: u64, pub at: u64 }
+
+/// How long tracks last, and how many there are at the most.
+pub const TRACKS_LAST: u64 = 3u64 * DAY
+priv const TRACKS: u64 = 900u64
+/// A king who hides stays until he is told otherwise.
+priv const FOREVER: u64 = 1000u64 * DAY
+/// From how far a fire is seen by day, how much farther by night and for each man who sits by it with him, and how many
+/// of his guard a king takes along.
+priv const FIRE_SEEN: u64 = 6u64
+priv const FIRE_BY_NIGHT: u64 = 3u64
+pub const BODYGUARD: u64 = 3u64
+/// How long a computer neighbour's assassin looks for a king who is not at home.
+priv const SEEK: u64 = 3u64 * DAY
+/// How near one has to be to a house to break into it, from its walls.
+priv const AT_DOOR: u64 = 2u64
+
+/// How a player means to win. Each makes its own way easier, and leaves the others open.
+@derive(Copy, Eq, std.Json)
+pub enum Path {
+    /// The next assassin is ready in half the time, and gold for the road.
+    Hunter
+    /// Wood and stone to begin with, and walls that go up twice as fast.
+    Warden
+    /// A king whose fire is seen from less far, and whose tracks fade in half the time.
+    Ghost
+}
+
+/// The way a town goes: a computer neighbour's lies in its temper.
+pub fn World.path(w: World, k: u64) -> Option<Path> {
+    if w.towns[k].bot { .Some(match w.temper(k) { .Bold => .Hunter, .Careful => .Warden, .Treacherous => .Ghost }) } else { w.kings[k].path }
+}
+
+/// Whether you have still to say how you mean to win.
+pub fn World.at_the_fork(w: World, k: u64) -> bool { w.crowned(k) && w.path(k) is .None }
+
+/// How long the tracks of a town's king last.
+priv fn World.tracks_last(w: World, k: u64) -> u64 { if w.path(k) == .Some(.Ghost) { TRACKS_LAST / 2u64 } else { TRACKS_LAST } }
+
+/// An assassin at home, as every town begins with one.
+fn first_blade(town: u64) -> Blade { Blade { owner: town, target: town, doing: .Ready } }
+
+/// How long the next one takes: longer after every one that was lost.
+pub fn World.raising(w: World, town: u64) -> u64 { RAISE * std.num.min<u64>(1u64 + w.kings[town].lost, 5u64) / (if w.path(town) == .Some(.Hunter) { 2u64 } else { 1u64 }) }
+
+/// Whether a town's king is hiding by a fire of his own, and where.
+pub fn World.camp(w: World, k: u64) -> Option<(u64, u64)> {
+    if !w.kings[k].camp { return .None }
+    if w.abroad(k) is .Some(at) { .Some((at.tx, at.ty)) } else { .None }
+}
+
+/// How many of his guard are with a king who is out.
+fn World.bodyguard(w: World, k: u64) -> u64 { std.num.min<u64>(w.kings[k].guard.len(), BODYGUARD) }
+
+/// From how many tiles off a king's fire is seen now.
+pub fn World.fire_seen(w: World, k: u64) -> u64 { (if w.path(k) == .Some(.Ghost) { FIRE_SEEN / 2u64 } else { FIRE_SEEN }) + w.bodyguard(k) + (if night(w.now) { FIRE_BY_NIGHT } else { 0u64 }) }
+
+/// The hour at which somebody who has found your king's fire strikes, if one has and you do not go to meet them.
+pub fn World.hunted(w: World, k: u64) -> Option<u64> {
+    for b in w.blades { if b.doing is .Fighting(until) && b.aim is .None && b.target == k { return .Some(until) } }
+    .None
+}
+
+fn World.hunter(w: World, k: u64) -> Option<u64> {
+    for i in 0..w.blades.len() { if w.blades[i].doing is .Fighting(_) && w.blades[i].aim is .None && w.blades[i].target == k { return .Some(i) } }
+    .None
+}
+
+/// The fires of other kings that somebody of a town has seen.
+pub fn World.fires(w: World, me: u64) -> Vec<Fire> { [f for f in w.found if f.by == me && w.crowned(f.town)] }
+
+/// The tracks other kings have left about a tile, the freshest last.
+pub fn World.tracks_by(w: World, size: u64, me: u64, tx: u64, ty: u64, reach: u64) -> Vec<Track> {
+    [t for t in w.tracks if t.town != me && t.at + w.tracks_last(t.town) > w.now && w.crowned(t.town) && far_sq(t.tile % size, t.tile / size, tx, ty) <= reach * reach]
+}
+
+/// A hero has come to a tile: a king leaves tracks there, and whoever comes near a fire has seen it.
+fn World.comes_by(mut w: World, land: Land, town: u64, who: Hero, tx: u64, ty: u64) {
+    let now = w.now
+    if who == .King {
+        w.tracks.push(Track { town, tile: ty * land.size + tx, at: now })
+        if w.tracks.len() > TRACKS {
+            let kept = [t for t in w.tracks if t.at + TRACKS_LAST > now]
+            w.tracks = move kept
+            if w.tracks.len() > TRACKS { let _ = (try w.tracks.remove(0u64)).ok() }
+        }
+    }
+    for k in 0..w.kings.len() {
+        if k == town { continue }
+        let .Some((cx, cy)) = w.camp(k) else { continue }
+        let off = far_sq(cx, cy, tx, ty)
+        let near = w.fire_seen(k)
+        // Whoever sits by the fire hears somebody about before they are there.
+        if off <= 4u64 * near * near && !w.alarmed_by_tracks(k) { w.notice(k, .Tracks, .None) }
+        if off > near * near { continue }
+        let kept = [f for f in w.found if f.by != town || f.town != k]
+        w.found = move kept
+        w.found.push(Fire { by: town, town: k, tile: cy * land.size + cx, at: now })
+    }
+}
+
+/// Whether a town was told of tracks in the last hours already.
+priv fn World.alarmed_by_tracks(w: World, k: u64) -> bool {
+    for s in w.signs { if s.town == k && s.omen == .Tracks && s.at + 6u64 * HOUR > w.now { return true } }
+    false
+}
+
+fn World.prowl_refusal(w: World, land: Land, town: u64, deed: Deed) -> Option<Refused> {
+    match deed {
+        .Follow(_) => if w.at_the_fork(town) { .None } else { no(.Already) }
+        .Camp(on) => {
+            let .Some(at) = w.abroad(town) else { return no(.NotOut) }
+            if on == w.kings[town].camp { return no(.Already) }
+            if on { for t in w.towns { if t.steps(at.tx, at.ty) <= RING + 6u64 { return no(.NearTown) } } }
+            .None
+        }
+        .Break(t, tx, ty, entry, _) => {
+            let .Some(at) = w.stray(town, .Assassin) else { return no(.NotOut) }
+            if t >= w.towns.len() || t == town { return no(.NoHouse) }
+            let .Some(plan) = w.plan_at(t, tx, ty) else { return no(.NoHouse) }
+            if plan.entry(entry) is .None { return no(.NoHouse) }
+            for b in w.towns[t].buildings { if b.tx == tx && b.ty == ty && b.lot().off(at.tx, at.ty) > AT_DOOR { return no(.TooFar) } }
+            .None
+        }
+        .Cut(t, _) => if t >= w.towns.len() || t == town || w.stray(town, .Assassin) is .None { no(.NotOut) } else { .None }
+        .Felled(k) => {
+            if k >= w.kings.len() || k == town { return no(.NoKing) }
+            let .Some((cx, cy)) = w.camp(k) else { return no(.NotThere) }
+            for who in [Hero.King, .Assassin] { if w.stray(town, who) is .Some(at) && far_sq(at.tx, at.ty, cx, cy) <= 12u64 * 12u64 { return .None } }
+            no(.TooFar)
+        }
+        .Slain => if w.hunter(town) is .None { no(.NoFight) } else { .None }
+        _ => .None
+    }
+}
+
+fn World.prowl_deed(mut w: World, land: Land, town: u64, deed: Deed) {
+    let now = w.now
+    match deed {
+        .Follow(path) => {
+            w.kings[town].path = .Some(path)
+            w.towns[town].gain(match path { .Hunter => Goods { gold: 80u64, food: 60u64 }, .Warden => Goods { wood: 200u64, stone: 160u64 }, .Ghost => Goods { food: 120u64, gold: 30u64 } }, now)
+        }
+        .Camp(on) => {
+            w.halt(town, .King)
+            w.kings[town].camp = on
+            w.kings[town].moving = now + (if on { FOREVER } else { ABROAD })
+        }
+        .Break(t, tx, ty, entry, awake) => {
+            let .Some(i) = w.blade_of(town) else { return }
+            let .Some(at) = w.stray(town, .Assassin) else { return }
+            w.halt(town, .Assassin)
+            w.missions.push(Mission { owner: town, target: t })
+            let seen: Vec<RoomView> = if w.blades[i].target == t { w.blades[i].seen.clone() } else { [] }
+            let (room, place) = (w.plan_at(t, tx, ty) ?? .Single).bed()
+            let aim = Aim { spot: Spot { tx, ty, room, place }, entry }
+            w.blades[i] = Blade { owner: town, target: t, doing: .Fighting(now + TO_ARMS), road: .Woods, seen, aim: .Some(aim), warned: now, struck: awake, mission: w.missions.len() - 1u64, street: .Some(at) }
+        }
+        .Cut(t, unit) => w.cut_down(t, Troops {}.with(unit, 1u64))
+        .Felled(k) => {
+            w.tell_all(.Attacked(k))
+            w.slay(k, if w.stray(town, .Assassin) is .Some(_) { .Assassin } else { .Army }, .Some(town), now)
+        }
+        .Slain => if w.hunter(town) is .Some(i) { w.caught(i) }
+        _ => {}
+    }
+}
+
+/// Whatever a king does out there but sit still, his fire is out.
+fn World.breaks_camp(mut w: World, town: u64) {
+    if !w.kings[town].camp { return }
+    w.kings[town].camp = false
+    w.kings[town].moving = w.now + ABROAD
+}
+
+/// An assassin who falls in another king's town, or by his fire, does not come home. Says whether it was so.
+fn World.falls_there(mut w: World, i: u64, at: Stray) -> bool {
+    let town = w.blades[i].owner
+    for t in 0..w.towns.len() {
+        if t == town { continue }
+        let by_fire = if w.camp(t) is .Some((cx, cy)) { far_sq(cx, cy, at.tx, at.ty) <= 144u64 } else { false }
+        if w.towns[t].steps(at.tx, at.ty) > RING + 5u64 && !by_fire { continue }
+        w.missions.push(Mission { owner: town, target: t })
+        w.blades[i].target = t
+        w.blades[i].mission = w.missions.len() - 1u64
+        w.caught(i)
+        return true
+    }
+    false
+}
+
+/// The rooms an assassin has been through by hand are remembered as they left them.
+fn World.saw_rooms(mut w: World, i: u64, spot: Spot, rooms: u64) {
+    let house = w.house_of(w.blades[i].target, spot.tx, spot.ty)
+    let kept = [r.clone() for r in w.remembered(i) if r.tx != spot.tx || r.ty != spot.ty || rooms & (1u64 << r.room) == 0u64]
+    for r in house { if rooms & (1u64 << r.room) != 0u64 { kept.push(r.clone()) } }
+    w.blades[i].seen = move kept
+}
+
+/// The fight by a king's fire with nobody's hand in it: in the dark, with the few men he has there.
+fn World.camp_fight(mut w: World, land: Land, i: u64) {
+    let (k, owner) = (w.blades[i].target, w.blades[i].owner)
+    let at = w.camp(k) ?? (w.towns[k].tx, w.towns[k].ty)
+    if w.camp(k) is .None {
+        // He was gone when they came.
+        w.blades[i].doing = .Roaming(Stray { tx: at.0, ty: at.1, since: w.now })
+        w.go_home(land, i)
+        return
+    }
+    let plan = Layout.Single
+    let (room, place) = plan.bed()
+    let faces: Vec<Face> = [Face { place, who: .King }]
+    let near = posts(plan)
+    for n in 0..std.num.min<u64>(w.bodyguard(k), near.len()) { faces.push(Face { place: near[n].1, who: .Guard(w.kings[k].guard[n].unit) }) }
+    let rooms: Vec<RoomView> = [RoomView { tx: at.0, ty: at.1, plan, room, at: w.now, built: 0u64, faces }]
+    let aim = Aim { spot: Spot { tx: at.0, ty: at.1, room, place }, entry: .Door }
+    let weak = w.kings[k].wounded > w.now
+    let duel = duel_in(plan, rooms, aim, weak, weak, w.hides(owner), mix(w.seed, w.now, i))
+    duel.play_out()
+    let o = duel.outcome()
+    w.blades[i].doing = .Roaming(Stray { tx: at.0, ty: at.1, since: w.now })
+    match o.end {
+        .Killed => {
+            w.tell_all(.Attacked(k))
+            w.slay(k, .Assassin, .Some(owner), w.now)
+            if w.blade_of(owner) is .Some(own) { w.go_home(land, own) }
+        }
+        .Caught => w.caught(i)
+        .Away => {
+            w.notice(k, .Blood, .None)
+            if o.wounded { w.kings[k].wounded = w.now + w.heal_time(k) }
+            w.go_home(land, i)
+        }
+    }
+}
+
+/// How a neighbour who trusts no wall hides his king: out by himself, to somewhere in the woods, and home when hurt.
+fn World.hide_habit(mut w: World, land: Land, town: u64) {
+    if w.temper(town) != .Treacherous || w.now < DAY { return }
+    let hurt = w.kings[town].wounded > w.now
+    if w.abroad(town) is .Some(at) {
+        if hurt { let _ = w.order(land, town, .Court(.Home(.King))); return }
+        if w.errand(town, .King) is .Some(_) { return }
+        if !w.kings[town].camp {
+            if w.order(land, town, .Court(.Camp(true))) is .Some(_) { w.goes_hiding(land, town, at) }
+            return
+        }
+        // Somebody was about: he does not wait for them. Else he stays a week or so.
+        let near = w.alarmed_by_tracks(town)
+        if near && w.roll(6u64) == 0u64 || w.roll(300u64) == 0u64 { w.goes_hiding(land, town, at) }
+        return
+    }
+    if hurt || !w.housed(town) || w.kings[town].host != town || w.roll(30u64) != 0u64 { return }
+    if w.order(land, town, .Court(.Out(.King))) is .Some(_) { return }
+    if w.abroad(town) is .Some(at) { w.goes_hiding(land, town, at) }
+}
+
+/// Off to a place in the woods or hills that is far from every town.
+priv fn World.goes_hiding(mut w: World, land: Land, town: u64, at: Stray) {
+    for _ in 0..8u64 {
+        let (x, y) = (at.tx.to_i64() + w.roll(56u64).to_i64() - 28i64, at.ty.to_i64() + w.roll(56u64).to_i64() - 28i64)
+        if x < 4i64 || y < 4i64 || x + 4i64 >= land.size.to_i64() || y + 4i64 >= land.size.to_i64() { continue }
+        let (tx, ty) = (x.to_u64(), y.to_u64())
+        if !land.walkable(tx, ty) || !(land.at(tx, ty) is .Wood | .Hills | .Dry) { continue }
+        let lonely = true
+        for t in w.towns { if t.steps(tx, ty) < RING + 9u64 { lonely = false } }
+        for l in w.lairs { if far_sq(l.tx, l.ty, tx, ty) < 36u64 { lonely = false } }
+        if !lonely { continue }
+        if w.order(land, town, .Court(.Headed(.King, tx, ty))) is .None { return }
+    }
+    let _ = w.order(land, town, .Court(.Home(.King)))
+}
+
+/// Nobody was in any house of theirs: he must be out on the land, and there the assassin looks for him.
+fn World.begins_to_seek(mut w: World, land: Land, i: u64) {
+    let t = w.blades[i].target
+    let (tx, ty) = door(land, w.walls(), w.towns[t].hall())
+    w.blades[i].doing = .Roaming(Stray { tx, ty, since: w.now })
+    w.blades[i].seeks = w.now
+}
+
+/// A computer neighbour's assassin on the land: after tracks, to where the moon showed him, or up and down the country.
+fn World.seek_habit(mut w: World, land: Land, town: u64, i: u64, at: Stray) {
+    let t = w.blades[i].target
+    if !w.crowned(t) || w.now > w.blades[i].seeks + SEEK { let _ = w.order(land, town, .Court(.Home(.Assassin))); return }
+    if w.camp(t) is .Some((cx, cy)) {
+        let near = w.fire_seen(t)
+        if far_sq(cx, cy, at.tx, at.ty) <= near * near {
+            w.halt(town, .Assassin)
+            if w.towns[t].bot { w.blades[i].aim = .None; w.camp_fight(land, i) }
+            else { w.blades[i].aim = .None; w.blades[i].doing = .Fighting(w.now + TO_ARMS); w.notice(t, .Stranger, .None) }
+            return
+        }
+    }
+    if w.errand(town, .Assassin) is .Some(_) { return }
+    // The freshest of his tracks about here.
+    let to: Option<(u64, u64)> = .None
+    let best = 0u64
+    for k in w.tracks {
+        let (x, y) = (k.tile % land.size, k.tile / land.size)
+        if k.town == t && k.at >= best && k.at + w.tracks_last(t) > w.now && far_sq(x, y, at.tx, at.ty) <= 100u64 { best = k.at; to = .Some((x, y)) }
+    }
+    if to is .Some(p) && p != (at.tx, at.ty) && w.order(land, town, .Court(.Headed(.Assassin, p.0, p.1))) is .None { return }
+    if moon_up(w.now) && w.camp(t) is .Some((cx, cy)) {
+        let (gx, gy) = (cx / GLIMPSE * GLIMPSE + GLIMPSE / 2u64, cy / GLIMPSE * GLIMPSE + GLIMPSE / 2u64)
+        if w.order(land, town, .Court(.Headed(.Assassin, gx, gy))) is .None { return }
+    }
+    for _ in 0..6u64 {
+        let x = w.towns[t].tx.to_i64() + w.roll(90u64).to_i64() - 45i64
+        let y = w.towns[t].ty.to_i64() + w.roll(90u64).to_i64() - 45i64
+        if x < 2i64 || y < 2i64 || x + 2i64 >= land.size.to_i64() || y + 2i64 >= land.size.to_i64() { continue }
+        if w.order(land, town, .Court(.Headed(.Assassin, x.to_u64(), y.to_u64()))) is .None { return }
+    }
+}
+
+// What stands on the piece of land a walk is played on.
+
+/// How hard the tiles of a town's wall are to climb, and its gates when they are shut: by night, and when its king says so.
+fn World.climbs(w: World, t: u64, tx: u64, ty: u64) -> (bool, u8) {
+    let town = w.towns[t]
+    let closed = w.shut_gates(t) || night(w.now)
+    if town.wall > 0u64 && town.steps(tx, ty) == RING {
+        let hard = if town.wall > 1u64 { 2u8 } else { 1u8 }
+        return (!town.gate(tx, ty) || closed, hard)
+    }
+    if town.piece_at(tx, ty) is .Some(k) && town.pieces[k].stands() {
+        let p = town.pieces[k]
+        return (!p.gate || closed, if p.stone { 2u8 } else { 1u8 })
+    }
+    (false, 0u8)
+}
+
+/// How many keep watch in the streets of a town: two at the hall's door even where there are no soldiers.
+fn World.street_watch(w: World, t: u64) -> u64 { 3u64 + std.num.min<u64>(w.towns[t].garrison().total() * 2u64 / 3u64, 10u64) }
+
+/// How many of a town's people are about in its streets: few by night.
+fn World.street_folk(w: World, t: u64) -> u64 {
+    let all = std.num.min<u64>(3u64 + w.towns[t].villagers / 4u64, 9u64)
+    if night(w.now) { all / 3u64 } else { all }
+}
+
+/// The point of a walk in the middle of a tile, which may lie beside the piece it is played on.
+priv fn Walk.spot(k: Walk, tx: u64, ty: u64) -> (i64, i64) {
+    let side = FINE.to_i64() * CELL
+    ((tx.to_i64() - k.x0.to_i64()) * side + side / 2i64, (ty.to_i64() - k.y0.to_i64()) * side + side / 2i64)
+}
+
+/// Where on a walk the house is that a king sleeps in, at its lower side: only for trying things out.
+pub fn World.lair_of(w: World, k: Walk, t: u64) -> (i64, i64) {
+    if w.camp(t) is .Some((x, y)) { return k.spot(x, y) }
+    let at = w.kings[t].at
+    let home: Option<Building> = .None
+    for b in w.towns[t].buildings { if b.tx == at.tx && b.ty == at.ty { home = .Some(b); break } }
+    let .Some(b) = home else { return k.spot(at.tx, at.ty) }
+    let (x, y) = b.lot().middle()
+    let off = for n in 1..8u64 { if b.lot().off(x, y + n) > 0u64 { break n } } else { 3u64 }
+    k.spot(x, y + off)
+}
+
+/// Whether a point is on the piece, and not right at its edge.
+priv fn within(p: (i64, i64)) -> bool {
+    let most = (PIECE * FINE).to_i64() * CELL - 200i64
+    p.0 > 200i64 && p.1 > 200i64 && p.0 < most && p.1 < most
+}
+
+/// The watch of the towns and those at the fires, as far as they stand on this piece and are not `there` yet.
+fn World.populate_watch(w: World, land: Land, me: u64, mut k: Walk) {
+    let there: Vec<u64> = [b.name for b in k.duel.all if b.name > 0u64]
+    let who = k.who
+    let new: Vec<Fighter> = []
+    let floor = k.duel.floors[0u64].clone()
+    k.duel.bells = []
+    if who == .Assassin {
+        for t in 0..w.towns.len() {
+            if t == me || w.towns[t].tx + 40u64 < k.x0 || w.towns[t].ty + 40u64 < k.y0 || w.towns[t].tx > k.x0 + PIECE + 20u64 || w.towns[t].ty > k.y0 + PIECE + 20u64 { continue }
+            let (cx, cy) = (w.towns[t].tx, w.towns[t].ty)
+            let (dx, dy) = door(land, w.walls(), w.towns[t].hall())
+            let archers = w.towns[t].garrison().archers
+            let walled = w.towns[t].wall > 0u64
+            let hall = k.spot(dx, dy)
+            if within(hall) { let (bx, bz) = floor.near(hall.0, hall.1); k.duel.bells.push((TOWN_PACK + t, bx, bz)) }
+            // From door to door, each by a round of their own.
+            let doors: Vec<(i64, i64)> = []
+            for b in w.towns[t].buildings { if b.ready == 0u64 && b.kind != .Tower { let (x, y) = door(land, w.walls(), b.lot()); let p = k.spot(x, y); doors.push(if within(p) { floor.near(p.0, p.1) } else { p }) } }
+            for n in 0..(if doors.len() < 2u64 { 0u64 } else { w.street_folk(t) }) {
+                let name = TOWN_PACK + t * 100u64 + 50u64 + n
+                if there.contains(name) || k.felled.contains(name) { continue }
+                let round: Vec<(i64, i64)> = []
+                let first = mix(w.seed, t, n + 60u64) % doors.len()
+                for i in 0..4u64 { round.push(doors[(first + i * (1u64 + n % 3u64)) % doors.len()]) }
+                let (hx, hz) = round[0u64]
+                // Somewhere on the way to the next.
+                let (x, z) = floor.near((round[0u64].0 + round[1u64].0) / 2i64, (round[0u64].1 + round[1u64].1) / 2i64)
+                if !within((x, z)) || !within((hx, hz)) { continue }
+                new.push(Fighter { who: .Folk, floor: 0u64, x, z, home_x: hx, home_z: hz, fx: 71i64, fz: 71i64, life: 20i64, most: 20i64, pack: TOWN_PACK + t, name, round, leg: 1u64 })
+            }
+            // One on every tower, whoever else there is.
+            let high = 0u64
+            for b in w.towns[t].buildings {
+                if b.kind != .Tower || b.ready > 0u64 || high == TOWERS { continue }
+                let name = TOWN_PACK + t * 100u64 + 40u64 + high
+                high += 1u64
+                let (x, z) = k.spot(b.tx, b.ty)
+                if there.contains(name) || k.felled.contains(name) || !within((x, z)) { continue }
+                let life = prowess(.Guard(.Archer)).life
+                new.push(Fighter { who: .Guard(.Archer), floor: 0u64, x, z, home_x: x, home_z: z, fx: 71i64, fz: 71i64, life, most: life, pack: TOWN_PACK + t, name, aloft: std.num.min<u64>(w.towns[t].level, 3u64).to_u8(), eye_x: x + 900i64, eye_z: z })
+            }
+            for n in 0..w.street_watch(t) {
+                let name = TOWN_PACK + t * 100u64 + n
+                if there.contains(name) || k.felled.contains(name) { continue }
+                let round: Vec<(i64, i64)> = []
+                let from = k.spot(dx, dy)
+                if n < 2u64 { from = (from.0 + (if n == 0u64 { -220i64 } else { 220i64 }), from.1 + 120i64) }
+                else if walled && n % 3u64 == 0u64 {
+                    // Inside one of the gates.
+                    let g = (n / 3u64) % 4u64
+                    from = match g { 0u64 => k.spot(cx, cy + RING - 2u64), 1u64 => k.spot(cx + RING - 2u64, cy), 2u64 => k.spot(cx, cy - RING + 2u64), _ => k.spot(cx - RING + 2u64, cy) }
+                } else {
+                    // Round and round, near the hall or along the edge, each from another corner.
+                    let r = if n % 2u64 == 0u64 { 5u64 } else { 8u64 }
+                    let all = [k.spot(cx + r, cy), k.spot(cx + r, cy + r), k.spot(cx, cy + r), k.spot(cx - r, cy + r), k.spot(cx - r, cy), k.spot(cx - r, cy - r), k.spot(cx, cy - r), k.spot(cx + r, cy - r)]
+                    let first = mix(w.seed, t, n) % 8u64
+                    for i in 0..8u64 {
+                        let p = all[if n % 4u64 < 2u64 { (first + i) % 8u64 } else { (first + 8u64 - i) % 8u64 }]
+                        round.push(if within(p) { floor.near(p.0, p.1) } else { p })
+                    }
+                    from = round[0u64]
+                }
+                if !within(from) { continue }
+                let (x, z) = floor.near(from.0, from.1)
+                let cast: Cast = .Guard(if n % 3u64 == 1u64 && n / 3u64 < archers { .Archer } else { .Spearman })
+                let life = prowess(cast).life
+                new.push(Fighter { who: cast, floor: 0u64, x, z, home_x: x, home_z: z, fx: 71i64, fz: 71i64, life, most: life, pack: TOWN_PACK + t, name, round })
+            }
+        }
+    }
+    for c in 0..w.kings.len() {
+        if c == me { continue }
+        let .Some((tx, ty)) = w.camp(c) else { continue }
+        let name = CAMP_PACK + c * 100u64
+        let p = k.spot(tx, ty)
+        if !within(p) || there.contains(name) || k.felled.contains(name) { continue }
+        let (x, z) = floor.near(p.0, p.1)
+        let most_life = prowess(.King).life
+        let weak = w.kings[c].wounded > w.now
+        new.push(Fighter { who: .King, floor: 0u64, x, z, home_x: x, home_z: z, life: if weak { most_life / 2i64 } else { most_life }, most: most_life, act: if night(w.now) { .Sleep } else { .Stand }, pack: CAMP_PACK + c, name })
+        for n in 0..w.bodyguard(c) {
+            let off: [(i64, i64); 3] = [(330i64, 60i64), (-240i64, 260i64), (-60i64, -330i64)]
+            let (gx, gz) = floor.near(x + off[n].0, z + off[n].1)
+            let cast: Cast = .Guard(w.kings[c].guard[n].unit)
+            let life = prowess(cast).life
+            new.push(Fighter { who: cast, floor: 0u64, x: gx, z: gz, home_x: gx, home_z: gz, fx: off[n].0 * 100i64 / 340i64, fz: off[n].1 * 100i64 / 340i64, life, most: life, pack: CAMP_PACK + c, name: name + n + 1u64 })
+        }
+    }
+    // Whoever has found your own fire.
+    if who == .King && w.hunter(me) is .Some(i) {
+        let name = HUNTER_PACK + w.blades[i].owner
+        if !there.contains(name) && !k.felled.contains(name) {
+            let (x, z) = floor.near(k.duel.all[0u64].x + 900i64, k.duel.all[0u64].z - 700i64)
+            let life = prowess(.Assassin).life
+            new.push(Fighter { who: .Assassin, floor: 0u64, x, z, home_x: x, home_z: z, fx: -71i64, fz: 71i64, life, most: life, wary: SURE, pack: name, name })
+        }
+    }
+    for b in new { k.duel.all.push(b.clone()) }
+}
+
+/// Another town's assassin has found your king's fire, there and then: only for trying things out.
+pub fn World.finds_you(mut w: World, t: u64) {
+    w.lend(t)
+    let .Some(i) = w.blade_of(t) else { return }
+    w.blades[i].target = 0u64
+    w.blades[i].aim = .None
+    w.blades[i].doing = .Fighting(w.now + 2u64 * HOUR)
+}
+
+/// A king by a fire of his own a day's walk from his town, there and then: only for trying things out.
+pub fn World.hides_now(mut w: World, land: Land, k: u64) {
+    let (x, y) = (w.towns[k].tx, w.towns[k].ty)
+    for off in 20..60u64 { for (tx, ty) in [(x + off, y + off / 3u64), (x + off / 3u64, y + off), (x.saturating_sub(off), y), (x, y.saturating_sub(off))] {
+        if tx + 4u64 >= land.size || ty + 4u64 >= land.size || tx < 4u64 || ty < 4u64 || !land.walkable(tx, ty) { continue }
+        let lonely = for t in w.towns { if t.steps(tx, ty) <= RING + 8u64 { break false } } else { true }
+        if !lonely { continue }
+        for i in 0..8u64 { if tx + i < land.size && land.walkable(tx + i, ty) { w.tracks.push(Track { town: k, tile: ty * land.size + tx + 8u64 - i, at: w.now }) } }
+        w.kings[k].out = .Some(Stray { tx, ty, since: w.now })
+        w.kings[k].moving = w.now + FOREVER
+        w.kings[k].camp = true
+        return
+    } }
+}
+
+/// Who of the watch has fallen since the last time: of which pack, and what they were.
+/// The noise from a house has reached the street: the watch comes running.
+pub fn Walk.roused(mut k: Walk) {
+    let now = k.duel.beat
+    k.duel.rung = .Some(now)
+    k.duel.known = .Some((0u64, k.duel.all[0u64].x, k.duel.all[0u64].z))
+    k.duel.known_at = now
+    for i in 1..k.duel.all.len() {
+        if k.duel.all[i].watch() && k.duel.all[i].indoors <= now && far(k.duel.all[i].x, k.duel.all[i].z, k.duel.all[0u64].x, k.duel.all[0u64].z) < 4000i64 { k.duel.all[i].wary = SURE }
+    }
+}
+
+pub fn Walk.fallen(mut k: Walk) -> Vec<(u64, Cast)> {
+    let out: Vec<(u64, Cast)> = []
+    for b in k.duel.all {
+        if b.name == 0u64 || b.act != .Fallen || k.felled.contains(b.name) { continue }
+        k.felled.push(b.name)
+        out.push((b.pack, b.who))
+    }
+    out
+}
+
+/// Who of the watch is on the heels of whoever walks: three at most, with the life they have left.
+pub fn Walk.chasers(k: Walk) -> Vec<(Cast, i64)> {
+    let out: Vec<(Cast, i64)> = []
+    let me = k.duel.all[0u64]
+    for i in 1..k.duel.all.len() {
+        let b = k.duel.all[i]
+        if out.len() < 3u64 && k.duel.standing(i) && b.who != .Folk && b.aloft == 0u8 && b.pack >= TOWN_PACK && b.pack < CAMP_PACK && b.wary >= SURE && far(b.x, b.z, me.x, me.z) < 1100i64 { out.push((b.who, b.life)) }
+    }
+    out
+}
+
+/// The town whose houses whoever walks stands among, if it is not their own.
+pub fn World.streets(w: World, me: u64, tx: u64, ty: u64) -> Option<u64> {
+    for t in 0..w.towns.len() { if t != me && w.towns[t].steps(tx, ty) <= RING + 2u64 { return .Some(t) } }
+    .None
+}
+
+/// The house of another town at whose walls somebody stands, and the ways into it.
+pub fn World.at_door(w: World, t: u64, tx: u64, ty: u64) -> Option<(Building, Vec<Entry>)> {
+    let best: Option<(Building, Vec<Entry>)> = .None
+    let least = AT_DOOR + 1u64
+    for b in w.towns[t].buildings {
+        let .Some(plan) = w.plan_at(t, b.tx, b.ty) else { continue }
+        let off = b.lot().off(tx, ty)
+        if b.kind == .Farm || off >= least { continue }
+        least = off
+        best = .Some((b, [e for e in entries() if plan.entry(e) is .Some(_)]))
+    }
+    best
+}

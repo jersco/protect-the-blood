@@ -8,8 +8,12 @@ namespace realm
 pub enum PullKind { Go, Fight, Work, No }
 struct Pull { words: str, kind: PullKind }
 
-priv const HOLD_WIDE: f32 = 50.0
-priv const HOLD_HIGH: f32 = 58.0
+priv const HOLD_WIDE: f32 = 44.0
+priv const HOLD_HIGH: f32 = 50.0
+/// A banner stands higher than who bears it.
+priv const FLAG_HIGH: f32 = 72.0
+/// Up to so many villagers can be pulled.
+const FEW: u64 = 5u64
 /// So many have a hold on them at most, and so many dots a trail has.
 priv const HOLDS: u64 = 28u64
 priv const DOTS: u64 = 13u64
@@ -18,28 +22,47 @@ priv const DOTS: u64 = 13u64
 priv const ASKS: f32 = 18.0
 priv const BACK: f32 = 30.0
 
-/// Everybody chosen whom a finger can take hold of: a name that stays theirs, and where they stand.
+/// The company whose banner is the hold `name`.
+priv fn banner_of(name: str) -> Option<u64> {
+    if !name.starts_with("b") { return .None }
+    try std.num.parse_u64(name[1u64..name.len()])
+}
+
+/// Everybody a finger can take hold of: a name that stays theirs, and where they stand.
 /// While one of them is `held` all are there, wherever they have walked: a finger must not lose whom it holds.
 priv fn App.held_by(s: App, camera: ui.Zoom, wide: f32, high: f32, held: bool) -> Vec<(str, f32, f32)> {
     let out: Vec<(str, f32, f32)> = []
     let all = ui.Rect { x: 0.0, y: 0.0, w: wide, h: high }
     let (mx, my) = life.point(camera, all, wide / 2.0, high / 2.0)
     let far = (wide + high) / std.num.max<f32>(camera.scale.x, 0.01)
+    // The banner is what a hand takes a company by, and any of yours can be taken so, chosen before or not.
+    for i in s.map.stays.grown..s.map.stands.len() {
+        let .Company(t, id) = s.map.stands[i] else { continue }
+        if t != 0u64 { continue }
+        let p = s.map.world.sprites[s.map.ground + i]
+        if p.ahead == ALOFT { out.push(("b$id", p.x, p.y)) }
+    }
+    let men = s.map.files_at(s.beat + 0.4).men
+    let last = 0u64
+    for m in men {
+        // The first of those on the march bears it.
+        if m.town != 0u64 || m.group == last { continue }
+        last = m.group
+        if s.kept.world.group_at(0u64, m.group) is .Some(i) && s.kept.world.towns[0u64].groups[i].next != 0u64 && (m.x != 0.0 || m.y != 0.0) { out.push(("b${m.group}", m.x, m.y)) }
+    }
     if s.workers.len() > 0u64 {
+        // Many are all over the town: a hand that moves the land would begin on one of them again and again. A tap sends them.
+        if s.workers.len() > FEW && !held { return out }
         for (who, x, y) in s.map.whereabouts(s.beat + 0.4) {
             if s.workers.contains(who) && (held || out.len() < HOLDS && std.f32.abs(x - mx) + std.f32.abs(y - my) < far && !s.behind(x, y, camera.turn.x)) { out.push(("w$who", x, y)) }
         }
         return out
     }
-    // The banner is what a hand takes a company by.
-    for i in s.map.stays.grown..s.map.stands.len() {
-        let .Company(t, id) = s.map.stands[i] else { continue }
-        if t != 0u64 || !s.chosen.contains(id) { continue }
-        let p = s.map.world.sprites[s.map.ground + i]
-        if p.ahead == ALOFT { out.push(("b$id", p.x, p.y)) }
-    }
-    for m in s.map.files_at(s.beat + 0.4).men {
-        if !held && out.len() >= HOLDS { break }
+    // Those who stand about the hall are taken by the banner alone, for the same reason; who marches or stands guard
+    // somewhere is close together.
+    let about: Vec<u64> = [g.id for g in s.kept.world.towns[0u64].groups if s.kept.world.towns[0u64].holds(g) && g.next == 0u64]
+    for m in men {
+        if !held && (out.len() >= HOLDS || about.contains(m.group)) { continue }
         if m.town != 0u64 || !s.chosen.contains(m.group) || m.x == 0.0 && m.y == 0.0 { continue }
         if !held && (std.f32.abs(m.x - mx) + std.f32.abs(m.y - my) >= far || s.behind(m.x, m.y, camera.turn.x)) { continue }
         out.push(("m${m.who}", m.x, m.y))
@@ -117,7 +140,6 @@ priv fn beast_low(b: rules.Beast) -> str { match b { .Wolf => "the werewolves", 
 
 /// The holds on those chosen, and the trail of the one that is pulled. In the box that `camera` moves.
 fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
-    if s.chosen.len() == 0u64 && s.workers.len() == 0u64 { return }
     let (wide, high) = (v.width(), v.height())
     let across = v.live("rein_x", 0.0, motion.SNAP)
     let down = v.live("rein_y", 0.0, motion.SNAP)
@@ -130,8 +152,9 @@ fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
         for (name, x, y) in holds {
             let short = (std.hash.fnv1a(std.bytes.of_str(name).view_of()) % 16777213u64).to_f32()
             if short == kept[5u64] { there = true }
-            v.col(name, ui.Box { w: .Fixed(HOLD_WIDE), h: .Fixed(HOLD_HIGH) }) { mut v =>
-                v.pin(camera, x, y * life.DEEP, s.map.under.surface.lift_at(s.map.frame, x, y) * life.STANDS, 0.5, 0.78)
+            let flag = banner_of(name)
+            v.col(name, ui.Box { w: .Fixed(HOLD_WIDE), h: .Fixed(if flag is .Some(_) { FLAG_HIGH } else { HOLD_HIGH }) }) { mut v =>
+                v.pin(camera, x, y * life.DEEP, s.map.under.surface.lift_at(s.map.frame, x, y) * life.STANDS, 0.5, if flag is .Some(_) { 0.9 } else { 0.78 })
                 if v.pan(.Any, .Some(across), .Some(down)) is .Some(ev) {
                     if ev.kind is .Start {
                         v.slide_set(across, ev.dx)
@@ -139,6 +162,7 @@ fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
                         kept = [1.0, ev.x - ev.dx, ev.y - ev.dy, ev.x, ev.y, short]
                         there = true
                         v.feel(.Tick)
+                        if flag is .Some(id) && !s.chosen.contains(id) { v.answer(.Troops(.Hold(.Some(id)))) }
                     }
                     kept[3u64] = ev.x; kept[4u64] = ev.y
                     let over = ev.kind is .End || ev.kind is .Cancel || std.f32.abs(ev.dx) + std.f32.abs(ev.dy) <= BACK
@@ -150,7 +174,7 @@ fn App.reins(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
                         if ev.kind is .End && std.f32.abs(ev.dx) + std.f32.abs(ev.dy) > BACK {
                             let (px, py) = life.point(camera, all, ev.x, ev.y)
                             v.answer(.Troops(.Pulled(px, py, camera.turn.x)))
-                        }
+                        } else { v.answer(.Troops(.Hold(.None))) }
                     } else { v.quiet_within(ui.Rect { x: ev.x - ASKS, y: ev.y - ASKS, w: 2.0 * ASKS, h: 2.0 * ASKS }) }
                 }
             }

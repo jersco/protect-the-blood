@@ -31,6 +31,8 @@ pub enum Msg {
     Told(u64), LookHorde(u64), FallOn(rules.Goal)
     /// The camera home to the hall, to the newest notice that had a place, and letting go of what is chosen.
     Home, Notice, LetGo
+    /// To whoever is coming for your town, or is at it.
+    Danger
     /// The camera to a tile, and there.
     Look(u64, u64), Looked(u64)
     /// The land is turned so that this many degrees are up: 0 is north.
@@ -138,6 +140,8 @@ pub struct App {
     over: Option<(f32, f32, f32, f32)> = .None
     /// What those who are pulled along by the hand are over.
     aim: Option<Aim> = .None
+    /// A company nobody had chosen is pulled along by its banner now.
+    hauled: bool = false
     /// The lots of what was put down last: a wave runs out from each.
     waves: Vec<rules.Lot> = []
     /// Who is sent over the land by the next tap.
@@ -295,7 +299,7 @@ impl ui.App<Msg> for App {
 }
 
 /// A town that has been going for so many days, run by the neighbours' habits. Yours from here.
-fn settled(seed: u64, towns: u64, days: u64) -> rules.World {
+pub fn settled(seed: u64, towns: u64, days: u64) -> rules.World {
     let land = rules.land_for(seed, towns, rules.by_hand(seed, towns))
     let w = rules.new_world(land)
     w.towns[0u64].bot = true
@@ -415,8 +419,8 @@ priv fn drawn(w: rules.World, year: Option<u64>, all: bool, speed: u64, watching
         n = rules.mix(n, t.wall, t.groups.len())
         for p in t.pieces { n = rules.mix(n, p.tx * 65536u64 + p.ty, (if p.up { 1u64 } else if p.old { 2u64 } else { 3u64 }) * 4u64 + (if p.stone { 1u64 } else { 0u64 }) + (if p.gate { 2u64 } else { 0u64 })) }
         for g in t.groups {
-            // A group on the march is drawn anew when where it is bound or how fast it goes changes, and else walks on.
-            let where = if g.next == 0u64 { g.tx * 65536u64 + g.ty } else { g.way[0u64] * 2u64 + (if t.steps(g.tx, g.ty) <= rules.RING { 1u64 } else { 0u64 }) }
+            // A group on the march is drawn anew when where it is bound changes or it has to wait, and else walks on.
+            let where = if g.next == 0u64 { g.tx * 65536u64 + g.ty } else { g.way[0u64] * 2u64 + (if g.next > g.since + 6u64 * rules.PACE { 1u64 } else { 0u64 }) }
             let going = if g.next == 0u64 { 0u64 } else if company_hidden(map.frame.size, i, g, map.seen) { 1u64 } else { 2u64 }
             n = rules.mix(n, g.id * 3u64 + going, where)
             if w.spans.len() > 0u64 && afloat(w, g, map.frame.size) { n = rules.mix(n, g.id, 43u64) }
@@ -449,10 +453,11 @@ priv fn App.refresh(mut s: App) {
         let roll = if same { s.map.roll.again() } else { Roll {} }
         let was: Vec<(u64, f32, f32)> = if same { s.map.whereabouts(s.beat) } else { [] }
         let files = if same { s.map.files_at(s.beat) } else { Files {} }
+        let faces: Vec<(u64, f32)> = if same { s.map.faces(s.beat) } else { [] }
         let under = std.mem.replace(mut s.map.under, Ground {})
         let under = if under.seed == s.land.seed { under } else { Ground.new(s.land) }
         let old = if same { s.map.hand_over() } else { Before {} }
-        s.map = redraw(s.land, move under, s.kept.world, Show { all: s.all, speed: s.kept.speed, watch: s.watching, roam, piece, year: s.dev.year, roll, was, clock: s.beat, files }, move old)
+        s.map = redraw(s.land, move under, s.kept.world, Show { all: s.all, faces, speed: s.kept.speed, watch: s.watching, roam, piece, year: s.dev.year, roll, was, clock: s.beat, files }, move old)
         // By what is seen on the new map, which may be more than on the last.
         s.shown = drawn(s.kept.world, s.dev.year, s.all, s.kept.speed, s.watching, s.map, roam, s.beat)
         if s.workers.len() > 0u64 { s.workers = [who for who in s.workers if s.map.roll.has(who)] }
@@ -472,25 +477,29 @@ priv fn App.refresh(mut s: App) {
     s.march_on()
 }
 
+/// Seconds of the world gone since the last whole one it was brought to, by the clock of the engine.
+fn App.since_whole(s: App) -> f32 {
+    if s.lit_at <= 0.0 || s.roam is .Some(_) || s.fray is .Some(_) { return 0.0 }
+    (std.f64.clamp(s.beat - s.lit_at, 0.0, 1.5) * s.kept.speed.to_f64()).to_f32()
+}
+
 /// Puts those on the road where the time now has them: the engine walks them on from there until the next draw.
 priv fn App.march_on(mut s: App) {
     let w = s.kept.world
     s.map.at = s.beat
+    // The world counts whole seconds, and people walk on between two of them.
+    let more = s.since_whole()
     for k in 0..s.map.walkers.len() {
         let done: Option<f32> = match s.map.walkers[k] {
             .Party(id, behind) => {
                 let found: Option<f32> = .None
                 for p in w.parties {
-                    if p.id == id { found = .Some(w.now.saturating_sub(p.left).to_f32() / std.num.max<u64>(p.arrives - p.left, 1u64).to_f32() - behind) }
+                    if p.id == id { found = .Some((w.now.saturating_sub(p.left).to_f32() + more) / std.num.max<u64>(p.arrives - p.left, 1u64).to_f32() - behind) }
                 }
                 found
             }
-            .Company(town, id, tail, tiles, behind, led) => if w.group_at(town, id) is .Some(i) && w.towns[town].groups[i].next > 0u64 {
-                let next = w.towns[town].groups[i].next
-                let since = w.towns[town].groups[i].since
-                let step = w.now.saturating_sub(since).to_f32() / std.num.max<u64>(next - since, 1u64).to_f32()
-                let walked = tiles.saturating_sub(w.towns[town].groups[i].way.len().saturating_sub(tail))
-                .Some(led + (1.0 - led) * (walked.to_f32() + std.num.min<f32>(step, 1.0)) / tiles.to_f32() - behind)
+            .Company(town, id, since, due, behind, led) => if due > 0u64 && w.group_at(town, id) is .Some(i) && w.towns[town].groups[i].next > 0u64 {
+                .Some(led + (1.0 - led) * std.num.min<f32>((w.now.saturating_sub(since).to_f32() + (if w.now >= since { more } else { 0.0f32 })) / std.num.max<u64>(due - since, 1u64).to_f32(), 1.0) - behind)
             } else { .None }
             .Villager(p) => if p.secs > 0.0 { .Some(((s.beat - p.left) / p.secs.to_f64()).to_f32()) } else { .None }
             .Builder(b) => if b.secs > 0.0 { .Some(((s.beat - b.left) / b.secs.to_f64()).to_f32()) } else if b.since > w.now { .Some(1.0 - (b.since - w.now).to_f32() / b.walk.to_f32()) } else { .None }
@@ -663,7 +672,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tapped(tap) => if s.panel == .Build { s.panel = .Closed; s.plot = .None } else if s.dev.brush is .Some(brush) { s.dab_at(brush, tap) } else if s.crossing is .Some(_) && s.watching is .None { s.cross_at(tap) } else if s.sending is .Some(who) && s.watching is .None { s.send_hero(who, tap) } else if s.chosen.len() == 0u64 && s.watching is .None && s.stray_tapped(tap) is .Some(who) {
             s.pick_stray(who)
         } else if tap.mods.shift && s.watching is .None && s.add_tapped(tap) { s.picked = .None } else if s.tap_twice(tap) { s.picked = .None } else if s.group_tapped(tap) is .None && s.tap_workers(tap) { s.picked = .None } else { s.workers = []; s.respond(tap, mut cmds); if !s.tap_troops(tap) { s.pick(s.what(tap), mut cmds) } }
-        .Troops(what) => s.on_troops(what)
+        .Troops(what) => { s.on_troops(what); if what is .All { s.look_company(mut cmds) } }
         .Workers(what) => {
             if what is .Next { s.next_idle(mut cmds) }
             else { s.on_workers(what); if what is .Idle { s.look_idle(mut cmds) } }
@@ -672,6 +681,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .GroupKey(n) => { let now = cmds.now(); s.group_key(n, now, mut cmds) }
         .GroupPick(n) => { s.group_last = 0u64; s.pick_group(n) }
         .Home => s.go_home(mut cmds)
+        .Danger => if s.danger_place() is .Some((tx, ty)) { s.go_to((tx, ty), 1.8, mut cmds) }
         .Notice => if s.notice_place() is .Some((tx, ty)) { s.go_to((tx, ty), 1.5, mut cmds) }
         .LetGo => {
             s.chosen = []

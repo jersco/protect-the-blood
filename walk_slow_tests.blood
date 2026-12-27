@@ -1,0 +1,116 @@
+/// Whether everybody walks as people do: the game is played frame by frame while companies and villagers are sent about, and
+/// whoever goes faster than anybody runs, jumps or spins on the spot is told. Run it after a change to who walks where:
+/// `vein test . --slow -k "walks as people"`.
+namespace realm.app_tests
+
+/// One person in one picture: a name that stays theirs, where they are, which way they look, and what they are.
+@derive(Copy)
+priv struct Seen { who: u64, x: f32, y: f32, faces: f32, soldier: bool, dx: f32 = 0.0, dy: f32 = 0.0 }
+
+priv struct Walked { game: realm.App, seen: Vec<Seen> = [], time: f64 = 0.0 }
+
+impl ui.App<realm.Msg> for Walked {
+    fn draw(s: Self, mut v: ui.View<realm.Msg>) { s.game.screen(mut v) }
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { realm.painted(mut g, p) }
+    fn on(mut s: Self, msg: realm.Msg, mut cmds: ui.Cmds<realm.Msg>) { s.game.update(msg, mut cmds) }
+    fn frame(mut s: Self, mut f: ui.Frame) {
+        ui.App.frame(mut s.game, mut f)
+        for i in f.named("land") {
+            let out: Vec<Seen> = []
+            let m = s.game.map
+            for k in 0..m.walkers.len() {
+                let who = match m.walkers[k] { .Villager(p) => p.who, .Builder(b) => b.who, _ => 0u64 }
+                if who == 0u64 { continue }
+                let at = life.walker(m.world.walks[k * 3u64 + 1u64], m.world, f.since(i), f.time)
+                out.push(Seen { who, x: at.x, y: at.y, faces: at.cut.x.to_f32() / 65535.0, soldier: false })
+            }
+            for one in m.files.men {
+                if one.town != 0u64 { continue }
+                let .Some(k) = one.walk else { continue }
+                let at = life.walker(m.world.walks[k + 1u64], m.world, f.since(i), f.time)
+                out.push(Seen { who: 1000000u64 + one.who, x: at.x, y: at.y, faces: at.cut.x.to_f32() / 65535.0, soldier: true })
+            }
+            s.seen = out
+            s.time = f.time
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<realm.Msg>, ev: ui.engine.HostEvent) { ui.App.system_event(mut s.game, mut w, ev) }
+}
+
+/// The worst there was: how fast somebody went, in points over the ground a second, and how often anybody jumped or spun.
+priv struct Pace { last: Vec<Seen> = [], time: f64 = 0.0, fastest: f32 = 0.0, jumps: u64 = 0, spins: u64 = 0, sum: f32 = 0.0, count: f32 = 0.0, gone: u64 = 0, say: str = "" }
+
+priv fn Pace.run(mut m: Pace, mut p: testing.Phone<realm.Msg>, mut app: Walked, secs: f64) {
+    let from = app.time
+    let first = m.last.len() == 0u64
+    while app.time < from + secs {
+        p.frame(mut app)
+        let by = (app.time - m.time).to_f32()
+        if by <= 0.0 { continue }
+        if !first || m.time > 0.0 {
+            for one in app.seen {
+                for was in m.last {
+                    if was.who != one.who { continue }
+                    let (dx, dy) = (one.x - was.x, 2.0 * (one.y - was.y))
+                    let far = std.f32.sqrt(dx * dx + dy * dy)
+                    let pace = far / std.num.max<f32>(by, 0.004)
+                    m.fastest = std.num.max<f32>(m.fastest, pace)
+                    if one.soldier && pace > 1.0 { m.sum += pace; m.count += 1.0 }
+                    if far > 0.5 + 75.0 * by {
+                        m.jumps += 1u64
+                        if m.jumps <= 6u64 { m.say = "${m.say} [${one.who} jumped ${std.f32.floor(far).to_u64()} at ${((app.time - from) * 100.0).to_u64()}]" }
+                    }
+                    let turn = one.faces - was.faces
+                    turn -= std.f32.floor(turn + 0.5)
+                    if std.f32.abs(turn) > 0.02 + 4.0 * by { m.spins += 1u64; if m.spins <= 6u64 { m.say = "${m.say} [${one.who} spun ${std.f32.floor(std.f32.abs(turn) * 360.0).to_u64()} at ${((app.time - from) * 100.0).to_u64()}]" } }
+                }
+            }
+        }
+        m.last = app.seen.clone()
+        m.time = app.time
+    }
+}
+
+priv fn Pace.told(m: Pace, what: str) -> str {
+    let mean = if m.count > 0.0 { std.f32.floor(m.sum / m.count).to_u64() } else { 0u64 }
+    "\n$what: ${m.last.len()} people, soldiers $mean a second, fastest ${std.f32.floor(m.fastest).to_u64()}, ${m.jumps} jumps, ${m.spins} spins ${m.say}"
+}
+
+test "everybody walks as people do" { provide { std.sys.Host } {
+    let p = testing.phone<realm.Msg>()
+    p.animations()
+    let app = Walked { game: realm.App { system: p.system } }
+    let (seed, towns) = (app.game.kept.world.seed, app.game.kept.world.towns.len())
+    app.game.kept.world = realm.settled(seed, towns, 12u64)
+    app.game.kept.world.levy(realm.rules.Troops { spearmen: 8u64, archers: 4u64 })
+    p.show(mut app)
+    p.wait(mut app, 1.5)
+    let told: str = ""
+    let bad = 0u64
+    let hall = (app.game.kept.world.towns[0u64].tx, app.game.kept.world.towns[0u64].ty)
+    let all = realm.rules.Troops { spearmen: 8u64, archers: 4u64 }
+    for step in 0..7u64 {
+        let from: realm.rules.Source = if step <= 1u64 { .Home } else { .Group(app.game.kept.world.groups_made) }
+        let (dx, dy) = match step { 1u64 => (9i64, 6i64), 2u64 => (12i64, -5i64), 3u64 => (-10i64, -4i64), 4u64 => (8i64, 9i64), _ => (0i64, 0i64) }
+        let what = match step { 0u64 => "at work", 1u64 => "sent out", 2u64 => "turned aside", 3u64 => "sent back", 4u64 => "far", 5u64 => "villagers called", _ => "home" }
+        if step >= 1u64 && step <= 4u64 {
+            // The next open tile from there.
+            let sent = false
+            for k in 0..12i64 {
+                let (x, y) = (hall.0.to_i64() + dx + k % 4i64, hall.1.to_i64() + dy + k / 4i64)
+                if !sent && app.game.kept.world.order(app.game.land, 0u64, .Send(from, all, .Tile(x.to_u64(), y.to_u64()))) is .None { sent = true }
+            }
+            if !sent { told = "$told no way for $what" }
+        }
+        if step == 5u64 { let _ = app.game.kept.world.order(app.game.land, 0u64, .Shift(0u64, 5u64, .Rest)) }
+        if step == 6u64 { let _ = app.game.kept.world.order(app.game.land, 0u64, .Send(from, all, .Home)) }
+        let m = Pace {}
+        m.last = app.seen.clone()
+        m.time = app.time
+        m.run(mut p, mut app, if step == 0u64 { 12.0 } else if step == 1u64 { 7.0 } else if step == 4u64 { 16.0 } else { 5.0 })
+        told = "$told${m.told(what)}"
+        // Quick turns are told, not counted: a soldier called back turns on the spot.
+        bad += m.jumps
+    }
+    assert p.check(bad == 0u64, told)
+} }

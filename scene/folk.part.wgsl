@@ -9,8 +9,14 @@ struct Numbers {
     ground: vec4<f32>,
     haze: vec4<f32>,
     how: vec4<f32>,
+    mood: vec4<f32>,  // how the hour is felt (`life.Sky.mood`)
     sheet: vec4<f32>,  // how many stuffs come after the last, spare, how dark it is 0 to 1, how many lamps
     lamps: array<vec4<f32>, 40>,  // where, how far they reach, how strong
+    stands: array<vec4<f32>, 24>,  // what lamplight does not go through
+    hides: array<vec4<f32>, 10>,  // for each lamp which of them are about it
+    carried: array<vec4<f32>, 8>,  // of the first lamps, how they go in a second, from when and for how long
+    grid: vec4<f32>,  // the patches of land that `near` is for: where the first begins, and how many there are to a point
+    near: array<vec4<f32>, 144>,  // for each of 12 by 12 patches the lamps that reach it, four to a number
     more: vec4<f32>,  // spare, and how many of `spots` there are
     spots: array<vec4<f32>, 8>,  // whom nothing may hide: where they stand, their lift, and 1 for a fire
 }
@@ -570,10 +576,20 @@ fn vs(s: Person, shape: Corner) -> Varying {
         }
         let slack = limp(k);
         let down = select(smoothstep(0.40, 0.16, k.hips.y) * max(smoothstep(0.3, 1.2, abs(k.tip)), slack), 0.0, rides && slack < 0.5);
-        let long = mix(select(low, low * 1.35, rides), 0.45, down);
-        let wide = mix(select(0.135, 0.30, rides), 0.24, down);
+        var long = mix(select(low, low * 1.35, rides), 0.45, down);
+        var wide = mix(select(0.135, 0.30, rides), 0.24, down);
         // The sun is at (-0.877, 0.481) of the ground, y counted twice.
-        let from_sun = vec2<f32>(0.877, -0.481);
+        var from_sun = vec2<f32>(0.877, -0.481);
+        // In a mood the lamps throw it, longer the farther off they are; `lamp.x` tells the shadow's shader so.
+        out.lamp = vec3<f32>(0.0);
+        if (numbers.mood.x > 0.0 && numbers.sheet.w > 0.5) {
+            let lamps = lamps_from(s.place.xy);
+            let by = smoothstep(0.008, 0.06, lamps.z) * numbers.mood.x;
+            from_sun = normalize(mix(from_sun, lamps.xy, by) + vec2<f32>(0.0001, 0.0));
+            long = mix(long, mix(clamp(0.70 + 0.10 / max(lamps.z, 0.04), 0.8, 2.3), 0.45, down), by);
+            wide = mix(wide, wide * 1.35, by);
+            out.lamp = vec3<f32>(by, down, 0.0);
+        }
         var o = from_sun * (c.x * (long + 0.30) * 0.5 + (long - 0.30) * 0.5) + vec2<f32>(-from_sun.y, from_sun.x) * c.y * wide;
         if (slack > 0.5) {
             // Along how they lie.
@@ -698,7 +714,15 @@ fn vs(s: Person, shape: Corner) -> Varying {
     }
     out.at = vec4<f32>(screen, f32(shape.d.y), s.tint.a);
     out.own = vec4<f32>(rest, seed);
-    if (numbers.sheet.w > 0.5) { out.lamp = lamplight(s.place.xy + q * vec2<f32>(1.0, 0.5) * s.place.w); }
+    if (numbers.sheet.w > 0.5) {
+        out.lamp = lamplight(on);
+        if (numbers.mood.x > 0.0) {
+            // Dark figures, with a warm rim on the side of the light.
+            let g = lamps_on(on, h.p.y * s.place.w * 0.8660254, out.n.xyz, out.n.xyz, 6.0);
+            let rim = 1.0 - max(dot(out.n.xyz, to_eye()), 0.0);
+            out.lamp = mix(out.lamp, g.on * (0.22 + 1.5 * rim * rim) + g.glint * 0.05, numbers.mood.x);
+        }
+    }
     return out;
 }
 

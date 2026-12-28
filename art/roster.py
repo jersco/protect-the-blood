@@ -9,6 +9,7 @@ import numpy as np
 import arcane
 import castle
 import forge
+import clutter as clutter_art
 import gloom as gloom_art
 import homes
 import larder
@@ -200,6 +201,11 @@ def gloom():
             for n in range(gloom_art.MANY)] + [
                 Thing('gloom.%d' % (gloom_art.MANY + n), lambda level=0, n=n: sculpt.standing(n, level), (2.0, 4.2, 2.0, 1.6), baked=True)
                 for n in range(len(sculpt.STANDING))]
+
+
+def clutter():
+    """What stands about in a street (`clutter.py`), drawn as shapes only."""
+    return [Thing('clutter.%d' % n, lambda n=n: clutter_art.clutter(n), (0.8, 1.2, 0.8, 0.5), baked=True) for n in range(clutter_art.MANY)]
 
 
 def wild():

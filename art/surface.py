@@ -1,6 +1,6 @@
 """The textures of the continuous ground: each a square seen straight from above that repeats over 7 by 7 tiles.
 
-    python3 surface.py [ASSETS]        writes ground.webp, all of them in a square of three by three, into ../assets
+    python3 surface.py [ASSETS]        writes ground.webp, all of them, three to a row, into ../assets
 
 Light comes from the left edge. Alpha is not how clear a pixel is: it is which parts of a layer show first where it
 fades in, tufts and pebbles before the soil between them, spread evenly from 0 to 255. So a picture must be loaded
@@ -225,10 +225,50 @@ def cobbles():
     return relief(img, height, 1.15), height
 
 
+def setts():
+    """The streets under the dark tale: setts of dressed stone, laid in courses, worn flat and hollow, chipped at their corners, some cracked,
+    some sunk, with black mud in the joints. Nothing of the light is painted in: their height is for the lamps."""
+    rows, g = 34, np.random.default_rng(311)
+    u = (X + (fbm(5, 311, 3) - 0.5) * 0.012) % 1
+    v = (Y + (fbm(4, 312, 3) - 0.5) * 0.016) % 1
+    row = np.floor(v * rows).astype(np.int64) % rows
+    down = v * rows % 1
+    gap, own, tilt = np.zeros_like(X), np.zeros_like(X), np.zeros_like(X)
+    for r in range(rows):
+        wide = g.uniform(0.65, 1.5, 22); ends = np.cumsum(wide) / wide.sum()
+        at = (u[row == r] + g.random()) % 1
+        k = np.searchsorted(ends, at, 'right') % 22
+        lo = np.concatenate([[0], ends])[k]
+        w = ends[k] - lo
+        gap[row == r] = np.minimum(at - lo, w - (at - lo)) * SIZE
+        own[row == r] = g.random(22)[k]
+        tilt[row == r] = ((at - lo) / w - 0.5) * g.uniform(-1, 1, 22)[k] + (down[row == r] - 0.5) * g.uniform(-1, 1, 22)[k]
+    side = np.minimum(down, 1 - down) * SIZE / rows
+    # Rounded at the corners, and frayed.
+    soft = 2.6
+    q = np.hypot(np.maximum(soft - gap, 0), np.maximum(soft - side, 0))
+    edge = soft - q + (fbm(48, 313, 3) - 0.5) * 1.7 + (fbm(14, 314, 2) - 0.5) * 1.4
+    stone = noise.ramp(edge, 0.3, 1.3)
+    worn = noise.ramp(edge, 0.3, 2.7)
+    broken = noise.ramp((own * 9.1) % 1, 0.90, 0.95)
+    crack = noise.ramp(1 - np.abs(fbm(9, 315, 3) - 0.5) * 34, 0.0, 0.8) * noise.ramp((own * 5.7) % 1, 0.60, 0.75)
+    pits = noise.ramp(fbm(60, 316, 2), 0.60, 0.80)
+    height = stone * (0.52 + 0.24 * worn + 0.15 * own + 0.12 * tilt - 0.28 * broken) + fbm(36, 317, 3) * 0.08 - crack * 0.20 * stone - pits * 0.05
+    # Their paint is even, or by day a street is all patches.
+    img = flat((104, 101, 98)) * (0.80 + 0.28 * own)[..., None]
+    img = noise.mix(img, img * rgb((244, 220, 198)), noise.ramp((own * 7.7) % 1.0, 0.60, 0.9))
+    img = noise.mix(img, img * rgb((222, 230, 240)), noise.ramp((own * 3.3) % 1.0, 0.66, 0.95))
+    img *= (0.88 + 0.24 * fbm(30, 318, 4))[..., None] * (0.92 + 0.16 * fbm(5, 319))[..., None]
+    img *= (1 - 0.45 * crack - 0.18 * pits)[..., None]
+    img *= (0.84 + 0.16 * worn)[..., None]
+    mud = tones([(52, 45, 38), (44, 40, 35)], 320, 8)
+    return noise.mix(mud, img, stone * (1 - 0.55 * broken)), height
+
+
 # The order in ground.webp, row by row; the engine takes a mesh's textures as one picture, and a phone takes none
 # over 4096 pixels a side.
 KINDS = {'grass': grass, 'drygrass': dry_grass, 'wood': wood, 'hills': hills, 'sand': sand, 'rock': rock, 'snow': snow,
-         'water': water, 'cobbles': cobbles}
+         'water': water, 'cobbles': cobbles, 'setts': setts}
 
 
 def main():
@@ -243,7 +283,9 @@ def main():
         px[..., :3] = np.minimum((px[..., :3].astype(np.uint16) + 2) // 4 * 4, 255)
         squares.append(px)
     whole = os.path.join(assets, 'ground.webp')
-    rows = [np.concatenate(squares[i:i + 3], 1) for i in (0, 3, 6)]
+    while len(squares) % 3:
+        squares.append(np.zeros_like(squares[0]))
+    rows = [np.concatenate(squares[i:i + 3], 1) for i in range(0, len(squares), 3)]
     # `exact` keeps the colour where alpha is nought: here alpha says what shows first, not what is clear
     Image.fromarray(np.concatenate(rows)).save(whole, 'WEBP', quality=92, method=6, exact=True, alpha_quality=100)
     print('%d textures in %s, %.1f MB' % (len(KINDS), os.path.normpath(whole), os.path.getsize(whole) / 1e6))

@@ -34,7 +34,7 @@ GRAIN = ('sprouts', 'wheat', 'wheat_green')
 FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hexfire', 'hexcore', 'blood')
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
          'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury',
-         'sanctum', 'gloom')
+         'sanctum', 'gloom', 'clutter')
 # Of leaves: each is made four times, from near to far, and turned about as it stands, so that no side of it is the sunny one.
 WOODS = ('tree', 'bush', 'berry', 'berry_picked', 'dead')
 # How many triangles, near and from far.
@@ -43,7 +43,7 @@ MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barr
         'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140),
         'smelter': (3000, 240), 'smithy': (3000, 240), 'orchard': (4500, 340), 'piggery': (3000, 240), 'bakery': (3000, 240),
         'granary': (3000, 240), 'market': (4500, 360), 'armoury': (3000, 240), 'sanctum': (5200, 420),
-        'gloom': (1600, 220)}
+        'gloom': (1600, 220), 'clutter': (520, 90)}
 # The gloom shapes, each to its own room: gibbet oak, stocks, shrine, charnel wall, cairn, lantern post, headstones,
 # charm tree, plague mound, barricade, chapel end, bone heap.
 GLOOM = {'gloom.0': (900, 130), 'gloom.1': (320, 70), 'gloom.2': (720, 120), 'gloom.3': (1600, 210), 'gloom.4': (900, 110),
@@ -434,7 +434,7 @@ def picture(names, folder):
     return Image.fromarray(art), across, down
 
 
-THINGS = {t.name: t for t in roster.buildings(solid=True) + roster.wild() + roster.gloom() if t.name.split('.')[0] in KINDS}
+THINGS = {t.name: t for t in roster.buildings(solid=True) + roster.wild() + roster.gloom() + roster.clutter() if t.name.split('.')[0] in KINDS}
 WOOD = {'tree.%d' % i: lambda level, i=i: roster._grown(woods.tree(i, level)) for i in range(10)}
 WOOD.update({'bush.%d' % i: lambda level, i=i: woods.bush(i + 3, 0.17, level) for i in range(3)})
 WOOD.update({'berry.%d' % i: lambda level, i=i: woods.bush(i + 7, 0.24, level, True) for i in range(2)})

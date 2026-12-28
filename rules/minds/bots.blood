@@ -1,222 +1,8 @@
 /// Computer neighbours: simple habits, played by the same orders as a person gives, with the world's dice.
 namespace realm.rules
 
-/// The open plot nearest the hall for another `kind`, with a little chance in it; for a camp or a quarry the one with the
-/// most of what it works about it.
-pub fn World.free_plot(w: World, land: Land, town: u64, kind: Kind) -> Option<(u64, u64)> {
-    let t = w.towns[town]
-    let cx = t.tx
-    let cy = t.ty
-    let (wide, deep) = kind.cells()
-    let reach = t.reach()
-    let out = if kind.outlying() { reach + OUTLYING } else { reach }
-    let rx0 = cx.saturating_sub(out)
-    let ry0 = cy.saturating_sub(out)
-    let rx1 = cx + out + wide - 1u64
-    let ry1 = cy + out + deep - 1u64
-    let gw = rx1 - rx0 + 1u64
-    let gh = ry1 - ry0 + 1u64
-    let cells = gw * gh
-    // The ground each tile of the square can take: what grows is felled, veins that hold block.
-    let blocked = zeros(cells)
-    for ly in 0..gh {
-        let y = ry0 + ly
-        for lx in 0..gw {
-            let x = rx0 + lx
-            let bad = x >= land.size || y >= land.size || !land.bears(x, y) || land.item_at(x, y) is .Some(i) && (land.items[i].what == .Gold || land.items[i].what == .Stone)
-            if bad { blocked[ly * gw + lx] = 1u64 }
-        }
-    }
-    for ly in 0..gh {
-        let y = ry0 + ly
-        if y >= land.size { continue }
-        let xhi = std.num.min<u64>(rx1, land.size - 1u64)
-        if rx0 > xhi { continue }
-        let base = y * land.size
-        let k = patch_slot(w, base + rx0)
-        while k < w.patches.len() && w.patches[k].tile <= base + xhi {
-            let p = w.patches[k]
-            let lx = p.tile % land.size - rx0
-            blocked[ly * gw + lx] = if (p.what == .Gold || p.what == .Stone) && p.stage == .Stands { 1u64 } else { 0u64 }
-            k += 1u64
-        }
-    }
-    for p in t.pieces {
-        if p.tx >= rx0 && p.tx <= rx1 && p.ty >= ry0 && p.ty <= ry1 { blocked[(p.ty - ry0) * gw + (p.tx - rx0)] = 1u64 }
-    }
-    for o in w.towns {
-        fill_rect(mut blocked, gw, rx0, ry0, rx1, ry1, o.fire_x.saturating_sub(YARD), o.fire_y.saturating_sub(YARD), o.fire_x + YARD, o.fire_y + YARD)
-        for b in o.buildings {
-            let l = b.lot()
-            let gap = street_between(kind, b.kind)
-            fill_rect(mut blocked, gw, rx0, ry0, rx1, ry1, l.x0.saturating_sub(gap), l.y0.saturating_sub(gap), l.x1 + gap, l.y1 + gap)
-        }
-    }
-    let shrine_gap = street_between(kind, .Hall)
-    for s in w.shrines {
-        let l = s.lot()
-        fill_rect(mut blocked, gw, rx0, ry0, rx1, ry1, l.x0.saturating_sub(shrine_gap), l.y0.saturating_sub(shrine_gap), l.x1 + shrine_gap, l.y1 + shrine_gap)
-    }
-    // Outlying lots just outside the ring must keep clear of every other town.
-    let close = zeros(cells)
-    if kind.outlying() {
-        for o in w.towns {
-            let rad = o.reach() + 1u64
-            fill_rect(mut close, gw, rx0, ry0, rx1, ry1, o.tx.saturating_sub(rad), o.ty.saturating_sub(rad), o.tx + rad, o.ty + rad)
-        }
-    }
-    let close_pref: Vec<u64> = if kind.outlying() { pref_of(close, gw, gh) } else { [] }
-    let plots = Plots { rx0, ry0, pw: gw + 1u64, blk: pref_of(blocked, gw, gh), close: close_pref }
-    let rich = if kind.outlying() { w.riches(land, town, kind) } else { Riches { wide: 0u64, sums: [] } }
-    let towers: Vec<(u64, u64)> = []
-    if kind == .Tower { for b in t.buildings { if b.kind == .Tower { towers.push((b.tx, b.ty)) } } }
-    let best: Option<(u64, u64)> = .None
-    let least = 0xFFFFFFFFu64
-    for dy in 0..=(out * 2u64) {
-        for dx in 0..=(out * 2u64) {
-            if cx + dx < out || cy + dy < out { continue }
-            let tx = cx + dx - out
-            let ty = cy + dy - out
-            // From the middle of the hall to the middle of the plot, in half tiles.
-            let d = far_sq(tx * 2u64 + wide, ty * 2u64 + deep, cx * 2u64 + 2u64, cy * 2u64 + 2u64)
-            // A tower goes to the edge of the town, from where it sees the most.
-            // Every town begins at another corner, and none has two towers side by side.
-            let d = if kind == .Tower {
-                let corner = (if dx > reach { 1u64 } else { 0u64 }) + (if dy > reach { 2u64 } else { 0u64 })
-                let beside = 0u64
-                for at in towers { if far_sq(at.0, at.1, tx, ty) < 64u64 { beside = 2000u64 } }
-                1000u64.saturating_sub(d) + mix(w.seed, town, 91u64 + corner) % 8u64 * 90u64 + beside
-            } else if kind.outlying() {
-                let about = rich.about(dx, dy)
-                (if about == 0u64 { 9000u64 } else { 1000u64.saturating_sub(std.num.min<u64>(about, 24u64) * 40u64) }) + t.steps(tx, ty) * 14u64
-            } else { d }
-            let score = d + mix(w.seed, tx * land.size + ty, town) % 37u64
-            if score >= least || !plots.allows(t, kind, tx, ty, wide, deep) { continue }
-            least = score
-            best = .Some((tx, ty))
-        }
-    }
-    best
-}
-
-/// The square a free plot may take, with a prefix count of what blocks each tile and of other towns' homes.
-priv struct Plots { rx0: u64, ry0: u64, pw: u64, blk: Vec<u64>, close: Vec<u64> }
-
-/// Where the patch of a tile is, or would go, among the patches kept in tile order.
-priv fn patch_slot(w: World, tile: u64) -> u64 {
-    let (low, high) = (0u64, w.patches.len())
-    while low < high {
-        let mid = (low + high) / 2u64
-        if w.patches[mid].tile < tile { low = mid + 1u64 } else { high = mid }
-    }
-    low
-}
-
-priv fn pref_of(grid: Vec<u64>, gw: u64, gh: u64) -> Vec<u64> {
-    let pw = gw + 1u64
-    let out = zeros(pw * (gh + 1u64))
-    for y in 0..gh {
-        let row = 0u64
-        for x in 0..gw {
-            row += grid[y * gw + x]
-            out[(y + 1u64) * pw + x + 1u64] = out[y * pw + x + 1u64] + row
-        }
-    }
-    out
-}
-
-priv fn rect_count(pref: Vec<u64>, pw: u64, ax: u64, ay: u64, bx: u64, by: u64) -> u64 {
-    let right = pref[(by + 1u64) * pw + bx + 1u64] - pref[ay * pw + bx + 1u64]
-    let left = pref[(by + 1u64) * pw + ax] - pref[ay * pw + ax]
-    right - left
-}
-
-priv fn fill_rect(mut grid: Vec<u64>, gw: u64, rx0: u64, ry0: u64, rx1: u64, ry1: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
-    let lo_x = std.num.max<u64>(x0, rx0)
-    let hi_x = std.num.min<u64>(x1, rx1)
-    let lo_y = std.num.max<u64>(y0, ry0)
-    let hi_y = std.num.min<u64>(y1, ry1)
-    if lo_x > hi_x || lo_y > hi_y { return }
-    for y in lo_y..=hi_y {
-        let row = (y - ry0) * gw
-        for x in lo_x..=hi_x { grid[row + (x - rx0)] = 1u64 }
-    }
-}
-
-priv fn Plots.allows(p: Plots, t: Town, kind: Kind, tx: u64, ty: u64, wide: u64, deep: u64) -> bool {
-    let (ax, ay) = (tx - p.rx0, ty - p.ry0)
-    let (bx, by) = (ax + wide - 1u64, ay + deep - 1u64)
-    if rect_count(p.blk, p.pw, ax, ay, bx, by) > 0u64 { return false }
-    let free: u64 = if kind.walked_on() { 1u64 } else { 2u64 }
-    let reach = t.reach()
-    let far0 = std.num.max<u64>(apart(t.tx, tx), apart(t.ty, ty))
-    let far1 = std.num.max<u64>(apart(t.tx, tx + wide - 1u64), apart(t.ty, ty + deep - 1u64))
-    if far0 + free <= reach && far1 + free <= reach { return true }
-    if !kind.outlying() || far0 > reach + OUTLYING || far1 > reach + OUTLYING { return false }
-    rect_count(p.close, p.pw, ax, ay, bx, by) == 0u64
-}
-
-/// How far from a camp what counts for it is looked for.
-priv const ABOUT: u64 = 6u64
-
-/// What stands about a town for a camp to work, summed up row by row, so that any square of it is counted at once.
-priv struct Riches { wide: u64, sums: Vec<u64> }
-
-priv fn World.riches(w: World, land: Land, town: u64, kind: Kind) -> Riches {
-    let far = w.towns[town].reach() + OUTLYING + ABOUT
-    let wide = far * 2u64 + 2u64
-    let sums = zeros(wide * wide)
-    let (cx, cy) = (w.towns[town].tx, w.towns[town].ty)
-    for y in 1..wide {
-        if cy + y <= far { continue }
-        let ty = cy + y - 1u64 - far
-        if ty >= land.size { continue }
-        for x in 1..wide {
-            if cx + x <= far { continue }
-            let tx = cx + x - 1u64 - far
-            if tx >= land.size { continue }
-            if land.item_at(tx, ty) is .Some(i) {
-                let what = land.items[i].what
-                if what.res().workplace() == kind {
-                    // A quarry by stone is worth more than one by gold: stone is what a town runs short of.
-                    sums[y * wide + x] = if kind == .Quarry && what == .Gold { 1u64 } else if kind == .Quarry { 3u64 } else { 1u64 }
-                }
-            }
-        }
-    }
-    for y in 1..wide {
-        if cy + y <= far { continue }
-        let ty = cy + y - 1u64 - far
-        if ty >= land.size { continue }
-        let x0 = if cx > far { cx - far } else { 0u64 }
-        let x1 = std.num.min<u64>(cx + far, land.size - 1u64)
-        if x0 > x1 { continue }
-        let base = ty * land.size
-        let k = patch_slot(w, base + x0)
-        while k < w.patches.len() && w.patches[k].tile <= base + x1 {
-            let p = w.patches[k]
-            let lx = p.tile % land.size + far + 1u64 - cx
-            let here = if p.stage == .Stands && p.what.res().workplace() == kind {
-                if kind == .Quarry && p.what == .Gold { 1u64 } else if kind == .Quarry { 3u64 } else { 1u64 }
-            } else { 0u64 }
-            sums[y * wide + lx] = here
-            k += 1u64
-        }
-    }
-    for y in 1..wide {
-        for x in 1..wide {
-            let here = sums[y * wide + x]
-            sums[y * wide + x] = here + sums[(y - 1u64) * wide + x] + sums[y * wide + x - 1u64] - sums[(y - 1u64) * wide + x - 1u64]
-        }
-    }
-    Riches { wide, sums }
-}
-
-/// How much there is about the lot whose lowest tile is `dx`, `dy` from the corner of where a town may put it.
-priv fn Riches.about(r: Riches, dx: u64, dy: u64) -> u64 {
-    let (x1, y1) = (std.num.min<u64>(dx + 2u64 * ABOUT + 1u64, r.wide - 1u64), std.num.min<u64>(dy + 2u64 * ABOUT + 1u64, r.wide - 1u64))
-    r.sums[y1 * r.wide + x1] + r.sums[dy * r.wide + dx] - r.sums[dy * r.wide + x1] - r.sums[y1 * r.wide + dx]
-}
+/// The kinds a computer neighbour builds, in the order it wants them, those that must stand first to last.
+pub const BUILDS: [Kind; 17] = [Kind.LumberCamp, Kind.House, Kind.Farm, Kind.Orchard, Kind.Quarry, Kind.Barracks, Kind.Granary, Kind.Piggery, Kind.Bakery, Kind.Armoury, Kind.Market, Kind.Smelter, Kind.Smithy, Kind.Storehouse, Kind.Stable, Kind.Tower, Kind.Sanctum]
 
 /// How many things a neighbour builds at once.
 priv const AT_ONCE: u64 = 2u64
@@ -318,7 +104,7 @@ priv fn World.bot_dearest(w: World, town: u64) -> Price {
     let t = w.towns[town]
     let p = Price { secs: 0u64 }
     if t.level < TOP_LEVEL && t.raising == 0u64 { p = bot_max_price(p, building_price(.Hall, t.level)) }
-    for k in [Kind.House, Kind.Farm, Kind.LumberCamp, Kind.Quarry, Kind.Barracks, Kind.Storehouse, Kind.Stable, Kind.Orchard, Kind.Piggery, Kind.Bakery, Kind.Granary, Kind.Market, Kind.Armoury, Kind.Sanctum] {
+    for k in BUILDS {
         if t.bot_seems(k) { p = bot_max_price(p, building_price(k, 1u64)) }
     }
     if w.wants_smelter(town) { p = bot_max_price(p, building_price(.Smelter, 1u64)) }
@@ -396,7 +182,7 @@ priv fn World.bot_rocks(w: World, land: Land, town: u64) -> bool {
     }
     for y in y0..=y1 {
         let base = y * size
-        let k = patch_slot(w, base + x0)
+        let k = w.slot(base + x0)
         while k < w.patches.len() && w.patches[k].tile <= base + x1 {
             let p = w.patches[k]
             let tx = p.tile % size
@@ -559,7 +345,7 @@ fn World.think(mut w: World, land: Land, town: u64) {
     // What the town needs to stand and work first.
     let cap = w.bot_cap(town)
     let cramped = false
-    for kind in [Kind.LumberCamp, Kind.House, Kind.Farm, Kind.Orchard, Kind.Quarry, Kind.Barracks, Kind.Granary, Kind.Piggery, Kind.Bakery, Kind.Armoury, Kind.Market, Kind.Smelter, Kind.Smithy, Kind.Storehouse, Kind.Stable, Kind.Tower, Kind.Sanctum] {
+    for kind in BUILDS {
         if w.wants(land, town, kind, cap) {
             if w.try_build(land, town, kind) { break }
             if w.free_plot(land, town, kind) is .None { cramped = true }

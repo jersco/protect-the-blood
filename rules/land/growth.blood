@@ -113,7 +113,7 @@ pub fn Town.spent_at(t: Town, r: Res) -> Option<u64> {
 }
 
 /// Where the patch of a tile is, or would go, among the patches, which are kept in the order of their tiles.
-priv fn World.slot(w: World, tile: u64) -> u64 {
+pub fn World.slot(w: World, tile: u64) -> u64 {
     let (low, high) = (0u64, w.patches.len())
     while low < high {
         let mid = (low + high) / 2u64
@@ -130,12 +130,8 @@ pub fn World.patch_at(w: World, tile: u64) -> Option<Patch> {
 
 /// What is on a tile now: the land's own, unless something has become of it. None for open ground.
 pub fn World.thing(w: World, land: Land, tx: u64, ty: u64) -> Option<Patch> {
-    if tx >= land.size || ty >= land.size { return .None }
-    let tile = ty * land.size + tx
-    if w.patch_at(tile) is .Some(p) { return if p.stage == .Bare { .None } else { .Some(p) } }
-    let .Some(i) = land.item_at(tx, ty) else { return .None }
-    let what = land.items[i].what
-    .Some(Patch { tile, what, stage: .Stands, left: what.holds() * PART })
+    let g = Dawn { land, edits: [] }
+    g.thing(w, tx, ty)
 }
 
 fn World.forget(mut w: World, tile: u64) {
@@ -145,13 +141,18 @@ fn World.forget(mut w: World, tile: u64) {
     w.patches.truncate(w.patches.len() - 1u64)
 }
 
-/// Writes down what has become of a tile. What is as the land made it, or open ground where the land had nothing, is not
-/// written.
-fn World.mark(mut w: World, land: Land, p: Patch) {
+/// Whether a patch says what the land itself has there already, so that keeping it would say nothing.
+priv fn Patch.as_made(p: Patch, land: Land) -> bool {
     let own = land.item_at(p.tile % land.size, p.tile / land.size)
     let as_made = own is .Some(i) && p.stage == .Stands && land.items[i].what == p.what && p.left == p.what.holds() * PART
     let open = own is .None && p.stage == .Bare
-    if as_made || open { w.forget(p.tile); return }
+    as_made || open
+}
+
+/// Writes down what has become of a tile. What is as the land made it, or open ground where the land had nothing, is not
+/// written.
+fn World.mark(mut w: World, land: Land, p: Patch) {
+    if p.as_made(land) { w.forget(p.tile); return }
     let i = w.slot(p.tile)
     if i < w.patches.len() && w.patches[i].tile == p.tile { w.patches[i] = p; return }
     w.patches.push(p)
@@ -167,6 +168,10 @@ fn World.mark(mut w: World, land: Land, p: Patch) {
 @derive(Copy)
 priv struct Change { tile: u64, patch: Patch, keep: bool }
 
+/// A dawn's changes to the land, seen as the land will be once the dawn is done: the patches kept in the world, with the
+/// changes laid over them.
+priv struct Dawn { land: view Land, edits: Vec<Change> }
+
 priv fn edit_slot(edits: Vec<Change>, tile: u64) -> u64 {
     let (low, high) = (0u64, edits.len())
     while low < high {
@@ -176,83 +181,83 @@ priv fn edit_slot(edits: Vec<Change>, tile: u64) -> u64 {
     low
 }
 
-priv fn edit_put(mut edits: Vec<Change>, tile: u64, patch: Patch, keep: bool) {
-    let i = edit_slot(edits, tile)
-    if i < edits.len() && edits[i].tile == tile {
-        edits[i] = Change { tile, patch, keep }
-        return
-    }
-    edits.push(Change { tile, patch, keep })
-    let k = edits.len() - 1u64
-    while k > i {
-        edits[k] = edits[k - 1u64]
-        k -= 1u64
-    }
-    edits[i] = Change { tile, patch, keep }
-}
-
-priv fn World.patch_in(w: World, edits: Vec<Change>, tile: u64) -> Option<Patch> {
-    let i = edit_slot(edits, tile)
-    if i < edits.len() && edits[i].tile == tile {
-        return if edits[i].keep { .Some(edits[i].patch) } else { .None }
+priv fn Dawn.patch(g: Dawn, w: World, tile: u64) -> Option<Patch> {
+    let i = edit_slot(g.edits, tile)
+    if i < g.edits.len() && g.edits[i].tile == tile {
+        return if g.edits[i].keep { .Some(g.edits[i].patch) } else { .None }
     }
     w.patch_at(tile)
 }
 
-priv fn World.thing_in(w: World, edits: Vec<Change>, land: Land, tx: u64, ty: u64) -> Option<Patch> {
-    if tx >= land.size || ty >= land.size { return .None }
-    let tile = ty * land.size + tx
-    if w.patch_in(edits, tile) is .Some(p) { return if p.stage == .Bare { .None } else { .Some(p) } }
-    let .Some(i) = land.item_at(tx, ty) else { return .None }
-    let what = land.items[i].what
+priv fn Dawn.thing(g: Dawn, w: World, tx: u64, ty: u64) -> Option<Patch> {
+    if tx >= g.land.size || ty >= g.land.size { return .None }
+    let tile = ty * g.land.size + tx
+    if g.patch(w, tile) is .Some(p) { return if p.stage == .Bare { .None } else { .Some(p) } }
+    let .Some(i) = g.land.item_at(tx, ty) else { return .None }
+    let what = g.land.items[i].what
     .Some(Patch { tile, what, stage: .Stands, left: what.holds() * PART })
 }
 
-/// What `mark` does, written into the dawn's changes instead of the patch list.
-priv fn mark_edit(mut edits: Vec<Change>, land: Land, p: Patch) {
-    let own = land.item_at(p.tile % land.size, p.tile / land.size)
-    let as_made = own is .Some(i) && p.stage == .Stands && land.items[i].what == p.what && p.left == p.what.holds() * PART
-    let open = own is .None && p.stage == .Bare
-    if as_made || open { edit_put(mut edits, p.tile, p, false); return }
-    edit_put(mut edits, p.tile, p, true)
+priv fn Dawn.put(mut g: Dawn, tile: u64, patch: Patch, keep: bool) {
+    let i = edit_slot(g.edits, tile)
+    if i < g.edits.len() && g.edits[i].tile == tile {
+        g.edits[i] = Change { tile, patch, keep }
+        return
+    }
+    g.edits.push(Change { tile, patch, keep })
+    let k = g.edits.len() - 1u64
+    while k > i {
+        g.edits[k] = g.edits[k - 1u64]
+        k -= 1u64
+    }
+    g.edits[i] = Change { tile, patch, keep }
+}
+
+/// What `mark` does, written among the dawn's changes instead of in the patch list.
+priv fn Dawn.mark(mut g: Dawn, p: Patch) {
+    if p.as_made(g.land) { g.put(p.tile, p, false); return }
+    g.put(p.tile, p, true)
 }
 
 /// Whether a tree still stands within three tiles, seeing the dawn's changes so far.
-priv fn World.wooded_in(w: World, edits: Vec<Change>, land: Land, tile: u64) -> bool {
-    let (tx, ty) = (tile % land.size, tile / land.size)
+priv fn Dawn.wooded(g: Dawn, w: World, tile: u64) -> bool {
+    let (tx, ty) = (tile % g.land.size, tile / g.land.size)
     for dy in 0..7u64 {
         for dx in 0..7u64 {
             if tx + dx < 3u64 || ty + dy < 3u64 { continue }
-            if w.thing_in(edits, land, tx + dx - 3u64, ty + dy - 3u64) is .Some(p) && p.what == .Tree && p.stage == .Stands { return true }
+            if g.thing(w, tx + dx - 3u64, ty + dy - 3u64) is .Some(p) && p.what == .Tree && p.stage == .Stands { return true }
         }
     }
     false
 }
 
 /// Whether something could come up or be found on a tile, seeing the dawn's changes so far.
-priv fn World.open_ground_in(w: World, edits: Vec<Change>, land: Land, tx: u64, ty: u64) -> bool {
-    if tx >= land.size || ty >= land.size { return false }
-    let g = land.at(tx, ty)
-    if g != .Grass && g != .Dry && g != .Wood && g != .Hills { return false }
-    if land.item_at(tx, ty) is .Some(_) || w.patch_in(edits, ty * land.size + tx) is .Some(_) { return false }
+priv fn Dawn.open_ground(g: Dawn, w: World, tx: u64, ty: u64) -> bool {
+    if tx >= g.land.size || ty >= g.land.size { return false }
+    let ground = g.land.at(tx, ty)
+    if ground != .Grass && ground != .Dry && ground != .Wood && ground != .Hills { return false }
+    if g.land.item_at(tx, ty) is .Some(_) || g.patch(w, ty * g.land.size + tx) is .Some(_) { return false }
     for t in w.towns { if home_far(tx.to_i64() - t.tx.to_i64(), ty.to_i64() - t.ty.to_i64()) <= 11i64 { return false } }
     for s in w.shrines { if far_sq(tx, ty, s.tx, s.ty) <= 8u64 { return false } }
     true
 }
 
-/// A new vein or herd, written into the dawn's changes.
-priv fn World.strike_in(mut w: World, land: Land, mut edits: Vec<Change>, from: u64, what: Wild) {
-    let (fx, fy) = (from % land.size, from / land.size)
+/// A new vein or herd, a little farther from the nearest town than the one that is gone, written into the dawn's changes.
+priv fn Dawn.strike(mut g: Dawn, mut w: World, from: u64, what: Wild) {
+    let (fx, fy) = (from % g.land.size, from / g.land.size)
     let town = 0u64
     for i in 1..w.towns.len() {
         if far_sq(fx, fy, w.towns[i].tx, w.towns[i].ty) < far_sq(fx, fy, w.towns[town].tx, w.towns[town].ty) { town = i }
     }
     let (hx, hy) = (w.towns[town].tx, w.towns[town].ty)
     let was = steps_apart(fx, fy, hx, hy)
+    // One in three new veins is a rich one of three tiles, and two in three are used up without a find: as much comes
+    // to light as is gone.
     let many: u64 = if what == .Game { 1u64 } else if w.roll(3u64) == 0u64 { 3u64 } else { 0u64 }
     let found = 0u64
     if many == 0u64 { return }
     for _ in 0..80u64 {
+        // A tile on the edge of a square round the hall, a few steps wider than the last.
         let out = std.num.min<u64>(was + 2u64 + w.roll(10u64), RANGE - 2u64)
         let along = w.roll(out * 2u64 + 1u64)
         let (ox, oy) = match w.roll(4u64) {
@@ -263,62 +268,65 @@ priv fn World.strike_in(mut w: World, land: Land, mut edits: Vec<Change>, from: 
         }
         if hx + ox < out || hy + oy < out { continue }
         let (tx, ty) = (hx + ox - out, hy + oy - out)
+        // A vein is a few tiles side by side.
         for k in 0..many {
             if found >= many { return }
-            if !w.open_ground_in(edits, land, tx + k % 2u64, ty + k / 2u64) { continue }
-            let tile = (ty + k / 2u64) * land.size + tx + k % 2u64
-            let left = what.holds() * PART * w.bounty(land, tile) / 100u64
-            mark_edit(mut edits, land, Patch { tile, what, stage: .Stands, left, since: w.now })
+            if !g.open_ground(w, tx + k % 2u64, ty + k / 2u64) { continue }
+            let tile = (ty + k / 2u64) * g.land.size + tx + k % 2u64
+            let left = what.holds() * PART * w.bounty(g.land, tile) / 100u64
+            g.mark(Patch { tile, what, stage: .Stands, left, since: w.now })
             found += 1u64
         }
         if found > 0u64 { return }
     }
 }
 
-/// The woods sow themselves, into the dawn's changes.
-priv fn World.sow_in(mut w: World, land: Land, mut edits: Vec<Change>) {
-    if land.items.len() == 0u64 { return }
+/// The woods sow themselves: a few saplings a day beside trees that stand, written into the dawn's changes.
+priv fn Dawn.sow(mut g: Dawn, mut w: World) {
+    if g.land.items.len() == 0u64 { return }
     for _ in 0..SEEDS {
-        let it = land.items[w.roll(land.items.len())]
+        let it = g.land.items[w.roll(g.land.items.len())]
         let (dx, dy) = (w.roll(5u64), w.roll(5u64))
         if it.what != .Tree || it.tx + dx < 2u64 || it.ty + dy < 2u64 { continue }
-        if !(w.thing_in(edits, land, it.tx, it.ty) is .Some(p) && p.stage == .Stands) { continue }
+        if !(g.thing(w, it.tx, it.ty) is .Some(p) && p.stage == .Stands) { continue }
         let (tx, ty) = (it.tx + dx - 2u64, it.ty + dy - 2u64)
-        if !w.open_ground_in(edits, land, tx, ty) || land.at(tx, ty) == .Dry { continue }
-        mark_edit(mut edits, land, Patch { tile: ty * land.size + tx, what: .Tree, stage: .Young, since: w.now })
+        if !g.open_ground(w, tx, ty) || g.land.at(tx, ty) == .Dry { continue }
+        g.mark(Patch { tile: ty * g.land.size + tx, what: .Tree, stage: .Young, since: w.now })
     }
 }
 
 /// Every herd that nobody is hunting may move a little way, with the dawn's changes seen.
-priv fn World.wander_in(mut w: World, land: Land, mut edits: Vec<Change>) {
+priv fn Dawn.wander(mut g: Dawn, mut w: World) {
     let herds: Vec<u64> = []
-    for it in land.items { if it.what == .Game && w.patch_in(edits, it.ty * land.size + it.tx) is .None { herds.push(it.ty * land.size + it.tx) } }
+    for it in g.land.items {
+        if it.what == .Game && g.patch(w, it.ty * g.land.size + it.tx) is .None { herds.push(it.ty * g.land.size + it.tx) }
+    }
     let i = 0u64
     let j = 0u64
-    while i < w.patches.len() || j < edits.len() {
-        if j >= edits.len() {
+    while i < w.patches.len() || j < g.edits.len() {
+        if j >= g.edits.len() {
             let p = w.patches[i]
             if p.what == .Game && p.stage == .Stands { herds.push(p.tile) }
             i += 1u64
         } else if i >= w.patches.len() {
-            if edits[j].keep {
-                let p = edits[j].patch
+            if g.edits[j].keep {
+                let p = g.edits[j].patch
                 if p.what == .Game && p.stage == .Stands { herds.push(p.tile) }
             }
             j += 1u64
-        } else if w.patches[i].tile < edits[j].tile {
+        } else if w.patches[i].tile < g.edits[j].tile {
             let p = w.patches[i]
             if p.what == .Game && p.stage == .Stands { herds.push(p.tile) }
             i += 1u64
-        } else if edits[j].tile < w.patches[i].tile {
-            if edits[j].keep {
-                let p = edits[j].patch
+        } else if g.edits[j].tile < w.patches[i].tile {
+            if g.edits[j].keep {
+                let p = g.edits[j].patch
                 if p.what == .Game && p.stage == .Stands { herds.push(p.tile) }
             }
             j += 1u64
         } else {
-            if edits[j].keep {
-                let p = edits[j].patch
+            if g.edits[j].keep {
+                let p = g.edits[j].patch
                 if p.what == .Game && p.stage == .Stands { herds.push(p.tile) }
             }
             i += 1u64
@@ -328,45 +336,40 @@ priv fn World.wander_in(mut w: World, land: Land, mut edits: Vec<Change>) {
     for tile in herds {
         let (dx, dy) = (w.roll(5u64), w.roll(5u64))
         if w.claimed(tile) || w.roll(2u64) == 0u64 { continue }
-        let (tx, ty) = (tile % land.size, tile / land.size)
-        if tx + dx < 2u64 || ty + dy < 2u64 || !w.open_ground_in(edits, land, tx + dx - 2u64, ty + dy - 2u64) { continue }
-        let .Some(herd) = w.thing_in(edits, land, tx, ty) else { continue }
-        mark_edit(mut edits, land, Patch { stage: .Bare, left: 0u64, since: w.now, ..herd })
-        mark_edit(mut edits, land, Patch { tile: (ty + dy - 2u64) * land.size + tx + dx - 2u64, since: w.now, ..herd })
+        let (tx, ty) = (tile % g.land.size, tile / g.land.size)
+        if tx + dx < 2u64 || ty + dy < 2u64 || !g.open_ground(w, tx + dx - 2u64, ty + dy - 2u64) { continue }
+        let .Some(herd) = g.thing(w, tx, ty) else { continue }
+        g.mark(Patch { stage: .Bare, left: 0u64, since: w.now, ..herd })
+        g.mark(Patch { tile: (ty + dy - 2u64) * g.land.size + tx + dx - 2u64, since: w.now, ..herd })
     }
 }
 
 /// Puts the order of changes into the patch list in one pass.
-priv fn World.merge_edits(mut w: World, edits: Vec<Change>) {
-    if edits.len() == 0u64 { return }
-    let out: Vec<Patch> = Vec.with_capacity<Patch>(w.patches.len() + edits.len())
+priv fn Dawn.done(g: Dawn, mut w: World) {
+    if g.edits.len() == 0u64 { return }
+    let out: Vec<Patch> = Vec.with_capacity<Patch>(w.patches.len() + g.edits.len())
     let (i, j) = (0u64, 0u64)
-    while i < w.patches.len() || j < edits.len() {
-        if j >= edits.len() {
+    while i < w.patches.len() || j < g.edits.len() {
+        if j >= g.edits.len() {
             out.push(w.patches[i])
             i += 1u64
         } else if i >= w.patches.len() {
-            if edits[j].keep { out.push(edits[j].patch) }
+            if g.edits[j].keep { out.push(g.edits[j].patch) }
             j += 1u64
-        } else if w.patches[i].tile < edits[j].tile {
+        } else if w.patches[i].tile < g.edits[j].tile {
             out.push(w.patches[i])
             i += 1u64
-        } else if edits[j].tile < w.patches[i].tile {
-            if edits[j].keep { out.push(edits[j].patch) }
+        } else if g.edits[j].tile < w.patches[i].tile {
+            if g.edits[j].keep { out.push(g.edits[j].patch) }
             j += 1u64
         } else {
-            if edits[j].keep { out.push(edits[j].patch) }
+            if g.edits[j].keep { out.push(g.edits[j].patch) }
             i += 1u64
             j += 1u64
         }
     }
     w.patches = out
 }
-
-priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
-
-/// How many steps apart two tiles are, as a square is measured.
-pub fn steps_apart(ax: u64, ay: u64, bx: u64, by: u64) -> u64 { std.num.max<u64>(gap(ax, bx), gap(ay, by)) }
 
 priv fn World.claimed(w: World, tile: u64) -> bool {
     for t in w.towns { for d in t.digs { if d.tile == tile { return true } } }
@@ -531,103 +534,10 @@ fn World.spend(mut w: World, land: Land, town: u64, i: u64) {
     w.tend(land, town)
 }
 
-/// Whether something could come up or be found on a tile: dry ground with nothing on it or known of it, outside every
-/// town's home.
-priv fn World.open_ground(w: World, land: Land, tx: u64, ty: u64) -> bool {
-    if tx >= land.size || ty >= land.size { return false }
-    let g = land.at(tx, ty)
-    if g != .Grass && g != .Dry && g != .Wood && g != .Hills { return false }
-    if land.item_at(tx, ty) is .Some(_) || w.patch_at(ty * land.size + tx) is .Some(_) { return false }
-    for t in w.towns { if home_far(tx.to_i64() - t.tx.to_i64(), ty.to_i64() - t.ty.to_i64()) <= 11i64 { return false } }
-    for s in w.shrines { if far_sq(tx, ty, s.tx, s.ty) <= 8u64 { return false } }
-    true
-}
-
-/// A new vein or herd, a little farther from the nearest town than the one that is gone.
-priv fn World.strike(mut w: World, land: Land, from: u64, what: Wild) {
-    let (fx, fy) = (from % land.size, from / land.size)
-    let town = 0u64
-    for i in 1..w.towns.len() {
-        if far_sq(fx, fy, w.towns[i].tx, w.towns[i].ty) < far_sq(fx, fy, w.towns[town].tx, w.towns[town].ty) { town = i }
-    }
-    let (hx, hy) = (w.towns[town].tx, w.towns[town].ty)
-    let was = steps_apart(fx, fy, hx, hy)
-    // One in three new veins is a rich one of three tiles, and two in three are used up without a find: as much comes
-    // to light as is gone.
-    let many: u64 = if what == .Game { 1u64 } else if w.roll(3u64) == 0u64 { 3u64 } else { 0u64 }
-    let found = 0u64
-    if many == 0u64 { return }
-    for _ in 0..80u64 {
-        // A tile on the edge of a square round the hall, a few steps wider than the last.
-        let out = std.num.min<u64>(was + 2u64 + w.roll(10u64), RANGE - 2u64)
-        let along = w.roll(out * 2u64 + 1u64)
-        let (ox, oy) = match w.roll(4u64) {
-            0u64 => (along, 0u64)
-            1u64 => (along, out * 2u64)
-            2u64 => (0u64, along)
-            _ => (out * 2u64, along)
-        }
-        if hx + ox < out || hy + oy < out { continue }
-        let (tx, ty) = (hx + ox - out, hy + oy - out)
-        // A vein is a few tiles side by side.
-        for k in 0..many {
-            if found >= many { return }
-            if !w.open_ground(land, tx + k % 2u64, ty + k / 2u64) { continue }
-            let tile = (ty + k / 2u64) * land.size + tx + k % 2u64
-            let left = what.holds() * PART * w.bounty(land, tile) / 100u64
-            w.mark(land, Patch { tile, what, stage: .Stands, left, since: w.now })
-            found += 1u64
-        }
-        if found > 0u64 { return }
-    }
-}
-
-/// Whether a tree still stands within three tiles, to sow what was felled.
-priv fn World.wooded(w: World, land: Land, tile: u64) -> bool {
-    let (tx, ty) = (tile % land.size, tile / land.size)
-    for dy in 0..7u64 {
-        for dx in 0..7u64 {
-            if tx + dx < 3u64 || ty + dy < 3u64 { continue }
-            if w.thing(land, tx + dx - 3u64, ty + dy - 3u64) is .Some(p) && p.what == .Tree && p.stage == .Stands { return true }
-        }
-    }
-    false
-}
-
-/// The woods sow themselves: a few saplings a day beside trees that stand.
-priv fn World.sow(mut w: World, land: Land) {
-    if land.items.len() == 0u64 { return }
-    for _ in 0..SEEDS {
-        let it = land.items[w.roll(land.items.len())]
-        let (dx, dy) = (w.roll(5u64), w.roll(5u64))
-        if it.what != .Tree || it.tx + dx < 2u64 || it.ty + dy < 2u64 { continue }
-        if !(w.thing(land, it.tx, it.ty) is .Some(p) && p.stage == .Stands) { continue }
-        let (tx, ty) = (it.tx + dx - 2u64, it.ty + dy - 2u64)
-        if !w.open_ground(land, tx, ty) || land.at(tx, ty) == .Dry { continue }
-        w.mark(land, Patch { tile: ty * land.size + tx, what: .Tree, stage: .Young, since: w.now })
-    }
-}
-
-/// Every herd that nobody is hunting may move a little way.
-priv fn World.wander(mut w: World, land: Land) {
-    let herds: Vec<u64> = []
-    for it in land.items { if it.what == .Game && w.patch_at(it.ty * land.size + it.tx) is .None { herds.push(it.ty * land.size + it.tx) } }
-    for p in w.patches { if p.what == .Game && p.stage == .Stands { herds.push(p.tile) } }
-    for tile in herds {
-        let (dx, dy) = (w.roll(5u64), w.roll(5u64))
-        if w.claimed(tile) || w.roll(2u64) == 0u64 { continue }
-        let (tx, ty) = (tile % land.size, tile / land.size)
-        if tx + dx < 2u64 || ty + dy < 2u64 || !w.open_ground(land, tx + dx - 2u64, ty + dy - 2u64) { continue }
-        let .Some(herd) = w.thing(land, tx, ty) else { continue }
-        w.mark(land, Patch { stage: .Bare, left: 0u64, since: w.now, ..herd })
-        w.mark(land, Patch { tile: (ty + dy - 2u64) * land.size + tx + dx - 2u64, since: w.now, ..herd })
-    }
-}
-
 /// What a night does for the land.
 fn World.dawn(mut w: World, land: Land) {
     let now = w.now
-    let edits: Vec<Change> = []
+    let g = Dawn { land, edits: [] }
     let many = w.patches.len()
     for idx in 0..many {
         let p = w.patches[idx]
@@ -635,30 +545,30 @@ fn World.dawn(mut w: World, land: Land) {
         // Less comes back each year.
         let full = Patch { stage: .Stands, left: p.what.holds() * PART * w.bounty(land, p.tile) / 100u64, since: now, ..p }
         if p.stage == .Young {
-            if age >= YOUNG_DAYS * DAY { mark_edit(mut edits, land, full) }
+            if age >= YOUNG_DAYS * DAY { g.mark(full) }
             continue
         }
         if p.stage != .Spent { continue }
         match p.what {
             .Tree => if age >= STUMP_DAYS * DAY {
-                let stage: Stage = if w.wooded_in(edits, land, p.tile) { .Young } else { .Bare }
-                mark_edit(mut edits, land, Patch { stage, since: now, ..p })
+                let stage: Stage = if g.wooded(w, p.tile) { .Young } else { .Bare }
+                g.mark(Patch { stage, since: now, ..p })
             }
-            .Berries => if age >= BERRY_DAYS * DAY { mark_edit(mut edits, land, full) }
-            .Fish => if age >= BERRY_DAYS * DAY { mark_edit(mut edits, land, full) }
+            .Berries => if age >= BERRY_DAYS * DAY { g.mark(full) }
+            .Fish => if age >= BERRY_DAYS * DAY { g.mark(full) }
             .Game => if age >= HERD_DAYS * DAY {
-                mark_edit(mut edits, land, Patch { stage: .Bare, since: now, ..p })
-                w.strike_in(land, mut edits, p.tile, .Game)
+                g.mark(Patch { stage: .Bare, since: now, ..p })
+                g.strike(mut w, p.tile, .Game)
             }
             _ => if age >= VEIN_DAYS * DAY {
-                mark_edit(mut edits, land, Patch { stage: .Pit, since: now, ..p })
-                w.strike_in(land, mut edits, p.tile, p.what)
+                g.mark(Patch { stage: .Pit, since: now, ..p })
+                g.strike(mut w, p.tile, p.what)
             }
         }
     }
-    w.sow_in(land, mut edits)
-    w.wander_in(land, mut edits)
-    w.merge_edits(edits)
+    g.sow(mut w)
+    g.wander(mut w)
+    g.done(mut w)
     // Whoever was scraping looks again.
     for town in 0..w.towns.len() {
         for r in resources() {

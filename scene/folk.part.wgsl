@@ -423,7 +423,7 @@ fn crafts(which: i32) -> vec3<f32> {
 fn towns(tint: vec3<f32>) -> vec3<f32> {
     // Dyed by hand, and worn: no cloth is as bright as a banner.
     let grey = dot(tint, vec3<f32>(0.30, 0.55, 0.15));
-    return mix(vec3<f32>(grey) * vec3<f32>(1.08, 1.0, 0.88), tint, 0.58) * 0.52 + 0.008;
+    return mix(vec3<f32>(grey) * vec3<f32>(1.08, 1.0, 0.88), tint, 0.72) * 0.74 + 0.010;
 }
 fn chosen(which: f32, tint: vec3<f32>) -> vec3<f32> {
     let i = i32(which * 255.0 + 0.5);

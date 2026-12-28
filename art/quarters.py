@@ -23,7 +23,7 @@ WIDE = {'house': 2, 'barracks': 3, 'stable': 3, 'camp': 2, 'quarry': 2, 'store':
 # Those whose walls are stretched to the edge of the lot: the others are fields, or fill theirs already.
 FITS = ('house', 'barracks', 'stable', 'store', 'smithy', 'bakery', 'granary', 'armoury')
 RIM = 0.05
-MOST, LEAST = 1.22, 0.80
+MOST, LEAST = 1.60, 0.80
 # Six steps of how high the sun must stand, as tangents; the shader has them too.
 STEPS = np.array([0.0, 0.36, 0.65, 1.1, 1.8, 2.5])
 
@@ -46,7 +46,7 @@ def fitted(near, far, wide):
     lo, hi = box(p)
     grow = np.clip((wide - 2 * RIM) / (hi - lo), LEAST, MOST)
     # Not out of all shape: a round tower stays nearly round.
-    grow = np.minimum(grow, grow.min() * 1.12)
+    grow = np.minimum(grow, grow.min() * 1.35)
     mid = (lo + hi) / 2
     if (np.abs(grow - 1) < 0.02).all() and (np.abs(mid) < 0.02).all():
         return

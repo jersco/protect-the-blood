@@ -23,30 +23,31 @@ fn off_body(x: f32, up: f32, tall: f32) -> f32 {
 }
 
 /// The group of yours that a tap fell on, or close by. `any_chosen` lets a tap find one that is already chosen.
-fn App.group_hit(s: App, tap: life.Tap, any_chosen: bool) -> Option<u64> {
+fn App.group_hit(s: App, at: Hit, any_chosen: bool) -> Option<u64> {
     let me = s.world().me
-    if tap.walk is .Some(k) {
-        if k < s.map.walkers.len() && s.map.walkers[k] is .Company(t, id, _, _, _, _) && t == me { return .Some(id) }
+    if at.tap.walk is .Some(_) {
+        let .Some(walker) = at.walk else { return .None }
+        if walker is .Company(t, id, _, _, _, _) && t == me { return .Some(id) }
         return .None
     }
-    if tap.sprite is .Some(i) && i >= s.map.ground && i - s.map.ground < s.map.stands.len() {
-        if s.map.stands[i - s.map.ground] is .Company(t, id) && t == me { return .Some(id) }
+    if at.sprite is .Some((_, stand)) {
+        if stand is .Company(t, id) && t == me { return .Some(id) }
     }
     let found: Option<u64> = .None
-    let nearest = reach_of(tap, if tap.sprite is .Some(_) { REACH_OVER } else { REACH })
-    let r = life.Round.of(tap.turn)
+    let nearest = reach_of(at.tap, if at.tap.sprite is .Some(_) { REACH_OVER } else { REACH })
+    let r = life.Round.of(at.tap.turn)
     for i in s.map.stays.grown..s.map.stands.len() {
         // A tap beside those already chosen is a place to go to, not them again.
         if s.map.stands[i] is .Company(t, id) && t == me && (any_chosen || !s.hand.chosen.contains(id)) {
             let soldier = s.map.world.sprites[s.map.ground + i]
-            let (dx, sy) = r.on(soldier.x - tap.x, soldier.y - tap.y)
+            let (dx, sy) = r.on(soldier.x - at.tap.x, soldier.y - at.tap.y)
             let off = off_body(dx, sy - soldier.lift, scene.HEIGHT)
             if off < nearest { nearest = off; found = .Some(id) }
         }
     }
     for m in s.map.files_at(s.beat).men {
         if m.town != me || m.bx == 0.0 && m.by == 0.0 || !any_chosen && s.hand.chosen.contains(m.group) { continue }
-        let (dx, sy) = r.on(m.x - tap.x, m.y - tap.y)
+        let (dx, sy) = r.on(m.x - at.tap.x, m.y - at.tap.y)
         let off = off_body(dx, sy - m.lift, scene.HEIGHT)
         if off < nearest { nearest = off; found = .Some(m.group) }
     }
@@ -54,19 +55,17 @@ fn App.group_hit(s: App, tap: life.Tap, any_chosen: bool) -> Option<u64> {
 }
 
 /// The group of yours that a tap fell on, or close by.
-fn App.group_tapped(s: App, tap: life.Tap) -> Option<u64> { s.group_hit(tap, false) }
+fn App.group_tapped(s: App, at: Hit) -> Option<u64> { s.group_hit(at, false) }
 
 /// Where a tap on the map sends soldiers: against what is another's, to a shrine to hold it, home to your hall, and
 /// else to the tile under the finger.
-pub fn App.goal_at(s: App, tap: life.Tap) -> Option<rules.Goal> {
+pub fn App.goal_at(s: App, at: Hit) -> Option<rules.Goal> {
     let me = s.world().me
-    if s.horde_tapped(tap) is .Some(id) { return .Some(.Horde(id)) }
-    if s.lair_tapped(tap) is .Some(k) { return .Some(.Tile(s.world().lairs[k].tx, s.world().lairs[k].ty)) }
-    if tap.walk is .Some(k) && k < s.map.walkers.len() {
-        if s.map.walkers[k] is .Company(t, id, _, _, _, _) && t != me { return .Some(.Group(t, id)) }
-    }
-    if tap.sprite is .Some(i) && i >= s.map.ground && i - s.map.ground < s.map.stands.len() {
-        match s.map.stands[i - s.map.ground] {
+    if s.horde_tapped(at) is .Some(id) { return .Some(.Horde(id)) }
+    if s.lair_tapped(at) is .Some(k) { return .Some(.Tile(s.world().lairs[k].tx, s.world().lairs[k].ty)) }
+    if at.walk is .Some(walker) && walker is .Company(t, id, _, _, _, _) && t != me { return .Some(.Group(t, id)) }
+    if at.sprite is .Some((_, stand)) {
+        match stand {
             .Company(t, id) => if t != me { return .Some(.Group(t, id)) }
             .Building(t, k) => {
                 if t != me {
@@ -76,12 +75,12 @@ pub fn App.goal_at(s: App, tap: life.Tap) -> Option<rules.Goal> {
                 }
                 if s.world().towns[me].buildings[k].kind == .Hall { return .Some(.Home) }
             }
-            .Wall(t) => { if t != me { return .Some(.Town(t)) }; if s.wall_tapped(tap) is .Some((x, y)) { return .Some(.Wall(x, y)) } }
+            .Wall(t) => { if t != me { return .Some(.Town(t)) }; if s.wall_tapped(at) is .Some((x, y)) { return .Some(.Wall(x, y)) } }
             .Shrine(k) => return .Some(.Shrine(k))
             .Wild(_) | .Air => {}
         }
     }
-    if s.map.under.surface.tapped(s.map.frame, tap) is .Some((tx, ty)) { return .Some(.Tile(tx, ty)) }
+    if at.tile is .Some((tx, ty)) { return .Some(.Tile(tx, ty)) }
     .None
 }
 
@@ -163,13 +162,14 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
         }
         .Order(x, y, turn) => {
             let tap = s.under(x, y, turn)
+            let at = s.at(tap)
             s.mouse = true
             if s.played.watching is .Some(_) { return }
             if s.hand.crossing is .Some(_) { s.hand.crossing = .None; s.hand.refusal = ""; return }
-            if s.hand.chosen.len() > 0u64 { if s.goal_at(tap) is .Some(goal) { s.head(goal) } }
-            else if s.hand.workers.len() > 0u64 { if s.duty_at(tap) is .Some(duty) { s.send_workers(duty) } else { let _ = s.place_workers(tap) } }
-            else if s.hand.sending is .Some(who) { s.send_hero(who, tap) }
-            else if s.hand.picked is .Some(p) && p.offer is .Stray(who) { s.send_hero(who, tap); if s.hand.refusal == "" { s.pick_stray(who) } }
+            if s.hand.chosen.len() > 0u64 { if s.goal_at(at) is .Some(goal) { s.head(goal) } }
+            else if s.hand.workers.len() > 0u64 { if s.duty_at(at) is .Some(duty) { s.send_workers(duty) } else { let _ = s.place_workers(at) } }
+            else if s.hand.sending is .Some(who) { s.send_hero(who, at) }
+            else if s.hand.picked is .Some(p) && p.offer is .Stray(who) { s.send_hero(who, at); if s.hand.refusal == "" { s.pick_stray(who) } }
         }
         .Hold(id) => {
             s.hand.aim = .None
@@ -188,10 +188,11 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             s.hand.aim = .None
             s.hand.hauled = false
             let tap = s.under(x, y, turn)
+            let at = s.at(tap)
             if s.played.watching is .Some(_) { return }
-            if s.hand.chosen.len() > 0u64 { if s.goal_at(tap) is .Some(goal) { s.head(goal) } }
-            else if s.duty_at(tap) is .Some(duty) { s.send_workers(duty) }
-            else { let _ = s.place_workers(tap) }
+            if s.hand.chosen.len() > 0u64 { if s.goal_at(at) is .Some(goal) { s.head(goal) } }
+            else if s.duty_at(at) is .Some(duty) { s.send_workers(duty) }
+            else { let _ = s.place_workers(at) }
         }
         .Only(kind) => { s.hand.only = kind; s.hand.few = .None; s.hand.refusal = "" }
         .Half => { s.halve(false); s.hand.refusal = "" }
@@ -324,8 +325,8 @@ fn App.under_at(s: App, px: f32, py: f32, turn: f32, scale: f32) -> life.Tap {
 
 /// A click with Shift held adds a company or a villager to those chosen, or takes them from among them. Says whether it
 /// was on one.
-fn App.add_tapped(mut s: App, tap: life.Tap) -> bool {
-    if s.group_hit(tap, true) is .Some(id) {
+fn App.add_tapped(mut s: App, at: Hit) -> bool {
+    if s.group_hit(at, true) is .Some(id) {
         s.hand.chosen = if s.hand.chosen.contains(id) { [one for one in s.hand.chosen if one != id] } else { let more = s.hand.chosen.clone(); more.push(id); more }
         s.hand.workers = []
         s.hand.only = .None
@@ -333,7 +334,7 @@ fn App.add_tapped(mut s: App, tap: life.Tap) -> bool {
         s.builds.stamped = []
         return true
     }
-    if s.worker_tapped(tap, true) is .Some(who) {
+    if s.worker_tapped(at, true) is .Some(who) {
         let hands: Vec<u64> = [one for one in s.hand.workers if one != who]
         if hands.len() == s.hand.workers.len() { hands.push(who) }
         s.hand.chosen = []
@@ -344,14 +345,14 @@ fn App.add_tapped(mut s: App, tap: life.Tap) -> bool {
 }
 
 /// Takes a tap on a company: records what it hit, and chooses it or lets it go.
-fn App.tap_troops(mut s: App, tap: life.Tap) -> bool {
+fn App.tap_troops(mut s: App, at: Hit) -> bool {
     if s.played.watching is .Some(_) { return false }
-    if s.group_tapped(tap) is .Some(id) {
+    if s.group_tapped(at) is .Some(id) {
         s.hand.last_pick = .Some(.Company(id))
-        s.hand.last_pick_at = tap.time
+        s.hand.last_pick_at = at.tap.time
         let same = s.hand.chosen.len() == 1u64 && s.hand.chosen[0u64] == id
         // Again on one of them: that one alone; and on the same one, all of them.
-        if same && tap.walk is .Some(k) && s.man_of(k) is .Some(who) {
+        if same && at.tap.walk is .Some(k) && s.man_of(k) is .Some(who) {
             let alone = if s.hand.few is .Some(f) { s.few_now() is .Some(_) && f.men.len() == 1u64 && f.men[0u64] == who } else { false }
             s.choose_few(id, if alone { [] } else { [who] })
         } else {
@@ -365,24 +366,24 @@ fn App.tap_troops(mut s: App, tap: life.Tap) -> bool {
     }
     if s.hand.chosen.len() == 0u64 { return false }
     // A house of yours is looked at, and is no place to send anybody to; all else is.
-    if tap.sprite is .Some(i) && i >= s.map.ground && i - s.map.ground < s.map.stands.len() && s.map.stands[i - s.map.ground] is .Building(t, k) && t == s.play.room.world.me && s.play.room.world.towns[s.play.room.world.me].buildings[k].kind != .Hall { s.on_troops(.LetGo); return false }
-    if s.goal_at(tap) is .Some(goal) { s.head(goal) }
+    if at.sprite is .Some((_, stand)) && stand is .Building(t, k) && t == s.play.room.world.me && s.play.room.world.towns[s.play.room.world.me].buildings[k].kind != .Hall { s.on_troops(.LetGo); return false }
+    if s.goal_at(at) is .Some(goal) { s.head(goal) }
     true
 }
 
 /// A tap twice quickly on the same company or villager chooses all of its kind or work that is in view.
-fn App.tap_twice(mut s: App, tap: life.Tap) -> bool {
+fn App.tap_twice(mut s: App, at: Hit) -> bool {
     if s.played.watching is .Some(_) { return false }
-    let now = tap.time
+    let now = at.tap.time
     match s.hand.last_pick {
         .Some(.Company(id)) => {
-            if s.group_hit(tap, true) == .Some(id) && now >= s.hand.last_pick_at && now - s.hand.last_pick_at <= 0.35 && s.choose_kind_in_view(id, tap.view) {
+            if s.group_hit(at, true) == .Some(id) && now >= s.hand.last_pick_at && now - s.hand.last_pick_at <= 0.35 && s.choose_kind_in_view(id, at.tap.view) {
                 s.hand.last_pick = .None
                 return true
             }
         }
         .Some(.Villager(who)) => {
-            if s.worker_tapped(tap, true) == .Some(who) && now >= s.hand.last_pick_at && now - s.hand.last_pick_at <= 0.35 && s.choose_work_in_view(who, tap.view) {
+            if s.worker_tapped(at, true) == .Some(who) && now >= s.hand.last_pick_at && now - s.hand.last_pick_at <= 0.35 && s.choose_work_in_view(who, at.tap.view) {
                 s.hand.last_pick = .None
                 return true
             }
@@ -577,12 +578,11 @@ fn App.waves_now(s: App, mut v: ui.View<Msg>, px: f32) -> Vec<life.Sprite> {
 }
 
 /// The mark of what a tap here would choose: where, the ground's height there, and how wide.
-fn App.can_choose(s: App, tap: life.Tap) -> Option<(f32, f32, f32, f32)> {
+fn App.can_choose(s: App, at: Hit) -> Option<(f32, f32, f32, f32)> {
     let f = s.map.frame
-    let .Some(i) = tap.sprite else { return .None }
-    if i < s.map.ground || i - s.map.ground >= s.map.stands.len() { return .None }
+    let .Some((i, stand)) = at.sprite else { return .None }
     let one = s.map.world.sprites[i]
-    match s.map.stands[i - s.map.ground] {
+    match stand {
         .Building(t, k) => {
             let lot = s.world().towns[t].buildings[k].lot()
             let (x, y) = show.lot_foot(f, lot)
@@ -779,7 +779,7 @@ fn App.troops_hand(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, across: ui.Slid
         let at: Option<(f32, f32, f32, f32)> = .None
         if ev.kind is .Move {
             let (x, y) = life.point(camera, ev.rect, ev.x, ev.y)
-            at = s.can_choose(s.under_at(x, y, camera.turn.x, camera.scale.x))
+            at = s.can_choose(s.at(s.under_at(x, y, camera.turn.x, camera.scale.x)))
             // A hand's tremble is no move.
             v.quiet_within(ui.Rect { x: ev.x - 2.5, y: ev.y - 2.5, w: 5.0, h: 5.0 })
         }

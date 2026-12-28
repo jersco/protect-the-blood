@@ -1,0 +1,208 @@
+/// What everybody near the eye keeps from one picture to the next, so that they go over from one thing to another with the
+/// weight they have: how fast they went, how they held themselves, where their feet stand, and whom they talk to. Those of a
+/// fight have the same of their own (show/war/field.blood).
+///
+/// Nothing here is of the world: who is no longer seen is forgotten, and seen again begins anew. Places are over the ground
+/// in the height of a person.
+namespace realm.show
+
+/// Bearing smaller than this, nobody makes out how somebody goes over to something else: then they are drawn by the clock alone.
+priv const SEES_LIMBS: f32 = 0.7
+/// At most so many are kept, and so long after they were last seen.
+priv const AT_MOST: u64 = 400u64
+priv const FORGETS: f64 = 1.5
+/// Farther than this between two pictures nobody goes: they were put somewhere else.
+priv const JUMPS: f32 = 1.6
+/// Whoever stands so near may be somebody to talk to, and every so many seconds they look for one.
+priv const TALKS: f32 = 1.9
+priv const LOOKS_ROUND: f64 = 1.3
+
+@derive(Copy)
+priv struct Bearing {
+    seed: u16, kind: u32
+    /// When they were last drawn, and when they went over to what they do now.
+    at: f64, changed: f64 = -9.0
+    x: f32, y: f32, way: f32, vx: f32 = 0.0, vy: f32 = 0.0
+    /// How they held themselves at the last picture and the one before it, and how long there was between the two.
+    last: realm.scene.Pose = realm.scene.Pose {}, before: realm.scene.Pose = realm.scene.Pose {}, secs: f32 = 0.016
+    drift: realm.scene.Drift = realm.scene.Drift {}, flow: realm.scene.Flow = realm.scene.Flow {}, tread: realm.scene.Footing = realm.scene.Footing {}
+    /// Of who rides: how the horse goes, and how far through a round of its legs it is.
+    gait: f32 = 0.0, steps: f32 = 0.0
+    /// Whom they stand with, by their place in the list, where those are, how much they are with them, and when they look for one again.
+    mate: Option<u16> = .None, mate_x: f32 = 0.0, mate_y: f32 = 0.0, close: f32 = 0.0, seeks: f64 = 0.0
+}
+
+pub struct Bearings {
+    all: Vec<Bearing> = []
+    /// Where in `all` those of a seed are, by its last ten bits: one more than the place of the first, and for each the next.
+    first: Vec<u16> = [], next: Vec<u16> = []
+    swept: f64 = 0.0
+}
+priv const DRAWERS: u64 = 1024u64
+priv fn drawer(seed: u16) -> u64 { seed.to_u64() % DRAWERS }
+
+/// Who is not seen any more goes, and the others are found again.
+priv fn Bearings.sweeps(mut b: Bearings, clock: f64) {
+    b.swept = clock
+    b.all.retain { one => clock - one.at < FORGETS && clock >= one.at }
+    b.first = Vec.filled<u16>(DRAWERS, 0u16)
+    b.next = []
+    for i in 0..b.all.len() { b.files(i) }
+}
+priv fn Bearings.files(mut b: Bearings, i: u64) {
+    let d = drawer(b.all[i].seed)
+    b.next.push(b.first[d])
+    b.first[d] = (i + 1u64).to_u16()
+}
+
+/// Who that is of those that are kept, or a new one; none when there are too many.
+priv fn Bearings.whose(mut b: Bearings, seed: u16, kind: u32, x: f32, y: f32, way: f32, clock: f64) -> Option<u64> {
+    let k = b.first[drawer(seed)].to_u64()
+    while k > 0u64 {
+        let i = k - 1u64
+        if b.all[i].seed == seed && b.all[i].at < clock && far_sq(b.all[i].x - x, b.all[i].y - y) < JUMPS * JUMPS { return .Some(i) }
+        k = b.next[i].to_u64()
+    }
+    if b.all.len() >= AT_MOST { return .None }
+    b.all.push(Bearing { seed, kind, at: clock - 0.016, x, y, way, seeks: clock + LOOKS_ROUND * (seed.to_f64() / 65536.0) })
+    b.files(b.all.len() - 1u64)
+    .Some(b.all.len() - 1u64)
+}
+priv fn far_sq(dx: f32, dy: f32) -> f32 { dx * dx + dy * dy }
+
+/// Whether somebody of this kind goes by all this: not those who lie, nor who push a tower or a ram.
+priv fn keeps(kind: u32) -> bool { kind != 13u32 && kind != 67u32 && kind != 68u32 && kind < 82u32 }
+/// Whether their feet are on the ground and bear them.
+priv fn stands(kind: u32) -> bool { kind != 24u32 && kind != 62u32 && kind != 69u32 }
+/// Whether their feet go by how far they come.
+priv fn strides(kind: u32) -> bool {
+    match kind { 0u32 | 1u32 | 2u32 | 11u32 | 20u32 | 21u32 | 63u32 | 71u32 | 73u32 => true, _ => if realm.scene.told(kind) is .Some(w) { w.act == .Go || w.act == .Run } else { false } }
+}
+/// How many hands somebody has free to talk with, if they stand about with nothing to do.
+priv fn idle_hands(kind: u32) -> Option<u64> { match kind { 12u32 | 72u32 | 65u32 => .Some(2u64), 66u32 => .Some(1u64), 15u32 | 16u32 | 19u32 | 26u32 | 29u32 | 32u32 | 35u32 | 45u32 | 49u32 | 53u32 | 57u32 | 77u32 | 80u32 => .Some(0u64), _ => .None } }
+
+/// Puts somebody of the map on the piles of `realm.scene.walkers`, as they are seen at `scale` at `clock`.
+pub fn Bearings.put(mut b: Bearings, mut piles: Vec<Vec<u8>>, s: life.Sprite, scale: f32, clock: f64) {
+    let kind = realm.scene.does(s)
+    if scale < SEES_LIMBS || s.tint.a <= 0.004 || s.size <= 0.0 || !keeps(kind) { realm.scene.put_person(mut piles, s, scale, clock); return }
+    if clock - b.swept > 1.0 || clock < b.swept || b.first.len() == 0u64 { b.sweeps(clock) }
+    let tall = realm.scene.HEIGHT * s.size
+    let (x, y) = (s.x / tall, 2.0 * s.y / tall)
+    let way = realm.scene.faces(s, clock) * 6.2831853
+    let .Some(i) = b.whose(s.seed, kind, x, y, way, clock) else { realm.scene.put_person(mut piles, s, scale, clock); return }
+    let to = b.goes(i, s, kind, x, y, way, clock)
+    let me = b.all[i]
+    let p = me.flow.on(to, me.way)
+    // The hind hand stays on the haft that swings after the fore one.
+    let grip: f32 = match kind { 3u32 | 4u32 | 17u32 => 0.130, 61u32 => 0.180, _ => 0.0 }
+    if grip > 0.0 { p = p.keeps_hold(to, grip) }
+    if stands(kind) && me.gait <= 0.0 { p = me.tread.under(p, x, y, me.way) }
+    let turn = me.way / 6.2831853
+    let legs = if realm.show.rides(s.cut) { (me.steps * 65535.0).to_u32().to_u16() } else { s.cut.y }
+    // How dark it is about them is told in the last byte.
+    let who = life.Sprite { cut: life.Cut { x: ((turn - std.f32.floor(turn)) * 65535.0).to_u32().to_u16(), y: legs, ..s.cut }, was: s.was & 0xFF00_0000u32, ..s }
+    realm.scene.put_posed(mut piles, who, scale, p, false, clock)
+}
+
+/// The time since they were last drawn goes by for one of them; how they hold themselves then, but for what comes after them.
+priv fn Bearings.goes(mut b: Bearings, i: u64, s: life.Sprite, kind: u32, x: f32, y: f32, way: f32, clock: f64) -> realm.scene.Pose {
+    let gone = (clock - b.all[i].at).to_f32()
+    let secs = std.num.clamp<f32>(gone, 0.001, 0.05)
+    let rides = realm.show.rides(s.cut)
+    let (vx, vy) = ((x - b.all[i].x) / std.num.max<f32>(gone, 0.004), (y - b.all[i].y) / std.num.max<f32>(gone, 0.004))
+    let soft = std.num.min<f32>(12.0 * secs, 1.0)
+    b.all[i].vx += (vx - b.all[i].vx) * soft
+    b.all[i].vy += (vy - b.all[i].vy) * soft
+    b.all[i].at = clock
+    b.all[i].x = x
+    b.all[i].y = y
+    let (gx, gy) = (b.all[i].vx, b.all[i].vy)
+    let pace = std.f32.sqrt(gx * gx + gy * gy)
+    b.company(i, kind, pace, clock, secs)
+    // They turn as fast as somebody can, and a horse in a bow.
+    let off = way + b.turns_to_mate(i, way) - b.all[i].way
+    off -= std.f32.floor(off / 6.2831853 + 0.5) * 6.2831853
+    let most = (if rides { 3.2f32 } else { 7.5 }) * secs
+    b.all[i].way += std.num.clamp<f32>(off * std.num.min<f32>((if rides { 6.0f32 } else { 13.0 }) * secs, 1.0), 0.0 - most, most)
+    let me = b.all[i]
+    let seed = s.seed.to_f32() / 65535.0
+    if rides {
+        let gait = gait_at(pace * TALL_TILES)
+        b.all[i].gait += (gait - me.gait) * std.num.min<f32>(4.0 * secs, 1.0)
+        let t = me.steps + pace * std.num.min<f32>(gone, 0.05) / realm.scene.horse_stride(b.all[i].gait)
+        b.all[i].steps = t - std.f32.floor(t)
+        me = b.all[i]
+    } else if me.gait > 0.0 { b.all[i].gait = 0.0; me = b.all[i] }
+    let to = if rides { realm.scene.in_the_saddle(kind >= 56u32, me.gait, kind == 10u32 || kind == 58u32, me.steps, seed, clock) } else { realm.scene.posed(kind, s.cut.y.to_f32() / 65535.0, seed, clock, 1.0 - me.close) }
+    if me.close > 0.0 && idle_hands(kind) is .Some(hands) {
+        let to_them = std.f32.atan2(me.mate_y - y, me.mate_x - x) - me.way
+        to_them -= std.f32.floor(to_them / 6.2831853 + 0.5) * 6.2831853
+        to = to.attends(to_them, me.says(clock), me.close, hands, seed, clock)
+    }
+    // New to the eye they are at it already; else what they do begins as they were, at the speed they had.
+    let new = me.changed < 0.0
+    if new { b.all[i].changed = clock - 5.0; b.all[i].last = to; b.all[i].before = to }
+    else if kind != me.kind { b.all[i].drift = realm.scene.Drift.new(me.before, me.last, to, me.secs); b.all[i].changed = clock }
+    b.all[i].kind = kind
+    let p = b.all[i].drift.over(to, (clock - b.all[i].changed).to_f32())
+    b.all[i].before = b.all[i].last
+    b.all[i].last = p
+    b.all[i].secs = std.num.max<f32>(gone, 0.004)
+    let turned = b.all[i].way
+    b.all[i].flow.goes(p, x, y, turned, gx, gy, secs)
+    if !rides && stands(kind) {
+        b.all[i].tread.ease = 1.0
+        b.all[i].tread.goes(p, x, y, turned, gx, gy, secs, strides(kind) && pace > 0.22)
+    }
+    p
+}
+
+/// Those who stand about look for somebody near them to talk to, for a while.
+priv fn Bearings.company(mut b: Bearings, i: u64, kind: u32, pace: f32, clock: f64, secs: f32) {
+    let me = b.all[i]
+    let free = idle_hands(kind) is .Some(_) && pace < 0.10
+    if free && clock >= me.seeks {
+        b.all[i].seeks = clock + LOOKS_ROUND
+        // Not always: they have thoughts of their own too.
+        let spell = std.f64.floor(clock / 11.0 + me.seed.to_f64() * 0.37)
+        let willing = realm.rules.mix(me.seed.to_u64(), spell.to_u64(), 7u64) % 100u64 < 66u64
+        let (best, least): (Option<u16>, f32) = (.None, TALKS * TALKS)
+        if willing {
+            for k in 0..b.all.len() {
+                let far = far_sq(b.all[k].x - me.x, b.all[k].y - me.y)
+                if far >= least || k == i || clock - b.all[k].at > 0.2 || idle_hands(b.all[k].kind) is .None { continue }
+                if far_sq(b.all[k].vx, b.all[k].vy) > 0.01 { continue }
+                // Not over the shoulder.
+                let to = std.f32.atan2(b.all[k].y - me.y, b.all[k].x - me.x) - me.way
+                if std.f32.cos(to) < -0.35 { continue }
+                least = far
+                best = .Some(b.all[k].seed)
+                b.all[i].mate_x = b.all[k].x
+                b.all[i].mate_y = b.all[k].y
+            }
+        }
+        b.all[i].mate = best
+    }
+    let with = free && b.all[i].mate is .Some(_)
+    b.all[i].close = std.num.clamp<f32>(b.all[i].close + (if with { secs } else { 0.0 - secs }) / 0.8, 0.0, 1.0)
+}
+/// Two who talk turn a little to each other with all of them, if they bear no arms.
+priv fn Bearings.turns_to_mate(b: Bearings, i: u64, way: f32) -> f32 {
+    let me = b.all[i]
+    if me.close <= 0.0 || (idle_hands(me.kind) ?? 0u64) == 0u64 { return 0.0 }
+    let to = std.f32.atan2(me.mate_y - me.y, me.mate_x - me.x) - way
+    to -= std.f32.floor(to / 6.2831853 + 0.5) * 6.2831853
+    0.35 * std.num.clamp<f32>(to, -1.2, 1.2) * me.close
+}
+/// How much it is their turn to speak: the two take turns, by a clock both have.
+priv fn Bearing.says(me: Bearing, clock: f64) -> f32 {
+    let .Some(mate) = me.mate else { return 0.0 }
+    let both = me.seed.to_u64() + mate.to_u64()
+    let t = clock / 3.4 + (both % 97u64).to_f64() * 0.13
+    let n = std.f64.floor(t)
+    let k = (t - n).to_f32()
+    let (now, then) = (speaks(both, n) == (me.seed < mate), speaks(both, n + 1.0) == (me.seed < mate))
+    let turn = std.num.clamp<f32>((k - 0.82) / 0.18, 0.0, 1.0)
+    (if now { 1.0f32 } else { 0.0 }) * (1.0 - turn) + (if then { 1.0f32 } else { 0.0 }) * turn
+}
+priv fn speaks(both: u64, n: f64) -> bool { realm.rules.mix(both, n.to_u64(), 3u64) % 2u64 == 0u64 }

@@ -1,7 +1,7 @@
 /// What a tap on the land means: what lies under it, in words, and the card that says so and what may be done there.
 namespace realm
 
-priv fn App.what_building(s: App, t: u64, k: u64) -> Picked {
+fn App.what_building(s: App, t: u64, k: u64) -> Picked {
     let town = s.world().towns[t]
     let b = town.buildings[k]
     let me = s.world().me
@@ -27,11 +27,19 @@ fn App.what_shrine(s: App, k: u64) -> Picked {
     Picked { title: rules.shrine_name(k), detail: "${s.holding_words(k)}. It ${rules.shrine_gift(k).words()} for whoever holds it.", offer: .Send(.Shrine(k)), at: .Lot(s.world().shrines[k].lot(), NOBODYS, 60.0) }
 }
 
+/// Those who wait at your fire, and who comes there next.
+fn App.what_fire(s: App) -> Picked {
+    let idle = s.town().idle()
+    let (tx, ty) = s.town().fire()
+    let title = if idle == 0u64 { "Nobody at the fire" } else if idle == 1u64 { "1 waits at the fire" } else { "$idle wait at the fire" }
+    Picked { title, detail: s.coming_words(), offer: .Fire, at: .Lot(rules.Lot { x0: tx, y0: ty, x1: tx, y1: ty }, NOBODYS, 28.0) }
+}
+
 /// What a tap on the map says.
 pub fn App.what(s: App, at: Hit) -> Option<Picked> {
     if s.played.watching is .Some(_) { return .None }
     if s.horde_tapped(at) is .Some(id) { return s.what_horde(id) }
-    if at.tap.walk is .None && s.fire_tapped(at) { return .Some(Picked { title: "Nobody at the fire", detail: s.coming_words(), offer: .Fire }) }
+    if at.tap.walk is .None && s.fire_tapped(at) { return .Some(s.what_fire()) }
     if s.lair_tapped(at) is .Some(k) {
         return s.what_den(k)
     }
@@ -39,20 +47,9 @@ pub fn App.what(s: App, at: Hit) -> Option<Picked> {
         let .Some(walker) = at.walk else { return .None }
         if s.ranger_tapped(at) is .Some(id) { return s.what_ranger(id) }
         match walker {
-            .Villager(p) => {
-                let me = s.world().me
-                let whose = if p.town == me { "Your town" } else { s.world().towns[p.town].name.clone() }
-                let food: Option<Option<rules.Kind>> = match p.job {
-                    .Gathering(.Food) => if p.town == me && p.who != 0u64 { s.map.roll.food_at(s.world().towns[me], p.who) } else { .None },
-                    _ => .None
-                }
-                return .Some(Picked { title: "Villager", detail: "$whose. ${job_words(p.job, food)}" })
-            }
             .Party(id, _) => return s.what_party(id)
-            .Builder(b) => return if b.town == s.world().me && s.town().crew_at(b.at.0, b.at.1) is .Some(_) { .Some(Picked { title: "", detail: "", offer: .Site(b.at.0, b.at.1) }) } else { .Some(Picked { title: "Builder", detail: s.world().towns[b.town].name.clone() }) }
             .Company(t, id, _, _, _, _) => return s.what_company(t, id)
-            .Caller(_) => return .None
-            .Other => return .None
+            .Villager(_) | .Builder(_) | .Caller(_) | .Other => return .None
         }
     }
     if at.sprite is .Some((_, stand)) {
@@ -173,11 +170,14 @@ fn App.picked_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked) {
         if s.world().building_at(me, tx, ty) is .Some(k) { s.picked_card(mut v, e, s.what_building(me, k)) }
         return
     }
+    // Who waits there changes while it is looked at.
+    let p = if p.offer is .Fire { s.what_fire() } else { p }
     if p.offer is .Works(kind) { s.work_card(mut v, e, p, kind); return }
     if p.offer is .Yard(tx, ty) { s.yard_card(mut v, e, p, tx, ty); return }
     let picture = ""
     if p.offer is .Hands(r) { picture = res_name(r) }
     else if p.offer is .Scout(_) { picture = "scout" }
+    else if p.offer is .Fire { picture = "villager" }
     else if p.at is .Group(t, id) {
         if s.world().group_at(t, id) is .Some(i) {
             let troops = s.world().towns[t].groups[i].troops
@@ -188,7 +188,7 @@ fn App.picked_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked) {
         }
     } else if p.at is .Lot(lot, t, _) {
         if t != NOBODYS && s.world().building_at(t, lot.x0, lot.y0) is .Some(k) { picture = kind_picture(s.world().towns[t].buildings[k].kind) }
-    } else if p.title == "Villager" || p.title == "Builder" { picture = "villager" }
+    }
     let moving = s.moving_of(p)
     let torn: Option<(u64, u64)> = .None
     if p.offer is .Nothing { torn = chosen_site(s, p) }
@@ -196,16 +196,11 @@ fn App.picked_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked) {
     if !any && p.house is .Some((t, x, y)) { any = s.known_inside(t, x, y) || s.may_enter(t, x, y) }
     if !any {
         match p.offer {
-            .BuildHere(_, _) | .Send(_) | .Fight(_) | .Fire | .Mend(_, _) => any = true
-            .Hands(r) => {
-                let town = s.world().towns[me]
-                if town.places(r) == 0u64 { any = true }
-                else if town.places_free(r) > 0u64 && (town.idle() > 0u64 || town.most_at(r) is .Some(_)) { any = true }
-            }
+            .BuildHere(_, _) | .Send(_) | .Fight(_) | .Fire | .Mend(_, _) | .Hands(_) => any = true
             _ => {}
         }
     }
-    s.folder(mut v, e, "picked", picture, p.title.clone(), p.detail.clone(), .Close) { mut v =>
+    folder(mut v, e, "picked", picture, p.title.clone(), p.detail.clone(), .Close) { mut v =>
         if !any { return }
         if p.offer is .Stray(who) {
             let ways = s.ring_keys(who)
@@ -217,6 +212,7 @@ fn App.picked_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked) {
             ])
             return
         }
+        if p.offer is .Hands(r) && s.town().places(r) > 0u64 { s.hand_row(mut v, e, r) }
         let keys: Vec<Key> = []
         if p.house is .Some((t, x, y)) && s.known_inside(t, x, y) { keys.push(Key { key: "inside", words: "Look inside", said: "Look inside", tap: .Inside(.Look(t, x, y)) }) }
         if p.house is .Some((t, x, y)) && s.may_enter(t, x, y) { keys.push(Key { key: "enter", words: "Send your assassin in", said: "Send your assassin in", tap: .Order(.Court(.Probe(rules.Spot { tx: x, ty: y }, .Careful))), strong: true }) }
@@ -227,6 +223,9 @@ fn App.picked_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked) {
             .Mend(tx, ty) => keys.push(Key { key: "mend", words: "Mend", said: "Mend the wall", tap: .Order(.Mend(tx, ty)), strong: true, picture: "wall" })
             .Scout(_) => keys.push(Key { key: "home", words: "Call home", said: "Call home", tap: .Order(.Explore(false)), strong: true })
             .Fire => {
+                let town = s.world().towns[me]
+                let room = for r in rules.resources() { if town.places_free(r) > 0u64 { break true } } else { false }
+                if town.idle() > 0u64 && room { keys.push(Key { key: "share", words: "Send them to work", said: "Send them to work", tap: .Town(.ShareOut), strong: true }) }
                 if s.world().towns[me].keeps_away() == .Some(.NoBeds) { keys.push(Key { key: "house", words: "Build a house", said: "Build a house", tap: .Board(.Take(.House)), strong: true, picture: "house" }) }
                 keys.push(Key { key: "people", words: "People and food", said: "People and food", tap: .Open(.People) })
             }
@@ -254,8 +253,6 @@ fn App.picked_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked) {
                 if town.places(r) == 0u64 {
                     let words = "Build a ${lower(r.workplace())}"
                     keys.push(Key { key: "camp", words, said: "", tap: .Board(.Take(r.workplace())), strong: true })
-                } else if town.places_free(r) > 0u64 && (town.idle() > 0u64 || town.most_at(r) is .Some(_)) {
-                    keys.push(Key { key: "hands", words: "Send one", said: "Send one", tap: .Town(.More(r)), strong: true })
                 }
             }
         }

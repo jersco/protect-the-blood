@@ -194,7 +194,9 @@ fn hung(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, k: Pose, seed: f32, cloc
             let bends = clamp(k.lean - max(k.tip, 0.0), -0.5, 1.2) * still;
             let lean = k.lean - bends * 0.92 * smoothstep(0.05, 0.55, loose);
             let top = vec3<f32>(0.0, 0.300, 0.0);
-            h.p = k.hips + chest_way(k, top) + pitched(yawed(rolled(o - belt - top, k.side * (1.0 - l)), k.turn), -lean) + vec3<f32>(d.x, rises, d.y);
+            h.p = k.hips + chest_way(k, top) + pitched(yawed(rolled(o - belt - top, k.side * (1.0 - l * still)), k.turn), -lean) + vec3<f32>(d.x, rises, d.y);
+            // On whoever lies it sinks to the ground beside them.
+            h.p.y = mix(max(h.p.y - 0.16 * l * l, 0.010 + 0.010 * l), h.p.y, still);
             h.n = pitched(yawed(m, k.turn), -lean);
             // The outside of it looks up as it lifts.
             h.n = normalize(h.n + vec3<f32>(-away.x, 1.0, -away.y) * (out_ / long) * 0.55 * l * vec3<f32>(0.3, 1.0, 0.3));

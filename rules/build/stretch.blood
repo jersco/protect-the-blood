@@ -1,0 +1,359 @@
+/// A part of a standing wall taken hold of and set down elsewhere, as one pushes the side of a rectangle: the corners
+/// follow, what it needs more of is paid for, and what it no longer needs gives half back. The old part stands until the
+/// new one does. A ring that was bought whole becomes pieces first, and is from then on like any wall that is drawn.
+namespace realm.rules
+
+/// A straight part of a wall, or the one tile of a corner, and the tile its first one goes to.
+@derive(Copy, Eq, std.Json)
+pub struct Stretch { pub x0: u64, pub y0: u64, pub x1: u64, pub y1: u64, pub tx: u64, pub ty: u64 }
+
+/// What a stretch comes to: the pieces that are set, which of them cannot stand, the tiles that are given up, what is paid
+/// and what comes back, whether land is claimed for it, whether it leaves the town open that was closed, and why not.
+pub struct Stretched {
+    pub rise: Vec<Piece> = []
+    pub laid: Vec<Laid> = []
+    pub goes: Vec<(u64, u64)> = []
+    pub price: Price = Price { secs: 0u64 }
+    pub back: Price = Price { secs: 0u64 }
+    pub claims: bool = false
+    pub opens: bool = false
+    pub no: Option<Refused> = .None
+}
+
+/// One tile of a wall while it is thought of elsewhere. A tower stays where it is.
+@derive(Copy)
+priv struct Link { x: i64, y: i64, gate: bool = false, stone: bool = false, tower: bool = false }
+
+/// How far along a shore a line looks for the water that is to close it.
+priv const SHORE: i64 = 12i64
+
+priv fn link_at(on: Vec<Link>, x: i64, y: i64) -> Option<u64> {
+    for i in 0..on.len() { if on[i].x == x && on[i].y == y { return .Some(i) } }
+    .None
+}
+
+/// A wall seen along one of its lines: `a` runs with the line and `b` across it, whichever way that is on the land.
+@derive(Copy)
+priv struct Along { upright: bool }
+
+priv fn Along.spot(l: Along, a: i64, b: i64) -> (i64, i64) { if l.upright { (b, a) } else { (a, b) } }
+
+priv fn Along.has(l: Along, on: Vec<Link>, a: i64, b: i64) -> bool {
+    let (x, y) = l.spot(a, b)
+    link_at(on, x, y) is .Some(_)
+}
+
+/// Whether the wall turns or is met by another there.
+priv fn Along.turns(l: Along, on: Vec<Link>, a: i64, b: i64) -> bool { l.has(on, a, b - 1i64) || l.has(on, a, b + 1i64) }
+
+priv fn Along.walkable(l: Along, land: Land, a: i64, b: i64) -> bool {
+    let (x, y) = l.spot(a, b)
+    x >= 0i64 && y >= 0i64 && x < land.size.to_i64() && y < land.size.to_i64() && land.walkable(x.to_u64(), y.to_u64())
+}
+
+/// Puts a piece there, but where one stands or the land itself is as good as a wall.
+priv fn Along.put(l: Along, land: Land, mut on: Vec<Link>, a: i64, b: i64, gate: bool, stone: bool) {
+    if l.has(on, a, b) || !l.walkable(land, a, b) { return }
+    let (x, y) = l.spot(a, b)
+    on.push(Link { x, y, gate, stone })
+}
+
+priv fn Along.take(l: Along, mut on: Vec<Link>, a: i64, b: i64) {
+    let (x, y) = l.spot(a, b)
+    if link_at(on, x, y) is .Some(i) && !on[i].tower { let _ = (try on.remove(i)).ok() }
+}
+
+/// The wall with its part from `from` to `to` on the line `b` pushed `by` tiles across.
+priv fn Along.pushed(l: Along, land: Land, on: Vec<Link>, from: i64, to: i64, b: i64, by: i64) -> Vec<Link> {
+    let out = on.clone()
+    if by == 0i64 { return out }
+    let (a0, a1) = (from, to)
+    // One piece alone would only make a spike.
+    if a0 == a1 && l.has(on, a0 - 1i64, b) && l.has(on, a1 + 1i64, b) { a0 -= 1i64; a1 += 1i64 }
+    // The corner at either end goes with it.
+    if l.has(on, a0 - 1i64, b) && l.turns(on, a0 - 1i64, b) { a0 -= 1i64 }
+    if l.has(on, a1 + 1i64, b) && l.turns(on, a1 + 1i64, b) { a1 += 1i64 }
+    let way = if by > 0i64 { 1i64 } else { -1i64 }
+    let far = if by > 0i64 { by } else { -by }
+    let plain = false
+    for a in a0..=a1 { let (x, y) = l.spot(a, b); if link_at(on, x, y) is .Some(i) && on[i].stone { plain = true } }
+    for a in a0..=a1 {
+        let (x, y) = l.spot(a, b)
+        let was: Option<Link> = if link_at(on, x, y) is .Some(i) { .Some(on[i]) } else { .None }
+        let stone = if was is .Some(p) && !p.tower { p.stone } else { plain }
+        let gate = if was is .Some(p) { p.gate && a > a0 && a < a1 } else { false }
+        let ends = a == a0 || a == a1
+        let beyond = if a == a0 { l.has(on, a - 1i64, b) } else { false } || (if a == a1 { l.has(on, a + 1i64, b) } else { false })
+        if was is .Some(_) && (beyond || l.has(on, a, b - way)) {
+            // The wall goes on from here: it is joined to the new line.
+            for k in 1i64..far { l.put(land, mut out, a, b + way * k, false, stone) }
+        } else {
+            l.take(mut out, a, b)
+            // Pulled in along the side that stands there, that side gets shorter.
+            if ends { for k in 1i64..far { if !l.has(on, a, b + way * k) { break }; l.take(mut out, a, b + way * k) } }
+        }
+        l.put(land, mut out, a, b + by, gate, stone)
+    }
+    // An end at the water is drawn out to the water again.
+    for (a, step) in [(a0, -1i64), (a1, 1i64)] {
+        if l.walkable(land, a + step, b) || l.has(on, a + step, b) || !l.walkable(land, a, b + by) { continue }
+        let reach = 0i64
+        for k in 1i64..=SHORE { if !l.walkable(land, a + step * k, b + by) || l.has(on, a + step * k, b + by) { reach = k; break } }
+        for k in 1i64..reach { l.put(land, mut out, a + step * k, b + by, false, plain) }
+    }
+    out
+}
+
+/// The part of a wall that runs from a corner along one of its lines to where it turns again.
+priv fn Along.arm(l: Along, on: Vec<Link>, a: i64, b: i64) -> (i64, i64) {
+    let step = if l.has(on, a + 1i64, b) { 1i64 } else { -1i64 }
+    let end = a
+    while l.has(on, end + step, b) { end += step; if l.turns(on, end, b) { break } }
+    if end < a { (end, a) } else { (a, end) }
+}
+
+/// Whether a tile is a corner: the wall comes to it from one side and leaves it round a right angle.
+pub fn Town.is_corner(t: Town, tx: u64, ty: u64) -> bool {
+    let (east, west) = (t.goes_on(tx + 1u64, ty), t.goes_on(tx.saturating_sub(1u64), ty))
+    let (south, north) = (t.goes_on(tx, ty + 1u64), t.goes_on(tx, ty.saturating_sub(1u64)))
+    east != west && south != north
+}
+
+/// Whether a wall stands, or will, on a tile: a piece that is not on its way out, a tower, or the ring that was bought.
+pub fn Town.goes_on(t: Town, tx: u64, ty: u64) -> bool {
+    if t.tower_at(tx, ty) || t.on_ring(tx, ty) { return true }
+    if t.piece_at(tx, ty) is .Some(i) { !t.pieces[i].leaves } else { false }
+}
+
+/// Whether a tile is one of the wall that was bought whole.
+pub fn Town.on_ring(t: Town, tx: u64, ty: u64) -> bool { t.wall > 0u64 && t.steps(tx, ty) == t.ring() }
+
+/// The same town with its bought ring as so many pieces, as whole or as broken as they are.
+pub fn Town.drawn(t: Town, land: Land) -> Town {
+    let out = t.clone()
+    if t.wall == 0u64 { return out }
+    let line = t.line()
+    for (tx, ty) in line {
+        if tx >= land.size || ty >= land.size || !land.walkable(tx, ty) || t.tower_at(tx, ty) || t.piece_at(tx, ty) is .Some(_) { continue }
+        let p = Piece { tx, ty, gate: t.gate(tx, ty), stone: t.wall >= 2u64, up: true, ring: line.len() }
+        for h in t.wall_hurts { if h.tx == tx && h.ty == ty { p.hurt = h.hurt; p.down = h.down; p.up = !h.down } }
+        out.pieces.push(p)
+    }
+    out.wall = 0u64
+    out.wall_hurts = []
+    out
+}
+
+/// Turns the bought ring of a town into pieces for good.
+fn World.redraw(mut w: World, land: Land, town: u64) {
+    if w.towns[town].wall == 0u64 { return }
+    let next = w.towns[town].drawn(land)
+    w.towns[town] = next
+    w.towns[town].closed = w.closure(land, town)
+}
+
+/// Why a town's wall cannot be altered now: its ring is being raised or moved out as a whole.
+fn Town.wall_busy(t: Town) -> bool { t.wall > 0u64 && (t.walling > 0u64 || t.moving_wall > 0u64) }
+
+/// How far from its hall a town may pull its wall now, and what keeps it from going a step of land further.
+pub fn World.wall_room(w: World, land: Land, town: u64) -> (u64, Option<Refused>) {
+    let t = w.towns[town]
+    if t.claiming > 0u64 { return (t.reach() + CLAIM, .None) }
+    let no: Option<Refused> = match w.refusal(land, town, .Claim) { .Some(.Short(_)) => .None, .Some(.Needs(_)) => .None, .Some(why) => .Some(why), .None => .None }
+    (if no is .None { t.reach() + CLAIM } else { t.reach() }, no)
+}
+
+/// What a stretch would come to.
+pub fn World.stretch_of(w: World, land: Land, town: u64, s: Stretch) -> Stretched {
+    let out = Stretched {}
+    let real = w.towns[town]
+    let (room, _) = w.wall_room(land, town)
+    let straight = s.x0 == s.x1 || s.y0 == s.y1
+    if !straight || real.steps(s.x0, s.y0) > real.reach() || real.steps(s.x1, s.y1) > real.reach() || real.steps(s.tx, s.ty) > room { out.no = .Some(.Beyond); return out }
+    if real.wall_busy() { out.no = .Some(.Making); return out }
+    let t = real.drawn(land)
+    let on: Vec<Link> = [Link { x: p.tx.to_i64(), y: p.ty.to_i64(), gate: p.gate, stone: p.stone } for p in t.pieces if !p.leaves]
+    for b in t.buildings { if b.kind == .Tower { on.push(Link { x: b.tx.to_i64(), y: b.ty.to_i64(), tower: true }) } }
+    let (x0, y0) = (std.num.min<u64>(s.x0, s.x1).to_i64(), std.num.min<u64>(s.y0, s.y1).to_i64())
+    let (x1, y1) = (std.num.max<u64>(s.x0, s.x1).to_i64(), std.num.max<u64>(s.y0, s.y1).to_i64())
+    if link_at(on, x0, y0) is .None || link_at(on, x1, y1) is .None { out.no = .Some(.NoWall); return out }
+    let (dx, dy) = (s.tx.to_i64() - s.x0.to_i64(), s.ty.to_i64() - s.y0.to_i64())
+    let (flat, upright) = (Along { upright: false }, Along { upright: true })
+    let next = if x0 == x1 && y0 == y1 && t.is_corner(s.x0, s.y0) {
+        // A corner takes both its sides along, one after the other.
+        let (a0, a1) = flat.arm(on, x0, y0)
+        let half = flat.pushed(land, on, a0, a1, y0, dy)
+        let (b0, b1) = upright.arm(half, y0 + dy, x0)
+        upright.pushed(land, half, b0, b1, x0, dx)
+    } else if x0 == x1 && (y0 != y1 || t.runs(s.x0, s.y0) == .Some(false)) { upright.pushed(land, on, y0, y1, x0, dx) }
+        else { flat.pushed(land, on, x0, x1, y0, dy) }
+    // What is new, and what is no longer wanted.
+    let future = t.clone()
+    future.pieces = []
+    for l in next {
+        if l.tower { continue }
+        let (tx, ty) = (l.x.to_u64(), l.y.to_u64())
+        future.pieces.push(Piece { tx, ty, gate: l.gate, stone: l.stone, up: true })
+        if link_at(on, l.x, l.y) is .Some(_) { continue }
+        let far = t.steps(tx, ty)
+        if far > room { out.no = .Some(.Beyond) } else if far > t.reach() { out.claims = true }
+        let good = far <= room && t.piece_at(tx, ty) is .None && !w.held_tile(tx, ty)
+        if !good && out.no is .None { out.no = .Some(.NoPlot) }
+        out.rise.push(Piece { tx, ty, gate: l.gate, stone: l.stone })
+        out.laid.push(if !good { Laid.No } else if l.gate { .Gate } else { .Piece })
+        out.price = out.price.with_piece(mason_price(if l.gate { .Gate } else { .Wall }, l.stone))
+    }
+    let (wood, stone) = (0u64, 0u64)
+    for p in t.pieces {
+        if p.leaves || link_at(next, p.tx.to_i64(), p.ty.to_i64()) is .Some(_) { continue }
+        if p.moves > 0u64 { out.no = .Some(.Making) }
+        out.goes.push((p.tx, p.ty))
+        let one = w.stretch_back(town, p)
+        wood += one.wood; stone += one.stone
+    }
+    out.back = Price { wood: wood / 100u64, stone: stone / 100u64, secs: 0u64 }
+    if out.rise.len() == 0u64 && out.goes.len() == 0u64 { if out.no is .None { out.no = .Some(.NoPlot) }; return out }
+    if t.pieces.len() + out.rise.len() > PIECES && out.no is .None { out.no = .Some(.TooMuch) }
+    if out.claims {
+        future.land += 1u64
+        if t.claiming > 0u64 { out.price.secs += t.claiming.saturating_sub(w.now) }
+        else { let p = claim_price(t.land + 1u64); out.price = Price { secs: out.price.secs + p.secs, ..out.price.add(p) } }
+    }
+    if out.no is .None && !future.left_open(land, [], []) { out.no = .Some(.ShutIn) }
+    out.opens = real.guarded() > 0u64 && future.closure(land) == 0u64
+    out
+}
+
+/// A price with that of one more piece, and its time.
+fn Price.with_piece(a: Price, b: Price) -> Price { Price { secs: a.secs + b.secs, ..a.add(b) } }
+
+/// What is still to be paid of a price when so much comes back.
+pub fn Price.less(p: Price, back: Price) -> Price {
+    Price { wood: p.wood.saturating_sub(back.wood), food: p.food, stone: p.stone.saturating_sub(back.stone), gold: p.gold, iron: p.iron, secs: p.secs }
+}
+
+/// What a town lacks for a price, if anything.
+pub fn World.short_of(w: World, town: u64, p: Price) -> Option<Refused> { w.towns[town].lacks(p, w.now) }
+
+/// Whether a house, a yard or a shrine stands on a tile.
+fn World.held_tile(w: World, tx: u64, ty: u64) -> bool {
+    let lot = Lot { x0: tx, y0: ty, x1: tx, y1: ty }
+    for other in w.towns { for b in other.buildings { if lot.meets(b.lot(), 0u64) { return true } } }
+    for s in w.shrines { if lot.meets(s.lot(), 0u64) { return true } }
+    false
+}
+
+/// What a piece that a stretch gives up gives back, in hundredths: half of it when it stands, all when it was not set yet.
+priv fn World.stretch_back(w: World, town: u64, p: Piece) -> Price {
+    if p.down { return Price { secs: 0u64 } }
+    let whole = p.worth()
+    if p.up { Price { wood: whole.wood / 2u64, stone: whole.stone / 2u64, secs: 0u64 } } else { w.gives_back(town, p) }
+}
+
+fn World.stretch_refusal(w: World, land: Land, town: u64, s: Stretch) -> Option<Refused> {
+    let plan = w.stretch_of(land, town, s)
+    if plan.no is .Some(no) { return .Some(no) }
+    w.short_of(town, plan.price.less(plan.back))
+}
+
+/// The gang sets the new part, one piece after another, and the old one goes when that is done.
+fn World.stretch(mut w: World, land: Land, town: u64, s: Stretch) {
+    let now = w.now
+    let plan = w.stretch_of(land, town, s)
+    w.redraw(land, town)
+    w.towns[town].settle(now)
+    w.towns[town].stock[Res.Wood.index()] += plan.back.wood * PART
+    w.towns[town].stock[Res.Stone.index()] += plan.back.stone * PART
+    w.towns[town].pay(plan.price, now)
+    if plan.claims && w.towns[town].claiming == 0u64 { w.towns[town].claiming = now + claim_price(w.towns[town].land + 1u64).secs }
+    let id = 1u64
+    for p in w.towns[town].pieces { id = std.num.max<u64>(id, p.moves + 1u64) }
+    for (tx, ty) in plan.goes {
+        let .Some(i) = w.towns[town].piece_at(tx, ty) else { continue }
+        // A palisade whose stone was not laid yet goes as the palisade it is.
+        let p = w.towns[town].pieces[i]
+        if !p.stands() { let _ = (try w.towns[town].pieces.remove(i)).ok(); continue }
+        w.towns[town].pieces[i] = Piece { leaves: true, moves: id, stone: p.stone && p.up, up: true, old: false, ..p }
+    }
+    let (at, fast) = w.masons_called(land, town)
+    if plan.claims { at = std.num.max<u64>(at, w.towns[town].claiming) }
+    for one in plan.rise {
+        w.clear(land, town, Lot { x0: one.tx, y0: one.ty, x1: one.tx, y1: one.ty })
+        at += mason_price(if one.gate { .Gate } else { .Wall }, one.stone).secs * 100u64 / fast
+        w.towns[town].pieces.push(Piece { done: at, asked: now, moves: id, ..one })
+    }
+    w.moves_done(land, town)
+    w.towns[town].closed = w.closure(land, town)
+    w.masons_done(land, town)
+}
+
+/// Every stretch whose new part stands on the town's own land: the old part goes, and those who stood on it go over.
+fn World.moves_done(mut w: World, land: Land, town: u64) {
+    let most = 0u64
+    for p in w.towns[town].pieces { most = std.num.max<u64>(most, p.moves) }
+    for id in 1u64..=most {
+        let (ready, any) = (true, false)
+        for p in w.towns[town].pieces {
+            if p.moves != id { continue }
+            any = true
+            if !p.leaves && (!p.up || w.towns[town].steps(p.tx, p.ty) > w.towns[town].reach()) { ready = false }
+        }
+        if !any || !ready { continue }
+        w.towns[town].pieces = [if p.moves == id { Piece { moves: 0u64, ..p } } else { p } for p in w.towns[town].pieces if p.moves != id || !p.leaves]
+        w.come_over(land, town)
+    }
+}
+
+/// Those whose place on the wall is gone go to the nearest piece that has room, or home.
+fn World.come_over(mut w: World, land: Land, town: u64) {
+    let ids: Vec<u64> = [g.id for g in w.towns[town].groups]
+    for id in ids {
+        let .Some(i) = w.group_at(town, id) else { continue }
+        let .Wall(x, y) = w.towns[town].groups[i].goal else { continue }
+        if w.towns[town].has_walk(x, y) { continue }
+        let goal: Goal = .Home
+        let least = 0xFFFFFFFFu64
+        for p in w.towns[town].pieces {
+            let off = far_sq(p.tx, p.ty, x, y)
+            if off < least && w.foot_of(land, town, p.tx, p.ty) is .Some(_) { least = off; goal = .Wall(p.tx, p.ty) }
+        }
+        w.towns[town].groups[i].goal = goal
+        w.aim(land, town, id)
+    }
+}
+
+/// What taking back the stretch a piece is of still costs: what was given for the old part, less what the new one gives back.
+priv fn World.unstretch_price(w: World, town: u64, id: u64) -> (Price, Price) {
+    let (owed_wood, owed_stone, wood, stone) = (0u64, 0u64, 0u64, 0u64)
+    for p in w.towns[town].pieces {
+        if p.moves != id { continue }
+        if p.leaves { let one = p.worth(); owed_wood += one.wood / 2u64; owed_stone += one.stone / 2u64 }
+        else { let one = w.gives_back(town, p); wood += one.wood; stone += one.stone }
+    }
+    (Price { wood: (owed_wood + 99u64) / 100u64, stone: (owed_stone + 99u64) / 100u64, secs: 0u64 }, Price { wood: wood / 100u64, stone: stone / 100u64, secs: 0u64 })
+}
+
+/// The stretch that a piece at a tile is a part of.
+pub fn Town.stretch_at(t: Town, tx: u64, ty: u64) -> Option<u64> {
+    if t.piece_at(tx, ty) is .Some(i) && t.pieces[i].moves > 0u64 { .Some(t.pieces[i].moves) } else { .None }
+}
+
+fn World.unstretch_refusal(w: World, town: u64, tx: u64, ty: u64) -> Option<Refused> {
+    let .Some(id) = w.towns[town].stretch_at(tx, ty) else { return .Some(.Gone) }
+    let (owed, back) = w.unstretch_price(town, id)
+    w.short_of(town, owed.less(back))
+}
+
+/// The old part stays, and what was set or was to be set of the new one goes. Land that was claimed for it stays claimed.
+fn World.unstretch(mut w: World, land: Land, town: u64, tx: u64, ty: u64) {
+    let .Some(id) = w.towns[town].stretch_at(tx, ty) else { return }
+    let (owed, back) = w.unstretch_price(town, id)
+    w.towns[town].settle(w.now)
+    w.towns[town].stock[Res.Wood.index()] += back.wood * PART
+    w.towns[town].stock[Res.Stone.index()] += back.stone * PART
+    w.towns[town].pay(owed, w.now)
+    w.towns[town].pieces = [if p.moves == id { Piece { moves: 0u64, leaves: false, ..p } } else { p } for p in w.towns[town].pieces if p.moves != id || p.leaves]
+    w.come_over(land, town)
+    w.towns[town].closed = w.closure(land, town)
+    w.masons_done(land, town)
+}

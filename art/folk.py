@@ -692,6 +692,12 @@ def main():
             t[:2].tofile(os.path.join(folder, f'{name}.{level}.s.i'))
             t[2:].tofile(os.path.join(folder, f'{name}.{level}.i'))
             print(name, level, len(out), len(t))
+        for end in ('v', 'i', 's.i'):
+            if os.path.exists(os.path.join(folder, f'{name}.2.{end}')):
+                os.remove(os.path.join(folder, f'{name}.2.{end}'))
+    # A third, for when they are small, and the second without what nobody would miss.
+    import fewer
+    fewer.people(folder)
     if len(sys.argv) > 2:
         picture(sys.argv[2])
 

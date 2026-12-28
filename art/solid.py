@@ -17,6 +17,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from PIL import Image
 
+import fewer
 import mats
 import roster
 import woods
@@ -348,7 +349,8 @@ def one(job):
         for k in np.unique(q):
             at = q == k
             w[at] -= np.floor(w[at].min(0))
-        out.append(packed(p, n, w, m, q, t, sky, sun, names, tg))
+        made = packed(p, n, w, m, q, t, sky, sun, names, tg)
+        out.append(fewer.built(thing_name, *made[:2]) if level == 0 else made)
     lo, hi = pos.min(0), pos.max(0)
     return thing_name, out, len(tri), hi[1], max(abs(lo[0]), hi[0], abs(lo[2]), hi[2])
 

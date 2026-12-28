@@ -273,7 +273,8 @@ fn shade_solid(v: Varying, dx: vec2<f32>, dy: vec2<f32>, wx: vec3<f32>, wy: vec3
     let a = min(v.tint.a, 1.0) * door_cover(v.at.xy);
     if (a <= 0.0) { return vec4<f32>(0.0); }
 
-    let c = textureSampleGrad(stuff, door_round, v.uv, v.what.x, dx, dy);
+    let small = level_of(textureDimensions(stuff), dx, dy);
+    let c = textureSampleLevel(stuff, door_round, v.uv, v.what.x, small);
     if (numbers.how.w < 0.5) { return vec4<f32>(c.rgb, 1.0) * a; }
     let raw = as_light(c.rgb);
     var own = raw;
@@ -288,8 +289,8 @@ fn shade_solid(v: Varying, dx: vec2<f32>, dy: vec2<f32>, wx: vec3<f32>, wy: vec3
     // Its hollows and edges, from how high its picture says it is.
     let near_ = smoothstep(0.5, 1.6, px);
     if (near_ > 0.0 && (v.what.y & 224u) == 0u) {
-        let hx = textureSampleGrad(stuff, door_round, v.uv + dx, v.what.x, dx, dy).a - c.a;
-        let hy = textureSampleGrad(stuff, door_round, v.uv + dy, v.what.x, dx, dy).a - c.a;
+        let hx = textureSampleLevel(stuff, door_round, v.uv + dx, v.what.x, small).a - c.a;
+        let hy = textureSampleLevel(stuff, door_round, v.uv + dy, v.what.x, small).a - c.a;
         let r1 = cross(wy, n);
         let r2 = cross(n, wx);
         let det = dot(wx, r1);

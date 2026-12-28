@@ -1,0 +1,66 @@
+/// `blood run --release realm.host.main -- --port 8500 --data realms --root build/web/realm`: the server, on this
+/// machine alone unless `--everywhere` is said. What it writes down lies in the folder `--data`. Encryption is the
+/// business of whatever stands before it on the way in.
+namespace realm.host
+
+priv struct Asked { port: u16, data: str, root: str, everywhere: bool }
+
+priv fn asked(args: Vec<str>) -> Asked {
+    let a = Asked { port: 8500u16, data: "realms", root: "", everywhere: false }
+    for i in 0..args.len() {
+        let next = if i + 1u64 < args.len() { args[i + 1u64].clone() } else { "" }
+        match args[i] {
+            "--port" => { let n = std.num.parse_u64(next) ?? 0u64; if n > 0u64 && n < 65536u64 { a.port = n.to_u16() } }
+            "--data" => if next != "" { a.data = next }
+            "--root" => a.root = next
+            "--everywhere" => a.everywhere = true
+            _ => {}
+        }
+    }
+    a
+}
+
+priv fn say(words: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(words) }
+
+priv fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000i64).to_u64() }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = asked(std.os.args())
+        try { serve(a)?; 0u8 } catch {
+            std.sys.IoError { kind: _, path } => { say("the server cannot go on: port or file $path"); 1u8 }
+            _ => { say("the server cannot go on: a database refused"); 1u8 }
+        }
+    }
+}
+
+priv fn serve(a: Asked) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, bsqlite.Error } {
+    let h = open_hall(open_store(a.data)?)?
+    let watch = std.sys.Signals.open([.Term, .Int])?
+    defer { std.sys.Signals.close(move watch) ?? () }
+    let poll = std.sys.Poll.open()?
+    let door = realm.line.open(a.port, a.everywhere, a.root, mut poll)?
+    say("listening on port ${a.port}, ${h.count().2} realms asleep")
+    let rest = 0u64
+    loop {
+        let events = door.wait(mut poll, rest)
+        let now = wall()
+        for e in events {
+            match e {
+                .Opened { id } => h.opened(id)
+                .Said { id, words } => h.said(id, words, now)
+                .Closed { id } => h.closed(id, now)
+            }
+        }
+        rest = h.turn(now)
+        for (line, words) in h.out { door.say(mut poll, line, words) }
+        h.out = []
+        for line in h.lines { say(line) }
+        h.lines = []
+        let end: Option<std.sys.Signal> = std.sys.Signals.try_recv(watch) ?? .None
+        if end is .Some(_) { break }
+    }
+    h.close(wall())
+    std.sys.Poll.close(mut poll) ?? ()
+    say("all realms are written down")
+}

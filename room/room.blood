@@ -1,0 +1,166 @@
+/// One match: a world, who sits in it, and how its time goes. Everything is told from outside, the hour included, so
+/// that the same orders at the same seconds give the same match on a server, on a phone and played over again.
+namespace realm.room
+
+/// How the time of a match goes. The world's rules know only seconds; this says how many of them go by in one of ours.
+@derive(Copy, Eq, std.Json)
+pub enum Tempo {
+    /// For an evening together: a world day in 24 minutes while somebody is there, and the pace of life while nobody is.
+    Evening
+    /// For weeks: always the same, four world days to one of ours, whoever is there.
+    Weeks
+}
+
+pub fn Tempo.speed(t: Tempo, watched: bool) -> u64 { match t { .Evening => if watched { 60u64 } else { 1u64 }, .Weeks => 4u64 } }
+
+/// How closely a match is looked after.
+@derive(Copy, Eq, std.Json)
+pub enum Pace {
+    /// Somebody fights: ten looks a second, and written down every ten seconds.
+    Combat
+    /// Somebody is there: a look whenever something is due, every two seconds at the least.
+    Calm
+    /// Nobody is there: written down and let go of, and looked in on from time to time.
+    Asleep
+}
+
+/// A person's place in a match.
+@derive(std.Json)
+pub struct Seat {
+    pub town: u64
+    pub player: u64
+    pub name: str
+    /// The number of their last order: none counts twice, and none comes in behind a later one.
+    pub last: u64 = 0
+    /// Where the world stood when they last looked on.
+    pub seen: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Room {
+    pub world: realm.rules.World
+    pub tempo: Tempo = .Evening
+    pub seats: Vec<Seat> = []
+    /// The moment of the wall clock, in thousandths of a second, that the world's `now` was brought to.
+    pub wall: u64 = 0
+    /// How many orders were ever taken: the number of the next in the log.
+    pub orders: u64 = 0
+}
+
+/// An order as it was carried out. A match played over again from its first morning with these is the same match.
+@derive(std.Json)
+pub struct Deed { pub number: u64, pub at: u64, pub town: u64, pub what: Done }
+
+@derive(std.Json)
+pub enum Done { Ordered(realm.rules.Order), Sat, Rose }
+
+/// A new match for `towns` kings, nobody in it yet: every town is the computer's until somebody sits down there.
+pub fn new_room(land: realm.rules.Land, tempo: Tempo, dice: u64, wall: u64) -> Room {
+    let world = realm.rules.new_world(land)
+    world.dice = dice
+    for t in mut world.towns { t.bot = true }
+    Room { world, tempo, wall }
+}
+
+pub fn Room.seat_of(r: Room, player: u64) -> Option<u64> {
+    for i in 0..r.seats.len() { if r.seats[i].player == player { return .Some(i) } }
+    .None
+}
+
+/// The first town a person may have: one whose king lives and that is the computer's.
+pub fn Room.free_town(r: Room) -> Option<u64> {
+    for t in 0..r.world.towns.len() { if r.world.towns[t].bot && r.world.crowned(t) { return .Some(t) } }
+    .None
+}
+
+/// Somebody sits down in the first free town, or goes back to the seat they have.
+pub fn Room.join(mut r: Room, land: realm.rules.Land, player: u64, name: str) -> Option<(u64, Option<Deed>)> {
+    if r.seat_of(player) is .Some(i) { return .Some((i, .None)) }
+    let .Some(town) = r.free_town() else { return .None }
+    r.world.sit(land, town, true)
+    r.seats.push(Seat { town, player, name: name.clone(), seen: r.world.now })
+    .Some((r.seats.len() - 1u64, .Some(r.deed(town, .Sat))))
+}
+
+/// Somebody gives up their town: the computer goes on with it.
+pub fn Room.leave(mut r: Room, land: realm.rules.Land, player: u64) -> Option<Deed> {
+    let .Some(i) = r.seat_of(player) else { return .None }
+    let town = r.seats[i].town
+    r.world.sit(land, town, false)
+    r.seats.retain({ s => s.player != player })
+    .Some(r.deed(town, .Rose))
+}
+
+priv fn Room.deed(mut r: Room, town: u64, move what: Done) -> Deed {
+    r.orders += 1u64
+    Deed { number: r.orders, at: r.world.now, town, what }
+}
+
+/// What became of an order.
+pub enum Taken { Done(Deed), No(realm.rules.Refused), Late }
+
+/// An order from the seat `i`. The town is the seat's, whatever the sender claims, and the number has to be a new one.
+pub fn Room.order(mut r: Room, land: realm.rules.Land, i: u64, number: u64, order: realm.rules.Order) -> Taken {
+    if number <= r.seats[i].last { return .Late }
+    r.seats[i].last = number
+    if order.by_hand() { return .No(.Gone) }
+    let town = r.seats[i].town
+    match r.world.order(land, town, order) {
+        .Some(no) => .No(no)
+        .None => .Done(r.deed(town, .Ordered(order)))
+    }
+}
+
+/// Carries out once more what was written down.
+pub fn Room.redo(mut r: Room, land: realm.rules.Land, d: Deed) {
+    r.world.advance(land, d.at)
+    match d.what {
+        .Ordered(order) => { let _ = r.world.order(land, d.town, order) }
+        .Sat => r.world.sit(land, d.town, true)
+        .Rose => r.world.sit(land, d.town, false)
+    }
+    r.orders = d.number
+}
+
+/// The most of the world's time that is made up for at once: a month.
+priv const MOST: u64 = 30u64 * realm.rules.DAY
+
+/// Plays the world on to the moment `wall`; `watched` is whether anybody was there since the last time. True when
+/// something may have happened in it.
+pub fn Room.run(mut r: Room, land: realm.rules.Land, wall: u64, watched: bool) -> bool {
+    if wall <= r.wall { return false }
+    let speed = r.tempo.speed(watched)
+    let secs = std.num.min<u64>((wall - r.wall) * speed / 1000u64, MOST)
+    if secs == 0u64 { return false }
+    let until = r.world.now + secs
+    let due = r.world.next_at() is .Some(at) && at <= until
+    if due { r.world.advance(land, until) } else { r.world.pass(until) }
+    // What is left of a second is not lost.
+    r.wall = if secs == MOST { wall } else { r.wall + secs * 1000u64 / speed }
+    due
+}
+
+/// Whether anybody fights anywhere.
+pub fn Room.fighting(r: Room) -> bool {
+    if r.world.battles.len() > 0u64 { return true }
+    for h in r.world.hordes { if h.fighting > 0u64 { return true } }
+    false
+}
+
+pub fn Room.pace(r: Room, watched: bool) -> Pace {
+    if !watched { return .Asleep }
+    if r.fighting() { .Combat } else { .Calm }
+}
+
+/// How long nobody looks in on a match in which nobody is: what happens in between comes out the same.
+pub const LOOKS_IN: u64 = 300000u64
+
+/// The moment of the wall clock at which the match wants to be run again.
+pub fn Room.wakes(r: Room, watched: bool) -> u64 {
+    let soonest: u64 = match r.pace(watched) { .Combat => 100u64, .Calm => 100u64, .Asleep => 1000u64 }
+    let latest: u64 = match r.pace(watched) { .Combat => 1000u64, .Calm => 2000u64, .Asleep => LOOKS_IN }
+    let due: u64 = if r.world.next_at() is .Some(at) { at.saturating_sub(r.world.now) * 1000u64 / r.tempo.speed(watched) + 1u64 } else { latest }
+    if !watched { return r.wall + latest }
+    r.wall + std.num.min<u64>(std.num.max<u64>(due, soonest), latest)
+}
+

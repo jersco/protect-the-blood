@@ -1,0 +1,201 @@
+/// The port: who is on the line, what they said, and what still goes out to them. One thread, and nothing waits on
+/// anybody: whoever takes in too little for too long is let go of.
+namespace realm.line
+
+pub enum Event {
+    Opened { id: u64 }
+    Said { id: u64, words: str }
+    /// Comes once for everybody who was opened.
+    Closed { id: u64 }
+}
+
+priv struct Caller {
+    fd: i32
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    held: std.bytes.Bytes
+    /// They speak over a web socket; before that they ask for files.
+    speaks: bool
+    /// When they were last heard, and whether they were asked since if they are still there.
+    heard: u64
+    asked: bool
+    /// Goes once everything is out.
+    ends: bool
+}
+
+pub struct Door {
+    listener: i32
+    /// The folder whose files are handed out; none are when it is empty.
+    root: str
+    callers: Map<u64, Caller>
+    made: u64
+    /// The most who may be on the line at once.
+    pub most: u64
+}
+
+/// Bytes that may wait for one caller before they count as gone.
+priv const WAITING: u64 = 8388608u64
+/// After so much silence a caller is asked if they are there, and after twice as much they are not.
+priv const SILENCE: u64 = 20000u64
+priv const DOOR: u64 = 0u64
+
+/// Opens the port. `everywhere` listens to other machines too, not to this one alone.
+pub fn open(port: u16, everywhere: bool, root: str, mut poll: std.sys.Poller) -> Door needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let at = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(if everywhere { 0u32 } else { 2130706433u32 }), port)
+    let fd = std.sys.Net.listen(at, std.sys.ListenOptions {})?
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let raw = std.os.into_raw(move fd)
+    std.sys.Poll.register(mut poll, raw, std.sys.Token { raw: DOOR }, std.sys.Interest.of(.Readable))?
+    Door { listener: raw, root: root.clone(), callers: Map.new(), made: 0u64, most: 2000u64 }
+}
+
+pub fn Door.many(d: Door) -> u64 { d.callers.len() }
+
+/// Waits until somebody says something, for `ms` thousandths of a second at the longest, and tells what they said.
+pub fn Door.wait(mut d: Door, mut poll: std.sys.Poller, ms: u64) -> Vec<Event> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let out: Vec<Event> = []
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(ms * 1000000u64)) ?? 0u64
+    let now = std.sys.Clock.now() / 1000000u64
+    for ev in ready {
+        if ev.token.raw == DOOR { d.accept(mut poll, now); continue }
+        let id = ev.token.raw
+        let .Some(c) = d.callers.remove(id) else { continue }
+        let open = if ev.readable || ev.hangup || ev.error { d.hear(id, mut c, now, mut out) } else { true }
+        d.keep(mut poll, id, move c, open, mut out)
+    }
+    d.sweep(mut poll, now, mut out)
+    out
+}
+
+/// Says something to a caller. It goes out as fast as they take it in.
+pub fn Door.say(mut d: Door, mut poll: std.sys.Poller, id: u64, words: str) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(c) = d.callers.remove(id) else { return }
+    if c.speaks && !c.ends { write_frame(mut c.tx, 1u8, std.bytes.of_str(words).view_of()) }
+    // Whoever is gone is heard of with the next `wait`.
+    if !flush(mut c) || c.tx.len() > WAITING { c.ends = true; c.tx.clear() }
+    watch(mut poll, id, c)
+    d.callers.insert(id, move c)
+}
+
+/// Lets go of a caller once all that was said to them is out.
+pub fn Door.dismiss(mut d: Door, mut poll: std.sys.Poller, id: u64) needs { std.sys.Poll } {
+    let .Some(c) = d.callers.remove(id) else { return }
+    if c.speaks && !c.ends { write_frame(mut c.tx, 8u8, []) }
+    c.ends = true
+    watch(mut poll, id, c)
+    d.callers.insert(id, move c)
+}
+
+priv fn Door.accept(mut d: Door, mut poll: std.sys.Poller, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        let l = std.os.from_raw(d.listener)
+        let next: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(l)?) } catch { _ => .None }
+        let _ = std.os.into_raw(move l)
+        match next {
+            .None => break
+            .Some(fd) => {
+                let raw = std.os.into_raw(move fd)
+                if d.callers.len() >= d.most { shut(raw); continue }
+                d.made += 1u64
+                let c = Caller { fd: raw, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), held: std.bytes.Bytes.new(), speaks: false, heard: now, asked: false, ends: false }
+                let took = try { std.sys.Poll.register(mut poll, raw, std.sys.Token { raw: d.made }, std.sys.Interest.of(.Readable))?; true } catch { _ => false }
+                if took { d.callers.insert(d.made, move c) } else { shut(raw) }
+            }
+        }
+    }
+}
+
+/// Reads what a caller sent and does what it asks. False when they are gone.
+priv fn Door.hear(mut d: Door, id: u64, mut c: Caller, now: u64, mut out: Vec<Event>) -> bool needs { std.sys.Net, std.sys.Fs } {
+    let f = std.os.from_raw(c.fd)
+    let got: Option<u64> = try { .Some(std.sys.Net.recv_upto(f, mut c.rx, 65536u64)?) } catch { e => if e.kind is .WouldBlock { .Some(1u64) } else { .None } }
+    let _ = std.os.into_raw(move f)
+    let .Some(n) = got else { return false }
+    if n == 0u64 { return false }
+    c.heard = now
+    c.asked = false
+    while !c.ends && c.rx.len() > 0u64 {
+        if !c.speaks {
+            match read_request(mut c.rx) {
+                .Part => break
+                .Wrong => { answer(mut c.tx, "400 Bad Request", "text/plain", [], false); c.ends = true }
+                .Socket { key } => {
+                    c.tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accepts(key)}\r\n\r\n")
+                    c.speaks = true
+                    out.push(.Opened { id })
+                }
+                .File { path, head } => hand_out(d.root, path, head, mut c.tx)
+            }
+            continue
+        }
+        match read_frame(mut c.rx, mut c.held) {
+            .Part => break
+            .Text(words) => out.push(.Said { id, words })
+            .Ping(words) => write_frame(mut c.tx, 10u8, words.view_of())
+            .Nothing => {}
+            .Closes => { write_frame(mut c.tx, 8u8, []); c.ends = true }
+            .Wrong => return false
+        }
+    }
+    true
+}
+
+/// Sends what waits, and keeps the caller or lets them go.
+priv fn Door.keep(mut d: Door, mut poll: std.sys.Poller, id: u64, move c: Caller, open: bool, mut out: Vec<Event>) needs { std.sys.Net, std.sys.Poll } {
+    let c = c
+    if open && flush(mut c) && !(c.ends && c.tx.len() == 0u64) {
+        watch(mut poll, id, c)
+        d.callers.insert(id, move c)
+        return
+    }
+    if c.speaks { out.push(.Closed { id }) }
+    std.sys.Poll.deregister(mut poll, c.fd) ?? ()
+    shut(c.fd)
+}
+
+/// Asks those who have been silent whether they are there, and lets go of those who are not.
+priv fn Door.sweep(mut d: Door, mut poll: std.sys.Poller, now: u64, mut out: Vec<Event>) needs { std.sys.Net, std.sys.Poll } {
+    let quiet: Vec<u64> = []
+    d.callers.for_each({ id, c => if c.ends || now > c.heard + SILENCE && !c.asked || now > c.heard + 2u64 * SILENCE { quiet.push(id) } })
+    for id in quiet {
+        let .Some(c) = d.callers.remove(id) else { continue }
+        let gone = now > c.heard + 2u64 * SILENCE || !c.speaks && now > c.heard + SILENCE || c.ends && c.tx.len() == 0u64
+        if !gone && !c.ends { write_frame(mut c.tx, 9u8, []); c.asked = true }
+        d.keep(mut poll, id, move c, !gone, mut out)
+    }
+}
+
+/// Writes to a caller until all is out or they take no more just now. False when they are gone.
+priv fn flush(mut c: Caller) -> bool needs { std.sys.Net } {
+    let sent = 0u64
+    let open = true
+    while sent < c.tx.len() {
+        let f = std.os.from_raw(c.fd)
+        let got: Option<u64> = try { .Some(std.sys.Net.send_from(f, c.tx, sent)?) } catch { e => if e.kind is .WouldBlock { .Some(0u64) } else { .None } }
+        let _ = std.os.into_raw(move f)
+        match got { .Some(0u64) => break, .Some(n) => sent += n, .None => { open = false; break } }
+    }
+    c.tx.consume(sent)
+    open
+}
+
+priv fn watch(mut poll: std.sys.Poller, id: u64, c: Caller) needs { std.sys.Poll } {
+    let what = if c.tx.len() > 0u64 { std.sys.Interest.of(.Writable).with(.Readable) } else { std.sys.Interest.of(.Readable) }
+    std.sys.Poll.modify(mut poll, c.fd, std.sys.Token { raw: id }, what) ?? ()
+}
+
+priv fn shut(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+
+priv fn answer(mut tx: std.bytes.Bytes, status: str, kind: str, body: [u8], head: bool) {
+    tx.push_str("HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${body.len}\r\nCache-Control: no-cache\r\n\r\n")
+    if !head { tx.push_bytes(body) }
+}
+
+priv fn hand_out(root: str, path: str, head: bool, mut tx: std.bytes.Bytes) needs { std.sys.Fs } {
+    let body: Option<Vec<u8>> = if root != "" && file_of(path) is .Some(file) { try std.sys.Fs.read("$root$file") } else { .None }
+    match body {
+        .Some(bytes) => answer(mut tx, "200 OK", kind_of(file_of(path) ?? ""), bytes.view_of(), head)
+        .None => answer(mut tx, "404 Not Found", "text/plain", [], head)
+    }
+}

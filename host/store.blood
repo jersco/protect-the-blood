@@ -1,0 +1,173 @@
+/// What is written down. One central file knows the players and the matches, and when each match wants to be looked in
+/// on; every match has a file of its own, so that none waits for another and one can be copied or thrown away by itself.
+/// A match's file holds the world as it last stood, every order since its first morning, and what each town was told.
+namespace realm.host
+
+priv const CENTRAL: str = "
+CREATE TABLE IF NOT EXISTS players (id INTEGER PRIMARY KEY, name TEXT NOT NULL, key TEXT NOT NULL, since INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS players_by_key ON players (key);
+CREATE TABLE IF NOT EXISTS matches (id INTEGER PRIMARY KEY, invite TEXT NOT NULL, name TEXT NOT NULL, began INTEGER NOT NULL, over INTEGER NOT NULL DEFAULT 0, next_wake_at INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS matches_by_invite ON matches (invite);
+CREATE INDEX IF NOT EXISTS matches_by_wake ON matches (over, next_wake_at);
+CREATE TABLE IF NOT EXISTS members (game INTEGER NOT NULL, player INTEGER NOT NULL, town INTEGER NOT NULL, PRIMARY KEY (game, player));
+CREATE TABLE IF NOT EXISTS results (game INTEGER NOT NULL, player INTEGER NOT NULL, won INTEGER NOT NULL, days INTEGER NOT NULL, PRIMARY KEY (game, player));
+"
+priv const MATCH: str = "
+CREATE TABLE IF NOT EXISTS kept (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, room TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS soil (id INTEGER PRIMARY KEY, land TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS orders (number INTEGER PRIMARY KEY, at INTEGER NOT NULL, town INTEGER NOT NULL, deed TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS event_log (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, town INTEGER NOT NULL, what TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS event_log_by_town ON event_log (town, at);
+"
+
+pub struct Player { pub id: u64, pub name: str }
+pub struct Listed { pub id: u64, pub invite: str, pub name: str, pub over: bool, pub wake: u64 }
+
+/// Where the files are.
+pub struct Store { pub folder: str }
+
+priv fn num(n: u64) -> bsqlite.OwnedVal { .Int(n.to_i64()) }
+priv fn txt(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+priv fn int_at(r: bsqlite.RowSet, row: u64, column: u64) -> u64 {
+    if r.cell(row, column) is .Some(v) && v.as_i64() is .Some(n) && n >= 0i64 { n.to_u64() } else { 0u64 }
+}
+priv fn str_at(r: bsqlite.RowSet, row: u64, column: u64) -> str {
+    if r.cell(row, column) is .Some(v) && v.as_str() is .Some(s) { s } else { "" }
+}
+
+priv fn Store.open_central(s: Store) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } { bsqlite.Database.open_rw_trusted("${s.folder}/realms.db")? }
+pub fn Store.file(s: Store, id: u64) -> str { "${s.folder}/match_${if id < 10u64 { "0" } else { "" }}$id.db" }
+
+/// Makes the central file if there is none.
+pub fn open_store(folder: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let s = Store { folder: folder.clone() }
+    let db = bsqlite.Database.open_rw("$folder/realms.db")?
+    defer bsqlite.Database.close(move db)
+    let _ = db.query("PRAGMA journal_mode=WAL")?
+    let _ = db.exec(CENTRAL)?
+    s
+}
+
+pub fn Store.player_by_key(s: Store, key: str) -> Option<Player> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_central()?
+    defer bsqlite.Database.close(move db)
+    let r = db.query_params("SELECT id, name FROM players WHERE key = ?", [txt(key)])?
+    if r.len() == 0u64 { .None } else { .Some(Player { id: int_at(r, 0u64, 0u64), name: str_at(r, 0u64, 1u64) }) }
+}
+
+pub fn Store.add_player(s: Store, name: str, key: str, now: u64) -> Player needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_central()?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec_params("INSERT INTO players (name, key, since) VALUES (?, ?, ?)", [txt(name), txt(key), num(now)])?
+    Player { id: db.last_insert_rowid().to_u64(), name: name.clone() }
+}
+
+pub fn Store.rename_player(s: Store, id: u64, name: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_central()?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec_params("UPDATE players SET name = ? WHERE id = ?", [txt(name), num(id)])?
+}
+
+pub fn Store.add_match(s: Store, invite: str, name: str, now: u64) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_central()?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec_params("INSERT INTO matches (invite, name, began, next_wake_at) VALUES (?, ?, ?, ?)", [txt(invite), txt(name), num(now), num(now)])?
+    db.last_insert_rowid().to_u64()
+}
+
+priv fn listed(r: bsqlite.RowSet) -> Vec<Listed> {
+    [Listed { id: int_at(r, i, 0u64), invite: str_at(r, i, 1u64), name: str_at(r, i, 2u64), over: int_at(r, i, 3u64) > 0u64, wake: int_at(r, i, 4u64) } for i in 0..r.len()]
+}
+
+pub fn Store.match_by_invite(s: Store, invite: str) -> Option<Listed> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_central()?
+    defer bsqlite.Database.close(move db)
+    let r = db.query_params("SELECT id, invite, name, over, next_wake_at FROM matches WHERE invite = ?", [txt(invite)])?
+    for m in listed(r) { return .Some(m.clone()) }
+    .None
+}
+
+pub fn Store.matches_of(s: Store, player: u64) -> Vec<Listed> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_central()?
+    defer bsqlite.Database.close(move db)
+    listed(db.query_params("SELECT id, invite, name, over, next_wake_at FROM matches WHERE id IN (SELECT game FROM members WHERE player = ?) ORDER BY id DESC LIMIT 40", [num(player)])?)
+}
+
+/// The matches that go on, and when each wants to be looked in on: all a server has to know as it starts.
+pub fn Store.sleepers(s: Store) -> Vec<Listed> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_central()?
+    defer bsqlite.Database.close(move db)
+    listed(db.query("SELECT id, invite, name, over, next_wake_at FROM matches WHERE over = 0 ORDER BY next_wake_at")?)
+}
+
+pub fn Store.seated(s: Store, id: u64, player: u64, town: Option<u64>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_central()?
+    defer bsqlite.Database.close(move db)
+    let _ = match town {
+        .Some(t) => db.exec_params("INSERT OR REPLACE INTO members (game, player, town) VALUES (?, ?, ?)", [num(id), num(player), num(t)])?
+        .None => db.exec_params("DELETE FROM members WHERE game = ? AND player = ?", [num(id), num(player)])?
+    }
+}
+
+pub fn Store.wakes(s: Store, id: u64, at: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_central()?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec_params("UPDATE matches SET next_wake_at = ? WHERE id = ?", [num(at), num(id)])?
+}
+
+/// A match has ended: who won it, after how many days.
+pub fn Store.ended(s: Store, id: u64, seats: Vec<realm.room.Seat>, winner: Option<u64>, days: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_central()?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN")?
+    let _ = db.exec_params("UPDATE matches SET over = 1 WHERE id = ?", [num(id)])?
+    for seat in seats {
+        let won: u64 = if winner is .Some(t) && t == seat.town { 1u64 } else { 0u64 }
+        let _ = db.exec_params("INSERT OR REPLACE INTO results (game, player, won, days) VALUES (?, ?, ?, ?)", [num(id), num(seat.player), num(won), num(days)])?
+    }
+    let _ = db.exec("COMMIT")?
+}
+
+/// A new match's file, with the land it is played on.
+pub fn Store.begin(s: Store, id: u64, land: realm.rules.Land, room: realm.room.Room) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(s.file(id))?
+    defer bsqlite.Database.close(move db)
+    let _ = db.query("PRAGMA journal_mode=WAL")?
+    let _ = db.exec(MATCH)?
+    let _ = db.exec_params("INSERT INTO soil (id, land) VALUES (1, ?)", [txt(std.json.encode(land.soil()))])?
+    // Kept for good: with the orders after it the whole match can be played over again.
+    let _ = db.exec_params("INSERT INTO kept (id, at, room) VALUES (1, ?, ?)", [num(room.wall), txt(std.json.encode(room))])?
+}
+
+/// What has happened since the last time, all or nothing: the orders, what towns were told, and the world when it is
+/// given. The first and the latest world are kept.
+pub fn Store.write(s: Store, id: u64, deeds: Vec<realm.room.Deed>, told: Vec<realm.rules.News>, room: Option<view realm.room.Room>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw_trusted(s.file(id))?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("BEGIN")?
+    for d in deeds { let _ = db.exec_params("INSERT OR REPLACE INTO orders (number, at, town, deed) VALUES (?, ?, ?, ?)", [num(d.number), num(d.at), num(d.town), txt(std.json.encode(d))])? }
+    for n in told { let _ = db.exec_params("INSERT INTO event_log (at, town, what) VALUES (?, ?, ?)", [num(n.at), num(n.town), txt(std.json.encode(n.what))])? }
+    if room is .Some(r) { let _ = db.exec_params("INSERT OR REPLACE INTO kept (id, at, room) VALUES (2, ?, ?)", [num(r.wall), txt(std.json.encode(r))])? }
+    let _ = db.exec("COMMIT")?
+}
+
+/// A match as it was last written down, with the orders that came after done once more.
+pub fn Store.load(s: Store, id: u64) -> Option<(realm.rules.Land, realm.room.Room)> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(s.file(id))?
+    defer bsqlite.Database.close(move db)
+    let soil = db.query("SELECT land FROM soil WHERE id = 1")?
+    let kept = db.query("SELECT room FROM kept ORDER BY id DESC LIMIT 1")?
+    let ground: Option<realm.rules.Soil> = try std.json.decode<realm.rules.Soil>(str_at(soil, 0u64, 0u64))
+    let room: Option<realm.room.Room> = try std.json.decode<realm.room.Room>(str_at(kept, 0u64, 0u64))
+    let .Some(ground) = ground else { return .None }
+    let .Some(room) = room else { return .None }
+    let .Some(land) = ground.land() else { return .None }
+    let _ = land.lay(room.world.spans)
+    let later = db.query_params("SELECT deed FROM orders WHERE number > ? ORDER BY number", [num(room.orders)])?
+    for i in 0..later.len() {
+        let deed: Option<realm.room.Deed> = try std.json.decode<realm.room.Deed>(str_at(later, i, 0u64))
+        if deed is .Some(d) { room.redo(land, d) }
+    }
+    .Some((land, room))
+}

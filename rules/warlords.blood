@@ -81,10 +81,43 @@ fn World.raid_habit(mut w: World, land: Land, town: u64) {
     }
 }
 
-/// Somebody is on the way against the town: those who are out come home if they are needed, and a band at what lies outside
-/// the wall is met there by all who are at home when they are more.
+/// Whether a horde or a company of another town is on its way to a town or is at it.
+pub fn World.in_danger(w: World, town: u64) -> bool {
+    for h in w.hordes { if h.town == town && h.mood == .Comes { return true } }
+    for t in 0..w.towns.len() {
+        if t == town { continue }
+        for g in w.towns[t].groups {
+            if !g.beaten && g.goal.against() == .Some(town) { return true }
+        }
+    }
+    false
+}
+
+/// The nearest foe within a town's ring, a horde or a company of another town, if there is one.
+fn World.foe_within(w: World, town: u64) -> Option<Goal> {
+    let t = w.towns[town]
+    for h in w.hordes {
+        if h.town == town && h.mood == .Comes && t.steps(h.tx, h.ty) <= t.ring() { return .Some(.Horde(h.id)) }
+    }
+    for i in 0..w.towns.len() {
+        if i == town { continue }
+        for g in w.towns[i].groups {
+            if !g.beaten && g.goal.against() == .Some(town) && t.steps(g.tx, g.ty) <= t.ring() { return .Some(.Group(i, g.id)) }
+        }
+    }
+    .None
+}
+
+/// Somebody is on the way against the town or at it: companies further off come home if they are needed, a band at what lies outside the wall
+/// is met there by all who are at home when they are more, and those at home go for foes within the ring. The people are
+/// called to arms while a horde comes.
 fn World.defence_habit(mut w: World, land: Land, town: u64) {
+    if !w.in_danger(town) {
+        if w.towns[town].roused && !w.beset(town) { let _ = w.order(land, town, .Arms(false)) }
+        return
+    }
     let foes = 0u64
+    for h in w.hordes { if h.town == town && h.mood == .Comes { foes += h.many } }
     let band: Option<(u64, u64, u64)> = .None
     for t in 0..w.towns.len() {
         if t == town { continue }
@@ -94,11 +127,29 @@ fn World.defence_habit(mut w: World, land: Land, town: u64) {
             if g.goal is .Raze(_, _, _) && w.towns[town].steps(g.tx, g.ty) <= w.towns[town].reach() + OUTLYING + WATCHFUL { band = .Some((t, g.id, g.troops.total())) }
         }
     }
-    if foes == 0u64 { return }
-    let home = w.towns[town].garrison().total()
-    if band is .Some((t, id, many)) && home * 10u64 > many * 12u64 { let _ = w.order(land, town, .Send(.Home, w.towns[town].garrison(), .Group(t, id))); return }
-    if home >= foes { return }
-    for id in [g.id for g in w.towns[town].groups if g.battle == 0u64 && g.goal != .Home && !w.towns[town].holds(g)] {
-        if w.group_at(town, id) is .Some(i) { let _ = w.order(land, town, .Send(.Group(id), w.towns[town].groups[i].troops, .Home)) }
+    // What a ruler who is away has sent against another goes on.
+    let left = w.towns[town].away
+    let needed = w.towns[town].garrison().total() < foes
+    let far: Vec<u64> = [g.id for g in w.towns[town].groups if needed && g.battle == 0u64 && g.goal != .Home && !(left && g.goal.against() is .Some(_)) && w.towns[town].steps(g.tx, g.ty) > w.towns[town].ring()]
+    for id in far {
+        if w.group_at(town, id) is .Some(i) {
+            let troops = w.towns[town].groups[i].troops
+            let _ = w.order(land, town, .Send(.Group(id), troops, .Home))
+        }
     }
+    let home = w.towns[town].garrison().total()
+    if band is .Some((t, id, many)) && home * 10u64 > many * 12u64 {
+        let _ = w.order(land, town, .Send(.Home, w.towns[town].garrison(), .Group(t, id)))
+    }
+    let at_home: Vec<u64> = [g.id for g in w.towns[town].groups if g.battle == 0u64 && w.towns[town].holds(g) && !(g.goal is .Wall(_, _))]
+    for id in at_home {
+        let .Some(i) = w.group_at(town, id) else { continue }
+        if w.towns[town].groups[i].battle != 0u64 || !w.towns[town].holds(w.towns[town].groups[i]) { continue }
+        let .Some(goal) = w.foe_within(town) else { break }
+        if w.towns[town].groups[i].goal != goal {
+            let troops = w.towns[town].groups[i].troops
+            let _ = w.order(land, town, .Send(.Group(id), troops, goal))
+        }
+    }
+    if w.beset(town) && !w.towns[town].roused { let _ = w.order(land, town, .Arms(true)) }
 }

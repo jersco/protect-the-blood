@@ -1,5 +1,6 @@
 #include "life/light.part.wgsl"
 #include "life/lamps.part.wgsl"
+#include "life/leaves.part.wgsl"
 #include "solids.part.wgsl"
 
 // The usual solid: no part of it is left out, so nothing in it is `discard`ed.

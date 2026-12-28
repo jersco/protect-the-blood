@@ -1,5 +1,6 @@
 #include "life/light.part.wgsl"
 #include "life/lamps.part.wgsl"
+#include "life/leaves.part.wgsl"
 #include "solids.part.wgsl"
 
 // A pattern of the screen's pixels, 0 to 1: with it a thing is seen through by leaving some of them out.

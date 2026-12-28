@@ -46,10 +46,13 @@ class Model:
         r = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
         for mat, (verts, tris, _) in other.parts.items():
             base = 0
-            for vs, ts in zip(verts, tris):
+            marks = other.tags[mat]
+            for k, (vs, ts) in enumerate(zip(verts, tris)):
                 pos = (vs[:, 0:3] * scale) @ r.T + np.asarray(at, np.float64)
                 nrm = vs[:, 3:6] @ r.T
-                self.add(rename(mat) if rename else mat, pos, nrm, vs[:, 6:8], ts - base)
+                to = rename(mat) if rename else mat
+                self.add(to, pos, nrm, vs[:, 6:8], ts - base)
+                self.tags[to][-1] = marks[k]
                 base += len(vs)
 
     def meshes(self):

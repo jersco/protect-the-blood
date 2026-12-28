@@ -19,6 +19,7 @@ from PIL import Image
 
 import mats
 import roster
+import woods
 
 np.seterr(all='ignore')
 
@@ -32,6 +33,8 @@ FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hex
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
          'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury',
          'sanctum', 'gloom')
+# Of leaves: each is made four times, from near to far, and turned about as it stands, so that no side of it is the sunny one.
+WOODS = ('tree', 'bush', 'berry', 'berry_picked')
 # How many triangles, near and from far.
 MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220),
         'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (1350, 90),
@@ -131,10 +134,10 @@ def left_out(thing_name, name):
     return name in NOT and not (thing_name.startswith('farm') and name in GRAIN)
 
 
-def gather(thing):
+def gather(thing, make=None):
     pos, nrm, uv, mat, tri, tag = [], [], [], [], [], []
     count = 0
-    model = thing.make()
+    model = (make or thing.make)()
     for name, v, t in model.meshes():
         if left_out(thing.name, name):
             continue
@@ -146,7 +149,7 @@ def gather(thing):
         keep = []
         for k in range(part.max() + 1):
             mine = t[part == k]
-            if len(mine) < 24:
+            if len(mine) < 24 or thing.name.split('.')[0] in WOODS:
                 keep.append(mine)
                 continue
             used = np.unique(mine)
@@ -277,15 +280,39 @@ def packed(pos, nrm, uv, mat, part, tri, sky, sun, names, tag=None):
     return same[order].tobytes(), new[t].astype('<u2').tobytes(), len(order), len(t)
 
 
-def one(job):
-    thing_name, names = job
-    thing = THINGS[thing_name]
-    kind = thing_name.split('.')[0]
-    pos, nrm, uv, mat, tri, tag = gather(thing)
-    # A triangle's corners go round anticlockwise before whoever sees its face.
+def turned_right(pos, nrm, tri):
+    """A triangle's corners go round anticlockwise before whoever sees its face."""
     face = np.cross(pos[tri[:, 1]] - pos[tri[:, 0]], pos[tri[:, 2]] - pos[tri[:, 0]])
     wrong = (face * (nrm[tri[:, 0]] + nrm[tri[:, 1]] + nrm[tri[:, 2]])).sum(1) < 0
     tri[wrong] = tri[wrong][:, ::-1]
+
+
+def grown(thing_name, names):
+    """One of leaves, at each of its levels. How high the sun must stand is not said: it may be turned any way."""
+    out = []
+    for level in range(len(woods.LEVELS)):
+        pos, nrm, uv, mat, tri, tag = gather(THINGS[thing_name], lambda: WOOD[thing_name](level))
+        turned_right(pos, nrm, tri)
+        if level < 2:
+            tri = tri[shown(pos, tri) >= (2, 8)[level]]
+            used, back = np.unique(tri, return_inverse=True)
+            pos, nrm, uv, mat, tag, tri = pos[used], nrm[used], uv[used], mat[used], tag[used], back.reshape(-1, 3)
+        if level == 0:
+            lo, hi = pos.min(0), pos.max(0)
+        sky, _ = lit(pos, nrm, tri, (pos, tri))
+        uv = uv - np.floor(uv.min(0))
+        out.append(packed(pos, nrm, uv, mat, np.zeros(len(pos), np.int64), tri, sky, np.zeros(len(pos)), names, tag))
+    return thing_name, out, out[0][3], hi[1], max(abs(lo[0]), hi[0], abs(lo[2]), hi[2])
+
+
+def one(job):
+    thing_name, names = job
+    if thing_name in WOOD:
+        return grown(thing_name, names)
+    thing = THINGS[thing_name]
+    kind = thing_name.split('.')[0]
+    pos, nrm, uv, mat, tri, tag = gather(thing)
+    turned_right(pos, nrm, tri)
     whole = (pos, tri)
     piece = together(pos, tri)
     # Its number tells how high it lies, and one of 128 that it is.
@@ -359,6 +386,12 @@ def picture(names, folder):
 
 
 THINGS = {t.name: t for t in roster.buildings(solid=True) + roster.wild() + roster.gloom() if t.name.split('.')[0] in KINDS}
+WOOD = {'tree.%d' % i: lambda level, i=i: roster._grown(woods.tree(i, level)) for i in range(10)}
+WOOD.update({'bush.%d' % i: lambda level, i=i: woods.bush(i + 3, 0.17, level) for i in range(3)})
+WOOD.update({'berry.%d' % i: lambda level, i=i: woods.bush(i + 7, 0.24, level, True) for i in range(2)})
+WOOD.update({'berry_picked.%d' % i: lambda level, i=i: woods.bush(i + 7, 0.24, level) for i in range(2)})
+for name, make in WOOD.items():
+    THINGS[name] = roster.Thing(name, lambda make=make: make(0), (1.3, 2.8, 3.0, 0.85))
 # The same shape as another, in another stone.
 SAME = {'hall_sand.%d' % a: 'hall.%d' % a for a in roster.AGES}
 # What each kind that solid.py brought after the others adds to the table of shapes: its look and its cloth, by age.
@@ -433,7 +466,7 @@ def main():
     with ProcessPoolExecutor(4) as pool:
         for name, levels, was, high, wide in pool.map(one, [(n, names) for n in things]):
             done[name] = (levels, high, wide)
-            print(name, was, '->', levels[0][3], levels[1][3], flush=True)
+            print(name, was, '->', *['%d/%d' % (l[3], l[2]) for l in levels], flush=True)
     folder = os.path.join(assets, 'solids')
     os.makedirs(folder, exist_ok=True)
     total = 0

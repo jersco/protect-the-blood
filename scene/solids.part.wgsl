@@ -10,7 +10,7 @@ struct Numbers {
     how: vec4<f32>,
     sheet: vec4<f32>,  // how many stuffs come after the last, spare, how dark it is 0 to 1, how many lamps
     lamps: array<vec4<f32>, 40>,  // where, how far they reach, how strong
-    more: vec4<f32>,  // spare, how many of `spots` there are, and where the one that is chosen stands
+    more: vec4<f32>,  // how far off the land is made for, how many of `spots` there are, and where the one that is chosen stands
     spots: array<vec4<f32>, 8>,  // whom nothing may hide: where they stand, their lift, and 1 for a fire
 }
 @group(0) @binding(3) var<uniform> numbers: Numbers;
@@ -21,7 +21,7 @@ struct Solid {
     @location(1) when: vec4<f32>,   // on the door's clock when it begins to move, seconds from its first piece to its last, which way (1 comes together, 2 comes apart, 3 sinks), how much nearer it counts
     @location(2) tint: vec4<f32>,   // unorm8, over 2
     @location(3) own: vec4<f32>,    // unorm8: its town's colour; the last how high the sun must stand to be seen from there
-    @location(4) more: vec4<f32>,   // 1 in red stone; how it answers: 1 gives, 2 pops up, 3 shakes, 4 comes from as far off as the last two say, from when it began
+    @location(4) more: vec4<f32>,   // 1 in red stone, 2 to 4 it grows (leaves.part.wgsl); how it answers: 1 gives, 2 pops up, 3 shakes, 4 comes from as far off as the last two say, 5 falls that way, from when it began
 }
 struct Corner {
     @location(5) p: vec4<i32>,  // i16: in tiles over 4096, y up; and which piece of it: how high that lies over 255, 128 times, and one of 128
@@ -83,6 +83,15 @@ fn shake_angle(age: f32) -> f32 {
 fn vs(s: Solid, shape: Corner) -> Varying {
     let c = shape;
     var p = vec3<f32>(c.p.xyz) / 4096.0 * s.place.w;
+    var n = c.n.xyz;
+    let grows = s.more.x > 1.5;
+    let leaf = (c.b.z & 240u) == 16u;
+    if (grows) {
+        if (beside(on_screen(s.place.xy), 200.0 * max(s.place.w, 1.0))) { var none: Varying; none.position = nowhere(); return none; }
+        let by = turned_by(s.place.xy);
+        p = in_wind(turned_so(p, by) * grown_to(s.more.x, numbers.more.x), s.place.xy, leaf);
+        n = turned_so(n, by);
+    }
     let piece = u32(c.p.w);
     let high = f32(piece / 128u) / 255.0;
     let some = f32(piece % 128u) / 127.0;
@@ -164,6 +173,11 @@ fn vs(s: Solid, shape: Corner) -> Varying {
             let far = way * (min(length(way), 1.2) / max(length(way), 0.001)) * 0.16 * p.y;
             p.x += far.x;
             p.z += far.y;
+        } else if (s.more.y > 4.5 && age > 0.0) {
+            let way = normalize(vec2<f32>(s.more.z + 2.0 * s.more.w, 2.0 * s.more.w - s.more.z) + vec2<f32>(0.0001, 0.0));
+            p = toppled(p, way, felled_by(age)) - vec3<f32>(0.0, sunk_by(age), 0.0);
+            n = toppled(n, way, felled_by(age));
+            if (age > SUNK) { there = 0.0; }
         }
     }
     let flat_ = s.place.xy + trail + vec2<f32>((p.x - p.z) * 24.0, (p.x + p.z) * 12.0);
@@ -178,16 +192,17 @@ fn vs(s: Solid, shape: Corner) -> Varying {
     // A crop's first place is along the wind over the whole land, in tiles; the second is how high up a stalk it is.
     if (crop) { uv_.x = dot(flat_, vec2<f32>(0.9284767, 0.3713907)) / 24.0; }
     out.uv = uv_;
-    out.n = vec4<f32>(c.n.x, c.n.z, c.n.y, c.n.w);
+    out.n = vec4<f32>(n.x, n.z, n.y, c.n.w);
     out.world = vec3<f32>(p.x, p.z, p.y);
     out.dark = max(f32(c.b.y) / 255.0, 0.0);
     out.lamp = vec3<f32>(0.0);
-    if (numbers.sheet.w > 0.5) { out.lamp = lamplight(flat_ + vec2<f32>((c.n.x - c.n.z) * 10.0, (c.n.x + c.n.z) * 5.0)); }
-    out.tint = vec4<f32>(lit(s.tint.rgb) * 4.0, s.tint.a);
+    if (numbers.sheet.w > 0.5) { out.lamp = lamplight(flat_ + vec2<f32>((n.x - n.z) * 10.0, (n.x + n.z) * 5.0)); }
+    // The colour of what grows is that of its leaves.
+    out.tint = vec4<f32>(select(lit(s.tint.rgb) * 4.0, vec3<f32>(1.0), grows && !leaf), s.tint.a);
     out.own = vec4<f32>(lit(s.own.rgb), over_ridge(s.own.a));
     var of_ = c.b.x;
     // Its pale stone stands first among the stuffs, and the same in red last.
-    if (s.more.x > 0.5 && of_ < 3u) { of_ += u32(numbers.sheet.x + 0.5); }
+    if (s.more.x > 0.5 && s.more.x < 1.5 && of_ < 3u) { of_ += u32(numbers.sheet.x + 0.5); }
     let chosen = numbers.more.z > 0.0 && abs(s.place.x - numbers.more.z) < 0.6 && abs(s.place.y - numbers.more.w) < 0.6;
     out.what = vec4<u32>(of_, c.b.z | (c.b.w << 8u), piece, select(0u, 1u, chosen));
     return out;
@@ -267,7 +282,8 @@ fn shade_solid(v: Varying, dx: vec2<f32>, dy: vec2<f32>, wx: vec3<f32>, wy: vec3
         own = crop_tone(v, v.what.y, n);
     } else {
         if ((v.what.y & 2u) != 0u) { own = v.own.rgb * (0.35 + 0.65 * clamp(own.g * 1.5, 0.0, 1.0)); }
-        own *= v.tint.rgb;
+        if ((v.what.y & 240u) == 16u) { own = leaf_tone(v.tint.rgb, f32((v.what.y >> 8u) & 255u) / 255.0, raw.g * 18.0) * (0.42 + 0.66 * clamp(v.n.w, 0.0, 1.0)); }
+        else { own *= v.tint.rgb; }
     }
     // Its hollows and edges, from how high its picture says it is.
     let near_ = smoothstep(0.5, 1.6, px);

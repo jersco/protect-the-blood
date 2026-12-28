@@ -120,11 +120,48 @@ fn World.horde_due(w: World) -> Option<(u64, u64)> {
 /// Dusk: against every town of a person one horde sets out.
 fn World.nightfall(mut w: World, land: Land) {
     w.dusk = w.now
-    for t in 0..w.towns.len() { if !w.towns[t].bot && w.crowned(t) { let _ = w.stir(land, t) } }
+    for t in 0..w.towns.len() { if !w.towns[t].bot && w.crowned(t) && !w.under_truce(t) { let _ = w.stir(land, t) } }
+}
+
+/// A horde that comes for a town under a truce goes for another town of a person, or turns home.
+fn World.send_hordes_off(mut w: World, land: Land, town: u64) {
+    let ids: Vec<u64> = [h.id for h in w.hordes if h.town == town && (h.mood == .Comes || h.mood == .Stalks)]
+    for id in ids {
+        let .Some(k) = w.horde_at(id) else { continue }
+        let next: Option<u64> = .None
+        for t in 0..w.towns.len() {
+            if t == town || w.towns[t].bot || !w.crowned(t) || w.under_truce(t) { continue }
+            if next is .None { next = .Some(t) }
+        }
+        if next is .Some(t) {
+            let prey = w.fire_tile(land, t)
+            let (tx, ty) = (w.hordes[k].tx, w.hordes[k].ty)
+            w.hordes[k].town = t
+            w.hordes[k].mood = .Comes
+            w.hordes[k].fighting = 0u64
+            w.hordes[k].wall = false
+            w.hordes[k].prey = .Some(prey)
+            w.hordes[k].gnawed = 0u64
+            w.hordes[k].razed = 0u64
+            w.hordes[k].fell = .None
+            w.hordes[k].apart = .None
+            w.hordes[k].way = w.horde_way(land, (tx, ty), (w.towns[t].fire_x, w.towns[t].fire_y))
+            if w.hordes[k].way.len() == 0u64 { w.slinks_off(land, k) } else { w.stride_on(land, k) }
+        } else { w.slinks_off(land, k) }
+    }
 }
 
 /// Those of a lair near a town set out for it. Which it is changes from night to night; answers whether any did.
 pub fn World.stir(mut w: World, land: Land, town: u64) -> bool {
+    if w.under_truce(town) {
+        let other: Option<u64> = .None
+        for t in 0..w.towns.len() {
+            if t == town || w.towns[t].bot || !w.crowned(t) || w.under_truce(t) { continue }
+            if other is .None { other = .Some(t) }
+        }
+        let .Some(t) = other else { return false }
+        return w.stir(land, t)
+    }
     let night = w.now / DAY
     let moon = moon_up(w.now + 4u64 * HOUR)
     for h in w.hordes { if h.town == town && (h.mood == .Comes || h.mood == .Goes) { return false } }
@@ -281,6 +318,11 @@ pub fn World.against(w: World, k: u64) -> Troops {
 /// The horde whose turn it is walks a tile, or deals and takes its blows.
 fn World.horde_acts(mut w: World, land: Land, id: u64) {
     let .Some(k) = w.horde_at(id) else { return }
+    if (w.hordes[k].mood == .Comes || w.hordes[k].mood == .Stalks) && w.under_truce(w.hordes[k].town) {
+        let town = w.hordes[k].town
+        w.send_hordes_off(land, town)
+        return
+    }
     if w.hordes[k].fighting > 0u64 { w.horde_round(land, k); w.back_to_post(land); return }
     let took = std.num.min<u64>(w.now.saturating_sub(w.hordes[k].since), BOUT)
     let n = w.hordes[k].way.len()
@@ -497,6 +539,7 @@ priv fn World.struck(mut w: World, k: u64, foes: Troops, blow: u64) {
     w.hordes[k].sore = sore
     if fallen.total() == 0u64 { return }
     w.hordes[k].felled += fallen.total()
+    w.soldiers_lost(town, fallen.total())
     w.towns[town].settle(w.now)
     let to_go = fallen
     for i in 0..w.towns[town].groups.len() {
@@ -574,7 +617,7 @@ priv fn Beast.grabs(b: Beast, at: Option<Kind>, r: Res) -> u64 {
 
 /// Nobody stopped them where they came to, `at` a building or among the people. Wolves and the dead take villagers, outlaws
 /// what lies there. Four villagers always get away.
-priv fn World.ravage(mut w: World, land: Land, k: u64, at: Option<Kind>) {
+fn World.ravage(mut w: World, land: Land, k: u64, at: Option<Kind>) {
     let (town, beast, many) = (w.hordes[k].town, w.hordes[k].beast, w.hordes[k].many)
     w.towns[town].settle(w.now)
     let victims = match beast { .Outlaw => 0u64, .Troll => 1u64, _ => std.num.min<u64>((many + 1u64) / if at is .None { 2u64 } else { 3u64 }, if at is .None { 6u64 } else { 3u64 }) }
@@ -586,7 +629,9 @@ priv fn World.ravage(mut w: World, land: Land, k: u64, at: Option<Kind>) {
     let loot = Goods {}
     let each: u64 = match beast { .Outlaw => 45u64, .Wolf => 24u64, .Dead => 0u64, .Troll => 160u64 }
     for r in resources() {
-        let some = std.num.min<u64>(each * many * beast.grabs(at, r) / 200u64, w.towns[town].has(r, w.now) / 2u64)
+        let has = w.towns[town].has(r, w.now)
+        let free = has.saturating_sub(w.towns[town].safe() / PART)
+        let some = std.num.min<u64>(std.num.min<u64>(each * many * beast.grabs(at, r) / 200u64, has / 2u64), free)
         loot = loot.with(r, some)
         w.towns[town].stock[r.index()] -= some * PART
     }
@@ -606,6 +651,7 @@ fn World.lose_villager(mut w: World, land: Land, town: u64) -> bool {
         w.tend(land, town)
     }
     w.towns[town].villagers -= 1u64
+    w.people_lost(town, 1u64)
     true
 }
 

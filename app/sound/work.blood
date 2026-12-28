@@ -1,0 +1,103 @@
+/// The work under the eye: the axe at the tree, the hammer at the site, the pick, the hoe and the anvil are heard from where
+/// somebody is at them, at the very moment they are seen to strike. Those nearest to the middle are heard, a few at once
+/// (much.blood), louder the nearer the eye is and not at all from far off. A company that marches by is heard as one.
+namespace realm
+
+/// Somebody who is heard at their work: what they do, as `scene.does` numbers it, by which number they go about it in their
+/// own time, the file, how loud they are where the eye is, and when they strike next, by the wall clock.
+struct Worker { kind: u32, seed: u16, file: str, level: f64, next: f64 }
+
+/// How loud a blow is right under the eye, and a company on the march.
+const WORK_LOUD: f64 = 0.32
+const MARCH_LOUD: f64 = 0.16
+/// How near the eye must be before work is heard at all, and from where on all of it is: see `near_to`.
+const WORK_FROM: f64 = 0.30
+const WORK_FULL: f64 = 0.62
+/// Who was heard goes on being heard, unless somebody else is so many times as loud: else no rhythm would last.
+const STAYS_WITH: f64 = 1.4
+/// Seconds between two blows at least; and so much earlier than it is seen a sound is asked for, as it takes that long to come.
+const BLOWS_APART: f64 = 0.09
+const ASKED_EARLY: f64 = 0.03
+
+/// How much of the work is heard from where the eye is.
+priv fn work_heard(v: ui.DoorView) -> f64 { std.f64.clamp((near_to(v) - WORK_FROM) / (WORK_FULL - WORK_FROM), 0.0, 1.0) }
+
+/// What somebody's blow sounds of; none for who does not strike.
+priv fn App.blow_of(s: App, who: show.Walker, kind: u32) -> Option<str> {
+    match kind {
+        3u32 => .Some("chop"), 4u32 => .Some("hoe"), 17u32 => .Some("pick")
+        14u32 => match who {
+            .Builder(b) => .Some(if s.world().building_at(b.town, b.at.0, b.at.1) is .Some(k) && of_stone(s.world().towns[b.town].buildings[k].kind) { "mallet" } else { "hammer" })
+            // Those at the smelter and the smith before his door.
+            _ => .Some("anvil")
+        }
+        _ => .None
+    }
+}
+
+/// Looks who is at work under the eye, about once a second, and how many march there.
+fn App.looks_at_work(mut s: App, v: ui.DoorView, wall: f64) {
+    let heard = work_heard(v)
+    let found: Vec<Worker> = []
+    let march = 0.0f64
+    if heard > 0.0 && s.noises.crowd < 5.0 {
+        let since = s.beat - s.map.at
+        for k in 0..s.map.walkers.len() {
+            let soldiers = s.map.walkers[k] is .Company(_, _, _, _, _, _)
+            if !soldiers && !s.map.walkers[k].townsfolk() && !(s.map.walkers[k] is .Other) { continue }
+            let now = life.walker(s.map.world.walks[k], s.map.world, since, s.beat)
+            let level = loudness(v, now.x, now.y)
+            if level <= 0.0 || now.cut.figure == 0u8 || now.tint.a < 0.5 { continue }
+            if soldiers {
+                let then = life.walker(s.map.world.walks[k], s.map.world, since + 0.25, s.beat + 0.25)
+                if !show.rides(now.cut) && std.f32.abs(then.x - now.x) + std.f32.abs(then.y - now.y) > 1.0 { march += level }
+                continue
+            }
+            let kind = realm.scene.does(now)
+            let Option.Some(file) = s.blow_of(s.map.walkers[k], kind) else { continue }
+            let Option.Some(wait) = realm.scene.strikes_in(kind, now.seed.to_f32() / 65535.0, s.beat) else { continue }
+            // Who will have gone by then is not heard to strike.
+            let then = life.walker(s.map.world.walks[k], s.map.world, since + wait, s.beat + wait)
+            if then.cut.figure != now.cut.figure { continue }
+            found.push(Worker { kind, seed: now.seed, file, level: level * heard, next: wall + wait })
+        }
+    }
+    s.noises.marches = march * heard
+    let kept: Vec<Worker> = []
+    let most = s.measure().workers
+    while kept.len() < most {
+        let best: Option<u64> = .None
+        let least = 0.0f64
+        for k in 0..found.len() {
+            let known = for w in s.noises.workers { if w.seed == found[k].seed && w.kind == found[k].kind { break true } } else { false }
+            let worth = found[k].level * if known { STAYS_WITH } else { 1.0 }
+            if worth > least { least = worth; best = .Some(k) }
+        }
+        let .Some(k) = best else { break }
+        let one = found[k]
+        kept.push(Worker { file: one.file.clone(), ..one })
+        found[k].level = 0.0
+    }
+    s.noises.workers = move kept
+}
+
+/// Those whose blow falls now are heard; and when the next one falls.
+fn App.strikes(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) -> f64 {
+    let next = wall + 60.0
+    let m = s.measure()
+    for k in 0..s.noises.workers.len() {
+        if wall >= s.noises.workers[k].next - ASKED_EARLY {
+            let w = s.noises.workers[k]
+            let (kind, seed, level, file) = (w.kind, w.seed, w.level, w.file.clone())
+            // No two blows are equally loud.
+            let uneven = 0.65 + 0.35 * (s.noises.throws() % 100u64).to_f64() / 100.0
+            if wall >= s.noises.struck + BLOWS_APART {
+                s.noises.struck = wall
+                s.noises.plays(file, level * WORK_LOUD * uneven * m.gain, m.voices + 2u64, wall, mut cmds)
+            }
+            s.noises.workers[k].next = wall + 0.1 + (realm.scene.strikes_in(kind, seed.to_f32() / 65535.0, s.beat + 0.1) ?? 60.0)
+        }
+        next = std.f64.min(next, s.noises.workers[k].next)
+    }
+    next - ASKED_EARLY
+}

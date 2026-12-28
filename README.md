@@ -50,10 +50,12 @@ it is the "Dies irae", from the 13th century. `sh art/music/score.sh WORK [NAME 
 | Played | Pieces |
 |---|---|
 | When the game opens | `realm` |
-| Over your town, by the hour and the season | `day-1` `day-2` `winter` `dusk` `night-1` `night-2`, or in Calm `town-calm` `night-calm` `dusk` |
-| By the place under the eye | `wild` `foreign` (another king's town) `hall` (inside a house) |
-| Led by your own hand | `stalk` |
+| When the day turns, by the hour and the season | `day-1` `day-2` `winter` `dusk` `night-1` `night-2`, or in Calm `town-calm` `night-calm` `dusk` |
+| When you enter a house | `hall` |
+| When you lead somebody by your own hand | `wild` `stalk` |
 | At the end of a king | `crown` for the last alive |
+
+Each is heard once when that happens, and not again until it does; all else of the time the place itself is heard.
 
 What is about a foe is Blood Vigil, made with Sinew like the sounds below: parts that go round together and are faded
 in and out of each other (`app/sound/vigil.blood`, played by the plugin in `layers/`, brought in by
@@ -68,13 +70,18 @@ in and out of each other (`app/sound/vigil.blood`, played by the plugin in `laye
 
 ## Sounds
 
-Fights, sorcery, sieges and the places themselves are made with Sinew, our own physical sound models: no recordings.
-`node art/sounds/sounds.mjs PACK` makes `assets/sounds` out of its pack ([how](art/sounds/README.md)).
+Fights, sorcery, sieges and the places themselves are made with Sinew, our own physical sound models, and what hands and
+tools do with bloodshot (`art/sounds/bodies`): no recordings. `node art/sounds/sounds.mjs PACK,PACK` makes `assets/sounds` out of its pack ([how](art/sounds/README.md)).
 
 The field says what makes a noise and where (`show/war/heard.blood`). `app/sound/noises.blood` plays the nearest and
 weightiest of it, louder the nearer the eye, and nothing from beyond what is seen. Small blows are heard one at a time and
 only from close by; the roar of the fight stands for the rest. After something great, as a wall that falls, they hold back.
 Under it lies one bed, of the place or of the battle, and beside it fire or water that is close.
+
+What the player does is heard at once and never held back: a company that is chosen or sent, a building that is taken up,
+turned and set down (`app/sound/acts.blood`). From close by those at work in the middle of the picture are heard, each blow
+as it is seen to fall (`app/sound/work.blood`). The order of loudness: warnings, the player's own acts, what happens near
+the middle, the place, and music under all of it.
 
 The settings ask how much sound is wanted: Calm, which is the default, Normal or Full. What each comes to, in noises at
 once, in seconds between them and in loudness, stands in `app/sound/much.blood`.

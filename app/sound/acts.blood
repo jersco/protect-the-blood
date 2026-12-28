@@ -1,0 +1,144 @@
+/// What the player does is heard at once: a company that is chosen shifts its gear, one that is sent sets out, a building is
+/// taken up, turned and set down in its own stone or timber. These are short and dry, never a tune, and wait for nothing:
+/// neither for the silence between the noises of the world nor for its calls (much.blood).
+namespace realm
+
+/// What was so before a message, so that what it changed can be heard.
+pub struct Held { troops: Vec<u64>, at: (u64, u64, u64), no: u64, order: u64, placing: Option<Placing>, line: Option<(u64, u64)>, begun: u64, set: u64, trees: u64, does: Option<str> }
+
+/// How loud an act is, a building or a thing that is only looked at, and a wall that is drawn from tile to tile.
+const ACT_LOUD: f64 = 0.42
+const TOUCH_LOUD: f64 = 0.24
+const PEG_LOUD: f64 = 0.22
+/// Seconds between two of them, and before the same is heard again: a hand that is faster than that is heard once.
+const ACTS_APART: f64 = 0.06
+const SAME_ACT: f64 = 0.14
+/// A building is set down so long after the trees on its land began to fall.
+const AFTER_TREES: f64 = 0.95
+
+/// What is built of stone; all else is of timber.
+fn of_stone(kind: rules.Kind) -> bool { kind is .Hall | .Quarry | .Tower | .Smelter | .Sanctum | .Armoury }
+fn in_its_kind(what: str, kind: rules.Kind) -> str { if of_stone(kind) { "${what}_stone" } else { "${what}_wood" } }
+
+/// Plays one of the variations of an act, or of a touch.
+fn App.acts(mut s: App, name: str, loud: f64, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.hidden || !s.kept.settings.sounds || s.music.denied { return }
+    let since = wall - s.calls.at_at
+    if since < ACTS_APART || since < SAME_ACT && name == s.calls.at { return }
+    s.calls.at_at = wall
+    s.calls.at = name.clone()
+    let (many, _) = noise_made(name)
+    if many == 0u64 { return }
+    // Not the one heard last.
+    let nth = s.noises.throws() % many + 1u64
+    if nth == s.calls.at_nth { nth = nth % many + 1u64 }
+    s.calls.at_nth = nth
+    let _ = sound.play(mut cmds, "asset:sounds/$name-$nth.m4a", loud * s.measure().gain)
+}
+
+/// What a message is of the player's own doing, if an order comes of it.
+priv fn App.does(s: App, msg: Msg) -> Option<str> {
+    match msg {
+        .Tapped(_) | .Troops(.Order(_, _, _)) | .Troops(.Pulled(_, _, _)) | .Troops(.Face(_, _, _, _)) | .Troops(.Stay) | .Troops(.Home) => if s.hand.chosen.len() > 0u64 || s.hand.sending is .Some(_) { .Some("boots") } else { .None }
+        .March(_) | .Recall(_) | .Champion(_) => .Some("boots")
+        .FallOn(_) => .Some("blades")
+        .Town(.Work(_, _)) | .Town(.Crew(_, _)) | .Town(.More(_)) | .Town(.ShareOut) | .Clear(.Build) => .Some("hands")
+        .Town(.Drill(_, _)) => .Some("gear")
+        .Order(o) | .Decide(o) => order_act(o)
+        _ => .None
+    }
+}
+priv fn order_act(o: rules.Order) -> Option<str> {
+    match o {
+        .Work(_, _) | .Crew(_, _, _) | .Masons(_) | .Leave(_, _, _) | .Shift(_, _, _) | .Nod(_, _) | .Clear(_, _, _, _) => .Some("hands")
+        .Send(_, _, _) | .Explore(_) => .Some("boots")
+        .Train(_) | .Rack(_, _) | .Arms(_) => .Some("gear")
+        .Build(kind, _, _) => .Some(in_its_kind("set", kind))
+        .Upgrade | .Wall | .WallOut | .Mend(_, _) => .Some("set_stone")
+        .Fence(f) => .Some(if f.stone { "set_stone" } else { "set_wood" })
+        .Span(_, _, _) => .Some("set_wood")
+        _ => .None
+    }
+}
+
+fn App.hears(s: App, msg: Msg) -> Held {
+    let taken = s.world().taken.len()
+    let trees = if s.builds.felled.len() > 0u64 { s.builds.felled[s.builds.felled.len() - 1u64].run } else { 0u64 }
+    Held { troops: s.hand.chosen.clone(), at: s.held_at_card(), no: s.said_no(), order: if taken > 0u64 { s.world().taken[taken - 1u64] } else { 0u64 }, placing: s.hand.placing, line: s.line_end(), begun: s.builds.begun, set: if s.hand.fencing is .Some(f) { f.set } else { 0u64 }, trees, does: s.does(msg) }
+}
+/// Where the wall that is being drawn ends.
+priv fn App.line_end(s: App) -> Option<(u64, u64)> { if s.hand.fencing is .Some(f) && f.at is .Some((_, to)) { .Some(to) } else { .None } }
+
+/// How often something was refused.
+priv fn App.said_no(s: App) -> u64 {
+    let n = s.builds.shakes
+    for c in s.answers.shakes { n += c }
+    n
+}
+
+/// What the card is about, as a tile and what kind of thing: 0 for nothing.
+priv fn App.held_at_card(s: App) -> (u64, u64, u64) {
+    let .Some(p) = s.hand.picked else { return (0u64, 0u64, 0u64) }
+    match p.offer { .Site(tx, ty) => return (tx, ty, 1u64), .Fire => return (0u64, 0u64, 2u64), .Send(.Shrine(k)) => return (k, 0u64, 3u64), _ => {} }
+    match p.at { .Lot(lot, town, _) => (lot.x0, lot.y0, if town == NOBODYS { 0u64 } else { 1u64 }), _ => (0u64, 0u64, 0u64) }
+}
+
+/// Whether any of those chosen goes to fight.
+priv fn App.to_fight(s: App) -> bool {
+    let me = s.world().me
+    for id in s.hand.chosen {
+        let Option.Some(i) = s.world().group_at(me, id) else { continue }
+        match s.world().towns[me].groups[i].goal { .Town(_) | .Horde(_) | .Raze(_, _, _) => return true, .Group(t, _) => if t != me { return true }, _ => {} }
+    }
+    false
+}
+
+/// What a message did is heard: the weightiest of it, and one thing only.
+fn App.hears_act(mut s: App, was: Held, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    // What cannot be done is a soft thud.
+    if s.said_no() != was.no { if wall - s.calls.at_at >= SAME_ACT { s.refuses(wall, mut cmds) }; return }
+    if s.hears_building(was, wall, mut cmds) { return }
+    let taken = s.world().taken.len()
+    let ordered = taken > 0u64 && s.world().taken[taken - 1u64] != was.order
+    if ordered && was.does is .Some(name) { s.acts(if name == "boots" && s.to_fight() { "blades" } else { name }, ACT_LOUD, wall, mut cmds); return }
+    for id in s.hand.chosen { if !was.troops.contains(id) { s.acts("gear", ACT_LOUD, wall, mut cmds); return } }
+    let at = s.held_at_card()
+    if at == was.at || at.2 == 0u64 { return }
+    if at.2 == 2u64 { s.acts("touch_wood", TOUCH_LOUD, wall, mut cmds); return }
+    if at.2 == 3u64 { s.acts("touch_stone", TOUCH_LOUD, wall, mut cmds); return }
+    for i in 0..s.world().towns.len() {
+        if s.world().field_at(i, at.0, at.1) is .Some(k) { let kind = s.world().towns[i].buildings[k].kind; s.acts(touch_of(kind), TOUCH_LOUD, wall, mut cmds); return }
+    }
+}
+priv fn App.refuses(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.hidden || !s.kept.settings.sounds || s.music.denied { return }
+    s.calls.at_at = wall
+    s.calls.at = "refused"
+    let _ = sound.play(mut cmds, "asset:calls/on-refused.m4a", TOUCH_LOUD * s.measure().gain)
+}
+
+/// A building in the hand, and a wall that is drawn. Says whether something of it was heard.
+priv fn App.hears_building(mut s: App, was: Held, wall: f64, mut cmds: ui.Cmds<Msg>) -> bool {
+    if s.builds.begun != was.begun {
+        let set = in_its_kind("set", if was.placing is .Some(p) { p.kind } else { s.builds.stamp_kind })
+        let trees = s.builds.felled.len() > 0u64 && s.builds.felled[s.builds.felled.len() - 1u64].run != was.trees
+        if trees { s.acts("tree", ACT_LOUD, wall, mut cmds); cmds.after(std.time.millis((AFTER_TREES * 1000.0).to_i64()), .Noise(.Later(set))) }
+        else { s.acts(set, ACT_LOUD, wall, mut cmds) }
+        return true
+    }
+    if s.hand.placing is .Some(p) {
+        if was.placing is .Some(q) { if p.kind == q.kind { if p.turn != q.turn { s.acts(in_its_kind("turn", p.kind), ACT_LOUD, wall, mut cmds); return true }; return false } }
+        s.acts(in_its_kind("lift", p.kind), ACT_LOUD, wall, mut cmds)
+        return true
+    }
+    if s.hand.fencing is .Some(f) {
+        if f.set != was.set { s.acts(if f.stone { "set_stone" } else { "set_wood" }, ACT_LOUD, wall, mut cmds); return true }
+        if s.line_end() is .Some(to) && was.line != .Some(to) { s.acts(if f.stone { "touch_stone" } else { "touch_wood" }, PEG_LOUD, wall, mut cmds); return true }
+    }
+    false
+}
+
+/// What a building feels of.
+priv fn touch_of(kind: rules.Kind) -> str {
+    if of_stone(kind) { "touch_stone" } else { match kind { .Smithy | .Barracks => "touch_iron", .Market => "touch_cloth", _ => "touch_wood" } }
+}

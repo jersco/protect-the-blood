@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// The noise of the game's world out of the Sinew pack:  node sounds.mjs PACK [NAME …]
-// PACK is the folder with the pack's `manifest.json` and its sounds. Each line of `list.txt` is trimmed, made mono, brought
-// to one loudness and written as AAC into ../../assets/sounds; what was made and how long it is goes into
+// The noise of the game's world out of the Sinew pack:  node sounds.mjs PACK[,PACK…] [NAME …]
+// PACK is a folder with a pack's `manifest.json` and its sounds: Sinew's, and that of bodies/. What the first has is taken
+// from there. Each line of `list.txt` is trimmed, made mono, brought to one loudness and written as AAC into ../../assets/sounds; what was made and how long it is goes into
 // ../../app/sound/noises.gen.blood, so that the game never asks for a file that is not there. Needs ffmpeg.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, statSync } from 'node:fs'
@@ -9,8 +9,8 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url)), out = join(here, '../../assets/sounds'), table = join(here, '../../app/sound/noises.gen.blood')
-const [pack, ...names] = process.argv.slice(2)
-if (!pack || !existsSync(join(pack, 'manifest.json'))) { console.error('node sounds.mjs PACK [NAME …]   PACK holds manifest.json'); process.exit(2) }
+const [given, ...names] = process.argv.slice(2), packs = (given ?? '').split(',')
+if (!packs.every((p) => existsSync(join(p, 'manifest.json')))) { console.error('node sounds.mjs PACK[,PACK…] [NAME …]   PACK holds manifest.json'); process.exit(2) }
 const RATE = 44100
 /** How loud the loudest tenth of a second is, how loud a bed is all through, how high a peak may go before it is coded
  *  and after: in dB. */
@@ -68,8 +68,8 @@ function piece(x, secs, over) {
 function louder(x, gain, ceiling) { const top = amp(ceiling), knee = top * 0.6; return x.map((v) => { const a = Math.abs(v * gain); return a <= knee ? v * gain : Math.sign(v) * (knee + (top - knee) * Math.tanh((a - knee) / (top - knee))) }) }
 
 const lines = readFileSync(join(here, 'list.txt'), 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('#')).map((l) => { const [name, way, from, many, secs, loud, kbps, dull] = l.trim().split(/\s+/); return { name, way, from: from.split('|'), many: +many, secs: +secs, loud: +loud, kbps: +kbps, dull: +(dull ?? 0) } })
-const has = new Map(JSON.parse(readFileSync(join(pack, 'manifest.json'), 'utf8')).sounds.map((s) => [s.name, s.files]))
-const wav = (f) => { const w = join(pack, f.replace(/\.ogg$/, '.wav')); return existsSync(w) ? w : join(pack, f) }
+const has = new Map(packs.toReversed().flatMap((p) => JSON.parse(readFileSync(join(p, 'manifest.json'), 'utf8')).sounds.map((s) => [s.name, s.files.map((f) => join(p, f))])))
+const wav = (f) => { const w = f.replace(/\.ogg$/, '.wav'); return existsSync(w) ? w : f }
 mkdirSync(out, { recursive: true })
 
 // What was made before and is not asked for now stays as it was told.

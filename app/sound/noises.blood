@@ -11,13 +11,15 @@ pub enum NoiseMsg {
     Woken
     /// The player has turned to something else.
     Left
+    /// Time for what follows on an act of the player's.
+    Later(str)
 }
 
 /// What lies under a place for as long as the eye is there.
 @derive(Copy, Eq)
-pub enum Bed { Battle, Day, Night, Wild, Wind, Water, Fire, Hooves }
-fn beds() -> [Bed; 8] { [.Battle, .Day, .Night, .Wild, .Wind, .Water, .Fire, .Hooves] }
-fn Bed.file(b: Bed) -> str { match b { .Battle => "bed_battle", .Day => "bed_day", .Night => "bed_night", .Wild => "bed_wild", .Wind => "bed_wind", .Water => "bed_water", .Fire => "bed_fire", .Hooves => "gallop" } }
+pub enum Bed { Battle, Day, Night, Wild, Wind, Water, Fire, Hooves, March }
+fn beds() -> [Bed; 9] { [.Battle, .Day, .Night, .Wild, .Wind, .Water, .Fire, .Hooves, .March] }
+fn Bed.file(b: Bed) -> str { match b { .Battle => "bed_battle", .Day => "bed_day", .Night => "bed_night", .Wild => "bed_wild", .Wind => "bed_wind", .Water => "bed_water", .Fire => "bed_fire", .Hooves => "gallop", .March => "march" } }
 
 /// One noise that was played: which of its variations, how loud, since when and until when.
 struct Voice { name: str, id: u64, nth: u64, level: f64, at: f64, till: f64 }
@@ -32,9 +34,9 @@ pub struct Noises {
     view: Option<ui.DoorView> = .None
     awake: bool = false
     voices: Vec<Voice> = []
-    beds: [Lying; 8] = [Lying {}; 8]
+    beds: [Lying; 9] = [Lying {}; 9]
     /// How loud each bed should be, and when that is asked anew.
-    wants: [f64; 8] = [0.0; 8]
+    wants: [f64; 9] = [0.0; 9]
     asks: f64 = 0.0
     /// How many fight in sight, those near counted full; and what is left of the music beside them.
     crowd: f64 = 0.0
@@ -48,6 +50,10 @@ pub struct Noises {
     /// When the next small noise may be heard, and the next great one.
     next: f64 = 0.0
     next_great: f64 = 0.0
+    /// Who is heard at their work, when the last blow of it was, and how many march in sight, those near counted full.
+    workers: Vec<Worker> = []
+    struck: f64 = 0.0
+    marches: f64 = 0.0
     /// When it was last listened: a page that was hidden slept in between.
     listened: f64 = 0.0
 }
@@ -219,7 +225,7 @@ fn Noises.lie(mut n: Noises, wall: f64, mut cmds: ui.Cmds<Msg>) {
         let l = n.beds[k]
         let (many, secs) = noise_made(all[k].file())
         if many == 0u64 { continue }
-        let over = if all[k] == .Hooves { FLOW_OVER } else { BED_OVER }
+        let over = if all[k] == .Hooves || all[k] == .March { FLOW_OVER } else { BED_OVER }
         let want = n.wants[k]
         if want > 0.0 && (l.id == 0u64 || wall >= l.next) {
             l.last = l.id
@@ -267,6 +273,8 @@ fn Noises.hush(mut n: Noises, mut cmds: ui.Cmds<Msg>, wall: f64) {
     }
     n.asks = 0.0
     n.crowd = 0.0
+    n.workers = []
+    n.marches = 0.0
     n.holds_back(wall)
 }
 
@@ -310,6 +318,7 @@ fn App.place_noise(mut s: App, v: ui.DoorView, wall: f64, mut cmds: ui.Cmds<Msg>
         (1.0 - town) * light * 0.8 + 0.2 * (1.0 - near), water * close * 0.9, fire], m.beds)
     for k in 0..7u64 { s.noises.wants[k] = if k > 0u64 { wants[k] * BED_LOUD * m.gain } else if wants[k] > 0.0 { battle * m.roar } else { 0.0 } }
     s.noises.wants[7u64] = if s.noises.riders < 0.3 { 0.0 } else { std.f64.sqrt(std.f64.min(s.noises.riders / 8.0, 1.0)) * HOOVES_LOUD * m.gain }
+    s.noises.wants[8u64] = if s.noises.marches < 0.3 { 0.0 } else { std.f64.sqrt(std.f64.min(s.noises.marches / 10.0, 1.0)) * MARCH_LOUD * m.gain }
     if s.noises.stray == 0.0 { s.noises.stray = wall + s.noises.within(m.strays) / 2.0 }
     if wall < s.noises.stray || s.noises.crowd > 0.0 || !s.noises.awake { return }
     let a = s.noises.throws()
@@ -339,6 +348,7 @@ fn App.on_noise(mut s: App, what: NoiseMsg, mut cmds: ui.Cmds<Msg>) {
     match what {
         .Listen => s.listens(mut cmds)
         .Woken => s.noises.awake = true
+        .Later(name) => { let now = cmds.now(); s.acts(name.clone(), ACT_LOUD, now, mut cmds) }
         // A page that is hidden sleeps at once: no tick comes any more that would stop what plays.
         .Left => if s.hidden { s.noises.hush(mut cmds, cmds.now()); s.music_silence(mut cmds); s.music.away = true }
     }
@@ -389,8 +399,8 @@ fn App.listens(mut s: App, mut cmds: ui.Cmds<Msg>) {
         s.noises.asks = wall + 0.9
         // Before anything may be heard one sound is asked for again and again, and no more.
         if !s.noises.awake { s.noises.hush(mut cmds, wall); s.noises.asks = wall + 3.0 }
-        if indoors { s.noises.wants = [0.0; 8] } else if s.noises.view is .Some(v) { s.place_noise(v, wall, mut cmds) }
-        if !s.noises.awake { for k in 0..8u64 { if s.noises.wants[k] > 0.0 { for j in (k + 1u64)..8u64 { s.noises.wants[j] = 0.0 }; break } } }
+        if indoors { s.noises.wants = [0.0; 9]; s.noises.workers = [] } else if s.noises.view is .Some(v) { s.looks_at_work(v, wall); s.place_noise(v, wall, mut cmds) }
+        if !s.noises.awake { for k in 0..9u64 { if s.noises.wants[k] > 0.0 { for j in (k + 1u64)..9u64 { s.noises.wants[j] = 0.0 }; break } } }
         s.music_beside(wall, mut cmds)
     }
     if s.noises.awake {
@@ -403,16 +413,18 @@ fn App.listens(mut s: App, mut cmds: ui.Cmds<Msg>) {
             if noise_great(one.what) { s.music_under(wall, 1.0, BENEATH_GREAT, mut cmds) }
         }
     }
+    let next = if s.noises.awake { s.strikes(wall, mut cmds) } else { wall + 60.0 }
     s.noises.lie(wall, mut cmds)
     let busy = s.field.stirs() || s.played.fray is .Some(_) || s.played.roam is .Some(_)
     let wait = if busy { LISTENS } else { LISTENS_IDLE }
     for l in s.noises.beds { if l.id != 0u64 { wait = std.f64.clamp(l.next - wall, 0.05, wait) } }
+    wait = std.f64.clamp(next - wall, 0.01, wait)
     cmds.after(std.time.millis((wait * 1000.0).to_i64()), .Noise(.Listen))
 }
 
-/// In a fight close by the music leaves room for it: never are both full.
+/// In a fight close by, and beside those at work under the eye, the music leaves room for them: never are both full.
 fn App.music_beside(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
-    let leaves = if s.noises.crowd > 10.0 { 0.60 } else if s.noises.crowd < 5.0 { 1.0 } else { s.noises.leaves }
+    let leaves = if s.noises.crowd > 10.0 || s.noises.workers.len() > 0u64 { 0.60 } else if s.noises.crowd < 5.0 { 1.0 } else { s.noises.leaves }
     if leaves == s.noises.leaves { return }
     s.noises.leaves = leaves
     if s.music.id != 0u64 && s.music.low_until == 0.0 { sound.volume(mut cmds, s.music.id, s.music.level * leaves, 2.0) }

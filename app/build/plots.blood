@@ -71,13 +71,17 @@ priv fn App.take_camp(s: App, kind: rules.Kind, at: (u64, u64), view: Option<lif
 }
 
 /// The same for a point of the world `wx`, `wy` and a box of it shown: the free lot nearest there, at most 12 tiles
-/// off, and only what is far from both falls back on the best plot of the town.
+/// off, or one little farther that stands wall to wall with another; and only what is far from both falls back on the
+/// best plot of the town.
 fn App.take_plot_at(s: App, kind: rules.Kind, wx: f32, wy: f32, view: Option<life.MeshView>) -> (u64, u64) {
     let f = s.map.frame
     let town = s.town()
     let at = show.lot_about(f, kind, wx, wy).0 ?? kind.around(town.tx, town.ty)
     if kind.outlying() { if s.take_camp(kind, at, view) is .Some(one) { return one } }
-    for r in 0..=12u64 {
+    let first: Option<(u64, u64)> = .None
+    let last = 12u64
+    let r = 0u64
+    while r <= last {
         let best: Option<(u64, u64)> = .None
         let near = 0xFFFFFFFFFFFFFFFFu64
         for dy in 0i64 - r.to_i64()..=r.to_i64() {
@@ -89,22 +93,46 @@ fn App.take_plot_at(s: App, kind: rules.Kind, wx: f32, wy: f32, view: Option<lif
                 if x < 0i64 || y < 0i64 { continue }
                 let (cx, cy) = (x.to_u64(), y.to_u64())
                 let d = (dx * dx + dy * dy).to_u64()
-                if d < near && s.world().plot(s.play.land, s.world().me, kind, cx, cy) { near = d; best = .Some((cx, cy)) }
+                if d >= near || first is .Some(_) && town.touches(kind, kind.lot(cx, cy)) == 0u64 { continue }
+                if s.world().plot(s.play.land, s.world().me, kind, cx, cy) { near = d; best = .Some((cx, cy)) }
             }
         }
-        if best is .Some(one) { return one }
+        if best is .Some(one) {
+            if town.touches(kind, kind.lot(one.0, one.1)) > 0u64 { return one }
+            first = best
+            last = std.num.min<u64>(r + TO_TOUCH, last)
+        }
+        r += 1u64
     }
+    if first is .Some(one) { return one }
     s.world().best_plot(s.play.land, s.world().me, kind) ?? kind.around(town.tx, town.ty)
 }
 
-/// Where a building just chosen goes: the free lot nearest where the eye is, or the pointer, at most 12 tiles off; and
-/// only what is far from both falls back on the best plot of the town. A camp or a quarry likes its wood or ore.
+/// So much farther from the eye, in tiles, a lot is offered that touches another building.
+priv const TO_TOUCH: u64 = 3u64
+
+/// The lot wall to wall with the last of a kind that was begun, when that is in sight.
+priv fn App.beside_last(s: App, kind: rules.Kind, v: life.MeshView) -> Option<(u64, u64)> {
+    let last: Option<(u64, u64)> = .None
+    for b in s.town().buildings { if b.kind == kind { last = .Some((b.tx, b.ty)) } }
+    let .Some(from) = last else { return .None }
+    let .Some(at) = s.beside(kind, [from]) else { return .None }
+    if s.town().touches(kind, kind.lot(at.0, at.1)) == 0u64 { return .None }
+    let (fx, fy) = show.lot_foot(s.map.frame, kind.lot(at.0, at.1))
+    if fx < v.x + v.wide * 0.2 || fx > v.x + v.wide * 0.8 || fy < v.y + v.high * 0.24 || fy > v.y + v.high * 0.68 { return .None }
+    .Some(at)
+}
+
+/// Where a building just chosen goes: beside the last of its kind if the eye is there, or else the free lot nearest where
+/// the eye is, or the pointer, at most 12 tiles off; and only what is far from both falls back on the best plot of the
+/// town. A camp or a quarry likes its wood or ore.
 fn App.take_plot(s: App, kind: rules.Kind) -> (u64, u64) {
     let f = s.map.frame
     let town = s.town()
     let view = s.map.under.view
     let (vx, vy) = if view is .Some(v) { (v.x + v.wide / 2.0, v.y + v.high / 2.0) } else { f.place(town.tx.to_f32(), town.ty.to_f32()) }
     let (wx, wy) = if s.mouse && s.hand.over is .Some((x, y, _, _)) && (if view is .Some(v) { x >= v.x && x <= v.x + v.wide && y >= v.y && y <= v.y + v.high } else { true }) { (x, y) } else { (vx, vy) }
+    if !s.mouse && !kind.outlying() && view is .Some(v) && s.beside_last(kind, v) is .Some(at) { return at }
     s.take_plot_at(kind, wx, wy, view)
 }
 
@@ -115,9 +143,10 @@ fn App.refusals(s: App, p: Placing) -> Vec<Option<rules.Refused>> {
 }
 
 /// Where one of a kind goes that is pointed at `at`: there, or when something is just in the way on the nearest lot to
-/// `x`, `y` that will do, at most `far` tiles off. What is shown is what is built.
+/// `x`, `y` that will do, at most `far` tiles off; a little way from another building it closes the gap. What is shown is
+/// what is built.
 fn App.eased(s: App, p: Placing, at: (u64, u64), x: f32, y: f32, far: i64) -> (u64, u64) {
-    if s.lot_good(p, at) { return at }
+    if s.lot_good(p, at) { return s.closed_up(p, at, x, y) }
     let best = at
     let nearest = std.f32.MAX
     for dy in 0i64 - far..far + 1i64 {
@@ -127,6 +156,26 @@ fn App.eased(s: App, p: Placing, at: (u64, u64), x: f32, y: f32, far: i64) -> (u
             let off = (fx - x) * (fx - x) + 4.0 * (fy - y) * (fy - y)
             if off < nearest && s.lot_good(p, one) { nearest = off; best = one }
         }
+    }
+    best
+}
+
+/// So near the lot wall to wall with another building, in tiles, what is let go goes there. A lane of one tile stays open.
+priv const DRAWN_TO: f32 = 0.75
+
+priv fn App.closed_up(s: App, p: Placing, at: (u64, u64), x: f32, y: f32) -> (u64, u64) {
+    let town = s.town()
+    if p.kind.outlying() || p.kind == .Tower || town.touches(p.kind, p.kind.lot(at.0, at.1)) > 0u64 { return at }
+    let f = s.map.frame
+    let (hx, hy) = f.at(x, y)
+    let best = at
+    let nearest = DRAWN_TO
+    for (dx, dy) in [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64)] {
+        let one = show.shifted(f.size, at, dx, dy)
+        let (fx, fy) = show.lot_foot(f, p.kind.lot(one.0, one.1))
+        let (ox, oy) = f.at(fx, fy)
+        let off = std.num.max<f32>(std.f32.abs(ox - hx), std.f32.abs(oy - hy))
+        if off < nearest && town.touches(p.kind, p.kind.lot(one.0, one.1)) > 0u64 && s.lot_good(p, one) { nearest = off; best = one }
     }
     best
 }
@@ -151,7 +200,7 @@ priv fn blocked_said(s: App, why: rules.Block, lot: rules.Lot) -> str {
             }
             "The ground will not take it"
         }
-        .Taken(by) => if by is .Some(k) { "${kind_name(k)} stands there" } else { "A shrine stands there" }
+        .Taken(by) => if by is .Some(k) { "${kind_name(k)} stands there" } else if lot.meets(s.town().yard(), 0u64) { "The square round the fire stays open" } else { "A shrine stands there" }
         .Walled => "Your wall stands there"
         .Street(by) => if by is .Some(_) { "Too close: leave a way round the hall" } else { "Too close to the shrine" }
         .Shuts(whose) => if whose is .Some(k) { "It would shut the ${kind_low(k)} in" } else { "No way in or past it" }

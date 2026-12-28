@@ -828,6 +828,39 @@ fn dyed(what: u32, s: Person, seed: f32) -> vec3<f32> {
     return vec3<f32>(0.14, 0.11, 0.10);
 }
 
+// Nobody fights on one spot. Every few seconds, each in a time of their own, they step in, give ground or go to a side:
+// `at` is how far they are from their place, ahead and to their right, in their own height, and a foot stays where it
+// was put until its turn comes. Riders come on and draw back.
+struct Press { at: vec2<f32>, rf: vec3<f32>, lf: vec3<f32>, turn: f32 }
+fn place_of(seed: f32, i: f32) -> vec3<f32> {
+    return vec3<f32>(-0.16 + 0.44 * dice(seed * 71.0, i), (dice(seed * 37.0 + 5.0, i) - 0.5) * 0.30, (dice(seed * 19.0 + 9.0, i) - 0.5) * 0.10);
+}
+fn pressing(kind: i32, seed: f32, clock: f32) -> Press {
+    var o: Press;
+    let every = 1.7 + 1.1 * fract(seed * 23.0);
+    let u = clock / every + seed * 17.0;
+    let i = floor(u);
+    let a = place_of(seed, i - 1.0);
+    let b = place_of(seed, i);
+    if (kind == 10) {
+        let k = smoothstep(0.0, 0.75, fract(u));
+        o.at = mix(a.xy, b.xy, k) * vec2<f32>(1.7, 1.0);
+        o.turn = mix(a.z, b.z, k) * 0.5;
+        return o;
+    }
+    let since = fract(u) * every;
+    let k = smoothstep(0.02, 0.62, since);
+    let r = smoothstep(0.0, 0.32, since);
+    let l = smoothstep(0.30, 0.64, since);
+    let far = b.xy - a.xy;
+    let high = 0.10 * min(length(far) * 4.0, 1.0);
+    o.at = a.xy + far * k;
+    o.turn = mix(a.z, b.z, k);
+    o.rf = vec3<f32>(far.x * (r - k), high * r * (1.0 - r) * 4.0 * 0.5, far.y * (r - k));
+    o.lf = vec3<f32>(far.x * (l - k), high * l * (1.0 - l) * 4.0 * 0.5, far.y * (l - k));
+    return o;
+}
+
 @vertex
 fn vs(s: Person, shape: Corner) -> Varying {
     var out: Varying;
@@ -839,9 +872,14 @@ fn vs(s: Person, shape: Corner) -> Varying {
     let arms = doing.arms;
     let act = doing.act;
     let kind = doing.kind;
-    let way = (s.how.x + turned(select(kind, 12, kind == 72), seed, door.time)) * TAU;
+    // Who fights hand to hand moves about their place.
+    let fights = (kind == 6 && arms != 1) || kind == 10;
+    var press: Press;
+    if (fights) { press = pressing(kind, seed, door.time); }
+    let way = (s.how.x + press.turn + turned(select(kind, 12, kind == 72), seed, door.time)) * TAU;
     let t = s.how.y;
     let ahead = vec2<f32>(cos(way), sin(way));
+    let moved = (ahead * press.at.x + vec2<f32>(-ahead.y, ahead.x) * press.at.y) * vec2<f32>(1.0, 0.5) * s.place.w;
     let piece = shape.b.w;
     if ((piece != ALWAYS && ((s.wears >> piece) & 1u) == 0u) || beside(on_screen(s.place.xy) - vec2<f32>(0.0, s.place.z * door.zoom), 5.0 * s.place.w)) {
         out.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
@@ -860,7 +898,7 @@ fn vs(s: Person, shape: Corner) -> Varying {
         let from_sun = vec2<f32>(0.877, -0.481);
         var o = from_sun * (c.x * (long + 0.30) * 0.5 + (long - 0.30) * 0.5) + vec2<f32>(-from_sun.y, from_sun.x) * c.y * wide;
         if (lies) { o = -ahead * (0.5 + c.x * 0.62) + vec2<f32>(-ahead.y, ahead.x) * c.y * 0.24; }
-        let g = s.place.xy + o * vec2<f32>(1.0, 0.5) * s.place.w;
+        let g = s.place.xy + moved + o * vec2<f32>(1.0, 0.5) * s.place.w;
         let screen = on_screen(g) - vec2<f32>(0.0, s.place.z * door.zoom);
         out.position = door_place(screen);
         out.position.z = how_deep(g, s.place.z + 0.7);
@@ -899,6 +937,7 @@ fn vs(s: Person, shape: Corner) -> Varying {
         var k = pose_told(doing, t, seed, door.time);
         let before_ = i32(s.was.x * 255.0 + 0.5) - 1;
         if (before_ >= 0 && s.was.z < 0.999) { k = between(pose_told(told_of(before_), s.was.y, seed, door.time), k, s.was.z); }
+        if (fights && !rides) { k.rf += press.rf; k.lf += press.lf; }
         h = hung(b, p, shape.n.xyz, loose, k, kind, seed, door.time, narrow);
         if (w > 0.0) { g = hung(shape.b.y, p, shape.n.xyz, loose, k, kind, seed, door.time, narrow); }
     }
@@ -916,7 +955,7 @@ fn vs(s: Person, shape: Corner) -> Varying {
     // Their right hand is toward whoever looks when they go to the right.
     let q = ahead * h.p.x + vec2<f32>(-ahead.y, ahead.x) * h.p.z;
     let m = ahead * h.n.x + vec2<f32>(-ahead.y, ahead.x) * h.n.z;
-    let on = s.place.xy + q * vec2<f32>(1.0, 0.5) * s.place.w;
+    let on = s.place.xy + moved + q * vec2<f32>(1.0, 0.5) * s.place.w;
     let high = s.place.z + h.p.y * s.place.w * 0.8660254;
     let screen = on_screen(on) - vec2<f32>(0.0, high * door.zoom);
     out.position = door_place(screen);

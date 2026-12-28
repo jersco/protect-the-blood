@@ -136,7 +136,7 @@ MATERIALS = {
     'leaves_deep': M((T.darkleaves, {}), 1.0, through=0.3, cut=True),
     'leaves_birch': M((T.birchleaves, {}), 1.0, through=0.45, cut=True),
     'needles': M((T.needles, {}), 1.0, through=0.2, cut=True),
-    'core_leaf': M((T.mottled, dict(tone=(48, 68, 30), seed=67, freq=9, strength=0.7)), 2.0),
+    'core_leaf': M((T.leaves, dict(tone=(50, 65, 33))), 2.0, bump=1.0),
     'bark': M((T.bark, {}), 2.0, bump=1.2),
     'bark_birch': M((T.bark, dict(birch=True, seed=68)), 2.0, bump=0.5),
     'wheat': M((T.stalks, {}), 1.0, through=0.3, cut=True),

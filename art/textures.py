@@ -174,6 +174,37 @@ def mottled(tone, seed=11, freq=10, strength=0.35):
     return c, a * 0.5 + b * 0.5, None
 
 
+def leaves(tone, seed=67, many=420, long=0.115):
+    """Leaves lying over one another, their tips down the picture, dark between them; it wraps at its edges."""
+    g = np.random.default_rng([seed, 9])
+    x, y = grid(SIZE)
+    light = np.full((SIZE, SIZE), 0.20, np.float32) + 0.14 * fbm(x, y, 24, seed, 3)
+    high = np.zeros((SIZE, SIZE), np.float32)
+    for i in range(many):
+        # The later ones lie on top and catch more light.
+        rise = i / many
+        cx, cy, a = g.uniform(), g.uniform(), g.normal(0, 0.62)
+        size = long * g.uniform(0.75, 1.2)
+        half = size * g.uniform(0.20, 0.27)
+        dx, dy = (x - cx + 0.5) % 1.0 - 0.5, (y - cy + 0.5) % 1.0 - 0.5
+        along, over = dx * np.sin(a) + dy * np.cos(a), dx * np.cos(a) - dy * np.sin(a)
+        t = along / size + 0.5
+        # Broadest a third of the way down, drawn out to a point.
+        wide = half * np.clip(np.sin(np.pi * np.clip(t, 0, 1) ** 0.72), 0, 1) ** 0.85
+        inside = (t > 0) & (t < 1) & (np.abs(over) < wide)
+        across = np.abs(over) / np.maximum(wide, 1e-6)
+        own = (0.42 + 0.62 * rise) * g.uniform(0.82, 1.20)
+        shade = own * (0.70 + 0.42 * t) * (1.0 + 0.10 * np.sign(over)) * (1.0 - 0.22 * ramp(across, 0.72, 1.0))
+        shade = shade * (1.0 + 0.16 * (1 - ramp(across, 0.0, 0.16)))
+        # What it lies on is in its shadow.
+        under = (t > -0.05) & (t < 1.10) & (np.abs(over - half * 0.25) < wide + half * 0.40)
+        light = np.where(inside, shade, np.where(under, light * 0.74, light))
+        high = np.where(inside, 0.25 + 0.6 * rise + 0.15 * (1 - across), high)
+    light = light ** 0.72
+    light = light / light.mean()
+    return _base(tone) * light[..., None], high, None
+
+
 def worn(tone, seed=63):
     """Trodden earth seen from above, speckled to nothing at its rim: a patch with no line round it."""
     x, y = grid(SIZE)

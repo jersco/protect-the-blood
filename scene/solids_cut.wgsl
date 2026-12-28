@@ -21,7 +21,9 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
         let who = numbers.spots[k];
         if (v.position.z >= how_deep(who.xy, who.z) - 0.0004) { continue; }
         let d = (v.at.xy - on_screen(who.xy)) / door.zoom + vec2<f32>(0.0, who.z + 9.0);
-        left_ = min(left_, 0.10 + 0.90 * smoothstep(17.0, 34.0, length(d)));
+        // Round a crowd it is as wide as the crowd.
+        let more_ = max(-who.w, 0.0);
+        left_ = min(left_, 0.10 + 0.90 * smoothstep(17.0 + more_, 34.0 + more_ * 1.25, length(d * vec2<f32>(1.0, 1.0 + 0.35 * step(1.0, more_)))));
     }
     if (left_ < 0.995 && sieve(v.position.xy) >= left_) { discard; }
     return shade_solid(v, dx, dy, wx, wy);

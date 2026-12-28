@@ -36,7 +36,7 @@ struct Varying {
     @location(2) at: vec4<f32>,     // on the screen, how high in tiles, what is left of it
     @location(3) world: vec3<f32>,  // in tiles
     @location(4) lamp: vec3<f32>,
-    @location(5) dark: f32,
+    @location(5) dark: vec2<f32>,   // how high the sun must stand; how bright a leaf is there
     @location(6) @interpolate(flat) tint: vec4<f32>,
     @location(7) @interpolate(flat) own: vec4<f32>,
     @location(8) @interpolate(flat) what: vec4<u32>,
@@ -194,7 +194,7 @@ fn vs(s: Solid, shape: Corner) -> Varying {
     out.uv = uv_;
     out.n = vec4<f32>(n.x, n.z, n.y, c.n.w);
     out.world = vec3<f32>(p.x, p.z, p.y);
-    out.dark = max(f32(c.b.y) / 255.0, 0.0);
+    out.dark = vec2<f32>(f32(c.b.y), f32(c.b.w)) / 255.0;
     out.lamp = vec3<f32>(0.0);
     if (numbers.sheet.w > 0.5) { out.lamp = lamplight(flat_ + vec2<f32>((n.x - n.z) * 10.0, (n.x + n.z) * 5.0)); }
     // The colour of what grows is that of its leaves.
@@ -283,7 +283,7 @@ fn shade_solid(v: Varying, dx: vec2<f32>, dy: vec2<f32>, wx: vec3<f32>, wy: vec3
         own = crop_tone(v, v.what.y, n);
     } else {
         if ((v.what.y & 2u) != 0u) { own = v.own.rgb * (0.35 + 0.65 * clamp(own.g * 1.5, 0.0, 1.0)); }
-        if ((v.what.y & 240u) == 16u) { own = leaf_tone(v.tint.rgb, f32((v.what.y >> 8u) & 255u) / 255.0, raw.g * 18.0) * (0.42 + 0.66 * clamp(v.n.w, 0.0, 1.0)); }
+        if ((v.what.y & 240u) == 16u) { own = leaf_tone(v.tint.rgb, v.dark.y, raw.g * 18.0) * (0.42 + 0.66 * clamp(v.n.w, 0.0, 1.0)); }
         else { own *= v.tint.rgb; }
     }
     // Its hollows and edges, from how high its picture says it is.
@@ -299,9 +299,13 @@ fn shade_solid(v: Varying, dx: vec2<f32>, dy: vec2<f32>, wx: vec3<f32>, wy: vec3
         n = normalize(m + n * 1e-9);
     }
     let open = clamp(v.n.w, 0.0, 1.0);
-    let sun_ = over_ridge(v.dark) * v.own.a;
+    let leaf = (v.what.y & 240u) == 16u;
+    if ((v.what.y & 5u) == 0u) { own = snowed(own, n.z, open, select(c.a, min(raw.g * 9.0, 1.0), leaf)); }
+    let sun_ = over_ridge(v.dark.x) * v.own.a;
     let sun_dir = to_sun();
-    let face = max(dot(n, sun_dir), 0.0);
+    // The sun shines through leaves, so they turn dark slowly.
+    let square = dot(n, sun_dir);
+    let face = select(max(square, 0.0), max(square * 0.72 + 0.28, 0.0), leaf);
     let bright = numbers.sun.rgb * sun_ * (face * 0.97 + 0.03);
     let ambient = open * open * 0.35 + open * 0.65;
     let around = numbers.sky.rgb * (0.50 + 0.50 * n.z) * ambient * 1.15 + numbers.ground.rgb * (0.35 + 0.65 * (1.0 - n.z)) * (0.25 + 0.75 * open);

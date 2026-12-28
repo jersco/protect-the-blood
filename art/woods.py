@@ -68,16 +68,25 @@ def heart(m, c, r, seed, sides, rings, bright):
     marks(m, bright * (0.75 + 0.35 * n[:, 1]) * g.uniform(0.85, 1.15, len(p)))
 
 
-def scale(m, root, tip, side, wide, n, bright):
-    """One spray of leaves, a kite."""
-    mid = root * 0.5 + tip * 0.5
-    pts = np.array([root, mid - side * wide / 2, tip, mid + side * wide / 2])
-    m.add(LEAF, pts, np.array([n, unit(n - side * 0.4), n, unit(n + side * 0.4)]), laid(pts), [(0, 1, 2), (0, 2, 3)])
-    marks(m, np.full(4, bright))
+def scale(m, root, tip, side, wide, n, bright, lobes, g):
+    """One spray of leaves, darker at its root and its leaves toward its tip: with three `lobes` near by, else a kite."""
+    d = tip - root
+    at = lambda along, over: root + d * along + side * wide * over
+    if lobes:
+        w = g.uniform(0.85, 1.15, 4)
+        spots = [(0, 0), (0.62 * w[0], -0.56), (0.60, -0.17), (1.0, 0.04 * w[1]), (0.66, 0.19), (0.54 * w[2], 0.58)]
+        tri, shine = [(0, 1, 2), (0, 2, 3), (0, 3, 4), (0, 4, 5)], [0.62, 1.02, 0.84, 1.14, 0.86, 1.02]
+    else:
+        spots, tri, shine = [(0, 0), (0.5, -0.5), (1, 0), (0.5, 0.5)], [(0, 1, 2), (0, 2, 3)], [0.68, 0.98, 1.10, 0.98]
+    pts = np.array([at(*q) for q in spots])
+    long = np.linalg.norm(d)
+    lay = np.array([(o * wide, a * long) for a, o in spots]) + g.uniform(0, 0.5, 2)
+    m.add(LEAF, pts, np.array([unit(n + side * o * 0.35 + d / long * 0.18 * a) for a, o in spots]), lay, tri)
+    marks(m, bright * np.array(shine))
 
 
-def lump(m, c, r, seed, level=0, leaf=0.17, cover=1.0, bright=0.62):
-    """A round mass of leaves about `c`, as wide and high as `r` says."""
+def lump(m, c, r, seed, level=0, leaf=0.17, cover=1.0, bright=0.62, middle=None):
+    """A round mass of leaves about `c`, as wide and high as `r` says. It is shaded as part of what is round about `middle`."""
     g = rng(seed, 52)
     c, r = np.asarray(c, np.float64), np.asarray(r, np.float64)
     how = LEVELS[level]
@@ -103,12 +112,15 @@ def lump(m, c, r, seed, level=0, leaf=0.17, cover=1.0, bright=0.62):
         at = c + d * r * g.uniform(0.90, 1.0)
         root, tip = at - down * s * 0.5 - out * s * 0.10, at + down * s * 0.62 + out * s * g.uniform(0.10, 0.30)
         side = unit(np.cross(out, down))
-        scale(m, root, tip, side, s * 0.72, unit(out + g.uniform(-0.22, 0.22, 3)), bright * g.uniform(0.62, 1.30) * (0.86 + 0.22 * d[1]))
+        whole = out if middle is None else unit(out * 0.65 + unit(at - middle) * 0.55)
+        scale(m, root, tip, side, s * (0.94 if level == 0 else 0.72), unit(whole + g.uniform(-0.09, 0.09, 3)),
+              bright * g.uniform(0.86, 1.12) * (0.84 + 0.24 * d[1]), level == 0, g)
 
 
 def crown(m, heads, seed, level, leaf, bright=0.62, cover=1.0):
+    middle = np.mean([p for p, _, _ in heads], axis=0) - v(0, 0.12, 0)
     for k, (p, rx, ry) in enumerate(heads):
-        lump(m, p, (rx, ry, rx), seed * 13 + k, level, leaf, cover, bright)
+        lump(m, p, (rx, ry, rx), seed * 13 + k, level, leaf, cover, bright, middle)
 
 
 def roots(m, r, g, sides=3):
@@ -208,11 +220,11 @@ def fir(seed, tall=1.0, level=0, ragged=0.0):
                 w = 2 * PI * rr / count * wide * 1.35
                 n = unit(out * 0.75 + UP)
                 l, q = ridge - side * w / 2 - v(0, 0.055, 0), ridge + side * w / 2 - v(0, 0.055, 0)
-                bright = 0.44 * g.uniform(0.66, 1.34) * (0.85 + 0.3 * t)
+                bright = 0.44 * g.uniform(0.84, 1.16) * (0.85 + 0.3 * t)
                 # Folded along its middle: the ridge runs from root to tip.
                 pts = np.array([root + (ridge - (root * 0.42 + tip * 0.58)), q, tip, l])
-                m.add(LEAF, pts, np.array([n, unit(n + side * 0.7), unit(n + out * 0.2), unit(n - side * 0.7)]), laid(pts), [(0, 1, 2), (0, 2, 3)])
-                marks(m, np.full(4, bright))
+                m.add(LEAF, pts, np.array([n, unit(n + side * 0.7), unit(n + out * 0.2), unit(n - side * 0.7)]), np.array([(0, 0), (w / 2, rr * 0.6), (0, rr), (-w / 2, rr * 0.6)]) + g.uniform(0, 0.5, 2), [(0, 1, 2), (0, 2, 3)])
+                marks(m, bright * np.array([0.60, 0.95, 1.30, 0.95]))
     return m
 
 

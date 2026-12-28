@@ -50,19 +50,19 @@ it is the "Dies irae", from the 13th century. `sh art/music/score.sh WORK [NAME 
 | Played | Pieces |
 |---|---|
 | When the game opens | `realm` |
-| Over your town, by the hour and the season | `day-1` `day-2` `winter` `dusk` `night-1` `night-2` |
+| Over your town, by the hour and the season | `day-1` `day-2` `winter` `dusk` `night-1` `night-2`, or in Calm `town-calm` `night-calm` `dusk` |
 | By the place under the eye | `wild` `foreign` (another king's town) `hall` (inside a house) |
 | Led by your own hand | `stalk` |
 | At the end of a king | `crown` for the last alive |
 
-What is about a foe is Blood Vigil, made with Sinew like the sounds below: eight parts that go round together and are faded
+What is about a foe is Blood Vigil, made with Sinew like the sounds below: parts that go round together and are faded
 in and out of each other (`app/sound/vigil.blood`, played by the plugin in `layers/`, brought in by
-`node art/music/layers.mjs FOLDER`). They are fetched when a foe is first seen.
+`node art/music/layers.mjs FOLDER CALM`). They are fetched when a foe is first seen.
 
 | Played | Parts |
 |---|---|
-| When they are on their way to you | `threat-low`, and as they come nearer `threat-choir`, `threat-drums`, `threat-strings_brass` |
-| In fights | `battle-drums`, and as they grow `battle-strings`, `battle-brass`, `battle-choir`; all of it when a town is stormed |
+| When they are on their way to you | `threat-calm`, and as they come nearer `threat-low`, `threat-drums`, `threat-choir` |
+| In fights | `battle-drums`, and as they grow `battle-strings`, `battle-brass`, `battle-choir`; the first three when a town is stormed |
 | When somebody goes for whoever you lead | `battle-drums` `battle-strings` |
 | At the end of your king | `threat-low` `threat-choir` |
 
@@ -72,8 +72,11 @@ Fights, sorcery, sieges and the places themselves are made with Sinew, our own p
 `node art/sounds/sounds.mjs PACK` makes `assets/sounds` out of its pack ([how](art/sounds/README.md)).
 
 The field says what makes a noise and where (`show/war/heard.blood`). `app/sound/noises.blood` plays the nearest and
-weightiest of it, at most eight at once, louder the nearer the eye, and nothing from beyond what is seen; under it lie up
-to three beds: wind, town, night, water, fire and the roar of a battle, which grows with those who fight. In a large one the
-music gives way a little.
+weightiest of it, louder the nearer the eye, and nothing from beyond what is seen. Small blows are heard one at a time and
+only from close by; the roar of the fight stands for the rest. After something great, as a wall that falls, they hold back.
+Under it lies one bed, of the place or of the battle, and beside it fire or water that is close.
+
+The settings ask how much sound is wanted: Calm, which is the default, Normal or Full. What each comes to, in noises at
+once, in seconds between them and in loudness, stands in `app/sound/much.blood`.
 
 MIT licence. The typefaces have their own, in `assets/licenses`.

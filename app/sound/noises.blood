@@ -1,6 +1,6 @@
 /// The noise of the world: what is heard of the fights in sight, and what lies under a place by day and by night. The
 /// field says what happens and where (`show.Heard`); a few times a second the nearest and weightiest of it is played, a
-/// few voices at once, and the rest is let go. The files are made by `art/sounds`; `noise_made` says which there are.
+/// few voices at once with silence between them (much.blood), and the rest is let go. The files are made by `art/sounds`; `noise_made` says which there are.
 /// Music and calls are in music.blood and calls.blood.
 namespace realm
 
@@ -43,14 +43,11 @@ pub struct Noises {
     stray: f64 = 0.0
     beat: u64 = 0
     dice: u64 = 7
+    /// When the next small noise may be heard, and the next great one.
+    next: f64 = 0.0
+    next_great: f64 = 0.0
 }
 
-/// As many voices at once, as many begun at one time, and as many of one kind.
-const VOICES: u64 = 8u64
-const BEGUN: u64 = 3u64
-const OF_A_KIND: u64 = 3u64
-/// Beds at once.
-const BEDS: u64 = 3u64
 /// Seconds between two looks at what was heard, in a fight and else.
 const LISTENS: f64 = 0.11
 const LISTENS_IDLE: f64 = 1.0
@@ -58,8 +55,13 @@ const LISTENS_IDLE: f64 = 1.0
 const FLOW_OVER: f64 = 0.4
 const BED_OVER: f64 = 2.0
 const BED_FADES: f64 = 1.5
-/// How loud a noise is right under the eye. What one kind has more than another is in its file.
-const NOISE_LOUD: f64 = 0.7
+/// Seconds between two blows of whoever is led by hand: each of them is heard.
+const OWN_APART: f64 = 0.12
+/// How long a noise is remembered.
+const REMEMBERED: f64 = 20.0
+/// How loud a bed is that is heard fully, and a bird or a beast.
+const BED_LOUD: f64 = 0.16
+const STRAY_LOUD: f64 = 0.24
 /// What is quieter than this is not played.
 const TOO_QUIET: f64 = 0.07
 /// So near everything is as loud as it gets.
@@ -84,12 +86,23 @@ fn noise_weight(n: show.Noise) -> f64 {
         .Lands => 1.2, _ => 2.0
     }
 }
+/// What is heard over everything else, which holds back after it.
+fn noise_great(n: show.Noise) -> bool { n is .WallFalls | .HouseFalls | .Bursts | .Thunder | .Ram }
+/// The small blows of a fight: many of them are the roar of it, single ones are heard only close by.
+fn noise_small(n: show.Noise) -> bool { n is .Clash | .Shield | .Iron | .Flesh | .Deep | .Bone | .Bow | .Lands | .Shot | .Gore | .Falls }
+/// What goes on for a while in pieces: hooves and wheels.
+fn noise_flows(n: show.Noise) -> bool { n is .Gallop | .Rolls }
+/// How loud each is right under the eye. The files are nearly as loud as each other (art/sounds/list.txt).
+fn noise_loud(n: show.Noise) -> f64 {
+    if noise_great(n) { return 0.36 }
+    match n { .Falls => 0.12, .Gallop | .Rolls => 0.10, .Bow | .Lands => 0.22, _ => if noise_small(n) { 0.19 } else { 0.27 } }
+}
 /// Seconds that lie at least between two of a kind.
 fn noise_gap(n: show.Noise) -> f64 {
     match n {
         .Clash | .Shield | .Iron | .Flesh | .Deep | .Bone | .Bow | .Lands | .Shot => 0.10, .Great | .Gore | .Falls | .Bursts => 0.2
         .Thunder | .Freezes | .Shatters | .Throws | .Ram | .Splinters | .Cracks => 0.4, .Volley | .WallFalls | .HouseFalls | .Ladder | .LadderFalls | .Bridge => 0.7
-        .Growl | .Troll | .Neigh => 1.4, .Heals | .Wards | .Haunts | .Rises => 2.0, .Cheers => 6.0
+        .Growl | .Troll | .Neigh => REMEMBERED, .Heals | .Wards | .Haunts | .Rises => 2.0, .Cheers => 6.0
         // The next piece begins over the end of the last.
         .Gallop | .Rolls => noise_made(noise_name(n)).1 - FLOW_OVER
     }
@@ -106,7 +119,7 @@ fn loudness(v: ui.DoorView, x: f32, y: f32) -> f64 {
     let dy = ((y - v.y) / std.num.max<f32>(v.high, 1.0) * 2.0 - 1.0).to_f64()
     let off = std.f64.sqrt(dx * dx + dy * dy)
     let edge = std.f64.clamp((1.35 - off) / 0.35, 0.0, 1.0)
-    near_to(v) * edge * (1.0 - 0.40 * std.f64.min(off, 1.0))
+    near_to(v) * edge * (1.0 - 0.50 * std.f64.min(off, 1.0))
 }
 /// The nearer the eye, the louder.
 fn near_to(v: ui.DoorView) -> f64 { std.f64.pow(std.f64.clamp(v.zoom.to_f64() / RIGHT_THERE, 0.0, 1.0), 0.8) }
@@ -122,20 +135,21 @@ fn volleys(mut all: Vec<Loud>) { for k in 0..all.len() { if all[k].what == .Bow 
 
 fn Noises.live(n: Noises, wall: f64) -> u64 { let k = 0u64; for v in n.voices { if v.till > wall { k += 1u64 } }; k }
 /// Whether another of a kind may begin now.
-fn Noises.allows(n: Noises, name: str, gap: f64, wall: f64) -> bool {
+fn Noises.allows(n: Noises, name: str, gap: f64, of_a_kind: u64, wall: f64) -> bool {
     let same = 0u64
     for v in n.voices {
         if v.name != name { continue }
         if wall < v.at + gap { return false }
         if v.till > wall { same += 1u64 }
     }
-    same < OF_A_KIND
+    same < of_a_kind
 }
-/// Which of all that was heard are played now, the weightiest first.
-fn Noises.chooses(n: Noises, move all: Vec<Loud>, wall: f64) -> Vec<Loud> {
+/// Which of all that was heard are played now, the weightiest first: one, and something beside it when it is great.
+fn Noises.chooses(n: Noises, move all: Vec<Loud>, m: Measure, wall: f64) -> Vec<Loud> {
     let out: Vec<Loud> = []
-    let room = VOICES.saturating_sub(n.live(wall))
-    while out.len() < BEGUN {
+    let room = m.voices.saturating_sub(n.live(wall))
+    let many = m.begun
+    while out.len() < many {
         let best: Option<u64> = .None
         for k in 0..all.len() {
             if all[k].level <= 0.0 { continue }
@@ -145,29 +159,43 @@ fn Noises.chooses(n: Noises, move all: Vec<Loud>, wall: f64) -> Vec<Loud> {
         let .Some(k) = best else { break }
         let one = all[k]
         all[k].level = 0.0
+        let great = noise_great(one.what)
         if out.len() >= room && noise_weight(one.what) < 5.0 { continue }
+        // A wall falls whatever else is heard.
+        if great && wall < n.next_great && noise_weight(one.what) < 8.0 || !great && !noise_flows(one.what) && wall < n.next { continue }
         let name = noise_name(one.what)
-        if noise_made(name).0 > 0u64 && n.allows(name, noise_gap(one.what), wall) { out.push(one) }
+        if noise_made(name).0 == 0u64 || !n.allows(name, noise_gap(one.what), m.of_a_kind, wall) { continue }
+        if great && many == m.begun { many += 1u64 }
+        out.push(one)
     }
     out
+}
+/// Something was played: how long the rest waits.
+fn Noises.waits(mut n: Noises, what: show.Noise, m: Measure, own: bool, wall: f64) {
+    if noise_flows(what) { return }
+    if noise_great(what) { n.next_great = wall + m.great }
+    let rest = if own { OWN_APART } else if noise_great(what) { m.holds } else { n.within(m.apart) }
+    n.next = std.f64.max(n.next, wall + rest)
 }
 fn Noises.throws(mut n: Noises) -> u64 { n.dice = n.dice.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64); n.dice >> 33u64 }
 
 /// Plays one of its variations, not the one heard last. When there is no room the quietest stops.
-fn Noises.plays(mut n: Noises, name: str, level: f64, wall: f64, mut cmds: ui.Cmds<Msg>) {
+fn Noises.plays(mut n: Noises, name: str, level: f64, voices: u64, wall: f64, mut cmds: ui.Cmds<Msg>) {
     let (many, secs) = noise_made(name)
     if many == 0u64 { return }
     let live = n.live(wall)
-    if live >= VOICES {
+    if live >= voices {
         let least = 0u64
         for k in 0..n.voices.len() { if n.voices[k].till > wall && (n.voices[least].till <= wall || n.voices[k].level < n.voices[least].level) { least = k } }
         sound.cancel(mut cmds, n.voices[least].id)
         n.voices[least].till = wall
     }
     let nth = n.throws() % many
-    for v in n.voices { if v.name == name && v.nth == nth { nth = (nth + 1u64) % many; break } }
+    let last: Option<u64> = .None
+    for v in n.voices { if v.name == name { last = .Some(v.nth) } }
+    if last == .Some(nth) { nth = (nth + 1u64) % many }
     // The more there are, the less each of them.
-    let loud = level * NOISE_LOUD / (1.0 + 0.06 * live.to_f64())
+    let loud = level / (1.0 + 0.06 * live.to_f64())
     let id = sound.play(mut cmds, "asset:sounds/$name-${nth + 1u64}.m4a", loud)
     n.voices.push(Voice { name: name.clone(), id, nth, level: loud, at: wall, till: wall + secs })
 }
@@ -187,7 +215,7 @@ fn Noises.lie(mut n: Noises, wall: f64, mut cmds: ui.Cmds<Msg>) {
             if l.last != 0u64 && l.level != want { sound.volume(mut cmds, l.last, want, BED_FADES) }
             l.level = want
             l.off = 0.0
-        } else if l.id != 0u64 && (std.f64.abs(want - l.level) > 0.03 || want == 0.0 && l.level > 0.0) {
+        } else if l.id != 0u64 && (std.f64.abs(want - l.level) > 0.008 || want == 0.0 && l.level > 0.0) {
             sound.volume(mut cmds, l.id, want, BED_FADES)
             if l.last != 0u64 { sound.volume(mut cmds, l.last, want, BED_FADES) }
             l.level = want
@@ -200,16 +228,19 @@ fn Noises.lie(mut n: Noises, wall: f64, mut cmds: ui.Cmds<Msg>) {
         n.beds[k] = l
     }
 }
-/// Only the loudest beds lie; the others are let go.
-fn loudest_beds(want: [f64; 7]) -> [f64; 7] {
+/// Only the loudest beds lie, `most` of them; the others are let go. Where it is one, water or fire close by lies beside it.
+fn loudest_beds(want: [f64; 7], most: u64) -> [f64; 7] {
     let out = want
     for k in 0..out.len() {
         let over = 0u64
-        for j in 0..want.len() { if want[j] > want[k] || want[j] == want[k] && j < k { over += 1u64 } }
-        if over >= BEDS || want[k] < 0.02 { out[k] = 0.0 }
+        for j in 0..want.len() { if (most > 1u64 || beside(j) == beside(k)) && (want[j] > want[k] || want[j] == want[k] && j < k) { over += 1u64 } }
+        if over >= most || want[k] < if most == 1u64 && beside(k) { CLOSE_BY } else { 0.03 } { out[k] = 0.0 }
     }
     out
 }
+/// Fire and water, in the order of `beds`, and from where on they are close.
+fn beside(k: u64) -> bool { k >= 5u64 }
+const CLOSE_BY: f64 = 0.35
 
 /// All of it is silent at once: the app is hidden, the game stands still, or sounds are turned off.
 fn Noises.hush(mut n: Noises, mut cmds: ui.Cmds<Msg>, wall: f64) {
@@ -252,18 +283,20 @@ fn App.place_noise(mut s: App, v: ui.DoorView, wall: f64, mut cmds: ui.Cmds<Msg>
     let fire = 0.0f64
     if near > 0.3 { for f in s.flames() { let l = loudness(v, f.x, f.y); fire = std.f64.max(fire, l * l * std.f64.min(f.high.to_f64() / 30.0, 1.0)) } }
     let water = std.f64.min(s.water_seen(v) * 2.0, 1.0)
-    // In the order of `beds`; the battle's is told by who fights.
-    s.noises.wants = loudest_beds([s.battle_loud(), town * light * close * 0.55, town * (1.0 - light) * close * 0.55, (1.0 - town) * (1.0 - light) * close * 0.60
-        (1.0 - town) * light * 0.45 + 0.12 * (1.0 - near), water * close * 0.55, fire * 0.6])
-    if s.noises.stray == 0.0 { s.noises.stray = wall + 8.0 }
+    let m = s.measure()
+    // In the order of `beds`; the battle's is told by who fights. By day a town is nearly still.
+    let wants = loudest_beds([s.battle_loud(), town * light * close * 0.5, town * (1.0 - light) * close, (1.0 - town) * (1.0 - light) * close
+        (1.0 - town) * light * 0.8 + 0.2 * (1.0 - near), water * close * 0.9, fire], m.beds)
+    for k in 0..7u64 { s.noises.wants[k] = wants[k] * BED_LOUD * m.gain }
+    if s.noises.stray == 0.0 { s.noises.stray = wall + s.noises.within(m.strays) / 2.0 }
     if wall < s.noises.stray || s.noises.crowd > 0.0 || !s.noises.awake { return }
-    let (a, b) = (s.noises.throws(), s.noises.throws())
-    s.noises.stray = wall + 14.0 + (b % 24u64).to_f64()
+    let a = s.noises.throws()
+    s.noises.stray = wall + s.noises.within(m.strays)
     let name = if light > 0.5 { if town > 0.5 && a % 2u64 == 0u64 { "smith" } else { "crow" } } else if a % 3u64 == 0u64 { "bats" } else { "wolf" }
-    s.noises.plays(name, close * (0.4 + (a % 5u64).to_f64() * 0.08), wall, mut cmds)
+    s.noises.plays(name, close * STRAY_LOUD * m.gain * (0.7 + (a % 4u64).to_f64() * 0.1), m.voices, wall, mut cmds)
 }
 /// The roar of a fight grows with those in it.
-fn App.battle_loud(s: App) -> f64 { std.f64.pow(std.f64.clamp((s.noises.crowd - 5.0) / 45.0, 0.0, 1.0), 0.6) * 0.9 }
+fn App.battle_loud(s: App) -> f64 { std.f64.pow(std.f64.clamp((s.noises.crowd - 5.0) / 45.0, 0.0, 1.0), 0.6) * 1.9 }
 
 /// The blows of whoever is led by hand, since the last time.
 fn App.duel_noise(mut s: App, mut all: Vec<Loud>) {
@@ -302,14 +335,21 @@ fn App.listens(mut s: App, mut cmds: ui.Cmds<Msg>) {
         return
     }
     // What is over is forgotten, but which variation it was is known for a while.
-    s.noises.voices.retain { v => wall < std.f64.max(v.till, v.at + 3.0) }
+    s.noises.voices.retain { v => wall < std.f64.max(v.till, v.at + REMEMBERED) }
     let indoors = s.played.fray is .Some(_) || s.house.inside is .Some(_) || s.played.watching is .Some(_)
+    let m = s.measure()
+    let own = s.played.fray is .Some(_) || s.played.roam is .Some(_)
     let all: Vec<Loud> = []
     s.duel_noise(mut all)
     let crowd = 0.0f64
     if !indoors && s.noises.view is .Some(v) {
         let f = s.map.frame
-        for h in heard { let (x, y) = f.place(h.x, h.y); joins(mut all, h.what, std.f64.min(loudness(v, x, y) * h.much.to_f64(), 1.0)) }
+        let close = near_to(v) >= m.near
+        for h in heard {
+            if noise_small(h.what) && !close { continue }
+            let (x, y) = f.place(h.x, h.y)
+            joins(mut all, h.what, std.f64.min(loudness(v, x, y) * h.much.to_f64(), 1.0))
+        }
         for h in s.field.goes_loud() { let (x, y) = f.place(h.x, h.y); joins(mut all, h.what, loudness(v, x, y) * h.much.to_f64()) }
         for b in s.field.bodies { let (x, y) = f.place(b.x, b.y); crowd += loudness(v, x, y) }
     }
@@ -324,7 +364,13 @@ fn App.listens(mut s: App, mut cmds: ui.Cmds<Msg>) {
     }
     if s.noises.awake {
         volleys(mut all)
-        for one in s.noises.chooses(move all, wall) { s.noises.plays(noise_name(one.what), one.level * std.f64.min(0.85 + 0.05 * one.many.to_f64(), 1.0), wall, mut cmds) }
+        for one in s.noises.chooses(move all, m, wall) {
+            // No two blows are equally loud.
+            let uneven = 0.7 + 0.3 * (s.noises.throws() % 100u64).to_f64() / 100.0
+            s.noises.plays(noise_name(one.what), one.level * noise_loud(one.what) * uneven * m.gain, m.voices, wall, mut cmds)
+            s.noises.waits(one.what, m, own, wall)
+            if noise_great(one.what) { s.music_under(wall, 1.0, BENEATH_GREAT, mut cmds) }
+        }
     }
     s.noises.lie(wall, mut cmds)
     let busy = s.field.stirs() || s.played.fray is .Some(_) || s.played.roam is .Some(_)
@@ -333,9 +379,9 @@ fn App.listens(mut s: App, mut cmds: ui.Cmds<Msg>) {
     cmds.after(std.time.millis((wait * 1000.0).to_i64()), .Noise(.Listen))
 }
 
-/// In a large fight the music leaves room for it.
+/// In a fight close by the music leaves room for it: never are both full.
 fn App.music_beside(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
-    let leaves = if s.noises.crowd > 22.0 { 0.70 } else if s.noises.crowd < 14.0 { 1.0 } else { s.noises.leaves }
+    let leaves = if s.noises.crowd > 10.0 { 0.60 } else if s.noises.crowd < 5.0 { 1.0 } else { s.noises.leaves }
     if leaves == s.noises.leaves { return }
     s.noises.leaves = leaves
     if s.music.id != 0u64 && s.music.low_until == 0.0 { sound.volume(mut cmds, s.music.id, s.music.level * leaves, 2.0) }

@@ -1,5 +1,6 @@
-/// The short calls of the game: each thing that happens has one, and each thing that is chosen. They are written in
-/// `art/music/cues.mjs` and lie in `assets/calls`: `on-…` for what happens, `at-…` for what is chosen.
+/// The short calls of the game: what must be known is called out, what is only nice to know is said softly and seldom,
+/// and what is chosen answers with a soft touch, or a tune of its own when much sound is wanted (much.blood). They are
+/// written in `art/music/cues.mjs` and lie in `assets/calls`: `on-…` for what happens, `at-…` for what is chosen.
 namespace realm
 
 /// What was called out last, kept in `App` and not saved.
@@ -12,10 +13,14 @@ pub struct Calls {
     /// The world these numbers are of: another is not called out from its beginning.
     begun: bool = false
     seed: u64 = 0
-    /// By the wall clock, until when nothing more happens aloud, and nothing more chosen is heard.
-    next_on: f64 = 0.0
-    next_at: f64 = 0.0
-    last_at: str = ""
+    /// The last call of what happens and the last of what was chosen, and when they were, by the wall clock.
+    on: str = ""
+    on_at: f64 = -1000.0
+    at: str = ""
+    at_at: f64 = -1000.0
+    /// When something that is only nice to know was last called, and when a morning was.
+    soft_at: f64 = -1000.0
+    dawn_at: f64 = -1000.0
     /// The hour it was, and how many people there were at the last call for them.
     hour: u64 = 24
     people: u64 = 0
@@ -26,64 +31,102 @@ pub struct Calls {
 /// What was chosen before a message, so that what it changed can be heard.
 pub struct Held { troops: Vec<u64>, at: (u64, u64, u64), no: u64, orders: u64 }
 
-/// Seconds between two calls of what happens, and of what is chosen.
-const CALLS_APART: f64 = 0.9
-const TAPS_APART: f64 = 0.12
+/// Seconds before the same is called again, between two things chosen, before the same chosen is heard again, and between
+/// two mornings, however fast the world goes.
+const SAME_CALL: f64 = 20.0
+const TAPS_APART: f64 = 0.4
+const SAME_TAP: f64 = 6.0
+const DAWNS_APART: f64 = 300.0
+/// How loud what must be known is, what is only nice to know, a morning, the touch of what is chosen, and its own tune.
+const CALL_LOUD: f64 = 0.27
+const SOFT_LOUD: f64 = 0.14
+const DAWN_LOUD: f64 = 0.14
+const TOUCH_LOUD: f64 = 0.16
+const TUNE_LOUD: f64 = 0.20
 /// How many people more are worth a call.
 const PEOPLE_CALLED: u64 = 10u64
 
-/// Plays one.
-fn App.call_on(mut s: App, name: str, wall: f64, mut cmds: ui.Cmds<Msg>, level: f64 = 0.8, under: f64 = 3.0) {
-    if s.hidden || !s.kept.settings.sounds || wall < s.calls.next_on || s.music.denied { return }
-    s.calls.next_on = wall + CALLS_APART
-    let _ = sound.play(mut cmds, "asset:calls/on-$name.m4a", level)
-    if under > 0.0 { s.music_under(wall, under, mut cmds) }
+/// Calls out what happened. What must be known waits for nothing less urgent and the music gives way to it for `under`
+/// seconds; what is only nice to know is soft and rare.
+fn App.call_on(mut s: App, name: str, wall: f64, mut cmds: ui.Cmds<Msg>, under: f64 = 3.0) {
+    if s.hidden || !s.kept.settings.sounds || s.music.denied { return }
+    let m = s.measure()
+    let weight = urgency(name)
+    let since = wall - s.calls.on_at
+    if since < SAME_CALL && name == s.calls.on || since < m.calls && weight <= urgency(s.calls.on) { return }
+    if weight == 0u64 {
+        if wall - s.calls.soft_at < m.soft { return }
+        s.calls.soft_at = wall
+    } else if under > 0.0 { s.music_under(wall, under, BENEATH, mut cmds) }
+    s.calls.on = name.clone()
+    s.calls.on_at = wall
+    let _ = sound.play(mut cmds, "asset:calls/on-$name.m4a", m.gain * if weight == 0u64 { SOFT_LOUD } else if name == "ring" || name == "truce" { CALL_LOUD * 1.5 } else { CALL_LOUD })
 }
-fn App.call_at(mut s: App, name: str, wall: f64, mut cmds: ui.Cmds<Msg>, level: f64 = 0.55) {
-    if s.hidden || !s.kept.settings.sounds || wall < s.calls.next_at || s.music.denied { return }
+/// Something was chosen: a soft touch, or the tune of its own.
+fn App.call_at(mut s: App, name: str, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.hidden || !s.kept.settings.sounds || s.music.denied { return }
+    let since = wall - s.calls.at_at
     // The same again and again is not said again and again.
-    if name == s.calls.last_at && wall < s.calls.next_at + 1.2 { return }
-    s.calls.next_at = wall + TAPS_APART
-    s.calls.last_at = name.clone()
-    let _ = sound.play(mut cmds, "asset:calls/at-$name.m4a", level)
+    if since < TAPS_APART || since < SAME_TAP && name == s.calls.at { return }
+    s.calls.at_at = wall
+    s.calls.at = name.clone()
+    let m = s.measure()
+    if m.tunes { let _ = sound.play(mut cmds, "asset:calls/at-$name.m4a", TUNE_LOUD * m.gain); return }
+    let touch = touch_of(name)
+    let (many, _) = noise_made(touch)
+    if many > 0u64 { let _ = sound.play(mut cmds, "asset:sounds/$touch-${s.noises.throws() % many + 1u64}.m4a", TOUCH_LOUD * m.gain) }
+}
+/// What a thing feels of: stone, iron, cloth, and all else of wood.
+priv fn touch_of(name: str) -> str {
+    if name == "hall" || name == "quarry" || name == "tower" || name == "sanctum" || name == "shrine" { "touch_stone" }
+    else if name == "smelter" || name == "smithy" || name == "armoury" || name == "barracks" || name == "troops" || name == "king" { "touch_iron" }
+    else if name == "market" || name == "assassin" || name == "send" { "touch_cloth" } else { "touch_wood" }
+}
+/// What cannot be done is a soft thud, as loud as a touch.
+fn App.call_refused(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.hidden || !s.kept.settings.sounds || s.music.denied || wall - s.calls.at_at < TAPS_APART { return }
+    s.calls.at_at = wall
+    s.calls.at = "refused"
+    let _ = sound.play(mut cmds, "asset:calls/on-refused.m4a", TOUCH_LOUD * s.measure().gain)
 }
 
 /// The call of something told of your town, and for how many seconds the music gives way to it.
 priv fn App.call_of(s: App, what: rules.What) -> Option<(str, f64)> {
     let w = s.world()
     match what {
-        .Built(kind) => if kind == .Hall { .Some(("great", 4.5)) } else { .Some(("built", 1.5)) }
-        .Walled(_) | .Spanned(_) | .Explored => .Some(("great", 4.5))
-        .Trained(_) => .Some(("trained", 1.8))
+        .Built(kind) => if kind == .Hall { .Some(("great", 4.5)) } else { .Some(("built", 0.0)) }
+        .Walled(_) | .Spanned(_) | .Explored => .Some(("built", 0.0))
+        .Trained(_) => .Some(("trained", 0.0))
         .Beset(_) => .Some(("attack", 3.5))
         .Attacked(_, id) => .Some(if show.report_at(w, id) is .Some(k) && w.reports[k].won { ("lost", 5.0) } else { ("won", 4.0) })
         .Raided(_, id) => .Some(if show.report_at(w, id) is .Some(k) && w.reports[k].won { ("won", 4.0) } else { ("lost", 5.0) })
-        .Returned(_, goods) => if goods > 0u64 { .Some(("goods", 1.5)) } else { .None }
+        .Returned(_, goods) => if goods > 0u64 { .Some(("goods", 0.0)) } else { .None }
         .Holds(_) | .Fended(_, _, _) | .Slew(_, _, _, _) | .Stood(_, _, _, _) | .Razed(_, _, _) => .Some(("won", 4.0))
-        .Traded(_) => .Some(("goods", 1.5))
-        .Declined(_) | .Barred(_, _) => .Some(("refused", 0.0))
+        .Traded(_) => .Some(("goods", 0.0))
+        .Declined(_) | .Barred(_, _) => .None
         .Stalked(_, _) | .Foretold(_, _) => .Some(("sighted", 5.5))
-        .Knocks(wish) => .Some(if wish is .Tribute(_) { ("attack", 3.5) } else { ("found", 1.5) })
-        .Agreed(wish) => .Some(match wish { .Tribute(_) => ("truce", 4.0), .Swords(_, _) => ("trained", 1.8), .Feast | .Monk => ("great", 4.5), _ => ("goods", 1.5) })
-        .Defied(_, comes) => if comes { .Some(("attack", 3.5)) } else { .Some(("found", 1.5)) }
+        .Knocks(wish) => .Some(if wish is .Tribute(_) { ("attack", 3.5) } else { ("found", 0.0) })
+        .Agreed(wish) => .Some(match wish { .Tribute(_) => ("truce", 4.0), .Swords(_, _) => ("trained", 0.0), _ => ("goods", 0.0) })
+        .Defied(_, comes) => if comes { .Some(("attack", 3.5)) } else { .Some(("found", 0.0)) }
         .Ravaged(_, _, _, _) | .ScoutLost(_, _) => .Some(("lost", 5.0))
         .Ambushed(_, _) => .Some(("ambush", 2.5))
         .FoundRing(_) | .Ring(_) => .Some(("ring", 4.0))
-        .FoundLair(_) | .FoundShrine(_) | .FoundTown(_) | .FoundOre(_, _) => .Some(("found", 1.5))
-        .Made(_, _) => .Some(("made", 2.5))
+        .FoundLair(_) | .FoundShrine(_) | .FoundTown(_) | .FoundOre(_, _) => .Some(("found", 0.0))
+        .Made(_, _) => .Some(("made", 0.0))
         .RunsLow(_, _, _) => .Some(("found", 1.5))
         .Burnt(_, _) => .Some(("burnt", 3.0))
-        .Grew(_, _) => .Some(("rank", 2.5))
+        .Grew(_, _) => .Some(("found", 0.0))
         .Downed(_) => .Some(("wounded", 4.0))
         .Truce(_) => .Some(("truce", 4.0))
         _ => .None
     }
 }
 
-/// How much a call matters when several things happen at once.
+/// How much a call matters when several things happen at once; 0 is what is only nice to know.
 priv fn urgency(name: str) -> u64 {
-    if name == "attack" || name == "wounded" { 6u64 } else if name == "sighted" || name == "burnt" || name == "ambush" { 5u64 }
-    else if name == "won" || name == "lost" { 4u64 } else if name == "great" || name == "rank" || name == "truce" { 3u64 } else { 1u64 }
+    if name == "fallen" { 7u64 } else if name == "rage" || name == "shadow" { 6u64 } else if name == "attack" || name == "wounded" { 5u64 }
+    else if name == "sighted" || name == "burnt" || name == "ambush" { 4u64 } else if name == "won" || name == "lost" { 3u64 }
+    else if name == "great" || name == "truce" { 2u64 } else if name == "ring" { 1u64 } else { 0u64 }
 }
 
 /// What has happened since the last time is called out: of several things the weightiest. What happened while you were
@@ -122,8 +165,8 @@ fn App.call_news(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
     s.calls.news_n = same
     s.calls.tales_at = now
     s.calls.tales_n = tales
-    if fell { s.calls.next_on = 0.0; s.call_on("fallen", wall, mut cmds, 0.95, 6.0) }
-    else if best is .Some((name, secs)) { s.call_on(name, wall, mut cmds, 0.8, secs) }
+    if fell { s.call_on("fallen", wall, mut cmds, 6.0) }
+    else if best is .Some((name, secs)) { s.call_on(name, wall, mut cmds, secs) }
     if end is .Some(theme) && s.kept.settings.music && !s.hidden { s.music_begin(wall, theme, mut cmds) }
     s.call_hours(wall, late, mut cmds)
 }
@@ -132,16 +175,23 @@ fn App.call_news(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
 priv fn App.call_hours(mut s: App, wall: f64, late: bool, mut cmds: ui.Cmds<Msg>) {
     let me = s.play.room.world.me
     let hour = s.hour() / 60u64
-    if !late && hour == 6u64 && s.calls.hour == 5u64 { s.call_on("dawn", wall, mut cmds, 0.7, 6.0) }
+    if !late && hour == 6u64 && s.calls.hour == 5u64 { s.call_dawn(wall, mut cmds) }
     s.calls.hour = hour
     let people = s.play.room.world.towns[me].people()
     if late || people + PEOPLE_CALLED < s.calls.people { s.calls.people = people }
-    else if people >= s.calls.people + PEOPLE_CALLED { s.calls.people = people; s.call_on("people", wall, mut cmds, 0.7, 2.0) }
+    else if people >= s.calls.people + PEOPLE_CALLED { s.calls.people = people; s.call_on("people", wall, mut cmds) }
     for (i, who) in [(0u64, rules.Hero.King), (1u64, rules.Hero.Assassin)] {
         let rages = s.play.room.world.raging(me, who)
-        if rages && !s.calls.raged[i] && !late { s.calls.next_on = 0.0; s.call_on(if who == .King { "rage" } else { "shadow" }, wall, mut cmds, 0.95, 3.0) }
+        if rages && !s.calls.raged[i] && !late { s.call_on(if who == .King { "rage" } else { "shadow" }, wall, mut cmds) }
         s.calls.raged[i] = rages
     }
+}
+
+/// A morning is soft and lies under everything.
+priv fn App.call_dawn(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.hidden || !s.kept.settings.sounds || s.music.denied || wall - s.calls.dawn_at < DAWNS_APART || wall - s.calls.on_at < s.measure().calls { return }
+    s.calls.dawn_at = wall
+    let _ = sound.play(mut cmds, "asset:calls/on-dawn.m4a", DAWN_LOUD * s.measure().gain)
 }
 
 fn App.hears(s: App) -> Held { Held { troops: s.hand.chosen.clone(), at: s.heard_at_card(), no: s.said_no(), orders: s.world().taken.len() } }
@@ -162,7 +212,7 @@ priv fn App.heard_at_card(s: App) -> (u64, u64, u64) {
 
 /// The call of what a message chose.
 fn App.call_chosen(mut s: App, was: Held, tapped: bool, wall: f64, mut cmds: ui.Cmds<Msg>) {
-    if s.said_no() != was.no { s.call_on("refused", wall, mut cmds, 0.6, 0.0); return }
+    if s.said_no() != was.no { s.call_refused(wall, mut cmds); return }
     // Somebody was sent somewhere by a finger on the land.
     if tapped && s.play.room.world.taken.len() != was.orders && was.troops.len() > 0u64 { s.call_at("send", wall, mut cmds); return }
     let new: Option<u64> = for id in s.hand.chosen { if !was.troops.contains(id) { break .Some(id) } } else { .None }

@@ -7,6 +7,8 @@ pub const TOWER_REACH: u64 = 10u64
 /// How near a foe must come for soldiers who stand about to go for it, and how far from their post they follow.
 pub const WATCHFUL: u64 = 7u64
 priv const FOLLOWS: u64 = 12u64
+/// How far a company that stands about shoots, in tiles.
+pub const BOW_REACH: u64 = 6u64
 /// How long a building is left alone before its people mend it, and how long all of it takes them.
 priv const LET_BE: u64 = 10u64 * 60u64
 priv const MENDED: u64 = 4u64 * HOUR
@@ -88,7 +90,19 @@ pub fn Town.bows_on(t: Town, tx: u64, ty: u64) -> u64 {
     TOWER_BOWS * std.num.min<u64>(n, TOWERS) + t.wall_bows(tx, ty)
 }
 
-/// The towers that reach a tile let fly at it: kept so that it is seen.
+/// Whether a company stands on the ground with its bows ready and a tile within their reach.
+fn Group.covers(g: Group, tx: u64, ty: u64) -> bool {
+    g.battle == 0u64 && !g.beaten && !g.is_up() && g.way.len() == 0u64 && g.troops.bows() > 0u64 && steps_apart(g.tx, g.ty, tx, ty) <= BOW_REACH
+}
+
+/// What the companies that stand about shoot at a tile, as so many bows that all have room.
+fn Town.field_bows(t: Town, tx: u64, ty: u64) -> u64 {
+    let n = 0u64
+    for g in t.groups { if g.covers(tx, ty) { n += g.troops.bows() } }
+    n * reach(n) / 100u64
+}
+
+/// The towers that reach a tile let fly at it, and so do those on the wall and the companies near by: kept so that it is seen.
 fn World.loose(mut w: World, town: u64, tx: u64, ty: u64) {
     for i in 0..w.towns[town].buildings.len() {
         let b = w.towns[town].buildings[i]
@@ -97,12 +111,12 @@ fn World.loose(mut w: World, town: u64, tx: u64, ty: u64) {
     }
     for i in 0..w.towns[town].groups.len() {
         let (gx, gy) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
-        if w.towns[town].groups[i].is_up() && w.towns[town].groups[i].troops.bows() > 0u64 && steps_apart(gx, gy, tx, ty) <= WALL_REACH { w.volleys.push(Loosed { at: w.now, town, tx: gx, ty: gy, to_x: tx, to_y: ty }) }
+        if w.towns[town].groups[i].is_up() && w.towns[town].groups[i].troops.bows() > 0u64 && steps_apart(gx, gy, tx, ty) <= WALL_REACH || w.towns[town].groups[i].covers(tx, ty) { w.volleys.push(Loosed { at: w.now, town, tx: gx, ty: gy, to_x: tx, to_y: ty }) }
     }
     while w.volleys.len() > VOLLEYS { let _ = (try w.volleys.remove(0u64)).ok() }
 }
 
-/// What the towers of others do to a group that walks by, out against them or at war with them: `secs` are those of the
+/// What the towers and the bows of others do to a group that walks by, out against them or at war with them: `secs` are those of the
 /// step it has taken. The last of them always gets through, for the fight to end.
 fn World.shot_at(mut w: World, town: u64, id: u64, secs: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
@@ -110,10 +124,10 @@ fn World.shot_at(mut w: World, town: u64, id: u64, secs: u64) {
     let (tx, ty, goal) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, w.towns[town].groups[i].goal)
     for t in 0..w.towns.len() {
         if t == town || !(goal.against() == .Some(t) || w.at_war(town, t)) { continue }
-        let bows = w.towns[t].bows_on(tx, ty)
+        let bows = w.towns[t].bows_on(tx, ty) / 2u64 + w.towns[t].field_bows(tx, ty)
         if bows == 0u64 { continue }
         w.loose(t, tx, ty)
-        // As many as those bows fell in a round of a fight, by the time they had.
+        // As many as those bows fell in a round of a fight, by the time they had. From high up half of them find nobody.
         let chance = bows * 10u64 * w.towns[t].arms().bows * (80u64 + w.roll(41u64)) / 100u64 * secs / 150u64
         let fallen = chance / 4000u64 + (if w.roll(4000u64) < chance % 4000u64 { 1u64 } else { 0u64 })
         let gone = Troops {}
@@ -141,6 +155,9 @@ priv fn World.watches_out(w: World, town: u64, i: u64) -> bool {
     }
 }
 
+/// Whether most of them shoot: they stay where they are and let the foe come to them.
+priv fn Troops.holds_off(t: Troops) -> bool { t.bows() * 2u64 > t.total() }
+
 priv fn World.goes_for(mut w: World, land: Land, town: u64, i: u64, goal: Goal) {
     w.towns[town].groups[i].post = .Some(w.towns[town].groups[i].goal)
     w.towns[town].groups[i].goal = goal
@@ -153,7 +170,7 @@ fn World.alarm(mut w: World, land: Land, id: u64) {
     if w.hordes[k].mood == .Den { return }
     let (town, tx, ty) = (w.hordes[k].town, w.hordes[k].tx, w.hordes[k].ty)
     for i in 0..w.towns[town].groups.len() {
-        if !w.watches_out(town, i) || steps_apart(w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, tx, ty) > WATCHFUL { continue }
+        if !w.watches_out(town, i) || w.towns[town].groups[i].troops.holds_off() || steps_apart(w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, tx, ty) > WATCHFUL { continue }
         w.goes_for(land, town, i, .Horde(id))
     }
 }
@@ -166,7 +183,7 @@ fn World.alarm_at(mut w: World, land: Land, town: u64, id: u64) {
     for t in 0..w.towns.len() {
         if t == town { continue }
         for i in 0..w.towns[t].groups.len() {
-            if steps_apart(w.towns[t].groups[i].tx, w.towns[t].groups[i].ty, tx, ty) > WATCHFUL || !w.watches_out(t, i) || !w.quarrel(town, k, t, i) { continue }
+            if steps_apart(w.towns[t].groups[i].tx, w.towns[t].groups[i].ty, tx, ty) > WATCHFUL || !w.watches_out(t, i) || w.towns[t].groups[i].troops.holds_off() || !w.quarrel(town, k, t, i) { continue }
             w.goes_for(land, t, i, .Group(town, id))
         }
     }

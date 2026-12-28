@@ -68,11 +68,21 @@ fn Horde.deals(h: Horde) -> u64 { h.beast.deals() * h.fierce / 100u64 }
 /// The hour at which they set out, and the hour they are gone by.
 pub const DUSK: u64 = 19u64
 priv const COCKCROW: u64 = 6u64
+priv fn day_breaks(at: u64) -> bool { let hour = hour_of(at); hour >= COCKCROW && hour < 12u64 }
 /// Seconds between two rounds of a fight with them, and the most rounds there are.
 pub const BOUT: u64 = 60u64
 const BOUTS: u64 = 280u64
-/// Into how many rounds what a side deals in a whole round of a war is spread: a fight is long enough to be seen and helped.
-const BLOWS: u64 = 80u64
+/// Into how many rounds what soldiers and people deal is spread, and what the beasts do: a soldier and a wolf are at it for a
+/// quarter of a minute.
+const BLOWS: u64 = 26u64
+const BITES: u64 = 34u64
+/// The same for what they do to a wall.
+priv const CLAWS: u64 = 80u64
+/// And for what menders take back.
+priv const TENDED: u64 = 3u64
+/// So many of the people get at one of them at once, and at a troll.
+priv const KNOT: u64 = 3u64
+priv const CROWD: u64 = 8u64
 /// How far a lair may be for those in it to come, in tiles as a square is measured.
 const ROAMS: u64 = 80u64
 /// How near soldiers must be to be in it, in the open.
@@ -263,6 +273,14 @@ pub fn Horde.step_secs(h: Horde, land: Land, a: (u64, u64), b: (u64, u64)) -> u6
     land.leg(a, b) * h.beast.pace() / 10u64
 }
 
+/// The bows of companies that have a horde in reach and are not at hands with it.
+priv fn World.bows_beside(w: World, k: u64) -> u64 {
+    let h = w.hordes[k]
+    let n = 0u64
+    for g in w.towns[h.town].groups { if g.covers(h.tx, h.ty) && !w.stands_to(k, g) { n += g.troops.bows() } }
+    n * reach(n) / 100u64
+}
+
 /// Whether the town's wall stands across this step of the way.
 priv fn World.barred(w: World, town: u64, to: (u64, u64)) -> bool {
     if w.towns[town].wall_left(w.now) == 0u64 { return false }
@@ -359,8 +377,9 @@ priv fn World.looks_about(mut w: World, land: Land, k: u64) {
         w.stride_on(land, k)
         return
     }
-    let hour = hour_of(w.now)
-    if hour >= COCKCROW && hour < 12u64 { w.slinks_off(land, k); return }
+    if day_breaks(w.now) { w.slinks_off(land, k); return }
+    // What they were on their way to is not there any more: they turn to the next thing at once.
+    if w.gone_already(land, k) && w.goes_for_house(land, k) { return }
     if n > 0u64 {
         let tile = w.hordes[k].way[n - 1u64]
         if !w.hordes[k].climbs() && w.barred(town, (tile % land.size, tile / land.size)) { w.falls_to(k, true); return }
@@ -372,6 +391,13 @@ priv fn World.looks_about(mut w: World, land: Land, k: u64) {
         return
     }
     w.stride_on(land, k)
+}
+
+/// Whether what they are after has come down, or was never finished.
+priv fn World.gone_already(w: World, land: Land, k: u64) -> bool {
+    let .Some(tile) = w.hordes[k].prey else { return false }
+    let at = (tile % land.size, tile / land.size)
+    at != w.towns[w.hordes[k].town].fire() && w.towns[w.hordes[k].town].finished_at(at.0, at.1) is .None
 }
 
 /// What a horde knows of the town as it stands before it.
@@ -413,6 +439,7 @@ priv fn World.goes_for_house(mut w: World, land: Land, k: u64) -> bool {
 priv fn World.gnaw(mut w: World, land: Land, k: u64, at: (u64, u64)) {
     let town = w.hordes[k].town
     let (most, rounds) = w.hordes[k].beast.wrecks()
+    if day_breaks(w.now) { w.slinks_off(land, k); return }
     w.hordes[k].gnawed += 1u64
     // Those at the fire have nothing to hide behind.
     if at == w.towns[town].fire() { w.hordes[k].fighting = 0u64; w.ravage(land, k, .None); return }
@@ -421,7 +448,7 @@ priv fn World.gnaw(mut w: World, land: Land, k: u64, at: (u64, u64)) {
     if w.towns[town].finished_at(at.0, at.1) is .Some(i) {
         gone = false
         kind = .Some(w.towns[town].buildings[i].kind)
-        if w.batter(land, town, i, w.hordes[k].many * w.hordes[k].deals()) is .Some(kind) {
+        if w.batter(land, town, i, (w.hordes[k].many * w.hordes[k].deals() + 1u64) / 2u64) is .Some(kind) {
             w.hordes[k].razed += 1u64
             w.hordes[k].fell = .Some(kind)
             gone = true
@@ -434,11 +461,11 @@ priv fn World.gnaw(mut w: World, land: Land, k: u64, at: (u64, u64)) {
     w.ravage(land, k, kind)
 }
 
-/// The towers in reach shoot at them as they come, for so many seconds. Answers whether that was the last of them.
+/// The towers in reach, half of whose arrows find nobody from high up, and the bows of companies near by shoot at them as they come, for so many seconds. Answers whether that was the last of them.
 priv fn World.volley(mut w: World, land: Land, k: u64, secs: u64) -> bool {
     let (town, tx, ty) = (w.hordes[k].town, w.hordes[k].tx, w.hordes[k].ty)
     if w.hordes[k].mood == .Den { return false }
-    let bows = w.towns[town].bows_on(tx, ty)
+    let bows = w.towns[town].bows_on(tx, ty) / 2u64 + w.towns[town].field_bows(tx, ty)
     if bows == 0u64 { return false }
     w.loose(town, tx, ty)
     let luck = 80u64 + w.roll(41u64)
@@ -460,18 +487,19 @@ priv fn World.falls_to(mut w: World, k: u64, wall: bool) {
     w.hordes[k].next = w.now + BOUT
 }
 
-/// What the blades, points and horses of these, and the dead they have with them, deal beasts in a whole round, in
-/// hundredths of a life's point.
-fn Troops.hands_on(t: Troops, beast: Beast, arms: Arms) -> u64 {
+/// What the blades, points and horses of these, and `risen` of the dead they have with them, deal beasts in a whole
+/// round, in hundredths of a life's point. Many stand in each other's way.
+fn Troops.hands_on(t: Troops, beast: Beast, arms: Arms, risen: u64) -> u64 {
     // Spears stop what leaps.
     let spear: u64 = match beast { .Wolf => 125u64, _ => 100u64 }
-    t.kings * 720u64 * arms.king / 100u64 + t.blades * 600u64 * arms.blade / 100u64 + ((t.spearmen * 60u64 + t.pikemen * 66u64) * spear / 100u64 + t.riders * 90u64 + t.swordsmen * 120u64 + t.knights * 180u64) * arms.spears / 100u64 + t.gravecallers * 24u64
+    let press = reach(t.on_foot() + t.mounted() + risen)
+    t.kings * 720u64 * arms.king / 100u64 + t.blades * 600u64 * arms.blade / 100u64 + ((t.spearmen * 60u64 + t.pikemen * 66u64) * spear / 100u64 + t.riders * 90u64 + t.swordsmen * 120u64 + t.knights * 180u64) * arms.spears / 100u64 * press / 100u64 + t.gravecallers * 24u64 + risen * 60u64 * press / 100u64
 }
 
 /// The same of their bows and sorcerers, and of `bows` more that shoot from the towers; from behind a wall the bows do
 /// better.
 fn Troops.shots_on(t: Troops, beast: Beast, arms: Arms, walled: bool, bows: u64) -> u64 {
-    ((t.archers + t.crossbowmen * 5u64 / 4u64) * (if walled { 5u64 } else { 4u64 }) / 4u64 + bows) * 60u64 * beast.arrows() * arms.bows / 10000u64 + t.pyromancers * 360u64 * beast.burns() / 100u64 + t.stormcallers * 264u64 + t.cryomancers * 156u64
+    ((t.archers + t.crossbowmen * 5u64 / 4u64) * reach(t.bows()) / 100u64 * (if walled { 5u64 } else { 4u64 }) / 4u64 + bows) * 60u64 * beast.arrows() * arms.bows / 10000u64 + t.pyromancers * 240u64 * beast.burns() / 100u64 + t.stormcallers * 180u64 + t.cryomancers * 108u64
 }
 
 /// One round of a fight with a horde.
@@ -481,7 +509,8 @@ priv fn World.horde_round(mut w: World, land: Land, k: u64) {
     w.by_themselves(town, foes)
     let folk = w.mob(k)
     let home = w.hordes[k].mood != .Den && w.towns[town].steps(w.hordes[k].tx, w.hordes[k].ty) <= w.towns[town].ring() + 4u64
-    let bows = if w.hordes[k].mood == .Den { 0u64 } else { w.towns[town].bows_on(w.hordes[k].tx, w.hordes[k].ty) }
+    // Whoever stands to them is among `foes`; the other companies with bows shoot from where they are.
+    let bows = if w.hordes[k].mood == .Den { 0u64 } else { w.towns[town].bows_on(w.hordes[k].tx, w.hordes[k].ty) / 2u64 + w.bows_beside(k) }
     if bows > 0u64 { w.loose(town, w.hordes[k].tx, w.hordes[k].ty) }
     let left = if home && w.hordes[k].wall { w.towns[town].wall_left(w.now) } else { 0u64 }
     if left == 0u64 { w.hordes[k].wall = false }
@@ -500,7 +529,9 @@ priv fn World.horde_round(mut w: World, land: Land, k: u64) {
     let luck = 80u64 + w.roll(41u64)
     let theirs = 80u64 + w.roll(41u64)
     let arms = w.arms(town)
-    let hands = foes.hands_on(beast, arms) + folk * FORK + foes.risen(w.hordes[k].felled + w.hordes[k].came.saturating_sub(w.hordes[k].many)) * 60u64
+    let risen = foes.risen(w.hordes[k].felled + w.hordes[k].came.saturating_sub(w.hordes[k].many))
+    let knot = std.num.min<u64>(folk, w.hordes[k].many * (if beast == .Troll { CROWD } else { KNOT }))
+    let hands = foes.hands_on(beast, arms, risen) + knot * FORK
     let shots = foes.shots_on(beast, arms, left > 0u64, bows)
     // In hundredths of a life's point, a small part of what they deal in a whole round of a war.
     let dealt = ((if left > 0u64 { hands / 2u64 } else { hands }) + shots) * luck / BLOWS
@@ -509,7 +540,9 @@ priv fn World.horde_round(mut w: World, land: Land, k: u64) {
     let gone = std.num.min<u64>(w.hordes[k].hurt / one, w.hordes[k].many)
     w.hordes[k].hurt -= gone * one
     w.earns(town, foes, arms, gone)
-    let blow = w.hordes[k].many * w.hordes[k].deals() * theirs * 10u64 / BLOWS
+    let blow = w.hordes[k].many * w.hordes[k].deals() * theirs * 10u64
+    let clawed = blow / CLAWS
+    blow = blow * reach(w.hordes[k].many) / 100u64 / BITES
     // Beasts in ice bite nobody.
     blow = blow * foes.numbs_of(w.hordes[k].many) / 100u64
     let all = foes.total() + folk
@@ -517,7 +550,7 @@ priv fn World.horde_round(mut w: World, land: Land, k: u64) {
     let hurt = if folk > 0u64 { blow * foes.total() / all } else { blow } * arms.hurt / 100u64 * foes.sheltered() / 100u64
     w.hordes[k].many -= gone
     if left > 0u64 {
-        w.towns[town].hit = w.towns[town].wall_whole() - left.saturating_sub(std.num.max<u64>(blow * (if beast == .Troll { 3u64 } else { 1u64 }) / 100u64, 1u64))
+        w.towns[town].hit = w.towns[town].wall_whole() - left.saturating_sub(std.num.max<u64>(clawed * (if beast == .Troll { 3u64 } else { 1u64 }) / 100u64, 1u64))
         w.towns[town].hit_at = w.now
         // Outlaws have bows of their own.
         if beast == .Outlaw && foes.total() > 0u64 { w.struck(k, foes, hurt / 3u64, arms) }
@@ -525,9 +558,8 @@ priv fn World.horde_round(mut w: World, land: Land, k: u64) {
     if w.hordes[k].many == 0u64 { w.routed(land, k); return }
     let long = w.now.saturating_sub(w.hordes[k].fighting) / BOUT
     // Wolves and outlaws know when it is lost; the dead and a troll do not. Nobody stays for the light.
-    let hour = hour_of(w.now)
     let lost = (beast == .Wolf || beast == .Outlaw) && w.hordes[k].many * 3u64 <= w.hordes[k].came
-    if (w.hordes[k].mood == .Comes || w.hordes[k].mood == .Stalks) && (lost || long >= BOUTS || hour >= COCKCROW && hour < 12u64) { w.slinks_off(land, k); return }
+    if (w.hordes[k].mood == .Comes || w.hordes[k].mood == .Stalks) && (lost || long >= BOUTS || day_breaks(w.now)) { w.slinks_off(land, k); return }
     if w.hordes[k].mood == .Den && long >= BOUTS { w.dispel(land, k); return }
     w.hordes[k].since = w.now
     w.hordes[k].next = w.now + BOUT
@@ -543,7 +575,7 @@ priv fn World.struck(mut w: World, k: u64, foes: Troops, blow: u64, arms: Arms) 
     let still = foes
     let sore = w.hordes[k].sore.clone()
     w.brings(town, foes, mut sore)
-    foes.mend(mut hurt, mut sore, BLOWS / 2u64)
+    foes.mend(mut hurt, mut sore, TENDED)
     let fallen = fell(mut still, mut sore, hurt)
     w.takes_away(town, foes, mut sore)
     w.hordes[k].sore = sore

@@ -42,11 +42,8 @@ class Table:
 
 
 def building(t, b):
-    cells = roster.CELLS[b]
     variants = roster.HOUSES if b == 'house' else 1
     name = lambda age, n: '%s.%d.%d' % (b, age, n) if b == 'house' else '%s.%d' % (b, age)
-    t.add('/// %s: cells wide and deep. Its foot is the middle of them.' % b,
-          'pub fn %s_cells() -> (u64, u64) { (%du64, %du64) }' % (b, cells, cells))
     index = '(age - 1) * %d + variant' % variants if b == 'house' else 'age - 1'
     for suffix, part, run, what in (('', '', '_look', ''), ('_own', '.own', '_own', ', the part in the owner\'s colour'),
                                     ('_lit', '.night', '_lit', ', its lit windows'), ('_shadow', '.shadow', '_shadow', ', its shadow')):

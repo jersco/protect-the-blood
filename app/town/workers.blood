@@ -13,22 +13,22 @@ pub enum WorkersMsg {
 }
 
 /// The villager of yours that a tap fell on, or close by when there is nothing else under it.
-fn App.worker_tapped(s: App, tap: life.Tap, close: bool) -> Option<u64> {
-    if tap.walk is .Some(k) {
-        if k >= s.map.walkers.len() { return .None }
-        return match s.map.walkers[k] {
+fn App.worker_tapped(s: App, at: Hit, close: bool) -> Option<u64> {
+    if at.tap.walk is .Some(_) {
+        let .Some(walker) = at.walk else { return .None }
+        return match walker {
             .Villager(p) => if p.town == s.world().me && p.who != 0u64 { .Some(p.who) } else { .None }
             .Builder(b) => if b.town == s.world().me && b.who != 0u64 { .Some(b.who) } else { .None }
             _ => .None
         }
     }
     if !close { return .None }
-    let r = life.Round.of(tap.turn)
+    let r = life.Round.of(at.tap.turn)
     let found: Option<u64> = .None
     // Whoever stands before a house or among trees is meant sooner than those, but only right beside them.
-    let nearest = reach_of(tap, if tap.sprite is .Some(_) { REACH_OVER } else { REACH })
+    let nearest = reach_of(at.tap, if at.tap.sprite is .Some(_) { REACH_OVER } else { REACH })
     for (who, x, y) in s.map.whereabouts(s.beat) {
-        let (dx, dy) = r.on(x - tap.x, y - tap.y)
+        let (dx, dy) = r.on(x - at.tap.x, y - at.tap.y)
         let off = off_body(dx, dy - s.map.under.surface.lift_at(s.map.frame, x, y), scene.HEIGHT)
         if off < nearest { nearest = off; found = .Some(who) }
     }
@@ -36,17 +36,17 @@ fn App.worker_tapped(s: App, tap: life.Tap, close: bool) -> Option<u64> {
 }
 
 /// The work that lies under a tap.
-fn App.duty_at(s: App, tap: life.Tap) -> Option<rules.Duty> {
-    if tap.walk is .None && s.fire_tapped(tap) { return .Some(.Rest) }
-    if tap.walk is .Some(k) && k < s.map.walkers.len() {
-        match s.map.walkers[k] {
+fn App.duty_at(s: App, at: Hit) -> Option<rules.Duty> {
+    if at.tap.walk is .None && s.fire_tapped(at) { return .Some(.Rest) }
+    if at.walk is .Some(walker) {
+        match walker {
             .Villager(p) => if p.town == s.world().me { return .Some(match p.job { .Gathering(r) => .Gang(r), .Resting => .Rest }) }
             .Builder(b) => if b.town == s.world().me && s.town().crew_at(b.at.0, b.at.1) is .Some(_) { return .Some(.Site(b.at.0, b.at.1)) }
             _ => {}
         }
     }
-    if tap.sprite is .Some(i) && i >= s.map.ground && i - s.map.ground < s.map.stands.len() {
-        match s.map.stands[i - s.map.ground] {
+    if at.sprite is .Some((_, stand)) {
+        match stand {
             .Wild(tile) => if s.world().thing(s.play.land, tile % s.play.land.size, tile / s.play.land.size) is .Some(thing) { return .Some(.Gang(thing.what.res())) }
             .Building(t, k) => return if t == s.world().me { s.duty_of(k) } else { .None }
             .Wall(t) => return if t == s.world().me && s.town().crew_at(show.AT_WALLS.0, show.AT_WALLS.1) is .Some(_) { .Some(.Site(show.AT_WALLS.0, show.AT_WALLS.1)) } else { .None }
@@ -54,10 +54,9 @@ fn App.duty_at(s: App, tap: life.Tap) -> Option<rules.Duty> {
             .Air => {}
         }
     }
-    let .Some((tx, ty)) = s.map.under.surface.tapped(s.map.frame, tap) else { return .None }
+    let .Some((tx, ty)) = at.tile else { return .None }
     // Fields lie on the ground, and a berry bush is small under a thumb.
-    let all = s.town().buildings
-    for k in 0..all.len() { if all[k].lot().off(tx, ty) == 0u64 { return s.duty_of(k) } }
+    if s.world().field_at(s.world().me, tx, ty) is .Some(k) { return s.duty_of(k) }
     if s.world().thing(s.play.land, tx, ty) is .Some(thing) { return .Some(.Gang(thing.what.res())) }
     .None
 }
@@ -88,31 +87,31 @@ priv fn App.dug_at(s: App, b: rules.Building) -> rules.Res {
 }
 
 /// Takes a tap that chooses villagers or sends them. Says whether it did.
-fn App.tap_workers(mut s: App, tap: life.Tap) -> bool {
+fn App.tap_workers(mut s: App, at: Hit) -> bool {
     if s.played.watching is .Some(_) || s.hand.chosen.len() > 0u64 { return false }
     if s.hand.workers.len() == 0u64 {
         // The fire stands for everybody round it.
-        if tap.walk is .None && s.fire_tapped(tap) {
+        if at.tap.walk is .None && s.fire_tapped(at) {
             if s.play.room.world.towns[s.play.room.world.me].idle() > 0u64 { s.on_workers(.Idle); return true }
             return false
         }
-        let .Some(who) = s.worker_tapped(tap, true) else { return false }
+        let .Some(who) = s.worker_tapped(at, true) else { return false }
         s.choose_workers([who])
         s.hand.last_pick = .Some(.Villager(who))
-        s.hand.last_pick_at = tap.time
+        s.hand.last_pick_at = at.tap.time
         return true
     }
-    if s.worker_tapped(tap, false) is .Some(who) {
+    if s.worker_tapped(at, false) is .Some(who) {
         s.hand.last_pick = .Some(.Villager(who))
-        s.hand.last_pick_at = tap.time
+        s.hand.last_pick_at = at.tap.time
         // Whoever is tapped is the one chosen now, out of many too; and the only one is let go of. Shift, a frame or a tap
         // twice take more than one.
         if s.hand.workers.len() == 1u64 && s.hand.workers[0u64] == who { s.hand.workers = []; s.hand.refusal = "" } else { s.choose_workers([who]) }
         return true
     }
-    if s.duty_at(tap) is .Some(duty) { s.send_workers(duty); return true }
+    if s.duty_at(at) is .Some(duty) { s.send_workers(duty); return true }
     // A tap on open ground sends them there, a finger's as well as a mouse's.
-    if s.place_workers(tap) { return true }
+    if s.place_workers(at) { return true }
     s.hand.workers = []
     s.hand.refusal = ""
     false
@@ -222,8 +221,8 @@ const FAR_OFF: u64 = 26u64
 
 /// Sends everybody chosen to wait where the tap fell: two to a tile, on the open tiles nearest to it. Says whether that
 /// is a place at all.
-fn App.place_workers(mut s: App, tap: life.Tap) -> bool {
-    let .Some((tx, ty)) = s.map.under.surface.tapped(s.map.frame, tap) else { return false }
+fn App.place_workers(mut s: App, at: Hit) -> bool {
+    let .Some((tx, ty)) = at.tile else { return false }
     let town = s.play.room.world.towns[s.play.room.world.me]
     if rules.steps_apart(tx, ty, town.tx, town.ty) > FAR_OFF { s.hand.refusal = "Too far from home"; return true }
     let walls = s.play.room.world.walls()

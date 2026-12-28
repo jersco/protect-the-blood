@@ -395,6 +395,9 @@ def one(job):
             w[at] -= np.floor(w[at].min(0))
         made = packed(p, n, w, m, q, t, sky, sun, names, tg)
         out.append(fewer.built(thing_name, *made[:2]) if level == 0 else made)
+    middle = fewer.between(thing_name, *out[0][:2])
+    if middle:
+        out.insert(1, middle)
     lo, hi = pos.min(0), pos.max(0)
     return thing_name, out, len(tri), hi[1], max(abs(lo[0]), hi[0], abs(lo[2]), hi[2])
 

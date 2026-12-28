@@ -1,10 +1,14 @@
 """Takes out of a shape every corner that nobody would miss: a chip works on all of them, however small they are seen.
 
     python3 fewer.py ASSETS [--only PREFIX]
+    python3 fewer.py ASSETS --between
 
 `solid.py` and `folk.py` call this for what they make: what is built loses what does not show from the nearest view, and
 people get a third shape, `.2`, for when they are small. The command does the same to files that were made without it, and to
-nothing twice: people who have a `.2` are left alone, and of what is built only what `--only` names is done."""
+nothing twice: people who have a `.2` are left alone, and of what is built only what `--only` names is done.
+
+What is built is made for near and for far off. `--between` gives it a third shape for all that lies between them, so that
+nobody sees one take the place of the other: it becomes `.1`, and the one for far off `.2`."""
 import ctypes
 import glob
 import os
@@ -27,6 +31,8 @@ ROOM = {'worker': (2830, 2030), 'fighter': (3680, 2620), 'heavy': (4500, 3200), 
 # A part of a building of which so few pixels show, at 72 to a tile, is left out.
 SPECK = 9
 CLOAK = 17
+# The shape between near and far: how far anything in it may move, in tiles, and the pixels a part must show.
+BETWEEN, MOTE = 0.035, 30
 
 SOLID = np.dtype([('p', '<i2', 4), ('n', 'i1', 4), ('uv', '<i2', 2), ('b', 'u1', 4)])
 FOLK = np.dtype([('p', '<i2', 4), ('n', 'i1', 4), ('c', 'u1', 4), ('b', 'u1', 4), ('d', 'u1', 4)])
@@ -78,7 +84,7 @@ def numbers(o):
     return np.unique(o, axis=0, return_inverse=True)[1].reshape(-1)
 
 
-def built(name, a, t):
+def built(name, a, t, most=BUILT, speck=SPECK):
     """Corners and triangles of what is built, as `solid.packed` leaves them, with fewer of both."""
     if name.startswith('farm'):
         # Its grain is thinner than anything may move here: it would all go.
@@ -87,7 +93,7 @@ def built(name, a, t):
     a, t = np.frombuffer(a, SOLID), np.frombuffer(t, '<u2').reshape(-1, 3).astype(np.int64)
     pos = a['p'][:, :3] / 4096.0
     piece = solid.together(pos, t)
-    t = t[np.bincount(piece, solid.shown(pos, t))[piece] >= SPECK]
+    t = t[np.bincount(piece, solid.shown(pos, t))[piece] >= speck]
     uv = a['uv'] / 2048.0
     # A repeat of a stuff in tiles, by its median edge: a texture may slide as far as an edge may move.
     d, w = np.linalg.norm(pos[t[:, 0]] - pos[t[:, 1]], axis=1), np.linalg.norm(uv[t[:, 0]] - uv[t[:, 1]], axis=1)
@@ -97,9 +103,26 @@ def built(name, a, t):
         ok = (m == k) & (w > 1e-4) & (d > 1e-4)
         long[k] = np.median(d[ok] / w[ok]) if ok.any() else 0.5
     what = np.concatenate([pos, a['n'][:, :3] / 127.0 * 0.03, uv * long[a['b'][:, 0]][:, None] * 0.5, a['n'][:, 3:] / 127.0 * 0.06, a['b'][:, 1:2] / 255.0 * 0.05], 1)
-    t = collapse(what, numbers(np.stack([a['b'][:, 0], a['b'][:, 2], a['b'][:, 3], a['p'][:, 3]], 1)), t, BUILT)
+    t = collapse(what, numbers(np.stack([a['b'][:, 0], a['b'][:, 2], a['b'][:, 3], a['p'][:, 3]], 1)), t, most)
     out, t = compact(a, t)
     return out.tobytes(), t.tobytes(), len(out), len(t)
+
+
+def between(name, a, t):
+    """The shape between near and far, from the one for near; none of a farm, whose grain is seen until it is far off."""
+    return None if name.startswith('farm') else built(name, a, t, BETWEEN, MOTE)
+
+
+def three_of(base):
+    a, t = (open('%s.0.%s' % (base, end), 'rb').read() for end in 'vi')
+    out = between(os.path.basename(base), a, t)
+    if out is None or os.path.exists(base + '.2.v'):
+        return base, 0, 0
+    for end, data in zip('vi', out):
+        os.rename('%s.1.%s' % (base, end), '%s.2.%s' % (base, end))
+        with open('%s.1.%s' % (base, end), 'wb') as f:
+            f.write(data)
+    return base, len(t) // 6, out[3]
 
 
 def in_file(base):
@@ -143,7 +166,19 @@ def people(folder, only=''):
         print('%-14s triangles %5d -> %s  corners %5d -> %s' % (one, was, [len(t) - 2 for _, t in out], had, [len(c) for c, _ in out]))
 
 
+def all_between(assets):
+    import solid
+    solid.LIB = solid.library()
+    bases = [f[:-len('.0.v')] for f in sorted(glob.glob(os.path.join(assets, 'solids', '*.0.v'))) if os.path.basename(f).split('.')[0] not in WOODS + ('dead',)]
+    with ProcessPoolExecutor(4) as pool:
+        for base, was, now in pool.map(three_of, bases):
+            print('%-14s triangles %5d -> %5d' % (os.path.basename(base), was, now))
+
+
 def main():
+    if '--between' in sys.argv:
+        library()
+        return all_between(sys.argv[1])
     only = sys.argv[3] if len(sys.argv) > 3 else None
     library()
     people(os.path.join(sys.argv[1], 'folk'), only or '')

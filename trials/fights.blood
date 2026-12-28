@@ -1,4 +1,4 @@
-/// `blood run --release trials -- fights duels|walls|nights [tries]`: how long fights last in seconds of a player's time and who wins them, by who meets whom,
+/// `blood run --release trials -- fights duels|walls|nights|crafts [tries]`: how long fights last in seconds of a player's time and who wins them, by who meets whom,
 /// so that a change of a soldier's numbers can be seen before it is played.
 namespace realm.trials
 
@@ -10,6 +10,8 @@ priv fn of(u: realm.rules.Unit, n: u64) -> realm.rules.Troops { realm.rules.Troo
 priv fn letter(u: realm.rules.Unit) -> str {
     match u { .Spearman => "spear", .Archer => "archer", .Pikeman => "pike", .Crossbowman => "crossbow", .Swordsman => "sword", .Rider => "rider", .Knight => "knight", _ => "other" }
 }
+
+priv fn kind_of(u: realm.rules.Unit) -> str { match u { .Pyromancer => "pyromancers", .Cryomancer => "cryomancers", .Stormcaller => "stormcallers", _ => "${letter(u)}s" } }
 
 /// The middle one of some numbers.
 priv fn middle(mut all: Vec<u64>) -> u64 {
@@ -70,9 +72,9 @@ priv fn raided(land: realm.rules.Land, beast: realm.rules.Beast, many: u64, troo
     "${wide("${middle(mut long)} s", 7u64)}  beasts left ${left * 10u64 / tries}/10, people lost ${folk * 10u64 / tries}/10, soldiers lost ${men * 10u64 / tries}/10\n"
 }
 
-/// `part` is what is measured: `duels`, `walls` or `nights`, so that they can run beside each other.
+/// `part` is what is measured: `duels`, `walls`, `nights` or `crafts`, so that they can run beside each other.
 fn fights(land: realm.rules.Land, part: str, tries: u64) -> str {
-    match part { "walls" => walls_of(land, tries), "nights" => nights_of(land, tries), _ => duels_of(land, tries) }
+    match part { "walls" => walls_of(land, tries), "nights" => nights_of(land, tries), "crafts" => crafts_of(land, tries), _ => duels_of(land, tries) }
 }
 
 priv fn duels_of(land: realm.rules.Land, tries: u64) -> str {
@@ -119,6 +121,60 @@ priv fn nights_of(land: realm.rules.Land, tries: u64) -> str {
         for (beast, name, many) in [(realm.rules.Beast.Wolf, "wolves", wolves), (.Outlaw, "outlaws", wolves), (.Dead, "dead", wolves + 1u64), (.Troll, "trolls", trolls)] {
             if many == 0u64 { continue }
             for (who, a) in [("nobody", realm.rules.Troops {}), ("${troops.total()} soldiers", troops)] { out = "$out${wide("$night: $many $name v $who", 38u64)}${raided(land, beast, many, a, tries)}" }
+        }
+    }
+    out
+}
+
+/// What one of a kind costs with their arms, all goods counted alike.
+priv fn worth(u: realm.rules.Unit) -> u64 {
+    let p = realm.rules.unit_price(u)
+    // Who takes up a bow or a spear pays for it in wood already.
+    let arms = if p.wood > 0u64 { 0u64 } else { let n = 0u64; for a in u.kit() { let q = a.price(); n += q.wood + q.iron + q.gold }; n }
+    p.food + p.wood + p.stone + p.gold + p.iron + arms
+}
+
+/// What these take before they fall, all of them together.
+priv fn stands(t: realm.rules.Troops) -> u64 {
+    let n = 0u64
+    for u in realm.rules.soldiery() { n += t.of(u) * realm.rules.takes(u) }
+    n
+}
+
+/// What `side` has done to `foe` for its own good in the first rounds: what fell of the foe, and what of itself did not.
+priv fn swayed(mut w: realm.rules.World, side: realm.rules.Troops, foe: realm.rules.Troops, tries: u64) -> (i64, i64) {
+    let (felled, lost) = (0u64, 0u64)
+    for _ in 0..tries {
+        let f = w.fight(side, foe, 0u64)
+        for k in 0..std.num.min<u64>(f.rounds.len(), EARLY) { felled += stands(f.rounds[k].defenders_lost); lost += stands(f.rounds[k].attackers_lost) }
+    }
+    ((felled * 100u64 / tries).to_i64(), (lost * 100u64 / tries).to_i64())
+}
+priv const EARLY: u64 = 9u64
+
+/// What sorcerers do for what they cost, beside bows and swords: as much is spent on each behind the same line, and what
+/// that changes is told as a share of what archers change.
+priv fn crafts_of(land: realm.rules.Land, tries: u64) -> str {
+    let w = realm.rules.new_world(land)
+    let out = "-- what they do for their price, archers taken as 100\n"
+    let spent = 760u64
+    let foes: Vec<(str, realm.rules.Troops, realm.rules.Troops)> = [
+        ("many spears", of(.Spearman, 60u64), of(.Pikeman, 24u64))
+        ("many mixed", realm.rules.Troops { spearmen: 24u64, archers: 12u64, swordsmen: 12u64, crossbowmen: 6u64, knights: 6u64 }, of(.Pikeman, 24u64))
+        ("many swords", of(.Swordsman, 40u64), of(.Pikeman, 24u64))
+        ("few spears", of(.Spearman, 6u64), of(.Pikeman, 3u64))
+        ("few swords", of(.Swordsman, 4u64), of(.Pikeman, 3u64)),
+    ]
+    for (name, foe, line) in foes {
+        let (felled, lost) = swayed(mut w, line, foe, tries)
+        let base = 1i64
+        for u in [realm.rules.Unit.Archer, .Crossbowman, .Swordsman, .Pyromancer, .Cryomancer, .Stormcaller] {
+            // As many as the money buys, and the rest counted in by share.
+            let n = (spent + worth(u) / 2u64) / worth(u)
+            let (f, l) = swayed(mut w, line.with(u, n), foe, tries)
+            let good = ((f - felled) + (lost - l)) * 1000i64 / (n * worth(u)).to_i64()
+            if u == .Archer { base = std.num.max<i64>(good, 1i64) }
+            out = "$out${wide(name.clone(), 13u64)}$n ${kind_of(u)}: felled ${(f - felled) / 100i64}, spared ${(lost - l) / 100i64}, ${good * 100i64 / base}\n"
         }
     }
     out

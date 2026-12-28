@@ -108,10 +108,30 @@ pub fn Ways.way(mut s: Ways, l: realm.rules.Land, from: (u64, u64), to: (u64, u6
 
 priv fn Around.seen_at(t: Around, at: (u64, u64)) -> bool { t.seen[at.1 * t.frame.size + at.0] != 0u8 }
 
+/// Where somebody who means to stand at a point of the world does: there, or just out of the house, the wall or the water
+/// it falls in, and clear of whatever thing is there.
+priv fn Around.stands_at(t: Around, x: f32, y: f32) -> (f32, f32) {
+    let (ax, ay) = t.frame.at(x, y)
+    let (cx, cy) = (std.f32.floor(ax + 0.5), std.f32.floor(ay + 0.5))
+    if cx < 1.0 || cy < 1.0 || !realm.rules.among(t.walls, (cx.to_u64(), cy.to_u64())) { return t.solid.beside_it(t.frame, x, y) }
+    // Over the nearest side of the tile that is open.
+    let best = 9.0f32
+    let (bx, by) = (ax, ay)
+    for (dx, dy) in [(1.0f32, 0.0f32), (0.0f32, 1.0f32), (-1.0f32, 0.0f32), (0.0f32, -1.0f32)] {
+        let far = 0.5 - ((ax - cx) * dx + (ay - cy) * dy)
+        if far >= best || realm.rules.among(t.walls, ((cx + dx).to_u64(), (cy + dy).to_u64())) { continue }
+        best = far
+        bx = if dx == 0.0 { ax } else { cx + dx * 0.56 }
+        by = if dy == 0.0 { ay } else { cy + dy * 0.56 }
+    }
+    let (px, py) = t.frame.place(bx, by)
+    t.solid.beside_it(t.frame, px, py)
+}
+
 /// Where a tile is for a person in the lane `lane`.
 pub fn spot(t: Around, at: (u64, u64), lane: (f32, f32)) -> (f32, f32) {
     let (x, y) = t.frame.place(at.0.to_f32(), at.1.to_f32())
-    t.solid.beside_it(t.frame, x + lane.0, y + lane.1)
+    t.stands_at(x + lane.0, y + lane.1)
 }
 
 /// The way in tiles as it is walked in the lane `lane`: its corners are curves, and it has places enough to lie on the ground.
@@ -135,7 +155,7 @@ pub fn beside(t: Around, at: (u64, u64), lane: (f32, f32), n: u64) -> Option<(f3
     let (x, y) = spot(t, at, lane)
     let first: f32 = if (n >> 4u64) % 2u64 == 0u64 { -1.0 } else { 1.0 }
     for side in [first, 0.0 - first] {
-        let (bx, by) = t.solid.beside_it(t.frame, x + side * 10.0, y + 5.0)
+        let (bx, by) = t.stands_at(x + side * 10.0, y + 5.0)
         if t.frame.tile(bx, by) is .Some(tile) && !realm.rules.among(t.walls, tile) { return .Some((bx, by, side)) }
     }
     .None
@@ -157,7 +177,7 @@ pub fn walk(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Way
     let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
     let done = ((n >> 16u64) % 2000u64).to_f32() / 1000.0
     if e.seat is .Some((sx, sy, dir)) {
-        let (x, y) = t.solid.beside_it(t.frame, sx, sy)
+        let (x, y) = t.stands_at(sx, sy)
         let first = run(e.out, dir)
         let body = life.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: look.coat, seed: look.seed }
         world.walks.push(life.Walk { sprite: body, to_x: x, to_y: y, secs: 1.0, done, first, steps: e.out.steps.to_u32(), beat: 0.17, back: .Some(first) })
@@ -213,7 +233,7 @@ pub fn walk(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Way
 /// Where somebody goes to begin an errand, which side they turn there, and what they do then.
 pub fn begins(t: Around, e: Errand, n: u64) -> (f32, f32, u64, Pose) {
     let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
-    if e.seat is .Some((sx, sy, dir)) { let (x, y) = t.solid.beside_it(t.frame, sx, sy); return (x, y, dir, e.out) }
+    if e.seat is .Some((sx, sy, dir)) { let (x, y) = t.stands_at(sx, sy); return (x, y, dir, e.out) }
     if e.stays && beside(t, e.to, lane, n) is .Some((x, y, side)) { return (x, y, if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else if e.out == IDLE { (n >> 24u64) % 8u64 } else if side < 0.0 { 2u64 } else { 4u64 }, e.out) }
     if e.into is .Some(lot) { let (x, y) = threshold(t.frame, lot, e.to); return (x, y, facing(lot.middle().0.to_i64() - e.to.0.to_i64(), lot.middle().1.to_i64() - e.to.1.to_i64()), e.home) }
     // At the foot of the tree, turned to it.
@@ -479,7 +499,8 @@ fn worker(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways,
     let (sx, sy) = place_at(lot, j, t.walls)
     let (tx, ty) = (std.num.max<f32>(sx + 0.5, 0.0).to_u64(), std.num.max<f32>(sy + 0.5, 0.0).to_u64())
     if tx >= t.frame.size || ty >= t.frame.size || !t.seen_at((tx, ty)) { return false }
-    let (x, y) = t.frame.place(sx, sy)
+    let (px, py) = t.frame.place(sx, sy)
+    let (x, y) = t.stands_at(px, py)
     let to = toward(lot, sx, sy)
     let way: Vec<(u64, u64)> = if b.since > now { ways.way(l, home_door, (tx, ty)) } else { [] }
     if way.len() > 1u64 {
@@ -585,7 +606,8 @@ fn add_people(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.Lan
                     let look = looks(i, n >> 3u64)
                     if own {
                         let (sx, sy) = place_at(lot, j, walls)
-                        let (x, y) = f.place(sx, sy)
+                        let (px, py) = f.place(sx, sy)
+                        let (x, y) = around.stands_at(px, py)
                         let what = realm.rules.mix(tile.0 * 65536u64 + tile.1, j, 31u64)
                         if mine.bring(mut world, l, around, mut ways, who, what, (x, y, toward(lot, sx, sy), CHOP), look, n, 1.0) is .Some((left, secs)) {
                             people.push(.Builder(Builder { left, secs, ..one }))
@@ -606,7 +628,8 @@ fn add_people(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.Lan
                 let look = looks(i, n >> 3u64)
                 if own {
                     let (sx, sy) = place_at(lot, j, walls)
-                    let (x, y) = f.place(sx, sy)
+                    let (px, py) = f.place(sx, sy)
+                    let (x, y) = around.stands_at(px, py)
                     let what = realm.rules.mix(one.at.0 * 65536u64 + one.at.1, j, 29u64)
                     // Every third of a crew brings the others what they build with.
                     if j % 3u64 == 2u64 && !walls_ && !realm.rules.among(walls, (tile_of(sx), tile_of(sy))) {

@@ -28,8 +28,7 @@ pub enum RoamMsg {
 pub struct Roam {
     pub walk: rules.Walk
     run: u64
-    last: f64 = 0.0
-    beats: u64 = 1
+    pulse: Pulse = Pulse {}
     /// Where everybody was before the last beat, on the map.
     was: Vec<(f32, f32)> = []
     gaits: Vec<life.Gait> = []
@@ -190,7 +189,7 @@ priv fn App.set_out(mut s: App, who: rules.Hero, mut cmds: ui.Cmds<Msg>) {
     let .Some(walk) = s.kept.world.walk(s.land, s.kept.world.me, who) else { return }
     s.frays += 1u64
     let told = walk.tile()
-    s.roam = .Some(Roam { walk, run: s.frays, last: cmds.now(), told })
+    s.roam = .Some(Roam { walk, run: s.frays, pulse: Pulse { last: cmds.now() }, told })
     s.map.under.land.jumped()
     s.panel = .Closed
     s.picked = .None
@@ -231,16 +230,13 @@ priv fn App.walk_on(mut s: App, mut cmds: ui.Cmds<Msg>) {
     let now = cmds.now()
     // A fight in a house comes first: out here everything waits for it.
     if s.fray is .Some(_) {
-        r.last = now
+        r.pulse.last = now
         cmds.after(std.time.millis(200i64), .Roam(.Beat(r.run)))
         s.roam = .Some(move r)
         return
     }
-    let due = std.f64.floor((now - r.last) / BEAT + 0.2).to_u64()
-    if due > 0u64 {
-        let many = std.num.min<u64>(due, 4u64)
-        r.last = if due > 4u64 { now } else { r.last + many.to_f64() * BEAT }
-        r.beats = many
+    let many = r.pulse.due(now)
+    if many > 0u64 {
         r.was = [s.stands(r.walk, i) for i in 0..r.walk.duel.all.len()]
         for _ in 0..many {
             if r.pull is .Some((px, py)) {
@@ -252,7 +248,8 @@ priv fn App.walk_on(mut s: App, mut cmds: ui.Cmds<Msg>) {
         }
         if r.walk.duel.over is .Some(_) { r.after += many }
         let at = [s.stands(r.walk, i) for i in 0..r.walk.duel.all.len()]
-        step_all(mut r.gaits, r.walk.duel, r.was, at, SMALL, 0.05 * many.to_f32())
+        step_all(mut r.gaits, r.walk.duel, r.was, at, SMALL, r.pulse.secs())
+        r.pulse.done(r.walk.duel, 0u64, s.beat)
     }
     // Whose lair has nobody left in it.
     let packs: Vec<u64> = []
@@ -267,8 +264,8 @@ priv fn App.walk_on(mut s: App, mut cmds: ui.Cmds<Msg>) {
     let fell = over && !r.fell
     if fell { r.fell = true }
     let run = r.run
-    let falls = r.after < 14u64
-    let gap = std.num.max<i64>(((r.last + BEAT - now) * 1000.0).to_i64(), 5i64)
+    let falls = r.after < 26u64
+    let gap = r.pulse.gap(now)
     s.roam = .Some(move r)
     if far >= TOLD || (far > 0u64 && down.len() > 0u64) { s.hear_of() }
     for p in down {
@@ -334,14 +331,16 @@ priv struct Layers { rings: life.World, folk: life.World, hero: life.World, mode
 
 priv fn empty(f: Frame) -> life.World { life.World { wide: f.wide, high: f.high } }
 
-priv fn App.layers(s: App, r: Roam) -> Layers {
+priv fn App.layers(s: App, r: Roam, turn: f32) -> Layers {
     let f = s.map.frame
     let ground = s.map.under.surface
     let d = r.walk.duel
     let out = Layers { rings: empty(f), folk: empty(f), hero: empty(f), models: [], aim: empty(f), marks: empty(f), danger: empty(f), hits: empty(f) }
-    let secs: f32 = 0.05 * r.beats.to_f32()
+    let secs = r.pulse.secs()
     let night = lamps(s.hour()) > 0.5
     let (hx, hy) = s.stands(r.walk, 0u64)
+    let round = life.Round.of(turn)
+    let metre = model_size(0u32) * SMALL
     for i in 0..d.all.len() {
         let b = d.all[i]
         let (x, y) = s.stands(r.walk, i)
@@ -355,7 +354,7 @@ priv fn App.layers(s: App, r: Roam) -> Layers {
         let from_lift = if b.aloft > 0u8 { lift } else { from_lift }
         if b.aloft > 0u8 && d.standing(i) {
             // The light they throw over the town: whoever is in it is seen.
-            let n = r.beats.to_i64()
+            let n = r.pulse.beats.to_i64()
             let (ax, ay) = s.flat(r.walk, b.eye_x - b.eye_dx * n, b.eye_z - b.eye_dz * n)
             let (bx, by) = s.flat(r.walk, b.eye_x, b.eye_z)
             let sure = std.num.min<f32>(b.wary.to_f32() / 100.0, 1.0)
@@ -370,7 +369,10 @@ priv fn App.layers(s: App, r: Roam) -> Layers {
             // By day the ground is bright: twice over, so that it can be seen.
             for _ in 0..(if night { 1u64 } else { 3u64 }) { go_to(mut out.hero, life.Sprite { size: SAID / SMALL, cut: turned(CONES[way], over), x: from_x, y: from_y, lift: from_lift, flat: true, glows: true, tint: ui.Color { r: 1.0, g: 0.90 - 0.6 * sure, b: 0.62 - 0.5 * sure, a: 1.0 } }, x, y, lift, secs) }
         }
-        let faint: f32 = if b.veiled > d.beat { 0.25 } else if b.act == .Dodge { 0.6 } else { 1.0 }
+        // Whoever stands between the eye and the one who is played is seen through, the more the more they hide.
+        let (sx, sy) = round.on((x - hx) / metre, (y - hy) / metre)
+        let hides = if i == 0u64 || !(b.who is .Beast(_)) || !d.standing(i) { 0.0f32 } else { std.num.clamp<f32>(1.7 - std.f32.abs(sx), 0.0, 1.0) * std.num.clamp<f32>(sy * 4.0, 0.0, 1.0) * std.num.clamp<f32>(2.2 - sy, 0.0, 1.0) }
+        let faint: f32 = (if b.veiled > d.beat { 0.25 } else if b.act == .Dodge { 0.6 } else { 1.0 }) * (1.0 - 0.45 * hides)
         if b.act == .Fallen { out.hero.sprites.push(ground.stood(f, life.Sprite { cut: blood_cut(), x, y, flat: true })) }
         if b.indoors > d.beat { continue }
         if b.who == .Folk { passer(mut out.folk, d, i, (from_x, from_y, from_lift), (x, y, lift), secs, if hit { ui.Color { r: 1.7, g: 0.6, b: 0.5, a: 1.0 } } else { looks(0u64, b.name).coat }) }
@@ -380,13 +382,6 @@ priv fn App.layers(s: App, r: Roam) -> Layers {
         if b.who != .Folk { out.models.push(g.figure(shape, model_size(shape) * SMALL, (from_x, from_y, from_lift), (x, y, lift), i.to_f32() * 0.37, tint)) }
         if b.act == .Fallen { continue }
         if b.act == .Brace { out.marks.sprites.push(life.Sprite { cut: turned(ARCS[way], over), x, y, lift: lift + 7.5, flat: true, ahead: 8.0, glows: true, tint: ui.Color { r: 0.62, g: 0.76, b: 1.0, a: 0.8 } }) }
-        if b.act is .Swing(_) | .Smash(_) | .Batter {
-            let since = d.beat.saturating_sub(b.since)
-            let before = b.windup()
-            if since >= before && since < before + 4u64 {
-                out.marks.sprites.push(life.Sprite { cut: turned(ARCS[way], over), x, y, lift: lift + 7.5, flat: true, ahead: 8.0, tint: ui.Color { r: 1.0, g: 0.95, b: 0.84, a: 1.0 - (since - before).to_f32() * 0.24 } })
-            }
-        }
         let tall: f32 = if b.who == .Folk { 20.5 } else if b.who == .Beast(.Troll) { 41.0 } else if b.who == .Beast(.Wolf) { 28.0 } else { 24.0 }
         hits_over(mut out.hits, d, i, 0u64, x, y, lift + tall, SAID * 1.25)
         if b.life < b.most {
@@ -414,6 +409,7 @@ priv fn App.layers(s: App, r: Roam) -> Layers {
         let (x, y) = s.flat(r.walk, m.x, m.z)
         let t = std.num.min<f32>((d.beat - m.since).to_f32() / (m.lands - m.since).to_f32(), 1.0)
         let down = d.beat >= m.lands
+        if d.beat >= m.lands + 6u64 { continue }
         let tint = if down { ui.Color { r: 1.0, g: 0.86, b: 0.7, a: 0.5 } } else { ui.Color { r: 1.0, g: 0.24 - 0.1 * t, b: 0.12, a: 0.25 + 0.7 * t } }
         out.danger.sprites.push(life.Sprite { cut: danger_cut(), x, y, lift: ground.lift_at(f, x, y), flat: true, glows: true, tint })
     }
@@ -448,6 +444,15 @@ priv fn passer(mut w: life.World, d: rules.Duel, i: u64, from: (f32, f32, f32), 
     if long < 0.02 { w.sprites.push(life.Sprite { x: to.0, y: to.1, lift: to.2, ..sprite }); return }
     w.cuts.push(cut)
     w.walks.push(life.Walk { sprite, to_x: to.0, to_y: to.1, to_lift: to.2, secs, first: (w.cuts.len() - 1u64).to_u32(), steps: 1u32 })
+}
+
+/// What shines on the land, and what the blows of a walk leave in the air.
+priv fn App.roam_flares(s: App, r: Roam) -> Vec<life.Flare> {
+    let out = s.flares()
+    let k = r.walk
+    let own = strokes(k.duel, r.pulse, model_size(0u32) * SMALL, { i => if k.duel.all[i].aloft > 0u8 || k.duel.all[i].who == .Folk && k.duel.all[i].indoors > k.duel.beat { .None } else { let (x, y) = s.stands(k, i); .Some((x, y, s.map.under.surface.lift_at(s.map.frame, x, y))) } }, { x, z => let (px, py) = s.flat(k, x, z); (px, py, s.map.under.surface.lift_at(s.map.frame, px, py)) })
+    for f in own { out.push(f) }
+    out
 }
 
 /// Where whoever walks is, what is near enough to fight them, and the fires: nothing of a wood hides these.
@@ -493,7 +498,7 @@ fn App.roam_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, r: Roam, light: lif
         if dim > 0.0 { lamps.all.push(life.Lamp { x, y, reach: 215.0, strong: 1.45 * dim }) }
         for (fx, fy, _) in s.fire_places() { if dark > 0.0 { lamps.all.push(life.Lamp { x: fx, y: fy, reach: 230.0, strong: 1.0 * dark }) } }
         for l in s.map.lamps(dark).all { lamps.all.push(l) }
-        let l = s.layers(r)
+        let l = s.layers(r, camera.turn.x)
         let small_marks = small(marks_sheet())
         let layers: Vec<life.Layer> = [life.Layer { sheet: sheet(), world: s.people_by(x, y), at: s.map.at }]
         layers.push(life.Layer { sheet: life.Sheet { px: 0.17, ..rooms_sheet() }, world: l.rings })
@@ -521,7 +526,7 @@ fn App.roam_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, r: Roam, light: lif
                 }
             }
             let seen = life.land_with(mut v, "land", ui.Box.fill(), s.map.under.land.mesh, sheet(), s.map.world, s.map.packed, camera
-                life.Show { layers, figures: l.models, flames: s.flames(), flares: s.flares(), light, shine: .Some(by_lantern(light.shine(), dim)), lamps, spots: s.hidden_spots(r), shade: 0.8, rate: 60u32, holds: true, from: s.map.under.land.from(), coarse: s.map.under.land.coarse(camera.scale.x), ..q.show() }
+                life.Show { layers, figures: l.models, flames: s.flames(), flares: s.roam_flares(r), light, shine: .Some(by_lantern(light.shine(), dim)), lamps, spots: s.hidden_spots(r), shade: 0.8, rate: 60u32, holds: true, from: s.map.under.land.from(), coarse: s.map.under.land.coarse(camera.scale.x), ..q.show() }
                 s.shapes, scene.put_person)
             if seen.view is .Some(view) && s.map.lacks(view) { v.answer(.Viewed(view)) }
             if seen.tap is .Some(t) { v.answer(.Roam(.Tap(t))) }
@@ -558,11 +563,12 @@ priv fn App.stay_by(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, r: Roam, x: f3
     let kept = v.kept("by", 5u64)
     let first = kept[0u64] == 0.0
     let held = camera.x.held || camera.scale.held
+    if !r.adrift { jolted(mut v, camera, r.walk.duel, 0u64, r.pulse.beats) }
     // Moved by a hand since the last look, and only moved: a wheel and two fingers come nearer, and stay by them.
     let moved = !first && kept[0u64] == 1.0 && (std.f32.abs(camera.x.to - kept[1u64]) > 0.5 || std.f32.abs(camera.y.to - kept[2u64]) > 0.5) && std.f32.abs(camera.scale.to - kept[3u64]) < 0.0001 && std.f32.abs(camera.turn.to - kept[4u64]) < 0.01
     if !r.adrift && (camera.x.held && !camera.scale.held || !held && moved) { v.answer(.Roam(.Adrift(true))) }
     else if !r.adrift && !held {
-        let scale = if first { std.num.clamp<f32>(v.width() / 320.0, 3.0, 4.6) } else { camera.scale.to }
+        let scale = if first { std.num.clamp<f32>(v.width() / 90.0, 4.0, 5.6) } else { camera.scale.to }
         let lift = s.map.under.surface.lift_at(s.map.frame, x, y)
         let (cx, cy) = camera_for(s.map.frame, x, y, lift + 10.0, scale, camera.turn.to, 0.0, 0.0)
         // By one spring, so that they do not swing about while the eye comes nearer.

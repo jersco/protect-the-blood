@@ -27,9 +27,7 @@ pub struct Fray {
     /// It has begun.
     pub on: bool = false
     run: u64
-    /// The wall clock's moment of the last beat, and how many came at once then.
-    last: f64 = 0.0
-    beats: u64 = 1
+    pulse: Pulse = Pulse {}
     /// Where everybody was before it, on the picture; and how those who are models move.
     was: Vec<(f32, f32)> = []
     gaits: Vec<life.Gait> = []
@@ -154,7 +152,7 @@ pub fn App.on_fray(mut s: App, what: FrayMsg, mut cmds: ui.Cmds<Msg>) {
         .Tap(tap) => s.touch_fray(tap.x, tap.y)
         _ => {
             let .Some(f) = std.mem.replace(mut s.fray, .None) else { return }
-            f.hear(what, mut cmds)
+            f.hear(what, s.beat, mut cmds)
             if f.bout.duel.over is .Some(_) && !f.told {
                 f.told = true
                 if !f.practice { let _ = s.give(.Court(.Fought(f.bout.duel.outcome()))) }
@@ -172,17 +170,17 @@ fn App.touch_fray(mut s: App, x: f32, y: f32) {
     s.fray = .Some(move f)
 }
 
-priv fn Fray.hear(mut f: Fray, what: FrayMsg, mut cmds: ui.Cmds<Msg>) {
+priv fn Fray.hear(mut f: Fray, what: FrayMsg, clock: f64, mut cmds: ui.Cmds<Msg>) {
     let me = f.me()
     match what {
         .Begin | .Guard => if !f.on {
             if what is .Guard { f.bout.guards() }
             f.on = true
             f.from = f.bout.duel.all[0u64].floor
-            f.last = cmds.now()
+            f.pulse.last = cmds.now()
             cmds.after(std.time.millis(50i64), .Fray(.Beat(f.run)))
         }
-        .Beat(run) => if run == f.run { f.beat_on(mut cmds) }
+        .Beat(run) => if run == f.run { f.beat_on(clock, mut cmds) }
         .Pull(x, y) => { let (mx, my) = f.point(me); f.pull = .Some((x - mx, y - my)) }
         .Loose => f.pull = .None
         .Softly => { let on = !f.bout.duel.all[me].sneaks; f.bout.duel.tell(me, .Sneak(on)) }
@@ -199,14 +197,11 @@ priv fn Fray.hear(mut f: Fray, what: FrayMsg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-/// As many beats as the clock has gone on by: a slow draw loses none, but after a long stop the fight waits.
-priv fn Fray.beat_on(mut f: Fray, mut cmds: ui.Cmds<Msg>) {
+/// As many beats as the clock has gone on by.
+priv fn Fray.beat_on(mut f: Fray, clock: f64, mut cmds: ui.Cmds<Msg>) {
     let now = cmds.now()
-    let due = std.f64.floor((now - f.last) / BEAT + 0.2).to_u64()
-    if due > 0u64 {
-        let many = std.num.min<u64>(due, 4u64)
-        f.last = if due > 4u64 { now } else { f.last + many.to_f64() * BEAT }
-        f.beats = many
+    let many = f.pulse.due(now)
+    if many > 0u64 {
         f.was = [f.point(i) for i in 0..f.bout.duel.all.len()]
         let floors = [b.floor for b in f.bout.duel.all]
         for _ in 0..many {
@@ -216,12 +211,13 @@ priv fn Fray.beat_on(mut f: Fray, mut cmds: ui.Cmds<Msg>) {
         if f.bout.duel.over is .Some(_) { f.after += many }
         // Nobody is seen flying from floor to floor.
         for i in 0..floors.len() { if floors[i] != f.bout.duel.all[i].floor { f.was[i] = f.point(i) } }
-        f.pace(0.05 * many.to_f32())
+        f.pace(f.pulse.secs())
+        f.pulse.done(f.bout.duel, f.me(), clock)
     }
     // The fallen fall to the ground before it stands still.
-    let still = f.after >= 14u64
+    let still = f.after >= 26u64
     if still { f.was = [f.point(i) for i in 0..f.bout.duel.all.len()] }
-    else { cmds.after(std.time.millis(std.num.max<i64>(((f.last + BEAT - now) * 1000.0).to_i64(), 5i64)), .Fray(.Beat(f.run))) }
+    else { cmds.after(std.time.millis(f.pulse.gap(now)), .Fray(.Beat(f.run))) }
 }
 
 priv fn Fray.pace(mut f: Fray, secs: f32) {
@@ -344,7 +340,7 @@ priv fn Fray.people(f: Fray) -> (life.World, Vec<life.Figure>, life.World) {
     let world = f.bare()
     let front = f.bare()
     let figures: Vec<life.Figure> = []
-    let secs: f32 = 0.05 * f.beats.to_f32()
+    let secs = f.pulse.secs()
     let me = f.me()
     for i in 0..d.all.len() {
         let b = d.all[i]
@@ -368,13 +364,6 @@ priv fn Fray.people(f: Fray) -> (life.World, Vec<life.Figure>, life.World) {
         }
         if b.act == .Fallen { continue }
         if b.act == .Brace { front.sprites.push(life.Sprite { cut: turned(ARCS[way], over), x, y: y + 1.0, lift: 30.0, glows: true, tint: ui.Color { r: 0.62, g: 0.76, b: 1.0, a: 0.8 } }) }
-        if b.act is .Swing(_) | .Smash(_) | .Batter && b.who != .Guard(.Archer) {
-            let since = d.beat.saturating_sub(b.since)
-            let before = b.windup()
-            if since >= before && since < before + 4u64 {
-                front.sprites.push(life.Sprite { cut: turned(ARCS[way], over), x, y: y + 1.0, lift: 30.0, tint: ui.Color { r: 1.0, g: 0.95, b: 0.84, a: 1.0 - (since - before).to_f32() * 0.24 } })
-            }
-        }
         // How much life is left, over whoever has lost some, and over yours always.
         if b.life < b.most || i == me {
             let lift: f32 = if b.act == .Sleep { 40.0 } else { 66.0 }
@@ -397,6 +386,15 @@ priv fn Fray.people(f: Fray) -> (life.World, Vec<life.Figure>, life.World) {
     }
     (world, figures, front)
 }
+
+/// What their blows leave in the air, of those who are seen.
+priv fn Fray.flying(f: Fray) -> Vec<life.Flare> {
+    let here = f.bout.duel.all[f.me()].floor
+    strokes(f.bout.duel, f.pulse, model_size(0u32), { i => if f.bout.duel.shows(f.bout.assassin, i) { let (x, y) = f.point(i); .Some((x, y, 0.0)) } else { .None } }, { x, z => let (px, py) = stage_point(f.bout.plan, here, x, z); (px, py, 0.0) })
+}
+
+/// A room by candles, for what shines in it.
+priv const DIM: life.Sky = life.Sky { sky: [0.2, 0.2, 0.3, 0.45], how: [99.0, 0.0, 0.0, 1.0] }
 
 priv fn Fray.bare(f: Fray) -> life.World {
     let (wide, high) = plan_size(f.bout.plan)
@@ -449,6 +447,7 @@ fn App.fray_screen(s: App, mut v: ui.View<Msg>, f: Fray) {
             let (wide, high) = (house.wide, house.high)
             let (x, y) = f.point(f.me())
             let camera = v.zoom_by_fingers(3.0, false, 0.6, wide, high, .Some((x, y)), .Box)
+            jolted(mut v, camera, f.bout.duel, f.me(), f.pulse.beats)
             follow(mut v, camera, wide, high, x, y - 20.0, std.num.max<f32>(1.25, std.num.min<f32>(std.num.min<f32>(v.width() / 270.0, v.height() / 330.0), 2.2)))
             let _ = life.sprites(mut v, "house", ui.Box.fill(), rooms_sheet(), house, camera)
             v.stack("hand", ui.Box.fill()) { mut v =>
@@ -469,6 +468,8 @@ fn App.fray_screen(s: App, mut v: ui.View<Msg>, f: Fray) {
                 let (behind, figures, before) = f.people()
                 let _ = life.sprites(mut v, "people", ui.Box.fill(), marks_sheet(), behind, camera)
                 life.figures(mut v, "models", ui.Box.fill(), s.shapes, figures, wide, high, camera, candle())
+                let flying = f.flying()
+                if flying.len() > 0u64 { life.flares(mut v, "flying", ui.Box.fill(), flying, wide, high, camera, DIM) }
                 if life.sprites(mut v, "nearer", ui.Box.fill(), marks_sheet(), before, camera) is .Some(t) && f.on { v.answer(.Fray(.Tap(t))) }
                 if hits.sprites.len() > 0u64 && life.sprites(mut v, "hits", ui.Box.fill(), hits_sheet(), hits, camera) is .Some(t) && f.on { v.answer(.Fray(.Tap(t))) }
             }

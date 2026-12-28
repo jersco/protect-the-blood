@@ -2,12 +2,19 @@
 /// how many are at a resource.
 namespace realm
 
-fn work_kind(k: rules.Kind) -> bool { k == .LumberCamp || k == .Quarry || k == .Farm }
+fn work_kind(k: rules.Kind) -> bool { k == .LumberCamp || k == .Quarry || k == .Farm || k == .Smelter }
 
 /// What is worked at a building.
-fn worked_at(k: rules.Kind) -> Vec<rules.Res> { match k { .LumberCamp => [.Wood], .Farm => [.Food], .Quarry => [.Stone, .Gold], _ => [] } }
+fn worked_at(k: rules.Kind) -> Vec<rules.Res> { match k { .LumberCamp => [.Wood], .Farm => [.Food], .Quarry => [.Stone, .Gold], .Smelter => [.Iron], _ => [] } }
 
-priv fn capital(r: rules.Res) -> str { match r { .Wood => "Wood", .Food => "Food", .Stone => "Stone", .Gold => "Gold" } }
+priv fn capital(r: rules.Res) -> str { match r { .Wood => "Wood", .Food => "Food", .Stone => "Stone", .Gold => "Gold", .Iron => "Iron" } }
+
+/// What a smelter waits for, if it stands still: it leaves some stone and wood for building.
+fn smelt_lack(t: rules.Town, at: u64) -> str {
+    let stone = t.has(.Stone, at) < rules.IRON_KEEPS
+    let wood = t.has(.Wood, at) < rules.IRON_KEEPS
+    if stone && wood { "Waits for stone and wood" } else if stone { "Waits for stone" } else if wood { "Waits for wood" } else { "" }
+}
 
 /// The card of a place of work, and in it a row for each thing that is got there.
 fn App.work_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, kind: rules.Kind) {
@@ -16,9 +23,11 @@ fn App.work_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, kind: rule
     // Of stone and gold the one with room.
     let first = for r in worked_at(kind) { if town.places_free(r) > 0u64 { break r } } else { worked_at(kind)[0u64] }
     let at_work = 0u64
-    for r in worked_at(kind) { at_work += town.work[r.index()] }
+    for r in worked_at(kind) { at_work += town.working(r) }
     let here = if at_work == 0u64 { "Nobody works here yet." } else if at_work == 1u64 { "1 works here." } else { "$at_work work here." }
-    let words = if town.places_free(first) == 0u64 { "$here Every place is taken: build another for more." }
+    let lack = if kind == .Smelter { smelt_lack(town, s.kept.world.now) } else { "" }
+    let words = if lack != "" { "$lack: the last ${rules.IRON_KEEPS} are left for building." }
+        else if town.places_free(first) == 0u64 { "$here Every place is taken: build another for more." }
         else if town.idle() == 0u64 { "$here ${s.coming_words()}" }
         else { "${town.idle()} wait at the fire. Send them here." }
     let title = if many_ > 1u64 { "$many_ ${kinds_name(kind)}" } else { kind_name(kind) }
@@ -34,7 +43,7 @@ fn App.work_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, kind: rule
             if p.house is .Some((t, x, y)) && s.known_inside(t, x, y) { keys.push(Key { key: "inside", words: "Look inside", said: "Look inside", tap: .Inside(.Look(t, x, y)) }) }
             if torn is .Some((tx, ty)) { keys.push(tear_key(tx, ty)) }
             if beds { keys.push(Key { key: "room", words: "Build a house", said: "Build a house", tap: .Board(.Take(.House)), strong: true }) }
-            if more > 0u64 { keys.push(Key { key: "fill", words: "Send $more", said: "Send $more", tap: .Work(first, (town.work[first.index()] + more).to_i64()), strong: true }) }
+            if more > 0u64 { keys.push(Key { key: "fill", words: "Send $more", said: "Send $more", tap: .Work(first, (town.working(first) + more).to_i64()), strong: true }) }
             key_row(mut v, e, "end", keys)
         }
     }
@@ -43,9 +52,10 @@ fn App.work_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, kind: rule
 /// How many are at one resource, a place for each, and one more or one less by a press.
 fn App.hand_row(s: App, mut v: ui.View<Msg>, e: vein.Env, r: rules.Res) {
     let town = s.kept.world.towns[0u64]
-    let n = town.work[r.index()]
+    let n = town.working(r)
     let places = n + town.places_free(r)
     let per_hour = town.rate(r) * rules.HOUR.to_i64() / rules.PART.to_i64()
+    let lack = if r == .Iron { smelt_lack(town, s.kept.world.now) } else { "" }
     // A place for each, as long as they can be told apart: a press puts so many at it.
     let keyed = places <= 12u64
     let closed = town.places_free(r) == 0u64 || town.idle() == 0u64 && town.most_at(r) is .None
@@ -58,6 +68,7 @@ fn App.hand_row(s: App, mut v: ui.View<Msg>, e: vein.Env, r: rules.Res) {
                     vein.span(mut v, e, "rate", if n > 0u64 { rate_words(per_hour, s.kept.speed) } else { "" }, .Subheadline, if per_hour < 0i64 { .Red } else { .Secondary }, 0.75)
                 }
                 if !keyed && town.idle() > 0u64 { vein.span(mut v, e, "free", "${town.idle()} free", .Caption, .Secondary, 0.75) }
+                if lack != "" { vein.span(mut v, e, "lack", lack, .Caption, .Red, 0.75) }
             }
             if keyed { return }
             for (key, words, more, off) in [("less", "−", false, n == 0u64), ("more", "+", true, closed)] {
@@ -94,8 +105,8 @@ fn App.hands_card(s: App, mut v: ui.View<Msg>, e: vein.Env, r: rules.Res) {
 /// The key that takes a building of yours down, after asking.
 fn tear_key(tx: u64, ty: u64) -> Key { Key { key: "tear", words: "Take down", said: "Take down", tap: .Board(.Ask(tx, ty)) } }
 
-fn lower(k: rules.Kind) -> str { match k { .LumberCamp => "lumber camp", .Quarry => "quarry", .Farm => "farm", .House => "house", .Storehouse => "storehouse", .Barracks => "barracks", .Stable => "stable", .Tower => "watchtower", .Hall => "hall" } }
-priv fn kinds_name(k: rules.Kind) -> str { match k { .LumberCamp => "lumber camps", .Quarry => "quarries", .Farm => "farms", _ => "buildings" } }
+fn lower(k: rules.Kind) -> str { match k { .LumberCamp => "lumber camp", .Quarry => "quarry", .Farm => "farm", .House => "house", .Storehouse => "storehouse", .Barracks => "barracks", .Stable => "stable", .Tower => "watchtower", .Hall => "hall", .Smelter => "smelter", .Smithy => "smithy" } }
+priv fn kinds_name(k: rules.Kind) -> str { match k { .LumberCamp => "lumber camps", .Quarry => "quarries", .Farm => "farms", .Smelter => "smelters", .Smithy => "smithies", _ => "buildings" } }
 
 /// Whether a town has a building of this kind, standing or not.
 fn App.begun(s: App, k: rules.Kind) -> bool {

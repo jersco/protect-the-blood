@@ -229,8 +229,8 @@ priv fn World.try_build(mut w: World, land: Land, town: u64, kind: Kind) -> bool
 }
 
 /// What a town keeps by for each good, and what one hand brings in an hour.
-priv const BOT_NEED: [u64; 4] = [250u64, 300u64, 250u64, 400u64]
-priv const BOT_RATE: [u64; 4] = [24u64, 20u64, 16u64, 10u64]
+priv const BOT_NEED: [u64; 5] = [250u64, 300u64, 250u64, 400u64, 200u64]
+priv const BOT_RATE: [u64; 5] = [24u64, 20u64, 16u64, 10u64, 12u64]
 /// The houses a town builds, and the soldiers it keeps.
 priv const BOT_HOUSES: u64 = 8u64
 priv const BOT_ARMY: u64 = 60u64
@@ -265,9 +265,23 @@ priv fn Town.bot_seems(t: Town, k: Kind) -> bool {
         .Storehouse => t.standing(.Storehouse) == 0u64 && t.villagers >= 12u64
         .Barracks => t.standing(.Barracks) == 0u64 && t.villagers >= 14u64
         .Stable => t.standing(.Stable) == 0u64 && t.level >= 2u64
+        .Smelter => false
+        .Smithy => false
         .Tower => false
         .Hall => false
     }
+}
+
+/// Whether a neighbour is ready for a smelter: a quarry, a hall of level 2, and two quarry workers' worth of stone.
+priv fn World.wants_smelter(w: World, town: u64) -> bool {
+    let t = w.towns[town]
+    !t.bot_pending(.Smelter) && t.standing(.Smelter) == 0u64 && t.level >= 2u64 && t.standing(.Quarry) > 0u64 && t.has(.Stone, w.now) >= 2u64 * STONE_AN_HOUR
+}
+
+/// Whether a neighbour is ready for a smithy: a barracks, a hall of level 2, and none yet.
+priv fn World.wants_smithy(w: World, town: u64) -> bool {
+    let t = w.towns[town]
+    !t.bot_pending(.Smithy) && t.standing(.Smithy) == 0u64 && t.standing(.Barracks) > 0u64 && t.level >= 2u64
 }
 
 /// The dearest thing the town plans, in each good.
@@ -278,6 +292,8 @@ priv fn World.bot_dearest(w: World, town: u64) -> Price {
     for k in [Kind.House, Kind.Farm, Kind.LumberCamp, Kind.Quarry, Kind.Barracks, Kind.Storehouse, Kind.Stable] {
         if t.bot_seems(k) { p = bot_max_price(p, building_price(k, 1u64)) }
     }
+    if w.wants_smelter(town) { p = bot_max_price(p, building_price(.Smelter, 1u64)) }
+    if w.wants_smithy(town) { p = bot_max_price(p, building_price(.Smithy, 1u64)) }
     if t.standing(.Barracks) > 0u64 && t.standing(.Tower) < TOWERS { p = bot_max_price(p, building_price(.Tower, 1u64)) }
     if t.standing(.Barracks) > 0u64 && t.wall < TOP_WALL && t.walling == 0u64 { p = bot_max_price(p, wall_price(t.wall + 1u64)) }
     if t.land < TOP_LAND && t.claiming == 0u64 && t.level >= t.land + 1u64 {
@@ -311,20 +327,20 @@ priv fn World.bot_reserve(w: World, town: u64) -> u64 {
 }
 
 /// How much of each good the town wants in store: the dearest plan, a small base, and food for the winter.
-priv fn World.bot_need(w: World, town: u64) -> [u64; 4] {
+priv fn World.bot_need(w: World, town: u64) -> [u64; 5] {
     let p = w.bot_dearest(town)
-    let out: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
-    for r in 0..4u64 { out[r] = std.num.max<u64>(p.of(resources()[r]), BOT_NEED[r]) }
+    let out: [u64; 5] = [0u64, 0u64, 0u64, 0u64, 0u64]
+    for r in 0..5u64 { out[r] = std.num.max<u64>(p.of(resources()[r]), BOT_NEED[r]) }
     let reserve = w.bot_reserve(town)
     if reserve > 0u64 { out[1u64] = std.num.max<u64>(out[1u64], reserve + 200u64) }
     out
 }
 
 /// More than twice what it plans to spend on a good is more than a town needs.
-priv fn World.bot_cap(w: World, town: u64) -> [u64; 4] {
+priv fn World.bot_cap(w: World, town: u64) -> [u64; 5] {
     let p = w.bot_dearest(town)
-    let out: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
-    for r in 0..4u64 { out[r] = 2u64 * std.num.max<u64>(p.of(resources()[r]), BOT_NEED[r]) }
+    let out: [u64; 5] = [0u64, 0u64, 0u64, 0u64, 0u64]
+    for r in 0..5u64 { out[r] = 2u64 * std.num.max<u64>(p.of(resources()[r]), BOT_NEED[r]) }
     out
 }
 
@@ -383,14 +399,15 @@ priv fn World.share_hands(mut w: World, land: Land, town: u64) {
     let t = w.towns[town]
     let need = w.bot_need(town)
     let cap = w.bot_cap(town)
-    let stock: [u64; 4] = [t.has(.Wood, now), t.has(.Food, now), t.has(.Stone, now), t.has(.Gold, now)]
+    let stock: [u64; 5] = [t.has(.Wood, now), t.has(.Food, now), t.has(.Stone, now), t.has(.Gold, now), t.has(.Iron, now)]
     let camp = t.standing(.LumberCamp)
     let farm = t.standing(.Farm)
     let quarry = t.standing(.Quarry)
-    let spots: [u64; 4] = [PLACES * camp, FIELD * farm + FORAGERS, PLACES * quarry, PLACES * quarry]
-    let pool = t.work[0u64] + t.work[1u64] + t.work[2u64] + t.work[3u64] + t.idle()
-    let want: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
-    let virt: [u64; 4] = [stock[0u64], stock[1u64], stock[2u64], stock[3u64]]
+    let smelter = t.standing(.Smelter)
+    let spots: [u64; 5] = [PLACES * camp, FIELD * farm + FORAGERS, PLACES * quarry, PLACES * quarry, PLACES * smelter]
+    let pool = t.working(.Wood) + t.working(.Food) + t.working(.Stone) + t.working(.Gold) + t.working(.Iron) + t.idle()
+    let want: [u64; 5] = [0u64, 0u64, 0u64, 0u64, 0u64]
+    let virt: [u64; 5] = [stock[0u64], stock[1u64], stock[2u64], stock[3u64], stock[4u64]]
     let used = 0u64
     // Keep enough on the fields for the people and one more hand for those to come.
     if stock[1u64] < cap[1u64] {
@@ -399,27 +416,35 @@ priv fn World.share_hands(mut w: World, land: Land, town: u64) {
         virt[1u64] += feed * BOT_RATE[1u64]
         used += feed
     }
+    // Two to four hands at the smelter, while iron is short of plenty.
+    if smelter > 0u64 && stock[4u64] < 200u64 {
+        let hands = std.num.min<u64>(spots[4u64], if stock[4u64] < 100u64 { 4u64 } else { 2u64 })
+        want[4u64] = hands
+        virt[4u64] += hands * BOT_RATE[4u64]
+        used += hands
+    }
     // First the goods that are short of what is planned.
     while used < pool {
-        let pick = 4u64
+        let pick = 5u64
         let least = 0u64
-        for r in 0..4u64 {
+        for r in 0..5u64 {
+            if r == 4u64 && want[4u64] >= 4u64 { continue }
             let room = if r == 2u64 || r == 3u64 { spots[2u64] > want[2u64] + want[3u64] } else { want[r] < spots[r] }
             if !room || virt[r] >= need[r] { continue }
             let share = virt[r] * 1000u64 / need[r]
-            if pick == 4u64 || share < least { pick = r; least = share }
+            if pick == 5u64 || share < least { pick = r; least = share }
         }
-        if pick == 4u64 { break }
+        if pick == 5u64 { break }
         want[pick] += 1u64
         virt[pick] += BOT_RATE[pick]
         used += 1u64
     }
-    for r in 0..4u64 {
-        let have = w.towns[town].work[r]
+    for r in 0..5u64 {
+        let have = w.towns[town].working(resources()[r])
         if have > want[r] { let _ = w.order(land, town, .Shift(r, have - want[r], .Rest)) }
     }
-    for r in 0..4u64 {
-        let have = w.towns[town].work[r]
+    for r in 0..5u64 {
+        let have = w.towns[town].working(resources()[r])
         if have < want[r] { let _ = w.order(land, town, .Shift(FREE, want[r] - have, .Gang(resources()[r]))) }
     }
 }
@@ -433,7 +458,7 @@ priv fn World.wants_tower(w: World, town: u64) -> bool {
 }
 
 /// Whether the town wants a building now. `cap` is its `bot_cap`, which is asked for once and not for every kind.
-priv fn World.wants(w: World, land: Land, town: u64, k: Kind, cap: [u64; 4]) -> bool {
+priv fn World.wants(w: World, land: Land, town: u64, k: Kind, cap: [u64; 5]) -> bool {
     let t = w.towns[town]
     if t.bot_pending(k) { return false }
     let now = w.now
@@ -445,6 +470,8 @@ priv fn World.wants(w: World, land: Land, town: u64, k: Kind, cap: [u64; 4]) -> 
         .Storehouse => t.standing(.Storehouse) == 0u64 && t.villagers >= 12u64
         .Barracks => t.standing(.Barracks) == 0u64 && t.villagers >= 14u64
         .Stable => t.standing(.Stable) == 0u64 && t.level >= 2u64
+        .Smelter => w.wants_smelter(town)
+        .Smithy => w.wants_smithy(town)
         .Tower => w.wants_tower(town)
         .Hall => false
     }
@@ -485,7 +512,7 @@ fn World.think(mut w: World, land: Land, town: u64) {
     // What the town needs to stand and work first.
     let cap = w.bot_cap(town)
     let cramped = false
-    for kind in [Kind.LumberCamp, Kind.House, Kind.Farm, Kind.Quarry, Kind.Barracks, Kind.Storehouse, Kind.Stable, Kind.Tower] {
+    for kind in [Kind.LumberCamp, Kind.House, Kind.Farm, Kind.Quarry, Kind.Barracks, Kind.Smelter, Kind.Smithy, Kind.Storehouse, Kind.Stable, Kind.Tower] {
         if w.wants(land, town, kind, cap) {
             if w.try_build(land, town, kind) { break }
             if w.free_plot(land, town, kind) is .None { cramped = true }

@@ -8,13 +8,13 @@ pub const DAY: u64 = 86400u64
 pub const PART: u64 = 14400u64
 
 @derive(Copy, Eq, std.Json)
-pub enum Res { Wood, Food, Stone, Gold }
+pub enum Res { Wood, Food, Stone, Gold, Iron }
 
-pub fn Res.index(r: Res) -> u64 { match r { .Wood => 0u64, .Food => 1u64, .Stone => 2u64, .Gold => 3u64 } }
-pub fn resources() -> [Res; 4] { [.Wood, .Food, .Stone, .Gold] }
+pub fn Res.index(r: Res) -> u64 { match r { .Wood => 0u64, .Food => 1u64, .Stone => 2u64, .Gold => 3u64, .Iron => 4u64 } }
+pub fn resources() -> [Res; 5] { [.Wood, .Food, .Stone, .Gold, .Iron] }
 
 @derive(Copy, Eq, std.Json)
-pub enum Kind { Hall, House, Farm, LumberCamp, Quarry, Storehouse, Barracks, Stable, Tower }
+pub enum Kind { Hall, House, Farm, LumberCamp, Quarry, Storehouse, Barracks, Stable, Tower, Smelter, Smithy }
 
 @derive(Copy, Eq, std.Json)
 pub enum Unit { Villager, Scout, Spearman, Archer, Rider, Cart }
@@ -27,9 +27,9 @@ pub fn Unit.soldier(u: Unit) -> bool { u == .Spearman || u == .Archer || u == .R
 
 /// What something costs, in whole resources.
 @derive(Copy, Eq)
-pub struct Price { pub wood: u64 = 0, pub food: u64 = 0, pub stone: u64 = 0, pub gold: u64 = 0, pub secs: u64 }
+pub struct Price { pub wood: u64 = 0, pub food: u64 = 0, pub stone: u64 = 0, pub gold: u64 = 0, pub iron: u64 = 0, pub secs: u64 }
 
-pub fn Price.of(p: Price, r: Res) -> u64 { match r { .Wood => p.wood, .Food => p.food, .Stone => p.stone, .Gold => p.gold } }
+pub fn Price.of(p: Price, r: Res) -> u64 { match r { .Wood => p.wood, .Food => p.food, .Stone => p.stone, .Gold => p.gold, .Iron => p.iron } }
 
 /// What a building costs; for the hall, what its next level costs from `level`.
 pub fn building_price(k: Kind, level: u64) -> Price {
@@ -47,6 +47,8 @@ pub fn building_price(k: Kind, level: u64) -> Price {
         .Barracks => Price { wood: 200u64, stone: 100u64, secs: 1800u64 }
         .Stable => Price { wood: 300u64, stone: 200u64, secs: 2400u64 }
         .Tower => Price { wood: 90u64, stone: 60u64, secs: 1200u64 }
+        .Smelter => Price { wood: 80u64, stone: 120u64, secs: 1500u64 }
+        .Smithy => Price { wood: 120u64, stone: 100u64, secs: 1800u64 }
     }
 }
 
@@ -89,7 +91,7 @@ pub struct Town {
     pub bot: bool
     pub tx: u64
     pub ty: u64
-    /// Wood, food, stone and gold, in parts, as they were at `since`.
+    /// Wood, food, stone, gold and iron, in parts, as they were at `since`.
     pub stock: Vec<u64>
     pub since: u64
     pub level: u64 = 1
@@ -256,7 +258,7 @@ pub struct World {
 
 pub const NEWS: u64 = 40u64
 /// Raised when a saved world can no longer be played.
-pub const RULES: u64 = 16u64
+pub const RULES: u64 = 17u64
 
 priv fn zeros(n: u64) -> Vec<u64> {
     let v: Vec<u64> = Vec.with_capacity<u64>(n)
@@ -270,8 +272,8 @@ priv const NAMES: [str; 16] = ["Eastford", "Ashby", "Brookmere", "Cray", "Dunhol
 /// in until there is somewhere to work and somebody is sent there.
 priv fn new_town(land: Land, i: u64, site: Site, bot: bool) -> Town {
     let stock: Vec<u64> = []
-    for amount in [300u64, 250u64, 100u64, 50u64] { stock.push(amount * PART) }
-    let work = zeros(4u64)
+    for amount in [300u64, 250u64, 100u64, 50u64, 0u64] { stock.push(amount * PART) }
+    let work = zeros(5u64)
     let buildings: Vec<Building> = []
     let (tx, ty) = Kind.Hall.around(site.tx, site.ty)
     buildings.push(Building { kind: .Hall, tx, ty })
@@ -317,15 +319,41 @@ pub fn Town.building(t: Town) -> u64 {
 pub fn Town.soldiers(t: Town) -> u64 { t.garrison().total() }
 
 pub fn Town.idle(t: Town) -> u64 {
-    let busy = t.work[0u64] + t.work[1u64] + t.work[2u64] + t.work[3u64] + t.at_sites() + t.called
+    let busy = t.work[0u64] + t.work[1u64] + t.work[2u64] + t.work[3u64] + t.working(.Iron) + t.at_sites() + t.called
     t.villagers.saturating_sub(busy)
 }
 
+/// How many of its villagers work at a resource, even a world saved before it was one.
+pub fn Town.working(t: Town, r: Res) -> u64 { if r.index() < t.work.len() { t.work[r.index()] } else { 0u64 } }
+
+/// What it has of a resource in its store at `since`.
+fn Town.stored(t: Town, r: Res) -> u64 { if r.index() < t.stock.len() { t.stock[r.index()] } else { 0u64 } }
+
+/// How much iron its hands at the smelter make, in parts a second, while there is stone and wood.
+fn Town.smelt(t: Town) -> u64 { t.hands(.Iron) * a_second(IRON_AN_HOUR) }
+
+/// How much iron they make in a second with so much wood and stone in store: all they can while there is plenty, no
+/// more than comes in once a store is down to what they leave for building, and none below that.
+fn Town.smelting(t: Town, wood: u64, stone: u64) -> u64 {
+    let pace = t.smelt()
+    if pace == 0u64 { return 0u64 }
+    let keep = IRON_KEEPS * PART
+    let full = pace
+    for (left, comes, each) in [(wood, t.taken(.Wood), IRON_WOOD), (stone, t.taken(.Stone), IRON_STONE)] {
+        if left < keep { return 0u64 }
+        if each * full > comes && left - keep < each * full - comes { pace = std.num.min<u64>(pace, comes / each) }
+    }
+    pace
+}
+
 /// How fast a store grows, in parts a second: what is taken from the land and grown in the fields, less what the
-/// people eat. Soldiers feed themselves.
+/// people eat, and what the smelters use. Soldiers feed themselves.
 pub fn Town.rate(t: Town, r: Res) -> i64 {
+    let made = if r == .Food || r == .Gold { 0u64 } else { t.smelting(t.stored(.Wood), t.stored(.Stone)) }
+    if r == .Iron { return made.to_i64() }
     let taken = t.taken(r).to_i64()
-    if r != .Food { return taken }
+    let used = (made * (if r == .Wood { IRON_WOOD } else { IRON_STONE })).to_i64()
+    if r != .Food { return taken - used }
     let farmed = std.num.min<u64>(t.work[r.index()], FIELD * t.standing(.Farm))
     // Little grows on a field in winter, and less in each than in the last.
     let grown = farmed * a_second(FARM_AN_HOUR) * t.tools(.Food) / (100u64 * (if t.lean > 0u64 { t.lean + 2u64 } else { 1u64 }))
@@ -335,19 +363,51 @@ pub fn Town.rate(t: Town, r: Res) -> i64 {
 /// What a town has of a resource at `at`, in whole ones.
 pub fn Town.has(t: Town, r: Res, at: u64) -> u64 { t.parts(r, at) / PART }
 
+/// Whether iron is shown with the other goods: once a smelter stands or there is any iron in store.
+pub fn Town.iron_shown(t: Town, at: u64) -> bool { t.standing(.Smelter) > 0u64 || t.has(.Iron, at) > 0u64 }
+
 pub fn Town.parts(t: Town, r: Res, at: u64) -> u64 {
-    let passed = at.saturating_sub(t.since).to_i64()
-    let v = t.stock[r.index()].to_i64() + t.rate(r) * passed
-    if v < 0i64 { 0u64 } else { v.to_u64() }
+    let passed = at.saturating_sub(t.since)
+    if passed == 0u64 { return t.stored(r) }
+    if t.smelt() == 0u64 || r == .Food || r == .Gold {
+        let v = t.stored(r).to_i64() + t.rate(r) * passed.to_i64()
+        return if v < 0i64 { 0u64 } else { v.to_u64() }
+    }
+    // A smelter goes at one pace until a store reaches what it leaves alone, and then at another.
+    let keep = IRON_KEEPS * PART
+    let (wood, stone, iron) = (t.stored(.Wood), t.stored(.Stone), t.stored(.Iron))
+    let (cuts, digs) = (t.taken(.Wood), t.taken(.Stone))
+    let left = passed
+    for _ in 0..8u64 {
+        if left == 0u64 { break }
+        let made = t.smelting(wood, stone)
+        let run = std.num.min<u64>(lasts_for(wood, cuts, made * IRON_WOOD, keep), lasts_for(stone, digs, made * IRON_STONE, keep))
+        let run = std.num.min<u64>(std.num.max<u64>(run, 1u64), left)
+        wood = wood + cuts * run - made * IRON_WOOD * run
+        stone = stone + digs * run - made * IRON_STONE * run
+        iron += made * run
+        left -= run
+    }
+    match r { .Iron => iron, .Wood => wood + cuts * left, _ => stone + digs * left }
+}
+
+/// Seconds until a store that gets `comes` and gives `goes` a second is down, or up, to `keep`.
+priv fn lasts_for(has: u64, comes: u64, goes: u64, keep: u64) -> u64 {
+    if has < keep { return if comes > goes { (keep - has + comes - goes - 1u64) / (comes - goes) } else { NOWHERE } }
+    if goes > comes { (has - keep) / (goes - comes) } else { NOWHERE }
 }
 
 /// Counts the stores up to `at`, before anything that changes how fast they grow.
 fn Town.settle(mut t: Town, at: u64) {
     if at <= t.since { return }
     let passed = at - t.since
+    while t.stock.len() < resources().len() { t.stock.push(0u64) }
+    while t.work.len() < resources().len() { t.work.push(0u64) }
+    while t.digs.len() < resources().len() { t.digs.push(Dig {}) }
+    let all: Vec<u64> = []
+    for r in resources() { all.push(t.parts(r, at)) }
     for r in resources() {
-        let v = t.parts(r, at)
-        t.stock[r.index()] = v
+        t.stock[r.index()] = all[r.index()]
         // What came in from the land is gone from it.
         if r.index() < t.digs.len() && t.digs[r.index()].tile != NOWHERE {
             t.digs[r.index()].left = t.digs[r.index()].left.saturating_sub(t.taken(r) * passed)

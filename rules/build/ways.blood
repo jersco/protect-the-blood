@@ -1,0 +1,227 @@
+/// The ways between houses that stand wall to wall: whether a building put on a lot would shut a door, or somebody in; which
+/// side of a lot is open; and the lanes the computer's lords leave between their rows.
+namespace realm.rules
+
+/// How far about a lot its ways are looked at, in tiles: as far as a town of middling size reaches.
+priv const ROUND_LOT: u64 = 14u64
+/// The most tiles that may be closed in between houses, if no door leads there: a nook behind them.
+priv const NOOK: u64 = 4u64
+priv const NOWHERE_YET: u32 = 0u32
+
+/// The ground about a lot: which of its tiles are walked, which hang together, and which of those parts lead on.
+priv struct AboutLot { x0: u64, y0: u64, wide: u64, high: u64, open: Vec<bool>, part: Vec<u32>, many: Vec<u64>, out: Vec<bool> }
+
+priv fn AboutLot.at(g: AboutLot, tx: u64, ty: u64) -> Option<u64> {
+    if tx < g.x0 || ty < g.y0 || tx >= g.x0 + g.wide || ty >= g.y0 + g.high { return .None }
+    .Some((ty - g.y0) * g.wide + tx - g.x0)
+}
+
+priv fn AboutLot.build(mut g: AboutLot, lot: Lot) {
+    for y in std.num.max<u64>(lot.y0, g.y0)..std.num.min<u64>(lot.y1 + 1u64, g.y0 + g.high) {
+        for x in std.num.max<u64>(lot.x0, g.x0)..std.num.min<u64>(lot.x1 + 1u64, g.x0 + g.wide) { g.open[(y - g.y0) * g.wide + x - g.x0] = false }
+    }
+}
+
+/// Whether one walks from a tile there and leaves the ground looked at, or has the most of it to go about in.
+priv fn AboutLot.leads_on(g: AboutLot, tx: u64, ty: u64) -> bool {
+    let .Some(k) = g.at(tx, ty) else { return true }
+    g.part[k] != NOWHERE_YET && g.out[g.part[k].to_u64()]
+}
+
+/// The tiles that lie against the sides of a lot, those before the side `front` first and each side from its middle out.
+/// Sides go round as a building is turned: 0 down the land's y, 1 up its x, 2 up its y, 3 down its x.
+fn Lot.edge(l: Lot, front: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for side in [front % 4u64, (front + 1u64) % 4u64, (front + 3u64) % 4u64, (front + 2u64) % 4u64] {
+        for at in l.side(side) { out.push(at) }
+    }
+    out
+}
+
+/// The tiles before one side of a lot, from its middle out.
+fn Lot.side(l: Lot, side: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if side == 2u64 && l.y0 == 0u64 || side == 3u64 && l.x0 == 0u64 { return out }
+    let (mx, my) = l.middle()
+    let level = side % 2u64 == 0u64
+    let (lo, hi, mid) = if level { (l.x0, l.x1, mx) } else { (l.y0, l.y1, my) }
+    let row = match side { 0u64 => l.y1 + 1u64, 1u64 => l.x1 + 1u64, 2u64 => l.y0 - 1u64, _ => l.x0 - 1u64 }
+    for far in 0..=(hi - lo) {
+        if mid + far <= hi { out.push(if level { (mid + far, row) } else { (row, mid + far) }) }
+        if far > 0u64 && mid >= lo + far { out.push(if level { (mid - far, row) } else { (row, mid - far) }) }
+    }
+    out
+}
+
+/// The ground about `lot` as it is walked, with building `skip` of `town` left out and those of `more` standing already.
+priv fn World.ground_about(w: World, land: Land, town: u64, lot: Lot, skip: Option<u64>, more: Vec<Lot>) -> AboutLot {
+    let (x0, y0) = (lot.x0.saturating_sub(ROUND_LOT), lot.y0.saturating_sub(ROUND_LOT))
+    let (x1, y1) = (std.num.min<u64>(lot.x1 + ROUND_LOT, land.size - 1u64), std.num.min<u64>(lot.y1 + ROUND_LOT, land.size - 1u64))
+    let (wide, high) = (x1 - x0 + 1u64, y1 - y0 + 1u64)
+    let open: Vec<bool> = Vec.with_capacity<bool>(wide * high)
+    for y in y0..=y1 { for x in x0..=x1 { open.push(land.walkable(x, y)) } }
+    let g = AboutLot { x0, y0, wide, high, open, part: [], many: [], out: [] }
+    let all = Lot { x0, y0, x1, y1 }
+    for s in w.shrines { if all.meets(s.lot(), 0u64) { g.build(s.lot()) } }
+    for l in more { g.build(l) }
+    for ti in 0..w.towns.len() {
+        let t = w.towns[ti]
+        if t.steps(lot.x0, lot.y0) > REACH + ROUND_LOT { continue }
+        for i in 0..t.buildings.len() {
+            if t.buildings[i].kind.walked_on() || ti == town && skip is .Some(k) && i == k { continue }
+            g.build(t.buildings[i].lot())
+        }
+        for p in t.pieces { if !p.gate && p.stands() { g.build(Lot { x0: p.tx, y0: p.ty, x1: p.tx, y1: p.ty }) } }
+        if t.wall > 0u64 { for (x, y) in t.line() { if !t.gate(x, y) && !t.breached(x, y) { g.build(Lot { x0: x, y0: y, x1: x, y1: y }) } } }
+    }
+    g
+}
+
+/// Finds what hangs together. A part leads on when it comes to the edge of what is looked at; if none does, the largest.
+priv fn AboutLot.part_out(mut g: AboutLot, land: Land) {
+    let n = g.wide * g.high
+    g.part = Vec.filled<u32>(n, NOWHERE_YET)
+    g.many = [0u64]
+    g.out = [false]
+    let todo: Vec<u64> = []
+    let (most, any) = (0u64, false)
+    for first in 0..n {
+        if !g.open[first] || g.part[first] != NOWHERE_YET { continue }
+        let name = g.many.len()
+        let (many, out) = (0u64, false)
+        g.part[first] = name.to_u32()
+        todo.push(first)
+        while todo.len() > 0u64 {
+            let k = todo[todo.len() - 1u64]
+            todo.truncate(todo.len() - 1u64)
+            many += 1u64
+            let (x, y) = (k % g.wide, k / g.wide)
+            if x == 0u64 || y == 0u64 || x + 1u64 == g.wide || y + 1u64 == g.high { out = true }
+            for way in 0..4u64 {
+                if way == 0u64 && x == 0u64 || way == 1u64 && y == 0u64 || way == 2u64 && x + 1u64 == g.wide || way == 3u64 && y + 1u64 == g.high { continue }
+                let next = match way { 0u64 => k - 1u64, 1u64 => k - g.wide, 2u64 => k + 1u64, _ => k + g.wide }
+                if !g.open[next] || g.part[next] != NOWHERE_YET { continue }
+                if land.step(g.x0 + x, g.y0 + y, g.x0 + next % g.wide, g.y0 + next / g.wide) is .None { continue }
+                g.part[next] = name.to_u32()
+                todo.push(next)
+            }
+        }
+        g.many.push(many)
+        g.out.push(out)
+        any = any || out
+        if many > g.many[most] { most = name }
+    }
+    if !any && most > 0u64 { g.out[most] = true }
+}
+
+/// The tiles all round a lot, each beside the one before it, the corners too.
+priv fn ring_of(l: Lot) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    let (x0, y0, x1, y1) = (l.x0.to_i64() - 1i64, l.y0.to_i64() - 1i64, l.x1.to_i64() + 1i64, l.y1.to_i64() + 1i64)
+    for x in x0..x1 { out.push((x, y0)) }
+    for y in y0..y1 { out.push((x1, y)) }
+    for x in x0..x1 { out.push((x1 - (x - x0), y1)) }
+    for y in y0..y1 { out.push((x0, y1 - (y - y0))) }
+    out
+}
+
+/// Whether one can still walk round the lot from every open tile beside it to every other without leaving its side: then
+/// it is in nobody's way.
+priv fn AboutLot.goes_round(g: AboutLot, land: Land, lot: Lot) -> bool {
+    let ring = ring_of(lot)
+    let open: Vec<bool> = [x >= 0i64 && y >= 0i64 && (if g.at(x.to_u64(), y.to_u64()) is .Some(k) { g.open[k] } else { false }) for (x, y) in ring]
+    let breaks = 0u64
+    let some = false
+    for i in 0..ring.len() {
+        if !open[i] { continue }
+        some = true
+        let j = (i + 1u64) % ring.len()
+        if !open[j] || land.step(ring[i].0.to_u64(), ring[i].1.to_u64(), ring[j].0.to_u64(), ring[j].1.to_u64()) is .None { breaks += 1u64 }
+    }
+    some && breaks <= 1u64
+}
+
+/// Whether a tile beside `lot` is open. A corner alone is no way in.
+priv fn AboutLot.side_open(g: AboutLot, lot: Lot) -> bool {
+    for (x, y) in lot.edge(0u64) { if g.at(x, y) is .Some(k) && g.open[k] { return true } }
+    false
+}
+
+/// Whether one can come to something on `lot`: an open tile beside it from which a way leads on.
+priv fn AboutLot.door_open(g: AboutLot, lot: Lot) -> bool {
+    for (x, y) in lot.edge(0u64) { if g.at(x, y) is .Some(k) && g.open[k] && g.leads_on(x, y) { return true } }
+    false
+}
+
+/// What a building on `lot` would shut, if anything: the way to one that stands there, or, without a kind, its own or a
+/// place where people go. A nook behind the houses that no door needs is no matter. `more` are lots taken already.
+fn World.shuts(w: World, land: Land, town: u64, kind: Kind, lot: Lot, skip: Option<u64>, more: Vec<Lot>) -> Option<Option<Kind>> {
+    if kind.walked_on() { return .None }
+    let g = w.ground_about(land, town, lot, skip, more)
+    // Into a wall that stands: nobody walked there.
+    if g.at(lot.x0, lot.y0) is .Some(k) && !g.open[k] { return .None }
+    g.build(lot)
+    let near: Vec<Building> = []
+    for ti in 0..w.towns.len() {
+        if w.towns[ti].steps(lot.x0, lot.y0) > REACH + ROUND_LOT { continue }
+        for i in 0..w.towns[ti].buildings.len() {
+            let b = w.towns[ti].buildings[i]
+            if !b.kind.walked_on() && lot.meets(b.lot(), NOOK) && !(ti == town && skip is .Some(k) && i == k) { near.push(b) }
+        }
+    }
+    // Most lots are in nobody's way, and that is soon seen.
+    if g.goes_round(land, lot) {
+        let all = true
+        for b in near {
+            if !lot.meets(b.lot(), 1u64) { continue }
+            if !g.side_open(b.lot()) { all = false }
+        }
+        if all && g.side_open(lot) { return .None }
+    }
+    g.part_out(land)
+    if !g.door_open(lot) { return .Some(.None) }
+    let was = w.ground_about(land, town, lot, skip, more)
+    was.part_out(land)
+    for b in near {
+        if !g.door_open(b.lot()) && was.door_open(b.lot()) { return .Some(.Some(b.kind)) }
+    }
+    for (x, y) in ring_of(lot) {
+        if x < 0i64 || y < 0i64 { continue }
+        let (tx, ty) = (x.to_u64(), y.to_u64())
+        let .Some(k) = g.at(tx, ty) else { continue }
+        if g.open[k] && !g.leads_on(tx, ty) && was.leads_on(tx, ty) && g.many[g.part[k].to_u64()] > NOOK { return .Some(.None) }
+    }
+    .None
+}
+
+/// How a lord has a new building look: to the side with the most open ground before it, and of two alike to the one the
+/// eye sees.
+fn World.outlook(w: World, land: Land, town: u64, lot: Lot) -> u64 {
+    let g = w.ground_about(land, town, lot, .None, [])
+    let (best, most) = (0u64, 0u64)
+    for side in [0u64, 1u64, 3u64, 2u64] {
+        let n = 0u64
+        for (x, y) in lot.side(side) { if g.at(x, y) is .Some(k) && g.open[k] { n += 1u64 } }
+        if n > most { most = n; best = side }
+    }
+    best
+}
+
+/// From one lane of a town to the next, and how long a row of houses is at the most before a lane goes through it.
+priv const ROW_DEEP: u64 = 5u64
+priv const ROW_LONG: u64 = 9u64
+
+/// How many tiles of a lot lie where a lord leaves a lane: along the hall and on from there, two houses back to back
+/// between each and the next, with ways through the rows, and down from the hall to its gates.
+fn Town.in_lanes(t: Town, seed: u64, lot: Lot) -> u64 {
+    let n = 0u64
+    let hall = t.hall()
+    for (x, y) in lot.tiles() {
+        // From the lane above the hall, counted so that nothing goes below 0.
+        let down = y + ROW_DEEP * 100u64 + 1u64 - hall.y0
+        if down % ROW_DEEP == 0u64 || x == t.tx { n += 1u64; continue }
+        let shift = mix(seed, t.tx, down / ROW_DEEP) % ROW_LONG
+        if (x + ROW_LONG * 100u64 + shift - t.tx) % ROW_LONG == 0u64 { n += 1u64 }
+    }
+    n
+}

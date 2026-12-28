@@ -1,7 +1,8 @@
 /// What buildings stand on: how many tiles each covers, where one may go, and what that shuts to walkers.
 namespace realm.rules
 
-/// How many tiles a building covers, across and down. The one place that knows.
+/// How many tiles a building covers, across and down. The one place that knows. All are as wide as they are deep, so that
+/// each may be turned any way on the lot it has.
 pub fn Kind.cells(k: Kind) -> (u64, u64) {
     match k {
         .Hall => (4u64, 4u64)
@@ -13,9 +14,9 @@ pub fn Kind.cells(k: Kind) -> (u64, u64) {
     }
 }
 
-/// The tiles from `x0`, `y0` to `x1`, `y1`, those two included.
+/// The tiles from `x0`, `y0` to `x1`, `y1`, those two included. `front` is the side the door of what stands there looks to.
 @derive(Copy, Eq)
-pub struct Lot { pub x0: u64, pub y0: u64, pub x1: u64, pub y1: u64 }
+pub struct Lot { pub x0: u64, pub y0: u64, pub x1: u64, pub y1: u64, pub front: u64 = 0 }
 
 /// The lot of a `kind` whose lowest tile is `tx`, `ty`.
 pub fn Kind.lot(k: Kind, tx: u64, ty: u64) -> Lot {
@@ -29,7 +30,7 @@ pub fn Kind.around(k: Kind, tx: u64, ty: u64) -> (u64, u64) {
     (tx.saturating_sub((wide - 1u64) / 2u64), ty.saturating_sub((deep - 1u64) / 2u64))
 }
 
-pub fn Building.lot(b: Building) -> Lot { b.kind.lot(b.tx, b.ty) }
+pub fn Building.lot(b: Building) -> Lot { Lot { front: b.turn, ..b.kind.lot(b.tx, b.ty) } }
 
 /// The building of a town whose lowest tile is `tx`, `ty`, finished or not.
 pub fn World.building_at(w: World, town: u64, tx: u64, ty: u64) -> Option<u64> {
@@ -66,10 +67,10 @@ pub fn Town.hall(t: Town) -> Lot {
     Kind.Hall.lot(tx, ty)
 }
 
-/// The middle tile, or the one before the middle.
 /// How many tiles from what lies on a lot a tile is.
 pub fn Lot.off(l: Lot, tx: u64, ty: u64) -> u64 { std.num.max<u64>(std.num.max<u64>(l.x0.saturating_sub(tx), tx.saturating_sub(l.x1)), std.num.max<u64>(l.y0.saturating_sub(ty), ty.saturating_sub(l.y1))) }
 
+/// The middle tile, or the one before the middle.
 pub fn Lot.middle(l: Lot) -> (u64, u64) { ((l.x0 + l.x1) / 2u64, (l.y0 + l.y1) / 2u64) }
 
 pub fn Lot.tiles(l: Lot) -> Vec<(u64, u64)> {
@@ -91,11 +92,12 @@ pub fn Lot.meets(a: Lot, b: Lot, gap: u64) -> bool {
     a.x0 <= b.x1 + gap && b.x0 <= a.x1 + gap && a.y0 <= b.y1 + gap && b.y0 <= a.y1 + gap
 }
 
-/// A field and an orchard are walked over; everything else is walked round, and keeps a tile free all about it for that.
+/// A field and an orchard are walked over; everything else is walked round.
 pub fn Kind.walked_on(k: Kind) -> bool { k == .Farm || k == .Orchard }
 
-/// The tiles a row of `kind` leaves between two of its own.
-fn street_between(a: Kind, b: Kind) -> u64 { if a.walked_on() || b.walked_on() { 0u64 } else { 1u64 } }
+/// The tiles that stay free between two buildings. Houses stand wall to wall (`World.shuts` sees to the ways); only about
+/// the hall, where all go in and out, a tile is left on every side.
+fn street_between(a: Kind, b: Kind) -> u64 { if (a == .Hall || b == .Hall) && !a.walked_on() && !b.walked_on() { 1u64 } else { 0u64 } }
 
 /// From one building of a kind to the next in a row, in tiles.
 pub fn Kind.step(k: Kind) -> (i64, i64) {
@@ -114,8 +116,10 @@ pub enum Block {
     Taken(Option<Kind>)
     /// A wall is drawn there.
     Walled
-    /// Building there would shut the way round the building or the shrine next to it.
+    /// It would stand in the way that is kept round the hall, or round a shrine, which has no kind.
     Street(Option<Kind>)
+    /// Nobody could get to a building beside it any more, or, without a kind, to it or on past it.
+    Shuts(Option<Kind>)
 }
 
 /// How far beyond the line of the wall a camp or a quarry may be put, to be by what it works.
@@ -155,13 +159,19 @@ fn World.in_the_wall(w: World, town: u64, kind: Kind, lot: Lot) -> bool {
     kind == .Tower && t.wall > 0u64 && t.gate(lot.x0, lot.y0)
 }
 
-/// What keeps a `kind` of `town` off the tiles of `lot`, if anything does: a whole lot, or one tile of one.
+/// What keeps a `kind` of `town` off the tiles of `lot`, if anything does.
 pub fn World.blocked(w: World, land: Land, town: u64, kind: Kind, lot: Lot) -> Option<Block> {
     w.blocked_apart(land, town, kind, lot, .None)
 }
 
-/// The same, with building `skip` of `town` left out, as one that is being moved.
-pub fn World.blocked_apart(w: World, land: Land, town: u64, kind: Kind, lot: Lot, skip: Option<u64>) -> Option<Block> {
+/// The same, with building `skip` of `town` left out, as one that is being moved, and those of `more` taken already.
+pub fn World.blocked_apart(w: World, land: Land, town: u64, kind: Kind, lot: Lot, skip: Option<u64>, more: Vec<Lot> = []) -> Option<Block> {
+    if w.held(land, town, kind, lot, skip) is .Some(why) { return .Some(why) }
+    if w.shuts(land, town, kind, lot, skip, more) is .Some(whose) { .Some(.Shuts(whose)) } else { .None }
+}
+
+/// The same of the ground and of what stands there alone, for a whole lot or one tile of one: not whether it shuts a way.
+pub fn World.held(w: World, land: Land, town: u64, kind: Kind, lot: Lot, skip: Option<u64>) -> Option<Block> {
     if lot.x1 >= land.size || lot.y1 >= land.size { return .Some(.Far) }
     if !w.near_enough(town, kind, lot) { return .Some(.Far) }
     for y in lot.y0..=lot.y1 {
@@ -183,7 +193,7 @@ pub fn World.blocked_apart(w: World, land: Land, town: u64, kind: Kind, lot: Lot
     }
     for s in w.shrines {
         if lot.meets(s.lot(), 0u64) { return .Some(.Taken(.None)) }
-        if lot.meets(s.lot(), street_between(kind, .Hall)) { street = .Some(.Street(.None)) }
+        if lot.meets(s.lot(), street_between(.Hall, kind)) { street = .Some(.Street(.None)) }
     }
     street
 }
@@ -219,7 +229,7 @@ pub fn World.plot(w: World, land: Land, town: u64, kind: Kind, tx: u64, ty: u64)
 }
 
 /// Where the buildings of a row go: the first with its lowest tile at `from`, the last at `to` or short of it. A row runs
-/// the longer way, one street between each; fields fill the patch between the two, edge to edge. `QUEUE` at most.
+/// the longer way, wall to wall; fields fill the patch between the two. `QUEUE` at most.
 pub fn Kind.row(k: Kind, from: (u64, u64), to: (u64, u64)) -> Vec<(u64, u64)> {
     let (wide, deep) = k.cells()
     let (step_x, step_y) = (wide + street_between(k, k), deep + street_between(k, k))
@@ -271,11 +281,11 @@ pub fn World.walled(w: World, tx: u64, ty: u64) -> bool {
     false
 }
 
-/// Where one stands to go into what is on `lot`: an open tile beside it, the side toward the eye first; its middle when
-/// it is walled in.
+/// Where one stands to go into what is on `lot`: an open tile beside it, its front first; its middle when it is walled in.
 pub fn door(land: Land, walls: Vec<(u64, u64)>, lot: Lot) -> (u64, u64) {
     let ways: [(i64, i64); 8] = [(0i64, 1i64), (1i64, 0i64), (1i64, 1i64), (-1i64, 1i64), (1i64, -1i64), (-1i64, 0i64), (0i64, -1i64), (-1i64, -1i64)]
     let (mx, my) = lot.middle()
+    for at in lot.edge(lot.front) { if at.0 < land.size && at.1 < land.size && land.walkable(at.0, at.1) && !among(walls, at) { return at } }
     for far in 1..4i64 {
         for (dx, dy) in ways {
             let x = if dx > 0i64 { lot.x1.to_i64() + far } else if dx < 0i64 { lot.x0.to_i64() - far } else { mx.to_i64() }

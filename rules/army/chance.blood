@@ -1,0 +1,86 @@
+/// Whether soldiers sent somewhere would win there, as their captain tells it: the fight as it would go with the luck
+/// against them and with them. It looks at who stands there now and decides nothing.
+namespace realm.rules
+
+/// Wins even unlucky; wins only with luck; loses even lucky.
+@derive(Copy, Eq)
+pub enum Chance { Wins, Even, Loses }
+
+/// What both sides' luck is, in hundredths, when it runs against those sent and when it runs for them.
+priv const AGAINST: (u64, u64) = (85u64, 115u64)
+priv const FOR_THEM: (u64, u64) = (115u64, 85u64)
+
+/// How `send` of `town` would fare at `goal`; none where nobody stands against them.
+pub fn World.would_fare(w: World, town: u64, send: Troops, goal: Goal) -> Option<Chance> {
+    if send.total() == 0u64 { return .None }
+    match goal {
+        .Town(t) => {
+            if t == town || t >= w.towns.len() { return .None }
+            let them = w.towns[t]
+            .Some(w.against_soldiers(town, send, them.garrison(), them.wall_left(w.now), them.bows() + them.bows_up() / 2u64, w.arms(t)))
+        }
+        .Shrine(k) => {
+            if k >= w.shrines.len() || w.shrines[k].holder is .Some(h) && h == town { return .None }
+            let guard = w.guard(k)
+            if guard.total() == 0u64 { return .None }
+            .Some(w.against_soldiers(town, send, guard, 0u64, 0u64, Arms {}))
+        }
+        .Group(t, id) => {
+            if t == town || t >= w.towns.len() { return .None }
+            let .Some(i) = w.group_at(t, id) else { return .None }
+            .Some(w.against_soldiers(town, send, w.towns[t].groups[i].troops, 0u64, 0u64, w.arms(t)))
+        }
+        .Horde(id) => {
+            let .Some(k) = w.horde_at(id) else { return .None }
+            let h = w.hordes[k]
+            .Some(w.against_beasts(town, send, h.beast, h.many, h.life(), h.deals()))
+        }
+        .Tile(x, y) => {
+            for n in 0..w.lairs.len() {
+                let l = w.lairs[n]
+                if !l.lives(w.now) || w.lair_empty(n) || far_sq(l.tx, l.ty, x, y) > 2u64 { continue }
+                return .Some(w.against_beasts(town, send, l.beast, w.at_lair(n), l.beast.life(), l.beast.deals()))
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+priv fn World.against_soldiers(w: World, town: u64, send: Troops, def: Troops, wall: u64, bows: u64, theirs: Arms) -> Chance {
+    let ours = w.arms(town)
+    if storms_it(send, def, wall, bows, ours, theirs, AGAINST) { .Wins } else if storms_it(send, def, wall, bows, ours, theirs, FOR_THEM) { .Even } else { .Loses }
+}
+
+/// Whether the place is taken with each side's luck as given in every round.
+priv fn storms_it(send: Troops, def: Troops, wall: u64, bows: u64, ours: Arms, theirs: Arms, luck: (u64, u64)) -> bool {
+    let ex = Exchange { att: send, def, wall, att_sore: unhurt(), def_sore: unhurt(), bows, ours, theirs }
+    let rounds: Vec<Round> = []
+    let (mine, other) = luck
+    fought(mut ex, send, false, mut rounds, { => (mine, other) }) == .Took
+}
+
+priv fn World.against_beasts(w: World, town: u64, send: Troops, beast: Beast, many: u64, life: u64, deals: u64) -> Chance {
+    let arms = w.arms(town)
+    if send.clears(beast, many, life, deals, arms, AGAINST) { .Wins } else if send.clears(beast, many, life, deals, arms, FOR_THEM) { .Even } else { .Loses }
+}
+
+/// Whether these fell all of so many beasts, as the rounds of that fight go (horde.blood), with the soldiers' lives
+/// taken together: the fewer of them stand, the less they deal.
+priv fn Troops.clears(t: Troops, beast: Beast, many: u64, life: u64, deals: u64, arms: Arms, luck: (u64, u64)) -> bool {
+    let whole = 0u64
+    for u in soldiery() { whole += t.of(u) * takes(u) * 100u64 }
+    if whole == 0u64 || many == 0u64 { return many == 0u64 }
+    let blows = t.hands_on(beast, arms) + t.shots_on(beast, arms, false, 0u64)
+    let left = whole
+    let dealt = 0u64
+    for _ in 0..BOUTS {
+        dealt += blows * luck.0 / BLOWS * (left * 100u64 / whole) / 100u64
+        let alive = many - std.num.min<u64>(dealt / (life * 100u64), many)
+        if alive == 0u64 { return true }
+        let blow = alive * deals * luck.1 * 10u64 / BLOWS * t.numbs_of(alive) / 100u64 * arms.hurt / 100u64 * t.sheltered() / 100u64
+        left = left.saturating_sub(std.num.max<u64>(blow, 1u64))
+        if left == 0u64 { return false }
+    }
+    false
+}

@@ -24,6 +24,10 @@ pub enum Order {
     Feed(Rations)
     /// The next level of the wall.
     Wall
+    /// The next step of land about the town.
+    Claim
+    /// The bought wall moved out to the land the town has claimed.
+    WallOut
     /// A line of wall where it is drawn.
     Fence(Fence)
     /// Soldiers to a tile, a town, a shrine or after a group: see troops.blood.
@@ -92,6 +96,12 @@ pub enum Refused {
     /// No way can be made there; another one is still being made.
     NoSpan
     Spanning
+    /// The land there would meet another town or leave the map.
+    NoLand
+    /// Too few villagers live here yet to claim another step.
+    TooFew
+    /// There is no bought wall to move out.
+    NoWall
 }
 
 /// No order names more of anything than this.
@@ -142,6 +152,39 @@ pub fn wall_price(level: u64) -> Price {
     if level <= 1u64 { Price { wood: 300u64, secs: 2u64 * HOUR } } else { Price { wood: 100u64, stone: 600u64, secs: 6u64 * HOUR } }
 }
 
+/// What the next step of land costs, in whole resources and seconds.
+pub fn claim_price(step: u64) -> Price {
+    match step {
+        1u64 => Price { wood: 150u64, food: 150u64, gold: 60u64, secs: HOUR }
+        2u64 => Price { wood: 300u64, food: 300u64, gold: 150u64, secs: 2u64 * HOUR }
+        _ => Price { wood: 600u64, food: 500u64, gold: 300u64, secs: 3u64 * HOUR }
+    }
+}
+
+/// What moving the wall out to the claimed land costs: half of each wall it has, laid out again, in two hours.
+pub fn wall_out_price(t: Town) -> Price {
+    if t.wall == 0u64 { return Price { secs: 2u64 * HOUR } }
+    let out = Price { secs: 2u64 * HOUR }
+    for level in 1..=t.wall {
+        let half = wall_price(level).quarters(2u64)
+        out = Price { wood: out.wood + half.wood, food: out.food + half.food, stone: out.stone + half.stone, gold: out.gold + half.gold, secs: 2u64 * HOUR }
+    }
+    out
+}
+
+/// Whether the next step of land about `town` stays on the map and clear of every other town's reach by two tiles.
+fn World.can_claim(w: World, land: Land, town: u64) -> bool {
+    let t = w.towns[town]
+    let next = t.reach() + CLAIM
+    if t.tx < next || t.ty < next || t.tx + next >= land.size || t.ty + next >= land.size { return false }
+    for i in 0..w.towns.len() {
+        if i == town { continue }
+        let o = w.towns[i]
+        if t.steps(o.tx, o.ty) <= next + o.reach() + 2u64 { return false }
+    }
+    true
+}
+
 /// The carts that a load takes.
 pub fn carts_for(g: Goods) -> u64 { (g.total() + LOAD - 1u64) / LOAD }
 
@@ -184,6 +227,23 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
             if w.towns[town].wall >= TOP_WALL || w.towns[town].walling > 0u64 { return .Some(.Top) }
             if w.busy(town) >= QUEUE { return .Some(.BuildersBusy) }
             w.towns[town].lacks(wall_price(w.towns[town].wall + 1u64), w.now)
+        }
+        .Claim => {
+            let t = w.towns[town]
+            if t.land >= TOP_LAND || t.claiming > 0u64 { return .Some(.Top) }
+            let step = t.land + 1u64
+            if t.level < step { return .Some(.HallFirst(step)) }
+            if step == 1u64 && t.villagers < 12u64 { return .Some(.TooFew) }
+            if w.busy(town) >= QUEUE { return .Some(.BuildersBusy) }
+            if !w.can_claim(land, town) { return .Some(.NoLand) }
+            t.lacks(claim_price(step), w.now)
+        }
+        .WallOut => {
+            let t = w.towns[town]
+            if t.wall == 0u64 { return .Some(.NoWall) }
+            if t.walling > 0u64 || t.moving_wall > 0u64 || t.wall_out >= t.land { return .Some(.Top) }
+            if w.busy(town) >= QUEUE { return .Some(.BuildersBusy) }
+            t.lacks(wall_out_price(t), w.now)
         }
         .Fence(f) => w.fence_refusal(land, town, f)
         .Send(from, troops, goal) => w.send_refusal(land, town, from, troops, goal)
@@ -263,6 +323,7 @@ fn World.raided_since(w: World, town: u64, at: u64) -> bool {
 /// How many things a town is building.
 pub fn World.busy(w: World, town: u64) -> u64 {
     w.towns[town].building() + (if w.towns[town].raising > 0u64 { 1u64 } else { 0u64 }) + (if w.towns[town].walling > 0u64 { 1u64 } else { 0u64 })
+        + (if w.towns[town].claiming > 0u64 { 1u64 } else { 0u64 }) + (if w.towns[town].moving_wall > 0u64 { 1u64 } else { 0u64 })
 }
 
 /// Does `order` for a town at the world's present moment, or says why not.
@@ -307,8 +368,19 @@ pub fn World.order(mut w: World, land: Land, town: u64, order: Order) -> Option<
         .Feed(r) => { w.towns[town].settle(now); w.towns[town].rations = r }
         .Wall => {
             let price = wall_price(w.towns[town].wall + 1u64)
+            if w.towns[town].wall == 0u64 { w.towns[town].wall_out = w.towns[town].land }
             w.towns[town].pay(price, now)
             w.towns[town].walling = now + price.secs
+        }
+        .Claim => {
+            let price = claim_price(w.towns[town].land + 1u64)
+            w.towns[town].pay(price, now)
+            w.towns[town].claiming = now + price.secs
+        }
+        .WallOut => {
+            let price = wall_out_price(w.towns[town])
+            w.towns[town].pay(price, now)
+            w.towns[town].moving_wall = now + price.secs
         }
         .Fence(f) => w.fence(land, town, f)
         .Send(from, troops, goal) => { let _ = w.send(land, town, from, troops, goal) }

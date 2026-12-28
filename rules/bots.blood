@@ -8,7 +8,8 @@ pub fn World.free_plot(w: World, land: Land, town: u64, kind: Kind) -> Option<(u
     let cx = t.tx
     let cy = t.ty
     let (wide, deep) = kind.cells()
-    let out = if kind.outlying() { RING + OUTLYING } else { RING }
+    let reach = t.reach()
+    let out = if kind.outlying() { reach + OUTLYING } else { reach }
     let rx0 = cx.saturating_sub(out)
     let ry0 = cy.saturating_sub(out)
     let rx1 = cx + out + wide - 1u64
@@ -59,8 +60,10 @@ pub fn World.free_plot(w: World, land: Land, town: u64, kind: Kind) -> Option<(u
     // Outlying lots just outside the ring must keep clear of every other town.
     let close = zeros(cells)
     if kind.outlying() {
-        let rad = RING + 1u64
-        for o in w.towns { fill_rect(mut close, gw, rx0, ry0, rx1, ry1, o.tx.saturating_sub(rad), o.ty.saturating_sub(rad), o.tx + rad, o.ty + rad) }
+        for o in w.towns {
+            let rad = o.reach() + 1u64
+            fill_rect(mut close, gw, rx0, ry0, rx1, ry1, o.tx.saturating_sub(rad), o.ty.saturating_sub(rad), o.tx + rad, o.ty + rad)
+        }
     }
     let close_pref: Vec<u64> = if kind.outlying() { pref_of(close, gw, gh) } else { [] }
     let plots = Plots { rx0, ry0, pw: gw + 1u64, blk: pref_of(blocked, gw, gh), close: close_pref }
@@ -79,7 +82,7 @@ pub fn World.free_plot(w: World, land: Land, town: u64, kind: Kind) -> Option<(u
             // A tower goes to the edge of the town, from where it sees the most.
             // Every town begins at another corner, and none has two towers side by side.
             let d = if kind == .Tower {
-                let corner = (if dx > RING { 1u64 } else { 0u64 }) + (if dy > RING { 2u64 } else { 0u64 })
+                let corner = (if dx > reach { 1u64 } else { 0u64 }) + (if dy > reach { 2u64 } else { 0u64 })
                 let beside = 0u64
                 for at in towers { if far_sq(at.0, at.1, tx, ty) < 64u64 { beside = 2000u64 } }
                 1000u64.saturating_sub(d) + mix(w.seed, town, 91u64 + corner) % 8u64 * 90u64 + beside
@@ -145,10 +148,11 @@ priv fn Plots.allows(p: Plots, t: Town, kind: Kind, tx: u64, ty: u64, wide: u64,
     let (bx, by) = (ax + wide - 1u64, ay + deep - 1u64)
     if rect_count(p.blk, p.pw, ax, ay, bx, by) > 0u64 { return false }
     let free: u64 = if kind.walked_on() { 1u64 } else { 2u64 }
+    let reach = t.reach()
     let far0 = std.num.max<u64>(apart(t.tx, tx), apart(t.ty, ty))
     let far1 = std.num.max<u64>(apart(t.tx, tx + wide - 1u64), apart(t.ty, ty + deep - 1u64))
-    if far0 + free <= RING && far1 + free <= RING { return true }
-    if !kind.outlying() || far0 > RING + OUTLYING || far1 > RING + OUTLYING { return false }
+    if far0 + free <= reach && far1 + free <= reach { return true }
+    if !kind.outlying() || far0 > reach + OUTLYING || far1 > reach + OUTLYING { return false }
     rect_count(p.close, p.pw, ax, ay, bx, by) == 0u64
 }
 
@@ -159,7 +163,7 @@ priv const ABOUT: u64 = 6u64
 priv struct Riches { wide: u64, sums: Vec<u64> }
 
 priv fn World.riches(w: World, land: Land, town: u64, kind: Kind) -> Riches {
-    let far = RING + OUTLYING + ABOUT
+    let far = w.towns[town].reach() + OUTLYING + ABOUT
     let wide = far * 2u64 + 2u64
     let sums = zeros(wide * wide)
     let (cx, cy) = (w.towns[town].tx, w.towns[town].ty)
@@ -276,6 +280,17 @@ priv fn World.bot_dearest(w: World, town: u64) -> Price {
     }
     if t.standing(.Barracks) > 0u64 && t.standing(.Tower) < TOWERS { p = bot_max_price(p, building_price(.Tower, 1u64)) }
     if t.standing(.Barracks) > 0u64 && t.wall < TOP_WALL && t.walling == 0u64 { p = bot_max_price(p, wall_price(t.wall + 1u64)) }
+    if t.land < TOP_LAND && t.claiming == 0u64 && t.level >= t.land + 1u64 {
+        let many = match t.land { 0u64 => 24u64, 1u64 => 40u64, _ => 60u64 }
+        if t.villagers > many {
+            let price = claim_price(t.land + 1u64)
+            p = bot_max_price(p, Price { wood: price.wood * 2u64, food: price.food * 2u64, stone: price.stone * 2u64, gold: price.gold * 2u64, secs: 0u64 })
+        }
+    }
+    if t.wall > 0u64 && t.wall_out < t.land && t.walling == 0u64 && t.moving_wall == 0u64 {
+        let price = wall_out_price(t)
+        p = bot_max_price(p, Price { wood: price.wood * 2u64, food: price.food * 2u64, stone: price.stone * 2u64, gold: price.gold * 2u64, secs: 0u64 })
+    }
     if t.standing(.Barracks) > 0u64 || t.bot_pending(.Barracks) {
         p = bot_max_price(p, unit_price(.Spearman))
         p = bot_max_price(p, unit_price(.Archer))
@@ -316,7 +331,7 @@ priv fn World.bot_cap(w: World, town: u64) -> [u64; 4] {
 /// Whether there are still rocks to work within reach of where a quarry may go.
 priv fn World.bot_rocks(w: World, land: Land, town: u64) -> bool {
     let t = w.towns[town]
-    let near = RING + OUTLYING + ABOUT
+    let near = t.reach() + OUTLYING + ABOUT
     let size = land.size
     let x0 = t.tx.saturating_sub(near)
     let y0 = t.ty.saturating_sub(near)
@@ -443,13 +458,38 @@ priv fn World.feed_habit(mut w: World, land: Land, town: u64, plenty: u64) {
     if to != t.rations { let _ = w.order(land, town, .Feed(to)) }
 }
 
+/// Claims the next step of land when a town wants it and has twice the price, and moves its wall out when it has twice
+/// that price.
+priv fn World.bot_expand(mut w: World, land: Land, town: u64, cramped: bool) {
+    let now = w.now
+    let t = w.towns[town]
+    if t.land < TOP_LAND && t.claiming == 0u64 {
+        let many = match t.land { 0u64 => 24u64, 1u64 => 40u64, _ => 60u64 }
+        if (cramped || t.villagers > many) && w.refusal(land, town, .Claim) is .None {
+            let price = claim_price(t.land + 1u64)
+            let afford = for r in resources() { if t.parts(r, now) < price.of(r) * PART * 2u64 { break false } } else { true }
+            if afford { let _ = w.order(land, town, .Claim) }
+        }
+    }
+    let t = w.towns[town]
+    if t.wall > 0u64 && t.wall_out < t.land && t.walling == 0u64 && t.moving_wall == 0u64 && w.refusal(land, town, .WallOut) is .None {
+        let price = wall_out_price(t)
+        let afford = for r in resources() { if t.parts(r, now) < price.of(r) * PART * 2u64 { break false } } else { true }
+        if afford { let _ = w.order(land, town, .WallOut) }
+    }
+}
+
 fn World.think(mut w: World, land: Land, town: u64) {
     w.share_hands(land, town)
     let now = w.now
     // What the town needs to stand and work first.
     let cap = w.bot_cap(town)
+    let cramped = false
     for kind in [Kind.LumberCamp, Kind.House, Kind.Farm, Kind.Quarry, Kind.Barracks, Kind.Storehouse, Kind.Stable, Kind.Tower] {
-        if w.wants(land, town, kind, cap) && w.try_build(land, town, kind) { break }
+        if w.wants(land, town, kind, cap) {
+            if w.try_build(land, town, kind) { break }
+            if w.free_plot(land, town, kind) is .None { cramped = true }
+        }
     }
     w.feed_habit(land, town, cap[1u64])
     let reserve = w.bot_reserve(town)
@@ -471,6 +511,7 @@ fn World.think(mut w: World, land: Land, town: u64) {
         let _ = w.order(land, town, .Upgrade)
     }
     if w.towns[town].standing(.Barracks) > 0u64 && w.roll(if w.temper(town) == .Careful { 3u64 } else { 10u64 }) == 0u64 { let _ = w.order(land, town, .Wall) }
+    w.bot_expand(land, town, cramped)
     w.trade_habit(land, town)
     w.craft_habit(land, town)
     w.raid_habit(land, town)

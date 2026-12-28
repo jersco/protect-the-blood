@@ -105,6 +105,8 @@ pub enum TroopsMsg {
     Stay, Home, LetGo
     /// Every company there is.
     All
+    /// Of the one chosen half are told, or a single one; they are a company of their own; and all chosen are one again.
+    Half, One, Split, Join
 }
 
 fn App.on_troops(mut s: App, msg: TroopsMsg) {
@@ -120,7 +122,7 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             let (a, b) = (r.on(a.0, a.1), r.on(b.0, b.1))
             // Held still and let go: no frame.
             if std.f32.abs(a.0 - b.0) < 6.0 && std.f32.abs(a.1 - b.1) < 6.0 { return }
-            let found = s.framed(a, b, turn)
+            let (found, men) = s.framed(a, b, turn)
             // A frame round nobody leaves those chosen as they are.
             if found.len() == 0u64 && s.workers_framed(a, b, turn).len() == 0u64 && (s.chosen.len() > 0u64 || s.workers.len() > 0u64) { return }
             if !more { s.chosen.clear() }
@@ -128,7 +130,19 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             s.only = .None
             s.refusal = ""
             s.picked = .None
-            if s.chosen.len() > 0u64 { s.stamped = []; s.workers = []; return }
+            s.few = .None
+            if s.chosen.len() > 0u64 {
+                s.stamped = []
+                s.workers = []
+                // Round some of one company only those are chosen, unless it was all but a few that stood out of it.
+                if s.chosen.len() == 1u64 && found.len() == 1u64 {
+                    let id = s.chosen[0u64]
+                    let all = 0u64
+                    for m in s.map.files.men { if m.town == 0u64 && m.group == id { all += 1u64 } }
+                    if men.len() * 3u64 < all * 2u64 { s.choose_few(id, men) }
+                }
+                return
+            }
             // No soldier in it: then it is for the villagers.
             let hands = s.workers_framed(a, b, turn)
             if more { for who in s.workers { if !hands.contains(who) { hands.push(who) } } }
@@ -156,6 +170,7 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             s.hauled = id is .Some(_)
             let .Some(one) = id else { return }
             s.chosen = [one]
+            s.few = .None
             s.only = .None
             s.refusal = ""
             s.workers = []
@@ -172,7 +187,11 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             else if s.duty_at(tap) is .Some(duty) { s.send_workers(duty) }
             else { let _ = s.place_workers(tap) }
         }
-        .Only(kind) => { s.only = kind; s.refusal = "" }
+        .Only(kind) => { s.only = kind; s.few = .None; s.refusal = "" }
+        .Half => { s.halve(false); s.refusal = "" }
+        .One => { s.halve(true); s.refusal = "" }
+        .Split => s.split()
+        .Join => s.gather()
         .Stay => {
             for id in s.chosen.clone() {
                 if s.kept.world.group_at(0u64, id) is .Some(i) { let g = s.kept.world.towns[0u64].groups[i]; let at = (g.tx, g.ty); let _ = s.tell(id, .Tile(at.0, at.1)) }
@@ -188,7 +207,7 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             s.hand = .None
             s.stamped = []
         }
-        .LetGo => { s.chosen.clear(); s.only = .None; s.refusal = "" }
+        .LetGo => { s.chosen.clear(); s.few = .None; s.only = .None; s.refusal = "" }
     }
 }
 
@@ -200,9 +219,10 @@ fn App.look_company(mut s: App, mut cmds: ui.Cmds<Msg>) {
     if s.kept.world.group_at(0u64, id) is .Some(i) { let g = s.kept.world.towns[0u64].groups[i]; s.go_to((g.tx, g.ty), 1.5, mut cmds) }
 }
 
-/// The companies of yours with somebody in the frame from `a` to `b`, as the ground turned `turn` degrees has them.
-priv fn App.framed(s: App, a: (f32, f32), b: (f32, f32), turn: f32) -> Vec<u64> {
+/// The companies of yours with somebody in the frame from `a` to `b`, and who of them is in it, as the ground turned `turn` degrees has them.
+priv fn App.framed(s: App, a: (f32, f32), b: (f32, f32), turn: f32) -> (Vec<u64>, Vec<u64>) {
     let out: Vec<u64> = []
+    let men: Vec<u64> = []
     // Somebody is in it with their body, not only with their feet.
     let (top, foot) = (std.num.min<f32>(a.1, b.1), std.num.max<f32>(a.1, b.1) + 12.0)
     let (sprites, walks) = s.map.world.within(a.0, top, b.0, foot, s.beat, turn, s.beat - s.map.at)
@@ -210,9 +230,12 @@ priv fn App.framed(s: App, a: (f32, f32), b: (f32, f32), turn: f32) -> Vec<u64> 
         if i >= s.map.ground && i - s.map.ground < s.map.stands.len() && s.map.stands[i - s.map.ground] is .Company(t, id) && t == 0u64 && !out.contains(id) { out.push(id) }
     }
     for k in walks {
-        if k / 3u64 < s.map.walkers.len() && s.map.walkers[k / 3u64] is .Company(t, id, _, _, _, _) && t == 0u64 && !out.contains(id) { out.push(id) }
+        if k / 3u64 < s.map.walkers.len() && s.map.walkers[k / 3u64] is .Company(t, id, _, _, _, _) && t == 0u64 {
+            if !out.contains(id) { out.push(id) }
+            if s.man_of(k) is .Some(who) && !men.contains(who) { men.push(who) }
+        }
     }
-    out
+    (out, men)
 }
 
 /// Whether the picture of `s` lies `x` right of the pointer and `y` below its foot, as `life.holds` has it for a tap.
@@ -320,7 +343,14 @@ fn App.tap_troops(mut s: App, tap: life.Tap) -> bool {
         s.last_pick = .Some(.Company(id))
         s.last_pick_at = tap.time
         let same = s.chosen.len() == 1u64 && s.chosen[0u64] == id
-        s.chosen = if same { [] } else { [id] }
+        // Again on one of them: that one alone; and on the same one, all of them.
+        if same && tap.walk is .Some(k) && s.man_of(k) is .Some(who) {
+            let alone = if s.few is .Some(f) { s.few_now() is .Some(_) && f.men.len() == 1u64 && f.men[0u64] == who } else { false }
+            s.choose_few(id, if alone { [] } else { [who] })
+        } else {
+            s.few = .None
+            s.chosen = if same { [] } else { [id] }
+        }
         s.only = .None
         s.picked = .None
         s.refusal = ""
@@ -391,7 +421,8 @@ priv fn App.company_in_view(s: App, g: rules.Group, v: life.MeshView) -> bool {
 }
 
 /// How far from where they are sent each company of several stands, in tiles, so that none stands on another.
-priv const APART: [(i64, i64); 12] = [(0i64, 0i64), (2i64, 0i64), (0i64, 2i64), (-2i64, 0i64), (0i64, -2i64), (2i64, 2i64), (-2i64, 2i64), (2i64, -2i64), (-2i64, -2i64), (4i64, 0i64), (0i64, 4i64), (-4i64, 0i64)]
+priv const APART: [(i64, i64); 24] = [(0i64, 0i64), (2i64, 0i64), (0i64, 2i64), (-2i64, 0i64), (0i64, -2i64), (2i64, 2i64), (-2i64, 2i64), (2i64, -2i64), (-2i64, -2i64), (4i64, 0i64), (0i64, 4i64), (-4i64, 0i64),
+    (0i64, -4i64), (4i64, 2i64), (-4i64, 2i64), (4i64, -2i64), (-4i64, -2i64), (2i64, 4i64), (-2i64, 4i64), (2i64, -4i64), (-2i64, -4i64), (4i64, 4i64), (-4i64, 4i64), (4i64, -4i64)]
 
 /// Sends everybody chosen, or those of one kind among them, who then are the ones chosen.
 fn App.head(mut s: App, goal: rules.Goal) {
@@ -422,8 +453,10 @@ fn App.head(mut s: App, goal: rules.Goal) {
 priv fn App.tell(mut s: App, id: u64, goal: rules.Goal) -> Result<u64, str> {
     let .Some(i) = s.kept.world.group_at(0u64, id) else { return .Err("") }
     let all = s.kept.world.towns[0u64].groups[i].troops
-    let troops = if s.only is .Some(u) { rules.Troops {}.with(u, all.of(u)) } else { all }
+    let some = s.few_now()
+    let troops = if some is .Some(few) { few } else if s.only is .Some(u) { rules.Troops {}.with(u, all.of(u)) } else { all }
     if troops.total() == 0u64 { return .Err("") }
+    if some is .Some(_) { s.fall_out(id) }
     if s.kept.world.order(s.land, 0u64, .Send(.Group(id), troops, goal)) is .Some(no) { return .Err(why_not(no)) }
     s.dirty = true
     .Ok(if troops == all { id } else { s.kept.world.groups_made })
@@ -464,6 +497,8 @@ fn App.chosen_card_for(s: App, mut v: ui.View<Msg>, e: vein.Env, ids: Vec<u64>, 
         else if s.mouse { " Click where they should go." }
         else { " Tap to send them." }
     let kinds: Vec<rules.Unit> = [u for u in rules.soldiery() if all.of(u) > 0u64]
+    let few = s.few_now()
+    if few is .Some(t) && ids.len() == 1u64 { title = "${many_words(t)} of ${all.total()}" }
     let picture = ""
     let most = 0u64
     for u in rules.soldiery() {
@@ -473,12 +508,21 @@ fn App.chosen_card_for(s: App, mut v: ui.View<Msg>, e: vein.Env, ids: Vec<u64>, 
     s.folder(mut v, e, "chosen", picture, title, "${many_words(all)}.$there$next", .Troops(.LetGo)) { mut v =>
         // One row: who of them is told, and what can be told them without the map.
         let keys: Vec<Key> = []
-        if kinds.len() > 1u64 {
-            keys.push(Key { key: "all", words: "All ${all.total()}", said: "All of them", tap: .Troops(.Only(.None)), strong: s.only is .None, picture: "horn" })
-            for u in kinds {
+        if kinds.len() > 1u64 || few is .Some(_) {
+            keys.push(Key { key: "all", words: "All ${all.total()}", said: "All of them", tap: .Troops(.Only(.None)), strong: s.only is .None && few is .None, picture: "horn" })
+            if kinds.len() > 1u64 { for u in kinds {
                 let name = match u { .Spearman => "Spears", .Archer => "Archers", _ => "Riders" }
                 keys.push(Key { key: name, words: "${all.of(u)}", said: "Only the ${all.of(u)} ${name}", tap: .Troops(.Only(.Some(u))), strong: s.only == .Some(u), picture: unit_picture(u) })
+            } }
+        }
+        if ids.len() > 1u64 { keys.push(Key { key: "join", words: "Join", said: "Make them one company", tap: .Troops(.Join), picture: "folk" }) }
+        else if all.total() > 1u64 && !fighting {
+            let told = if few is .Some(t) { t.total() } else if s.only is .Some(u) { all.of(u) } else { all.total() }
+            if told > 1u64 {
+                keys.push(Key { key: "half", words: "Half", said: "Only half of them", tap: .Troops(.Half), picture: "guard" })
+                keys.push(Key { key: "one", words: "One", said: "Only one of them", tap: .Troops(.One), picture: picture.clone() })
             }
+            keys.push(Key { key: "split", words: "Split", said: if told < all.total() { "Make those $told a company of their own" } else { "Make two companies of them" }, tap: .Troops(.Split), picture: "leap" })
         }
         if moving { keys.push(Key { key: "stay", words: "Stop", said: "Stay here", tap: .Troops(.Stay), picture: "guard" }) }
         if away { keys.push(Key { key: "home", words: "Home", said: "Home", tap: .Troops(.Home), picture: "hall" }) }
@@ -588,6 +632,9 @@ fn App.marks(s: App, mut v: ui.View<Msg>) -> life.World {
     // What is chosen, where it is bound, what the mouse is over: each springs in when it changes.
     let who = 7u64
     for id in s.chosen { who = rules.mix(who, id, 1u64) }
+    // Some of a company: each of those has a ring, and the company none.
+    let some = s.few_now() is .Some(_)
+    if some && s.few is .Some(f) { for one in f.men { who = rules.mix(who, one, 4u64) } }
     for one in s.workers { who = rules.mix(who, one, 2u64) }
     if other is .Some((t, id)) { who = rules.mix(who, t, id + 3u64) }
     if s.chosen_point() is .Some((x, y)) { who = rules.mix(who, x.to_bits().to_u64(), y.to_bits().to_u64()) }
@@ -617,12 +664,12 @@ fn App.marks(s: App, mut v: ui.View<Msg>) -> life.World {
         if !(s.map.walkers[k] is .Company(t, id, _, _, _, _) && (t == 0u64 && s.chosen.contains(id) || other is .Some((ot, oid)) && ot == t && oid == id)) { continue }
         // The middle one of the three is the person.
         let walk = s.map.world.walks[k * 3u64 + 1u64]
-        if walk.sprite.ahead >= ALOFT { continue }
+        if walk.sprite.ahead >= ALOFT || some && !s.is_told(s.chosen[0u64], k * 3u64) { continue }
         let bend = out.bends.len().to_u32()
         for b in walk.bend..(walk.bend + walk.bends) { out.bends.push(life.Bend { first: 0u32, back: 0u32, ..s.map.world.bends[b.to_u64()] }) }
-        out.walks.push(life.Walk { sprite: life.mark(.Foot, MARK_PX, walk.sprite.x, walk.sprite.y, walk.sprite.lift, ring_wide(walk.sprite), faint, came_at(came)), first: 0u32, steps: 1u32, bend, ..walk })
+        out.walks.push(life.Walk { sprite: life.mark(if some { .Ring } else { .Foot }, MARK_PX, walk.sprite.x, walk.sprite.y, walk.sprite.lift, ring_wide(walk.sprite), if some { light } else { faint }, came_at(came)), first: 0u32, steps: 1u32, bend, ..walk })
     }
-    for id in s.chosen { s.company_ring(mut out, 0u64, id, light, came) }
+    if !some { for id in s.chosen { s.company_ring(mut out, 0u64, id, light, came) } }
     if other is .Some((t, id)) { s.company_ring(mut out, t, id, light, came) }
     for id in s.chosen {
         let .Some(i) = s.kept.world.group_at(0u64, id) else { continue }

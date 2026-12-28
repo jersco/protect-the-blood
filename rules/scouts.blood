@@ -1,0 +1,759 @@
+/// Scouts who ride out from a town to open the land about it: each a lone rider on the map, choosing places just
+/// beyond what is known that open the most new land for the ride, and turning from danger by night or day.
+namespace realm.rules
+
+/// How fast a scout rides: three fifths of a foot pace to a tile.
+pub const SCOUT_PACE: u64 = PACE * 3u64 / 5u64
+/// How far round itself a scout sees, in tiles.
+pub const SCOUT_LOOK: u64 = 7u64
+/// The most tiles a scout remembers behind itself, for the track shown on the map.
+pub const SCOUT_TRAIL: u64 = 40u64
+/// The high part of the number a scout's rider is drawn by, apart from every company's.
+pub const RANGER_ID: u64 = 0x8000000000000000u64
+
+/// How near a known living lair a scout will not choose to go, in tiles.
+const SCOUT_LAIR: u64 = 8u64
+/// How near another town's wall, a horde or foreign soldiers it will not choose to go.
+const SCOUT_ODD: u64 = 6u64
+/// How near a threat a scout turns away, and how near a town it is within to ride home at dusk.
+const SCOUT_DANGER: u64 = 6u64
+const SCOUT_HOME: u64 = 40u64
+/// How many tiles before its goal a scout chooses the next, how many candidates are looked at, and how many ways are
+/// tried from among them.
+const SCOUT_AHEAD: u64 = 5u64
+const SCOUT_CANDIDATES: u64 = 64u64
+const SCOUT_TRIES: u64 = 4u64
+/// Tiles across one square of the coarse land the choice of a goal is made on, and how many of those squares about
+/// a goal count as the unknown land it opens.
+const SCOUT_CELL: u64 = 4u64
+const SCOUT_OPEN: u64 = 7u64
+/// How near another scout's goal makes a choice less worth it, and the least share of its worth it keeps.
+const SCOUT_SPREAD: u64 = 12u64
+/// The cost in tiles of a goal behind a scout, and the constant added to the way there.
+const SCOUT_TURN: u64 = 12u64
+const SCOUT_DAY: u64 = 8u64
+/// The hour scouts ride home or camp, and the hour they set out again.
+const SCOUT_DUSK: u64 = 18u64
+const SCOUT_DAWN: u64 = 6u64
+
+/// A scout out on the land. `way` are the tiles still to walk, the next one last; `since` is when it left the last
+/// tile and `next` when it reaches the next. `home` says it is bound home; `seen_from` is the last square it opened
+/// the land from; `trail` is the last tiles it crossed, newest last.
+@derive(std.Json)
+pub struct Ranger {
+    pub id: u64
+    pub town: u64
+    pub tx: u64
+    pub ty: u64
+    pub way: Vec<u64> = []
+    pub since: u64 = 0
+    pub next: u64 = 0
+    pub home: bool = false
+    pub seen_from: u64 = NOWHERE
+    pub trail: Vec<u64> = []
+}
+
+/// The number the rider of a scout is drawn by.
+pub fn ranger_key(id: u64) -> u64 { RANGER_ID | id }
+
+/// Where a scout by its town and drawn number is in the world, if it is still out.
+pub fn World.ranger_of_key(w: World, town: u64, key: u64) -> Option<u64> {
+    for i in 0..w.rangers.len() {
+        if w.rangers[i].town == town && ranger_key(w.rangers[i].id) == key { return .Some(i) }
+    }
+    .None
+}
+
+/// Where a scout of a town by its number is, if it is still out.
+pub fn World.ranger_of(w: World, town: u64, id: u64) -> Option<u64> {
+    for i in 0..w.rangers.len() {
+        if w.rangers[i].town == town && w.rangers[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// What the land is known to be through one town: what its people see from the start, its own walking, and what its
+/// watchtowers and shrines look over. Bit one for a tile that is known.
+struct ScoutMap { known: Vec<u8>, size: u64 }
+
+fn scout_map(w: World, land: Land, town: u64) -> ScoutMap {
+    let size = land.size
+    let known: Vec<u8> = Vec.filled<u8>(size * size, 0u8)
+    for s in land.sites {
+        if s.sight == 0u64 { continue }
+        let reach = s.sight + 6u64
+        let x0 = s.tx.saturating_sub(reach)
+        let y0 = s.ty.saturating_sub(reach)
+        let x1 = std.num.min<u64>(s.tx + reach + 1u64, size)
+        let y1 = std.num.min<u64>(s.ty + reach + 1u64, size)
+        for y in y0..y1 { for x in x0..x1 { if land.seen(x, y) > 0u64 { known[y * size + x] = 1u8 } } }
+    }
+    // What the town's own people have walked over opens `SCOUT_LOOK` tiles about each square.
+    let across = size / TROD + 1u64
+    for n in w.towns[town].trod {
+        let (cx, cy) = (std.num.min<u64>((n % across) * TROD + TROD / 2u64, size - 1u64), std.num.min<u64>((n / across) * TROD + TROD / 2u64, size - 1u64))
+        scout_reveal(mut known, size, cx, cy, SCOUT_LOOK)
+    }
+    for b in w.towns[town].buildings {
+        if b.kind == .Tower && b.ready == 0u64 { scout_reveal(mut known, size, b.tx, b.ty, TOWER_LOOKS) }
+    }
+    for s in w.shrines {
+        if s.holder is .Some(h) && h == town {
+            let r = WATCH * WATCH
+            for y in s.ty.saturating_sub(WATCH)..std.num.min<u64>(s.ty + WATCH + 1u64, size) {
+                for x in s.tx.saturating_sub(WATCH)..std.num.min<u64>(s.tx + WATCH + 1u64, size) {
+                    if far_sq(x, y, s.tx, s.ty) <= r { known[y * size + x] = 1u8 }
+                }
+            }
+        }
+    }
+    ScoutMap { known, size }
+}
+
+priv fn scout_reveal(mut known: Vec<u8>, size: u64, cx: u64, cy: u64, reach: u64) {
+    let r = reach;
+    let x0 = cx.saturating_sub(r)
+    let y0 = cy.saturating_sub(r)
+    let x1 = std.num.min<u64>(cx + r + 1u64, size)
+    let y1 = std.num.min<u64>(cy + r + 1u64, size)
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if far_sq(x, y, cx, cy) <= r * r + r { known[y * size + x] = 1u8 }
+        }
+    }
+}
+
+priv fn scout_known(sm: ScoutMap, tx: u64, ty: u64) -> bool {
+    tx < sm.size && ty < sm.size && sm.known[ty * sm.size + tx] != 0u8
+}
+
+pub fn ranger_step_secs(land: Land, a: (u64, u64), b: (u64, u64)) -> u64 {
+    let far = (if a.0 != b.0 && a.1 != b.1 { 14u64 } else { 10u64 }) + land.toll([a, b])
+    far * SCOUT_PACE / 10u64
+}
+
+priv fn scout_mark(mut w: World, land: Land, town: u64, tx: u64, ty: u64, seen_from: u64) -> u64 {
+    let across = land.size / TROD + 1u64
+    let n = (ty / TROD) * across + tx / TROD
+    if n == seen_from { return seen_from }
+    if !w.towns[town].trod.contains(n) { w.towns[town].trod.push(n) }
+    n
+}
+
+/// Adds a tile to the scout's last tiles, keeping at most `SCOUT_TRAIL` of them.
+priv fn scout_track(mut w: World, land: Land, ri: u64, tx: u64, ty: u64) {
+    let tile = ty * land.size + tx
+    let n = w.rangers[ri].trail.len()
+    if n > 0u64 && w.rangers[ri].trail[n - 1u64] == tile { return }
+    w.rangers[ri].trail.push(tile)
+    while w.rangers[ri].trail.len() > SCOUT_TRAIL {
+        let _ = (try w.rangers[ri].trail.remove(0u64)).ok()
+    }
+}
+
+priv fn scout_schedule(mut w: World, land: Land, ri: u64) {
+    let n = w.rangers[ri].way.len()
+    if n == 0u64 { w.rangers[ri].next = 0u64; return }
+    let tile = w.rangers[ri].way[n - 1u64]
+    let to = (tile % land.size, tile / land.size)
+    let from = (w.rangers[ri].tx, w.rangers[ri].ty)
+    w.rangers[ri].since = w.now
+    w.rangers[ri].next = w.now + ranger_step_secs(land, from, to)
+}
+
+priv fn scout_aim(mut w: World, land: Land, ri: u64, move way: Vec<u64>) {
+    if way.len() == 0u64 {
+        w.rangers[ri].way = []
+        w.rangers[ri].next = 0u64
+        return
+    }
+    let tile = way[way.len() - 1u64]
+    let old = w.rangers[ri].way
+    let same = w.rangers[ri].next > w.now && old.len() > 0u64 && old[old.len() - 1u64] == tile
+    w.rangers[ri].way = way
+    if !same {
+        let to = (tile % land.size, tile / land.size)
+        let from = (w.rangers[ri].tx, w.rangers[ri].ty)
+        w.rangers[ri].since = w.now
+        w.rangers[ri].next = w.now + ranger_step_secs(land, from, to)
+    }
+}
+
+/// Sends every scout of a town that is at home out, one after another.
+pub fn World.scouts_out(mut w: World, land: Land, town: u64) {
+    if w.towns[town].bot || !w.towns[town].explores { return }
+    let made: Vec<u64> = []
+    while w.towns[town].scouts > 0u64 {
+        w.towns[town].scouts -= 1u64
+        let id = 1u64
+        for r in w.rangers { if r.id >= id { id = r.id + 1u64 } }
+        let (tx, ty) = (w.towns[town].tx, w.towns[town].ty)
+        let seen_from = scout_mark(mut w, land, town, tx, ty, NOWHERE)
+        w.rangers.push(Ranger { id, town, tx, ty, seen_from, trail: [ty * land.size + tx] })
+        made.push(w.rangers.len() - 1u64)
+    }
+    if made.len() == 0u64 { return }
+    let sm = scout_map(w, land, town)
+    for ri in made {
+        if ri >= w.rangers.len() { break }
+        let picked = scout_choose(w, land, town, ri, sm)
+        if picked.way.len() == 0u64 {
+            if !picked.open { w.scout_exhausted(land, town) }
+            continue
+        }
+        scout_aim(mut w, land, ri, move picked.way)
+    }
+}
+
+/// Calls every scout of a town home.
+pub fn World.scouts_home(mut w: World, land: Land, town: u64) {
+    w.towns[town].explores = false
+    let i = w.rangers.len()
+    while i > 0u64 {
+        i -= 1u64
+        if w.rangers[i].town != town { continue }
+        w.rangers[i].home = true
+        w.rangers[i].way = []
+        w.rangers[i].next = 0u64
+        if (w.rangers[i].tx, w.rangers[i].ty) == (w.towns[town].tx, w.towns[town].ty) {
+            w.towns[town].scouts += 1u64
+            let _ = (try w.rangers.remove(i)).ok()
+            continue
+        }
+        w.scout_route_home(land, i)
+    }
+    w.scout_clean_stalled(land, town)
+}
+
+/// Sends all scouts of a town home when there is nothing left to open, and says so once.
+fn World.scout_exhausted(mut w: World, land: Land, town: u64) {
+    if w.towns[town].explores {
+        w.towns[town].explores = false
+        w.tell(town, .Explored)
+    }
+    let i = w.rangers.len()
+    while i > 0u64 {
+        i -= 1u64
+        if w.rangers[i].town != town { continue }
+        w.rangers[i].home = true
+        w.rangers[i].way = []
+        w.rangers[i].next = 0u64
+        if (w.rangers[i].tx, w.rangers[i].ty) == (w.towns[town].tx, w.towns[town].ty) {
+            w.towns[town].scouts += 1u64
+            let _ = (try w.rangers.remove(i)).ok()
+            continue
+        }
+        w.scout_route_home(land, i)
+    }
+    w.scout_clean_stalled(land, town)
+}
+
+/// Any scout that could not find a way home yet tries again at the next turn of the hour.
+priv fn World.scout_clean_stalled(mut w: World, land: Land, town: u64) {
+    for i in 0..w.rangers.len() {
+        if w.rangers[i].town != town { continue }
+        if w.rangers[i].way.len() == 0u64 && w.rangers[i].next == 0u64 {
+            w.rangers[i].home = true
+            if (w.rangers[i].tx, w.rangers[i].ty) != (w.towns[town].tx, w.towns[town].ty) { w.scout_route_home(land, i) }
+        }
+    }
+}
+
+priv fn World.scout_route_home(mut w: World, land: Land, ri: u64) {
+    let town = w.rangers[ri].town
+    let from = (w.rangers[ri].tx, w.rangers[ri].ty)
+    let to = (w.towns[town].tx, w.towns[town].ty)
+    if from == to { w.rangers[ri].way = []; w.rangers[ri].next = 0u64; return }
+    if w.tiles(land, from, to) is .Some(way) && way.len() > 0u64 { scout_aim(mut w, land, ri, move way); return }
+    w.rangers[ri].way = []
+    w.rangers[ri].next = w.now + 60u64
+}
+
+/// Where a threat that a scout turns away from is now, if one is within `SCOUT_DANGER` tiles.
+fn scout_threat(w: World, town: u64, tx: u64, ty: u64) -> Option<(u64, u64)> {
+    for h in w.hordes {
+        if steps_apart(h.tx, h.ty, tx, ty) <= SCOUT_DANGER { return .Some((h.tx, h.ty)) }
+    }
+    let hour = hour_of(w.now)
+    if hour >= SCOUT_DUSK || hour < SCOUT_DAWN {
+        for l in w.lairs {
+            if l.lives(w.now) && steps_apart(l.tx, l.ty, tx, ty) <= SCOUT_DANGER { return .Some((l.tx, l.ty)) }
+        }
+    }
+    for t in 0..w.towns.len() {
+        if t == town || !w.at_war(town, t) { continue }
+        for g in w.towns[t].groups {
+            if g.troops.total() > 0u64 && steps_apart(g.tx, g.ty, tx, ty) <= SCOUT_DANGER { return .Some((g.tx, g.ty)) }
+        }
+    }
+    .None
+}
+
+/// Turns a scout away from a threat close by, and answers whether it did.
+priv fn scout_flee(mut w: World, land: Land, ri: u64) -> bool {
+    let (tx, ty, town) = (w.rangers[ri].tx, w.rangers[ri].ty, w.rangers[ri].town)
+    let .Some((hx, hy)) = scout_threat(w, town, tx, ty) else { return false }
+    let (dx, dy) = (tx.to_i64() - hx.to_i64(), ty.to_i64() - hy.to_i64())
+    let ways: [(i64, i64); 8] = [(1i64, 0i64), (1i64, 1i64), (0i64, 1i64), (-1i64, 1i64), (-1i64, 0i64), (-1i64, -1i64), (0i64, -1i64), (1i64, -1i64)]
+    let tried: Vec<bool> = Vec.filled<bool>(8u64, false)
+    for _ in 0..8u64 {
+        let best = 0u64
+        let most = -1000i64
+        for k in 0..8u64 {
+            if tried[k] { continue }
+            let dot = dx * ways[k].0 + dy * ways[k].1
+            if dot > most { most = dot; best = k }
+        }
+        tried[best] = true
+        let (ux, uy) = ways[best]
+        let (x, y) = (tx.to_i64() + ux * 8i64, ty.to_i64() + uy * 8i64)
+        if x < 0i64 || y < 0i64 || x >= land.size.to_i64() || y >= land.size.to_i64() { continue }
+        let to = (x.to_u64(), y.to_u64())
+        if w.tiles(land, (tx, ty), to) is .Some(way) && way.len() > 0u64 {
+            scout_aim(mut w, land, ri, move way)
+            return true
+        }
+    }
+    false
+}
+
+/// A threat has come close to a scout that is camped or standing: it wakes and turns at once.
+pub fn World.scout_alarm(mut w: World) {
+    for i in 0..w.rangers.len() {
+        if w.rangers[i].way.len() > 0u64 || w.rangers[i].next <= w.now { continue }
+        if scout_threat(w, w.rangers[i].town, w.rangers[i].tx, w.rangers[i].ty) is .Some(_) {
+            w.rangers[i].next = std.num.max<u64>(w.now, 1u64)
+        }
+    }
+}
+
+/// Whether a horde stands on a tile.
+fn scout_horde_at(w: World, tx: u64, ty: u64) -> bool {
+    for h in w.hordes { if h.tx == tx && h.ty == ty { return true } }
+    false
+}
+
+/// A horde has reached a tile: every scout there is lost, and each town is told.
+pub fn World.scout_struck(mut w: World) {
+    let i = w.rangers.len()
+    while i > 0u64 {
+        i -= 1u64
+        if !scout_horde_at(w, w.rangers[i].tx, w.rangers[i].ty) { continue }
+        let (town, tx, ty) = (w.rangers[i].town, w.rangers[i].tx, w.rangers[i].ty)
+        let _ = (try w.rangers.remove(i)).ok()
+        w.tell(town, .ScoutLost(tx, ty))
+    }
+}
+
+/// A scout has come to a tile: it opens the land about it and tells of what it finds there, once each.
+priv fn scout_reports(mut w: World, land: Land, town: u64, tx: u64, ty: u64) {
+    let look = SCOUT_LOOK * SCOUT_LOOK
+    let lairs: Vec<u64> = [k for k in 0..w.lairs.len() if w.lairs[k].lives(w.now) && far_sq(tx, ty, w.lairs[k].tx, w.lairs[k].ty) <= look]
+    for k in lairs {
+        if scout_find(mut w, town, 1u64, k) { w.tell(town, .FoundLair(k)) }
+    }
+    let rings: Vec<u64> = [k for k in 0..w.rings.len() if far_sq(tx, ty, w.rings[k].tx, w.rings[k].ty) <= look]
+    for k in rings {
+        if w.towns[town].knows_ring(k) { continue }
+        w.towns[town].rings.push(k)
+        w.tell(town, .FoundRing(k))
+    }
+    let shrines: Vec<u64> = [k for k in 0..w.shrines.len() if far_sq(tx, ty, w.shrines[k].tx, w.shrines[k].ty) <= look]
+    for k in shrines {
+        if scout_find(mut w, town, 3u64, k) { w.tell(town, .FoundShrine(k)) }
+    }
+    for t in 0..w.towns.len() {
+        if t == town { continue }
+        if far_sq(tx, ty, w.towns[t].tx, w.towns[t].ty) <= (SCOUT_LOOK + 1u64) * (SCOUT_LOOK + 1u64) && scout_find(mut w, town, 4u64, t) {
+            w.tell(town, .FoundTown(t))
+        }
+    }
+    // Gold only, and only a vein of several pieces seen together.
+    let golds: Vec<u64> = [j for j in 0..land.items.len() if land.items[j].what == .Gold && far_sq(tx, ty, land.items[j].tx, land.items[j].ty) <= look]
+    let told: Vec<u64> = []
+    for i in golds {
+        let it = land.items[i]
+        let near: Vec<u64> = [j for j in golds if far_sq(it.tx, it.ty, land.items[j].tx, land.items[j].ty) <= 100u64]
+        if near.len() < 3u64 { continue }
+        let rep = 0u64
+        let first = true
+        for j in near {
+            let tile = land.items[j].ty * land.size + land.items[j].tx
+            if first || tile < rep { rep = tile; first = false }
+        }
+        if told.contains(rep) { continue }
+        told.push(rep)
+        if scout_find(mut w, town, 5u64, rep) { w.tell(town, .FoundOre(rep % land.size, rep / land.size)) }
+    }
+}
+
+priv fn scout_find(mut w: World, town: u64, kind: u64, id: u64) -> bool {
+    let key = kind * (1u64 << 56u64) + id
+    if w.towns[town].finds.contains(key) { return false }
+    w.towns[town].finds.push(key)
+    true
+}
+
+/// The next second at which the clock says `hour`, after `now`.
+pub fn next_hour(now: u64, hour: u64) -> u64 {
+    let h = hour_of(now)
+    let delta = (hour + 24u64 - h) % 24u64
+    let at = now - (now % HOUR) + delta * HOUR
+    if at <= now { at + DAY } else { at }
+}
+
+/// The next second at which something is due for the scouts of the world: a tile to reach, a dusk to ride home at,
+/// or a dawn to set out at.
+pub fn World.ranger_due(w: World) -> Option<u64> {
+    let best: Option<u64> = .None
+    for r in w.rangers {
+        if r.next > 0u64 && (best is .None || r.next < (best ?? 0u64)) { best = .Some(r.next) }
+    }
+    if w.rangers.len() > 0u64 {
+        let d = next_hour(w.now, SCOUT_DUSK)
+        if best is .None || d < (best ?? 0u64) { best = .Some(d) }
+    }
+    let hour = hour_of(w.now)
+    if hour >= SCOUT_DUSK || hour < SCOUT_DAWN {
+        for t in w.towns {
+            if t.bot || !t.explores || t.scouts == 0u64 { continue }
+            let d = next_hour(w.now, SCOUT_DAWN)
+            if best is .None || d < (best ?? 0u64) { best = .Some(d) }
+        }
+    }
+    best
+}
+
+/// What the scouts of a world do at the world's present second: reach tiles, choose goals, turn from danger, ride
+/// home at dusk or camp till dawn.
+pub fn World.rangers_act(mut w: World, land: Land) {
+    let now = w.now
+    let hour = hour_of(now)
+    let dusk = hour == SCOUT_DUSK && now % HOUR == 0u64
+    // At dawn, scouts that slept at home ride out again while their town still wishes it.
+    if hour == SCOUT_DAWN && now % HOUR == 0u64 {
+        for town in 0..w.towns.len() {
+            if !w.towns[town].bot && w.towns[town].explores && w.towns[town].scouts > 0u64 { w.scouts_out(land, town) }
+        }
+    }
+    // First those who are due to reach a tile, or to wake and choose again.
+    let i = 0u64
+    let again = true
+    while i < w.rangers.len() && again {
+        let town = w.rangers[i].town
+        let waylen = w.rangers[i].way.len()
+        let next = w.rangers[i].next
+        if waylen == 0u64 {
+            if next > now { i += 1u64; continue }
+            w.rangers[i].next = 0u64
+            let (tx, ty) = (w.rangers[i].tx, w.rangers[i].ty)
+            if w.rangers[i].home && (tx, ty) == (w.towns[town].tx, w.towns[town].ty) {
+                w.towns[town].scouts += 1u64
+                let _ = (try w.rangers.remove(i)).ok()
+                continue
+            }
+            if scout_threat(w, town, tx, ty) is .Some(_) && scout_flee(mut w, land, i) { i += 1u64; continue }
+            if w.rangers[i].home {
+                w.scout_route_home(land, i)
+                i += 1u64
+                continue
+            }
+            if !w.towns[town].explores || w.towns[town].bot {
+                w.rangers[i].home = true
+                w.scout_route_home(land, i)
+                i += 1u64
+                continue
+            }
+            let sm = scout_map(w, land, town)
+            let picked = scout_choose(w, land, town, i, sm)
+            if picked.way.len() == 0u64 {
+                if !picked.open {
+                    w.scout_exhausted(land, town)
+                    i = 0u64
+                    continue
+                }
+                w.scout_route_home(land, i)
+                i += 1u64
+                continue
+            }
+            scout_aim(mut w, land, i, move picked.way)
+            i += 1u64
+            continue
+        }
+        if next > now { i += 1u64; continue }
+        // It reaches the next tile of its way.
+        let tile = w.rangers[i].way[waylen - 1u64]
+        w.rangers[i].way.truncate(waylen - 1u64)
+        w.rangers[i].tx = tile % land.size
+        w.rangers[i].ty = tile / land.size
+        w.rangers[i].since = now
+        w.rangers[i].next = 0u64
+        let (tx, ty) = (w.rangers[i].tx, w.rangers[i].ty)
+        let seen = scout_mark(mut w, land, town, tx, ty, w.rangers[i].seen_from)
+        w.rangers[i].seen_from = seen
+        scout_track(mut w, land, i, tx, ty)
+        if w.rangers[i].home && (tx, ty) == (w.towns[town].tx, w.towns[town].ty) {
+            w.towns[town].scouts += 1u64
+            let _ = (try w.rangers.remove(i)).ok()
+            continue
+        }
+        if scout_horde_at(w, tx, ty) {
+            let _ = (try w.rangers.remove(i)).ok()
+            w.tell(town, .ScoutLost(tx, ty))
+            continue
+        }
+        scout_reports(mut w, land, town, tx, ty)
+        if scout_threat(w, town, tx, ty) is .Some(_) && scout_flee(mut w, land, i) { i += 1u64; continue }
+        if w.rangers[i].home {
+            if w.rangers[i].way.len() == 0u64 { w.scout_route_home(land, i) } else { scout_schedule(mut w, land, i) }
+            i += 1u64
+            continue
+        }
+        if !w.towns[town].explores || w.towns[town].bot {
+            w.rangers[i].home = true
+            w.rangers[i].way = []
+            w.scout_route_home(land, i)
+            i += 1u64
+            continue
+        }
+        if w.rangers[i].way.len() <= SCOUT_AHEAD {
+            let sm = scout_map(w, land, town)
+            let picked = scout_choose(w, land, town, i, sm)
+            if picked.way.len() == 0u64 {
+                if !picked.open || w.rangers[i].way.len() == 0u64 {
+                    w.scout_exhausted(land, town)
+                    i = 0u64
+                    continue
+                }
+                scout_schedule(mut w, land, i)
+                i += 1u64
+                continue
+            }
+            scout_aim(mut w, land, i, move picked.way)
+            i += 1u64
+            continue
+        }
+        scout_schedule(mut w, land, i)
+        i += 1u64
+    }
+    if !dusk { return }
+    for ri in 0..w.rangers.len() {
+        if ri >= w.rangers.len() { break }
+        let town = w.rangers[ri].town
+        let (tx, ty) = (w.rangers[ri].tx, w.rangers[ri].ty)
+        if (tx, ty) == (w.towns[town].tx, w.towns[town].ty) {
+            w.towns[town].scouts += 1u64
+            let _ = (try w.rangers.remove(ri)).ok()
+            continue
+        }
+        if scout_threat(w, town, tx, ty) is .Some(_) && scout_flee(mut w, land, ri) { continue }
+        if steps_apart(tx, ty, w.towns[town].tx, w.towns[town].ty) <= SCOUT_HOME {
+            w.rangers[ri].home = true
+            w.rangers[ri].way = []
+            w.rangers[ri].next = 0u64
+            w.scout_route_home(land, ri)
+        } else {
+            w.rangers[ri].way = []
+            w.rangers[ri].since = now
+            w.rangers[ri].next = next_hour(now, SCOUT_DAWN)
+        }
+    }
+}
+
+/// What the choice of a goal came to: the way to it if one could be walked, and whether there was any frontier at all.
+priv struct ScoutChoice { way: Vec<u64> = [], open: bool = false }
+
+/// A goal for a scout: a square just beyond what is known, worth what unknown land it opens for the way there. Answers
+/// the way to the best one that can be walked, at most `SCOUT_TRIES` tried, and whether any frontier was found.
+priv fn scout_choose(w: World, land: Land, town: u64, ri: u64, sm: ScoutMap) -> ScoutChoice {
+    let size = land.size
+    let r = w.rangers[ri]
+    let cells = (size + SCOUT_CELL - 1u64) / SCOUT_CELL
+    // Squares just beyond the known land.
+    let found: Vec<(u64, u64)> = []
+    for cy in 0..cells {
+        for cx in 0..cells {
+            let (mx, my) = (std.num.min<u64>(cx * SCOUT_CELL + SCOUT_CELL / 2u64, size - 1u64), std.num.min<u64>(cy * SCOUT_CELL + SCOUT_CELL / 2u64, size - 1u64))
+            if scout_known(sm, mx, my) { continue }
+            let edge = false
+            for dy in -1i64..=1i64 {
+                for dx in -1i64..=1i64 {
+                    let (nx, ny) = (cx.to_i64() + dx, cy.to_i64() + dy)
+                    if nx < 0i64 || ny < 0i64 || nx >= cells.to_i64() || ny >= cells.to_i64() { continue }
+                    let (px, py) = (std.num.min<u64>(nx.to_u64() * SCOUT_CELL + SCOUT_CELL / 2u64, size - 1u64), std.num.min<u64>(ny.to_u64() * SCOUT_CELL + SCOUT_CELL / 2u64, size - 1u64))
+                    if scout_known(sm, px, py) && land.walkable(px, py) { edge = true }
+                }
+            }
+            if edge { found.push((cx, cy)) }
+        }
+    }
+    if found.len() == 0u64 { return ScoutChoice { way: [], open: false } }
+    // An even sample of them.
+    let sample: Vec<(u64, u64)> = []
+    if found.len() <= SCOUT_CANDIDATES {
+        for at in found { sample.push(at) }
+    } else {
+        for i in 0..SCOUT_CANDIDATES {
+            let k = i * found.len() / SCOUT_CANDIDATES
+            sample.push(found[k])
+        }
+    }
+    let moving = r.way.len() > 0u64
+    let (hx, hy) = if moving {
+        let nt = r.way[r.way.len() - 1u64]
+        ((nt % size).to_i64() - r.tx.to_i64(), (nt / size).to_i64() - r.ty.to_i64())
+    } else { (0i64, 0i64) }
+    let open = SCOUT_OPEN * SCOUT_OPEN
+    let ranked: Vec<(u64, u64)> = []
+    for (cx, cy) in sample {
+        let (tx, ty) = (std.num.min<u64>(cx * SCOUT_CELL + SCOUT_CELL / 2u64, size - 1u64), std.num.min<u64>(cy * SCOUT_CELL + SCOUT_CELL / 2u64, size - 1u64))
+        if scout_known(sm, tx, ty) { continue }
+        let gain = 0u64
+        for y in ty.saturating_sub(SCOUT_OPEN)..std.num.min<u64>(ty + SCOUT_OPEN + 1u64, size) {
+            for x in tx.saturating_sub(SCOUT_OPEN)..std.num.min<u64>(tx + SCOUT_OPEN + 1u64, size) {
+                if far_sq(x, y, tx, ty) <= open && sm.known[y * size + x] == 0u8 { gain += 1u64 }
+            }
+        }
+        if gain == 0u64 { continue }
+        // What the ground near the known edge promises: our own land, a shore, a road, a pass or a valley.
+        let bonus = 100u64
+        if w.towns[town].steps(tx, ty) <= w.towns[town].reach() + 3u64 { bonus += 15u64 }
+        let shore = false
+        let road = false
+        let pass = false
+        let valley = false
+        for y in ty.saturating_sub(3u64)..std.num.min<u64>(ty + 4u64, size) {
+            for x in tx.saturating_sub(3u64)..std.num.min<u64>(tx + 4u64, size) {
+                if sm.known[y * size + x] == 0u8 { continue }
+                match land.at(x, y) {
+                    .Water | .Sand => shore = true
+                    .Ford => { road = true; shore = true }
+                    .Hills => pass = true
+                    .Grass | .Dry => if land.height(x, y) <= 2u64 { valley = true }
+                    _ => {}
+                }
+                if land.bridged(x, y) || land.ferried(x, y) { road = true }
+            }
+        }
+        for p in w.spans {
+            if p.town != town { continue }
+            let n = p.long() + 1u64
+            for k in 0..=n {
+                let (px, py) = p.tile(k)
+                if sm.known[py * size + px] != 0u8 && steps_apart(px, py, tx, ty) <= 3u64 {
+                    if p.kind == .Pass { pass = true } else { road = true }
+                }
+            }
+        }
+        if shore { bonus += 10u64 }
+        if road { bonus += 10u64 }
+        if pass { bonus += 8u64 }
+        if valley { bonus += 6u64 }
+        // What the known ground about the square looks like: open land is likelier than a shore or a mountain.
+        let good = 0i64
+        let bad = 0i64
+        for dy in -1i64..=1i64 {
+            for dx in -1i64..=1i64 {
+                let (nx, ny) = (cx.to_i64() + dx, cy.to_i64() + dy)
+                if nx < 0i64 || ny < 0i64 || nx >= cells.to_i64() || ny >= cells.to_i64() { continue }
+                let x0 = nx.to_u64() * SCOUT_CELL
+                let y0 = ny.to_u64() * SCOUT_CELL
+                for y in y0..std.num.min<u64>(y0 + SCOUT_CELL, size) {
+                    for x in x0..std.num.min<u64>(x0 + SCOUT_CELL, size) {
+                        if sm.known[y * size + x] == 0u8 { continue }
+                        match land.at(x, y) {
+                            .Water | .Rock | .Sand => bad += 1i64
+                            _ => good += 1i64
+                        }
+                    }
+                }
+            }
+        }
+        if good * 3i64 < bad { bonus = std.num.max<u64>(bonus * 35u64 / 100u64, 1u64) }
+        else if good > bad && good > 0i64 { bonus += 10u64 }
+        // Less for what another scout is already bound for.
+        for j in 0..w.rangers.len() {
+            if j == ri || w.rangers[j].town != town { continue }
+            let other = w.rangers[j]
+            let goal = if other.way.len() > 0u64 { other.way[0] } else { other.ty * size + other.tx }
+            let (ox, oy) = (goal % size, goal / size)
+            let d = steps_apart(tx, ty, ox, oy)
+            if d < SCOUT_SPREAD {
+                let keep = 15u64 + 85u64 * d / SCOUT_SPREAD
+                bonus = std.num.max<u64>(bonus * keep / 100u64, 1u64)
+            }
+        }
+        // Should it be known that the scouts have found everything already, this is no goal.
+        let banned = scout_banned(w, sm, town, tx, ty)
+        if banned { continue }
+        // A goal behind costs more than one ahead.
+        let (dx, dy) = (tx.to_i64() - r.tx.to_i64(), ty.to_i64() - r.ty.to_i64())
+        let turn = 0u64
+        if moving {
+            let dot = hx * dx + hy * dy
+            let cross = hx * dy - hy * dx
+            let cross = if cross < 0i64 { 0i64 - cross } else { cross }
+            let along = std.num.max<u64>(std.num.max<u64>(abs_i64(dx), abs_i64(dy)), 1u64)
+            let side = (cross / along.to_i64()).to_u64()
+            turn = if dot < 0i64 { SCOUT_TURN + side } else { side / 2u64 }
+        }
+        let dist = isqrt(far_sq(tx, ty, r.tx, r.ty)) + turn + SCOUT_DAY
+        let score = gain * bonus * 1000u64 / (std.num.max<u64>(dist, 1u64) * 100u64)
+        ranked.push((score, cy * cells + cx))
+    }
+    if ranked.len() == 0u64 { return ScoutChoice { way: [], open: false } }
+    ranked.sort_by({ a, b => if a.0 > b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    let tries = std.num.min<u64>(SCOUT_TRIES, ranked.len())
+    for k in 0..tries {
+        let cell = ranked[k].1
+        let (cx, cy) = (cell % cells, cell / cells)
+        let .Some(to) = scout_target(w, land, cx, cy) else { continue }
+        if w.tiles(land, (r.tx, r.ty), to) is .Some(way) && way.len() > 0u64 { return ScoutChoice { way, open: true } }
+    }
+    ScoutChoice { way: [], open: true }
+}
+
+/// A tile of a square that can be walked on, the middle one first: read only when a way to it is made.
+priv fn scout_target(w: World, land: Land, cx: u64, cy: u64) -> Option<(u64, u64)> {
+    let x0 = cx * SCOUT_CELL
+    let y0 = cy * SCOUT_CELL
+    let x1 = std.num.min<u64>(x0 + SCOUT_CELL, land.size)
+    let y1 = std.num.min<u64>(y0 + SCOUT_CELL, land.size)
+    if x0 >= x1 || y0 >= y1 { return .None }
+    let mid = (std.num.min<u64>(x0 + SCOUT_CELL / 2u64, x1 - 1u64), std.num.min<u64>(y0 + SCOUT_CELL / 2u64, y1 - 1u64))
+    if land.walkable(mid.0, mid.1) && !w.walled(mid.0, mid.1) { return .Some(mid) }
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if land.walkable(x, y) && !w.walled(x, y) { return .Some((x, y)) }
+        }
+    }
+    .None
+}
+
+priv fn scout_banned(w: World, sm: ScoutMap, town: u64, tx: u64, ty: u64) -> bool {
+    for l in w.lairs {
+        if l.lives(w.now) && scout_known(sm, l.tx, l.ty) && steps_apart(tx, ty, l.tx, l.ty) <= SCOUT_LAIR { return true }
+    }
+    for t in 0..w.towns.len() {
+        if t == town { continue }
+        let o = w.towns[t]
+        if !scout_known(sm, o.tx, o.ty) { continue }
+        let far = steps_apart(tx, ty, o.tx, o.ty)
+        let wide = o.ring()
+        let gap = if far > wide { far - wide } else { wide - far }
+        if gap <= SCOUT_ODD { return true }
+    }
+    for h in w.hordes {
+        if scout_known(sm, h.tx, h.ty) && steps_apart(tx, ty, h.tx, h.ty) <= SCOUT_ODD { return true }
+    }
+    for t in 0..w.towns.len() {
+        if t == town { continue }
+        for g in w.towns[t].groups {
+            if g.troops.total() == 0u64 { continue }
+            if scout_known(sm, g.tx, g.ty) && steps_apart(tx, ty, g.tx, g.ty) <= SCOUT_ODD { return true }
+        }
+    }
+    false
+}
+
+priv fn abs_i64(x: i64) -> u64 { if x < 0i64 { (0i64 - x).to_u64() } else { x.to_u64() } }

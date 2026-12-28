@@ -152,7 +152,7 @@ fn App.count_fallen(mut s: App, was: Vec<rules.Horde>) {
         let left = if s.kept.world.horde_at(h.id) is .Some(k) { s.kept.world.hordes[k].many } else {
             // Gone: all of them fell, unless the soldiers did.
             let slain = false
-            for n in s.kept.world.news { if n.at + 600u64 > s.kept.world.now && n.what is .Slew(b, _, _, _) && b == h.beast { slain = true } }
+            for n in s.kept.world.news { if n.at + 600u64 > s.kept.world.now && n.what is .Slew(b, _, _, _) | .Stood(b, _, _, _) && b == h.beast { slain = true } }
             if slain { 0u64 } else { h.many }
         }
         let (dx, dy) = s.horde_facing(h)
@@ -189,6 +189,7 @@ fn App.horde_glows(s: App, dark: f32) -> (life.World, life.World) {
             go_to(mut out, life.Sprite { cut: pool_cut(), size, x: ax, y: ay, lift: ground.lift_at(f, ax, ay), flat: true, glows: true, late: true, tint }, bx, by, ground.lift_at(f, bx, by), secs)
         }
     }
+    s.prey_marks(mut rings)
     (rings, out)
 }
 
@@ -306,7 +307,8 @@ fn App.what_horde(s: App, id: u64) -> Option<Picked> {
     let there = wait_words(s.kept.world.horde_there(s.land, k).saturating_sub(s.kept.world.now) / s.kept.speed)
     let detail = if h.fighting > 0u64 { if h.wall { "At your wall." } else { "In a fight." } }
         else if h.mood == .Goes { if h.loot.total() > 0u64 { "Going home with ${goods_words(h.loot)}. Catch them and it is yours again." } else { "Going home." } }
-        else { "Coming for your town, there in $there." }
+        else if h.mood == .Stalks { "They lay in wait for your soldiers." }
+        else { "They are after ${s.prey_words(h)}, there in $there." }
     .Some(Picked { title: horde_words(h.beast, h.many), detail, offer: .Fight(.Horde(id)) })
 }
 
@@ -327,26 +329,35 @@ fn App.night_tale(s: App) -> Option<NightTale> {
     let last: Option<rules.News> = .None
     for n in w.news {
         if n.town != 0u64 || n.at <= s.kept.told { continue }
-        if n.what is .Stalked(_, _) | .Fended(_, _, _) | .Slew(_, _, _, _) | .Ravaged(_, _, _, _) | .Razed(_, _, _) | .Barred(_, _) | .Burnt(_, _) { last = .Some(n) }
+        if n.what is .Stalked(_, _) | .Fended(_, _, _) | .Slew(_, _, _, _) | .Stood(_, _, _, _) | .Ambushed(_, _) | .Ravaged(_, _, _, _) | .Razed(_, _, _) | .Barred(_, _) | .Burnt(_, _) | .ScoutLost(_, _) { last = .Some(n) }
     }
     let .Some(n) = last else { return .None }
     // Nobody wants to hear of it for long: only who is still on the way stays until they are met.
     let on_the_way = for h in w.hordes { if h.town == 0u64 && h.mood == .Comes { break true } } else { false }
     if !(on_the_way && n.what is .Stalked(_, _)) && n.at + 3u64 * TOLD_FOR * s.kept.speed < w.now { return .None }
     // What went well is said and goes by itself.
-    if n.what is .Fended(_, _, _) | .Slew(_, _, _, _) | .Razed(_, _, _) | .Barred(_, _) && n.at + TOLD_FOR * s.kept.speed < w.now { return .None }
+    if n.what is .Fended(_, _, _) | .Slew(_, _, _, _) | .Stood(_, _, _, _) | .Razed(_, _, _) | .Barred(_, _) && n.at + TOLD_FOR * s.kept.speed < w.now { return .None }
     let id: Option<u64> = .None
     let there = ""
-    let (fights, wall) = (false, false)
+    let after = ""
+    let (fights, wall, people) = (false, false, false)
     for k in 0..w.hordes.len() {
         if w.hordes[k].town != 0u64 || w.hordes[k].mood == .Den { continue }
+        // Come in two parts, both are told of, and the larger one is looked at.
+        let first = id is .None
+        if w.hordes[k].mood != .Goes { let one = s.prey_words(w.hordes[k]); after = if after == "" || after == one { one } else { "$after and $one" } }
+        if w.mob(k) > 0u64 { people = true }
+        if !first { continue }
         id = .Some(w.hordes[k].id)
         fights = w.hordes[k].fighting > 0u64
         wall = w.hordes[k].wall
         there = wait_words(w.horde_there(s.land, k).saturating_sub(w.now) / s.kept.speed)
     }
     let (title, detail, bad) = match n.what {
-        .Stalked(b, many) => ("${horde_words(b, many)} in the dark", if id is .None { "Coming for your town." } else if fights { if wall { "They are at your wall." } else { "Your soldiers fight them." } } else if s.kept.world.towns[0u64].armed() == 0u64 && s.kept.world.towns[0u64].wall_left(w.now) == 0u64 { "There in $there, and nobody of yours is armed." } else { "Coming for your town, there in $there." }, true)
+        .Stalked(b, many) => ("${horde_words(b, many)} in the dark", if id is .None { "Coming for your town." } else if people { "Your people fight them." } else if fights { if wall { "They are at your wall." } else { "Your soldiers fight them." } } else { "After $after, there in $there." }, true)
+        .Ambushed(b, many) => ("An ambush", "${horde_words(b, many)} fell upon your soldiers.", true)
+        .ScoutLost(_, _) => ("A scout was lost", "A horde caught one of your scouts.", true)
+        .Stood(b, many, killed, ours) => ("Your people slew ${horde_words(b, many).lower()}", if killed + ours == 0u64 { "Nobody of yours fell." } else { "${if killed == 1u64 { "A villager" } else { "$killed villagers" }}${if ours > 0u64 { " and ${soldiers_words(ours)}" } else { "" }} fell." }, false)
         .Fended(_, fell, ours) => ("They turn back", "${counted_fallen(fell)}${if ours > 0u64 { " You lost ${soldiers_words(ours)}." } else { "" }}", false)
         .Slew(b, many, ours, won) => ("${horde_words(b, many)} slain", "${if ours > 0u64 { "You lost ${soldiers_words(ours)}." } else { "Nobody of yours fell." }} ${if won > 0u64 { "$won goods from their lair are yours." } else { "" }}", false)
         .Razed(them, kind, took) => ("The ${lower(kind)} is down", if took > 0u64 { "Your soldiers carry $took goods out of ${w.towns[them].name}. Send them home with it." } else { "${w.towns[them].name} is poorer by it." }, false)
@@ -376,6 +387,11 @@ fn App.night_card(s: App, mut v: ui.View<Msg>, e: vein.Env) {
 
 fn App.night_card_for(s: App, mut v: ui.View<Msg>, e: vein.Env, t: NightTale) {
     let line = Telling { key: "night", picture: t.picture.clone(), words: t.title.clone(), detail: t.detail.clone(), bad: t.bad, hide: .Told(t.at) }
-    if t.id is .Some(id) { line.go = .Some(.LookHorde(id)); line.act = "Look"; line.acts = .LookHorde(id) }
+    if t.id is .Some(id) {
+        line.go = .Some(.LookHorde(id))
+        // Everybody to arms, or back to work.
+        if s.kept.world.beset(0u64) { let up = !s.kept.world.towns[0u64].roused; line.act = if up { "To arms" } else { "Stand down" }; line.acts = .Arms(up) }
+        else { line.act = "Look"; line.acts = .LookHorde(id) }
+    }
     tell_line(mut v, e, line)
 }

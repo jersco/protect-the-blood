@@ -1,0 +1,96 @@
+/// The people who stand up to those who are upon them, on the map: whoever takes part leaves what they are at, runs there and
+/// stands about the horde with what they had in their hands. The rules are in rules/mob.blood.
+namespace realm
+
+/// A horde the people of a town stand up to, how many of them, and how many have a place by it already.
+struct Melee { h: u64, at: (u64, u64), many: u64, fire: bool, placed: u64 = 0 }
+
+/// How long whoever joins in takes to be there, in seconds, however far it is.
+const RUNS_THERE: f32 = 4.0
+
+/// Every fight the people of a town are in.
+fn melees(w: rules.World, town: u64) -> Vec<Melee> {
+    let out: Vec<Melee> = []
+    let t = w.towns[town]
+    for k in 0..w.hordes.len() {
+        if w.hordes[k].town != town { continue }
+        let many = w.mob(k)
+        let at = (w.hordes[k].tx, w.hordes[k].ty)
+        if many > 0u64 { out.push(Melee { h: k, at, many, fire: t.roused || rules.steps_apart(at.0, at.1, t.fire_x, t.fire_y) <= rules.EARSHOT }) }
+    }
+    out
+}
+
+/// The building the `j`th hand at a good works in, by how many work in each.
+priv fn house_of(staff: Vec<u64>, j: u64) -> Option<u64> {
+    let left = j
+    for k in 0..staff.len() { if left < staff[k] { return .Some(k) }; left -= staff[k] }
+    .None
+}
+
+/// Where somebody of a town stands in a fight, and which way they look; none when they are not in one. `staff` is who
+/// works in each building at their good, and none for those at the fire.
+fn joins_in(mut all: Vec<Melee>, t: rules.Town, f: Frame, staff: Option<Vec<u64>>, j: u64) -> Option<(f32, f32, u64)> {
+    for i in 0..all.len() {
+        let m = all[i]
+        if m.placed >= m.many { continue }
+        let near = match staff {
+            .None => m.fire
+            .Some(row) => t.roused || house_of(row, j) is .Some(k) && t.buildings[k].lot().off(m.at.0, m.at.1) <= rules.EARSHOT
+        }
+        if !near { continue }
+        let n = m.placed
+        all[i].placed += 1u64
+        // All round them, the first of them close by and each ring wider than the last.
+        let (ring, place) = (n / 9u64, n % 9u64)
+        let turn = (place.to_f32() + (if ring % 2u64 == 1u64 { 0.5f32 } else { 0.0 })) / 9.0 * 6.2831853
+        let far = 1.55 + ring.to_f32() * 0.55
+        let (dx, dy) = (std.f32.cos(turn) * far, std.f32.sin(turn) * far)
+        let (x, y) = f.place(m.at.0.to_f32() + dx, m.at.1.to_f32() + dy)
+        return .Some((x, y, facing((0.0 - dx * 100.0).to_i64(), (0.0 - dy * 100.0).to_i64())))
+    }
+    .None
+}
+
+/// What somebody strikes with.
+fn arms_of(n: u64) -> Pose { match (n >> 12u64) % 3u64 { 0u64 => PICK, _ => CHOP } }
+
+/// Those of the people who fell in a fight since it was counted last, `was` being what there was before.
+fn App.count_folk(mut s: App, was: Vec<rules.Horde>) {
+    for h in was {
+        if !s.horde_seen(h) || h.fighting == 0u64 { continue }
+        let .Some(k) = s.kept.world.horde_at(h.id) else { continue }
+        for i in h.folk..s.kept.world.hordes[k].folk {
+            let odd = rules.mix(h.id, i, 53u64)
+            let turn = (odd % 628u64).to_f32() / 100.0
+            let (x, y) = s.map.frame.place(h.tx.to_f32() + std.f32.cos(turn) * 1.4, h.ty.to_f32() + std.f32.sin(turn) * 1.4)
+            s.downed.push(Downed { who: .Folk, x, y, way: turn, at: s.system.now, odd: odd % 1000u64 })
+        }
+    }
+}
+
+/// What a horde is after, in words.
+fn App.prey_words(s: App, h: rules.Horde) -> str {
+    let .Some(tile) = h.prey else { return "your town" }
+    let (x, y) = (tile % s.land.size, tile / s.land.size)
+    if s.kept.world.towns[h.town].fire() == (x, y) { return "your people at the fire" }
+    match s.kept.world.building_on(h.town, x, y) { .Some(k) => "your ${lower(s.kept.world.towns[h.town].buildings[k].kind)}", .None => "your town" }
+}
+
+/// A red ring about what each horde on its way is after, so that everybody sees where they will be.
+fn App.prey_marks(s: App, mut rings: life.World) {
+    let f = s.map.frame
+    for h in s.kept.world.hordes {
+        if h.town != 0u64 || h.mood != .Comes { continue }
+        let .Some(tile) = h.prey else { continue }
+        let (tx, ty) = (tile % s.land.size, tile / s.land.size)
+        let ((x, y), size): ((f32, f32), f32) = match s.kept.world.building_on(0u64, tx, ty) {
+            .Some(k) => {
+                let lot = s.kept.world.towns[0u64].buildings[k].lot()
+                (f.place((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0), 1.4 + 1.1 * (lot.x1 - lot.x0).to_f32())
+            }
+            .None => (f.place(tx.to_f32(), ty.to_f32()), 3.0)
+        }
+        rings.sprites.push(life.Sprite { cut: ring_cut(), size, x, y, lift: s.map.under.surface.lift_at(f, x, y), flat: true, glows: true, tint: ui.Color { r: 1.0, g: 0.14, b: 0.06, a: if h.fighting > 0u64 { 0.4 } else { 0.8 } } })
+    }
+}

@@ -1,0 +1,140 @@
+/// What those who come out of the wilds go for, and by which way. Wolves smell pigs and people, outlaws know where goods lie,
+/// the dead go where the living are, and a troll wants the largest thing there is to break. Who can be frightened keeps away
+/// from towers and soldiers, comes in where fewest stand, and sends a few ahead to another side.
+namespace realm.rules
+
+/// What a kind of building is to them, in hundredths of what a common one is.
+priv fn Beast.tastes(b: Beast, k: Kind) -> u64 {
+    match b {
+        .Wolf => match k { .Piggery => 330u64, .Granary => 140u64, .LumberCamp | .Quarry => 110u64, .Farm | .Orchard => 100u64, .House => 90u64, .Tower | .Barracks => 10u64, _ => 40u64 }
+        .Outlaw => match k { .Market => 320u64, .Storehouse => 280u64, .Armoury => 240u64, .Granary => 200u64, .Smithy => 150u64, .Smelter | .Piggery => 120u64, .Barracks => 20u64, .Tower => 10u64, _ => 60u64 }
+        .Dead => match k { .House => 270u64, .Barracks => 110u64, .Farm | .Orchard => 50u64, .Tower => 40u64, _ => 80u64 }
+        .Troll => match k { .Tower | .Barracks => 260u64, .Stable => 220u64, .Storehouse => 210u64, .Smithy | .Armoury => 190u64, .Granary | .Bakery | .Market => 160u64, .House => 110u64, .Farm | .Orchard => 15u64, _ => 90u64 }
+    }
+}
+
+/// What those who sit at the fire are to them, so many of them.
+priv fn Beast.wants_folk(b: Beast, idle: u64) -> u64 {
+    if idle == 0u64 { return 0u64 }
+    match b { .Wolf => 70u64 + std.num.min<u64>(idle, 20u64) * 10u64, .Dead => 130u64 + std.num.min<u64>(idle, 20u64) * 9u64, .Troll => 40u64, .Outlaw => 0u64 }
+}
+
+/// What one more pair of hands at work in a place makes it worth to them.
+priv fn Beast.scents(b: Beast) -> u64 { match b { .Wolf => 25u64, .Dead => 20u64, _ => 0u64 } }
+
+/// How much soldiers and bows frighten them; who does not know fear walks straight at what they want.
+pub fn Beast.fear(b: Beast) -> u64 { match b { .Wolf => 90u64, .Outlaw => 170u64, _ => 0u64 } }
+
+/// How many tiles off a thing is worth half to them.
+priv fn Beast.roves(b: Beast) -> u64 { match b { .Wolf | .Outlaw => 40u64, .Dead => 14u64, .Troll => 60u64 } }
+
+/// How near to a place soldiers stand who would come to its help.
+priv const HELP: u64 = 6u64
+
+/// Who would stand against somebody at a tile: soldiers near by, and the bows that reach it.
+fn World.guards_by(w: World, town: u64, tx: u64, ty: u64) -> u64 {
+    let n = w.towns[town].bows_on(tx, ty)
+    for g in w.towns[town].groups { if !g.is_up() && steps_apart(g.tx, g.ty, tx, ty) <= HELP { n += g.troops.total() } }
+    n
+}
+
+/// A raid as those who are on it see it.
+@derive(Copy)
+struct Raid { beast: Beast, many: u64, town: u64, at: (u64, u64), prey: Option<u64>, shun: Option<u64> }
+
+/// The tile by which what they go for is known: the corner of a building, or the fire.
+fn World.fire_tile(w: World, land: Land, town: u64) -> u64 { w.towns[town].fire_y * land.size + w.towns[town].fire_x }
+
+/// The tile of what may be gone for: a town's buildings one after another, and last its fire.
+priv fn World.goal_tile(w: World, land: Land, town: u64, k: u64) -> u64 {
+    if k < w.towns[town].buildings.len() { w.towns[town].buildings[k].ty * land.size + w.towns[town].buildings[k].tx } else { w.fire_tile(land, town) }
+}
+
+/// What the `k`th of those things is worth to them; `hands` are those at work in each building.
+priv fn World.fancied(w: World, land: Land, r: Raid, k: u64, hands: Vec<u64>, walled: bool) -> u64 {
+    let t = w.towns[r.town]
+    let house = k < t.buildings.len()
+    let worth = if !house { r.beast.wants_folk(t.idle()) } else if w.frail(r.town, t.buildings[k]) { r.beast.tastes(t.buildings[k].kind) } else { 0u64 }
+    if worth == 0u64 { return 0u64 }
+    let tile = w.goal_tile(land, r.town, k)
+    let (x, y) = (tile % land.size, tile / land.size)
+    let n = weigh(weigh(WEIGHT, worth), nearer(steps_apart(x, y, r.at.0, r.at.1), r.beast.roves()))
+    // What the first of them went for, the others leave to them.
+    if r.shun == .Some(tile) { n = n / 4u64 }
+    if house {
+        n = weigh(n, 100u64 + r.beast.scents() * hands[k])
+        // What is half down already is soon all down.
+        n = weigh(n, 200u64 - t.buildings[k].health(w.now))
+    }
+    if r.beast.fear() == 0u64 { return n }
+    if walled && t.steps(x, y) < t.ring() { n = weigh(n, 45u64) }
+    weigh(n, daunted(r.many, w.guards_by(r.town, x, y), r.beast.fear()))
+}
+
+/// What they go for, as its tile; none when there is nothing for them.
+fn World.quarry_of(w: World, land: Land, r: Raid) -> Option<u64> {
+    let many = w.towns[r.town].buildings.len()
+    let hands = zeros(many)
+    if r.beast.scents() > 0u64 {
+        for good in resources() {
+            let at = w.towns[r.town].staff(good)
+            for k in 0..many { hands[k] += at[k] }
+        }
+    }
+    let walled = w.towns[r.town].wall_left(w.now) > 0u64
+    let kept: Option<u64> = .None
+    if r.prey is .Some(was) { for k in 0..=many { if w.goal_tile(land, r.town, k) == was { kept = .Some(k) } } }
+    match best_of(many + 1u64, kept, { k => w.fancied(land, r, k, hands, walled) }) { .Some(k) => .Some(w.goal_tile(land, r.town, k)), .None => .None }
+}
+
+/// Where one stands to be at what is known by this tile.
+fn World.before(w: World, land: Land, town: u64, tile: u64) -> (u64, u64) {
+    let (x, y) = (tile % land.size, tile / land.size)
+    if w.towns[town].finished_at(x, y) is .Some(k) { return door(land, w.walls(), w.towns[town].buildings[k].lot()) }
+    door(land, w.walls(), Lot { x0: x, y0: y, x1: x, y1: y })
+}
+
+/// The gates of a town whose wall stands.
+fn Town.gates(t: Town, at: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if t.wall_left(at) == 0u64 { return out }
+    if t.wall > 0u64 {
+        let far = t.ring()
+        return [(t.tx + far, t.ty), (t.tx, t.ty + far), (t.tx - far, t.ty), (t.tx, t.ty - far)]
+    }
+    for p in t.pieces { if p.gate && p.stands() { out.push((p.tx, p.ty)) } }
+    out
+}
+
+/// What a tile of road is weighed against: so many of those at a gate who would stand against them.
+priv const WARY: u64 = 3u64
+
+/// The way to what they go for: by the gate where fewest stand, for those who care, and else the shortest.
+fn World.way_in(w: World, land: Land, r: Raid, to: (u64, u64)) -> Vec<u64> {
+    let t = w.towns[r.town]
+    let straight = w.horde_way(land, r.at, to)
+    if r.beast.fear() == 0u64 || t.steps(to.0, to.1) >= t.ring() { return straight }
+    let least = 0xFFFFFFFFu64
+    let best: Option<Vec<u64>> = .None
+    for (x, y) in t.gates(w.now) {
+        // One that is not on the way to anywhere is not walked round to.
+        let guards = w.guards_by(r.town, x, y) * r.beast.fear() / 100u64 * WARY
+        if steps_apart(x, y, r.at.0, r.at.1) + guards >= least { continue }
+        let .Some(there) = w.tiles(land, r.at, (x, y)) else { continue }
+        let .Some(on) = w.tiles(land, (x, y), to) else { continue }
+        let far = there.len() + on.len() + guards
+        // The first of them come by another side than the rest.
+        if r.shun is .Some(_) { far += if steps_apart(x, y, r.at.0, r.at.1) == nearest_step(t.gates(w.now), r.at) { 60u64 } else { 0u64 } }
+        if far >= least { continue }
+        least = far
+        for tile in there { on.push(tile) }
+        best = .Some(on)
+    }
+    best ?? straight
+}
+
+priv fn nearest_step(gates: Vec<(u64, u64)>, at: (u64, u64)) -> u64 {
+    let least = 0xFFFFFFFFu64
+    for (x, y) in gates { least = std.num.min<u64>(least, steps_apart(x, y, at.0, at.1)) }
+    least
+}

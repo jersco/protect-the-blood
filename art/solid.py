@@ -28,14 +28,15 @@ NOT = ('tuft', 'worn', 'ground_catch', 'reed', 'wheat', 'wheat_green', 'sprouts'
 # Allowed for the farm alone: its grain is grown as shapes.
 GRAIN = ('sprouts', 'wheat', 'wheat_green')
 # Stuffs first used by the farm: they go after the others so that their numbers stay.
-FRESH = ('furrow',) + GRAIN
+FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin')
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
-         'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy')
+         'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury')
 # How many triangles, near and from far.
 MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220),
         'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (900, 60),
         'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140),
-        'smelter': (3000, 240), 'smithy': (3000, 240)}
+        'smelter': (3000, 240), 'smithy': (3000, 240), 'orchard': (4500, 340), 'piggery': (3000, 240), 'bakery': (3000, 240),
+        'granary': (3000, 240), 'market': (4500, 360), 'armoury': (3000, 240)}
 SIDE = 256          # of a texture, in pixels
 ROUND = 32          # from how many sides it is looked at
 FINE = 72.0         # pixels to a tile then
@@ -359,6 +360,17 @@ ENTRIES = {
                 '        s.cloth(smelter_aged_own(age))'],
     'smithy': ['        s.shape(smithy_aged_look(age), "solids/smithy.$a")',
                '        s.cloth(smithy_aged_own(age))'],
+    'orchard': ['        s.shape(orchard_aged_look(age), "solids/orchard.$a")'],
+    'piggery': ['        s.shape(piggery_aged_look(age), "solids/piggery.$a")',
+                '        s.cloth(piggery_aged_own(age))'],
+    'bakery': ['        s.shape(bakery_aged_look(age), "solids/bakery.$a")',
+               '        s.cloth(bakery_aged_own(age))'],
+    'granary': ['        s.shape(granary_aged_look(age), "solids/granary.$a")',
+                '        s.cloth(granary_aged_own(age))'],
+    'market': ['        s.shape(market_aged_look(age), "solids/market.$a")',
+               '        s.cloth(market_aged_own(age))'],
+    'armoury': ['        s.shape(armoury_aged_look(age), "solids/armoury.$a")',
+                '        s.cloth(armoury_aged_own(age))'],
 }
 ANCHOR = '        s.cloth(store_aged_own(age))\n'
 
@@ -400,7 +412,7 @@ def main():
         with ProcessPoolExecutor(6) as pool:
             found = sorted(set().union(*pool.map(stuffs, THINGS)))
         # What the farm first brings goes after the stuffs the other shapes had, so their numbers stay.
-        fresh = [m for m in sorted(FRESH) if m in found]
+        fresh = [m for m in FRESH if m in found]
         old = [m for m in found if m not in fresh]
         sand = [m for m in old if m.endswith('_lime')]
         base = sand + [m for m in old if m not in sand] + fresh

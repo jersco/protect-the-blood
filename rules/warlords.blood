@@ -1,0 +1,104 @@
+/// How the computer's towns make war. Every thing they could go for, a whole town or one building that lies open, is weighed
+/// by the same considerations as a raid out of the wilds: what there is to win, how far it is, and who would stand against
+/// them. They never march where they should lose, and they come home when somebody stands before their own gate.
+namespace realm.rules
+
+/// How long the neighbours leave each other alone at the start.
+pub const PEACE: u64 = 6u64 * DAY
+/// The fewest at home who are worth an army, and a raid.
+priv const ARMY: u64 = 8u64
+priv const BAND: u64 = 5u64
+/// How many tiles off a town is worth half.
+priv const MARCH: u64 = 60u64
+
+/// Something to go to war for.
+@derive(Copy)
+priv struct Prize { town: u64, house: Option<(u64, u64)>, worth: u64, foes: u64 }
+
+/// Whether a town has anyone of its own away: carts on the road or soldiers out.
+fn World.out(w: World, town: u64) -> bool {
+    for p in w.parties { if p.town == town { return true } }
+    for g in w.towns[town].groups { if !w.towns[town].holds(g) { return true } }
+    false
+}
+
+/// The other towns, the nearest first.
+fn World.neighbours(w: World, town: u64) -> Vec<u64> {
+    let all: Vec<(u64, u64)> = []
+    for i in 0..w.towns.len() {
+        if i != town { all.push((far_sq(w.towns[town].tx, w.towns[town].ty, w.towns[i].tx, w.towns[i].ty), i)) }
+    }
+    all.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    [p.1 for p in all]
+}
+
+/// What a building of another town is worth to an army, in hundredths of what a common one is.
+priv fn spoils(k: Kind) -> u64 { match k { .Quarry | .Smelter => 170u64, .Granary | .Market => 190u64, .LumberCamp | .Storehouse | .Piggery | .Bakery => 130u64, .Armoury | .Barracks => 110u64, .Tower | .Hall => 0u64, _ => 60u64 } }
+
+/// All there is to go for: every town, and of each what lies before its wall or, where it has none, all of it.
+priv fn World.prizes(w: World, town: u64) -> Vec<Prize> {
+    let out: Vec<Prize> = []
+    for t in w.neighbours(town) {
+        let them = w.towns[t]
+        let far = nearer(w.towns[town].steps(them.tx, them.ty), MARCH)
+        let anger = if w.at_war(town, t) { 170u64 } else { 100u64 }
+        if w.pact(town, t) { continue }
+        let goods = 0u64
+        for r in resources() { goods += them.has(r, w.now) }
+        let worth = weigh(weigh(weigh(WEIGHT, 60u64 + std.num.min<u64>(goods / 40u64, 240u64)), far), anger)
+        // A town with a king in it is what the realm is about.
+        if w.crowned(t) { worth = weigh(worth, 150u64) }
+        out.push(Prize { town: t, house: .None, worth, foes: them.soldiers() + them.guarded() * 3u64 + them.bows() })
+        let walled = them.wall_left(w.now) > 0u64
+        for b in them.buildings {
+            if walled && them.steps(b.tx, b.ty) <= them.ring() || spoils(b.kind) == 0u64 || !w.frail(t, b) { continue }
+            // Those at home come out for it when they are more.
+            out.push(Prize { town: t, house: .Some((b.tx, b.ty)), worth: weigh(weigh(weigh(WEIGHT * 7u64 / 10u64, spoils(b.kind)), far), anger), foes: w.guards_by(t, b.tx, b.ty) + if walled { 0u64 } else { them.garrison().total() * 2u64 / 3u64 } })
+        }
+    }
+    out
+}
+
+/// What a prize is worth to so many who set out: nothing when they should not win it, and more the surer it is.
+priv fn Prize.to(p: Prize, many: u64) -> u64 {
+    if many * 10u64 <= p.foes * 12u64 { return 0u64 }
+    weigh(p.worth, daunted(many, p.foes, 150u64))
+}
+
+/// Now and then, with soldiers enough and none of them out, most of them go against what is worth the most to them: a town
+/// they should beat, its wall and all, or what lies open.
+fn World.raid_habit(mut w: World, land: Land, town: u64) {
+    if w.now < PEACE || w.out(town) || w.towns[town].garrison().total() < BAND || w.roll(match w.temper(town) { .Bold => 9u64, .Treacherous => 14u64, .Careful => 20u64 }) != 0u64 { return }
+    let at = w.towns[town].garrison()
+    let most = Troops { spearmen: at.spearmen * 5u64 / 6u64, archers: at.archers * 5u64 / 6u64, riders: at.riders * 5u64 / 6u64 }
+    let band = Troops { spearmen: at.spearmen / 2u64, archers: at.archers / 2u64, riders: at.riders }
+    let all = w.prizes(town)
+    let army = if at.total() < ARMY { 0u64 } else { most.total() }
+    let .Some(k) = best_of(all.len(), .None, { i => all[i].to(if all[i].house is .Some(_) { band.total() } else { army }) }) else { return }
+    match all[k].house {
+        .None => w.war_on(land, town, all[k].town, most)
+        .Some((x, y)) => { let _ = w.order(land, town, .Send(.Home, band, .Raze(all[k].town, x, y))) }
+    }
+}
+
+/// Somebody is on the way against the town: those who are out come home if they are needed, and a band at what lies outside
+/// the wall is met there by all who are at home when they are more.
+fn World.defence_habit(mut w: World, land: Land, town: u64) {
+    let foes = 0u64
+    let band: Option<(u64, u64, u64)> = .None
+    for t in 0..w.towns.len() {
+        if t == town { continue }
+        for g in w.towns[t].groups {
+            if g.beaten || g.battle != 0u64 || g.goal.against() != .Some(town) { continue }
+            foes += g.troops.total()
+            if g.goal is .Raze(_, _, _) && w.towns[town].steps(g.tx, g.ty) <= w.towns[town].reach() + OUTLYING + WATCHFUL { band = .Some((t, g.id, g.troops.total())) }
+        }
+    }
+    if foes == 0u64 { return }
+    let home = w.towns[town].garrison().total()
+    if band is .Some((t, id, many)) && home * 10u64 > many * 12u64 { let _ = w.order(land, town, .Send(.Home, w.towns[town].garrison(), .Group(t, id))); return }
+    if home >= foes { return }
+    for id in [g.id for g in w.towns[town].groups if g.battle == 0u64 && g.goal != .Home && !w.towns[town].holds(g)] {
+        if w.group_at(town, id) is .Some(i) { let _ = w.order(land, town, .Send(.Group(id), w.towns[town].groups[i].troops, .Home)) }
+    }
+}

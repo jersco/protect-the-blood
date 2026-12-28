@@ -298,6 +298,58 @@ priv fn store_of(t: rules.Town, kind: rules.Kind, from: (u64, u64)) -> rules.Lot
     best
 }
 
+/// The granary nearest to `from`, or the hall when that stands nearer.
+priv fn granary_or_hall(t: rules.Town, from: (u64, u64)) -> rules.Lot {
+    let best = t.hall()
+    let least = best.off(from.0, from.1)
+    for b in t.buildings {
+        if b.kind != .Granary || b.ready > 0u64 { continue }
+        let far = b.lot().off(from.0, from.1)
+        if far < least { least = far; best = b.lot() }
+    }
+    best
+}
+
+/// The bakery with bakers nearest to `from`, if one has any.
+priv fn bakery_of(t: rules.Town, bakeries: Vec<u64>, from: (u64, u64)) -> Option<rules.Lot> {
+    let best: Option<rules.Lot> = .None
+    let least = 0xFFFFFFFFu64
+    for k in bakeries {
+        let far = t.buildings[k].lot().off(from.0, from.1)
+        if far < least { least = far; best = .Some(t.buildings[k].lot()) }
+    }
+    best
+}
+
+/// Where the `slot`th hand works on a field, on a part of it of their own.
+priv fn field_spot(lot: rules.Lot, slot: u64) -> (u64, u64) {
+    let (mx, my) = lot.middle()
+    (mx + (slot % 5u64) % 3u64 - 1u64, my + (slot % 5u64) / 2u64 - 1u64)
+}
+
+/// Where the `slot`th hand picks on an orchard, at a tree of their own among its nine tiles.
+priv fn tree_spot(lot: rules.Lot, slot: u64) -> (u64, u64) {
+    let x = if slot % 2u64 == 0u64 { lot.x0 } else { lot.x1 }
+    let y = if slot / 2u64 == 0u64 { lot.y0 } else { lot.y1 }
+    (x, y)
+}
+
+/// Open tiles just outside a pen, all round its fence.
+priv fn fence_spots(l: rules.Land, walls: Vec<(u64, u64)>, lot: rules.Lot) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (up, down) = (lot.y0.saturating_sub(1u64), lot.y1 + 1u64)
+    let (left, right) = (lot.x0.saturating_sub(1u64), lot.x1 + 1u64)
+    for x in lot.x0..=lot.x1 {
+        if lot.y0 > 0u64 && l.walkable(x, up) && !rules.among(walls, (x, up)) { out.push((x, up)) }
+        if l.walkable(x, down) && !rules.among(walls, (x, down)) { out.push((x, down)) }
+    }
+    for y in lot.y0..=lot.y1 {
+        if lot.x0 > 0u64 && l.walkable(left, y) && !rules.among(walls, (left, y)) { out.push((left, y)) }
+        if l.walkable(right, y) && !rules.among(walls, (right, y)) { out.push((right, y)) }
+    }
+    out
+}
+
 /// What stands close to a dig and is of its kind: a gang is spread over it, though it empties one thing at a time.
 priv fn about_dig(l: rules.Land, w: rules.World, at: (u64, u64), res: rules.Res) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = [at]
@@ -314,7 +366,7 @@ priv fn about_dig(l: rules.Land, w: rules.World, at: (u64, u64), res: rules.Res)
 }
 
 /// What the `j`th villager at a resource does: some are at it, the others on their way there or home with it.
-priv fn errand(l: rules.Land, walls: Vec<(u64, u64)>, t: rules.Town, res: rules.Res, j: u64, spots: Vec<(u64, u64)>, farms: Vec<rules.Lot>, n: u64) -> Errand {
+priv fn errand(l: rules.Land, walls: Vec<(u64, u64)>, t: rules.Town, res: rules.Res, j: u64, place: Option<(u64, u64)>, spots: Vec<(u64, u64)>, food: FoodHands, n: u64) -> Errand {
     let hall = (t.tx, t.ty)
     let home_door = rules.door(l, walls, t.hall())
     if res == .Iron {
@@ -325,16 +377,40 @@ priv fn errand(l: rules.Land, walls: Vec<(u64, u64)>, t: rules.Town, res: rules.
         return Errand { from: rules.door(l, walls, store), to, out: WALK, home: SACK, stays: false, work: HAMMER }
     }
     if res == .Food {
-        if j < farms.len() * rules.FIELD {
-            // Each to a part of the field of their own, where most of them are all day.
-            let (mx, my) = farms[j / 5u64].middle()
-            let farm = (mx + (j % 5u64) % 3u64 - 1u64, my + (j % 5u64) / 2u64 - 1u64)
-            let stays = j % 3u64 != 0u64
-            return Errand { from: home_door, to: farm, out: if stays { HOE } else { WALK }, home: SACK, stays, work: HOE }
+        if place is .Some((k, slot)) {
+            let b = t.buildings[k]
+            let lot = b.lot()
+            let (mx, my) = lot.middle()
+            match b.kind {
+                .Farm => {
+                    // Each to a part of the field of their own; most stay all day, now and then one carries a sack.
+                    let to = field_spot(lot, slot)
+                    let stays = slot % 3u64 != 0u64
+                    if stays { return Errand { from: home_door, to, out: HOE, home: SACK, stays: true, work: HOE } }
+                    let store = if bakery_of(t, food.bakeries, (mx, my)) is .Some(bakery) { bakery } else { granary_or_hall(t, (mx, my)) }
+                    return Errand { from: rules.door(l, walls, store), to, out: WALK, home: SACK, stays: false, work: HOE }
+                }
+                .Orchard => {
+                    let store = granary_or_hall(t, (mx, my))
+                    return Errand { from: rules.door(l, walls, store), to: tree_spot(lot, slot), out: WALK, home: SACK, stays: false, work: GATHER }
+                }
+                .Piggery => {
+                    let store = granary_or_hall(t, (mx, my))
+                    let ring = fence_spots(l, walls, lot)
+                    let to = if ring.len() == 0u64 { rules.door(l, walls, lot) } else { ring[slot % ring.len()] }
+                    return Errand { from: rules.door(l, walls, store), to, out: WALK, home: SACK, stays: false, work: GATHER }
+                }
+                .Bakery => {
+                    let store = granary_or_hall(t, (mx, my))
+                    return Errand { from: rules.door(l, walls, store), to: rules.door(l, walls, lot), out: WALK, home: SACK, stays: false }
+                }
+                _ => {}
+            }
         }
         // Gathering what grows wild.
         let patch = if spots.len() == 0u64 { nearby(l, walls, hall, 7u64, j / 2u64 + 100u64) } else { spots[0u64] }
-        return Errand { from: home_door, to: patch, out: WALK, home: SACK, stays: false, work: GATHER }
+        let store = granary_or_hall(t, patch)
+        return Errand { from: rules.door(l, walls, store), to: patch, out: WALK, home: SACK, stays: false, work: GATHER }
     }
     let home = if res == .Wood { LOGS } else { SACK }
     let to = if spots.len() == 0u64 { nearby(l, walls, hall, 8u64, n) } else { of_theirs(spots, n) }
@@ -412,29 +488,37 @@ pub fn add_people(mut world: life.World, mut people: Vec<Walker>, l: rules.Land,
         if around.seen[w.towns[i].ty * l.size + w.towns[i].tx] == 0u8 { continue }
         let fire = w.towns[i].fire()
         let home_door = rules.door(l, walls, w.towns[i].hall())
-        let farms: Vec<rules.Lot> = []
-        for b in w.towns[i].buildings { if b.kind == .Farm && b.ready == 0u64 { farms.push(b.lot()) } }
+        let food = food_hands(w.towns[i])
         let own = i == 0u64
         let theirs = Roll {}
         if !own { theirs.settle(w.towns[i]) }
         let (gangs, posts) = if own { (mine.roll.again().gangs, mine.roll.again().posts) } else { (theirs.again().gangs, theirs.again().posts) }
+        let fights = melees(w, i)
         for g in 0..gangs.len() {
             let res: Option<rules.Res> = if g < rules.FREE { .Some(rules.resources()[g]) } else { .None }
             let spots: Vec<(u64, u64)> = []
             if res is .Some(r) && at_dig(l, w.towns[i], r) is .Some(at) { spots = if r == .Food { [at] } else { about_dig(l, w, at, r) } }
+            let hand = 0u64
+            let staff: Option<Vec<u64>> = if fights.len() > 0u64 && res is .Some(r) { .Some(w.towns[i].staff(r)) } else { .None }
             for j in 0..gangs[g].len() {
                 let who = gangs[g][j]
                 if who == 0u64 { continue }
+                let place: Option<(u64, u64)> = match res {
+                    .Some(.Food) => if hand < food.places.len() { .Some(food.places[hand]) } else { .None },
+                    _ => .None
+                }
+                hand += 1u64
                 let n = rules.mix(who - 1u64, i, l.seed + 5u64)
                 let look = looks(i, n >> 3u64)
-                let e = if res is .Some(r) { errand(l, walls, w.towns[i], r, j, spots, farms, n) }
+                let called: Option<(f32, f32, u64)> = if fights.len() == 0u64 { .None } else { joins_in(mut fights, w.towns[i], f, staff, hand - 1u64) }
+                let e = if called is .Some(seat) { Errand { from: fire, to: fire, out: arms_of(n), home: IDLE, stays: true, seat: .Some(seat) } } else if res is .Some(r) { errand(l, walls, w.towns[i], r, j, place, spots, food, n) }
                     else if own && mine.roll.waits_at(who) is .Some(at) && !rules.among(walls, at) { Errand { from: at, to: at, out: IDLE, home: IDLE, stays: true } }
                     else { Errand { from: fire, to: fire, out: IDLE, home: IDLE, stays: true, seat: .Some(by_fire(f, fire, j)) } }
                 let one = Person { town: i, job: if res is .Some(r) { .Gathering(r) } else { .Resting }, who: if own { who } else { 0u64 } }
                 let there = 0.0f64
                 if own {
-                    let what = rules.mix(rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, e.out.at * 2u64 + (if e.stays { 1u64 } else { 0u64 })), if e.seat is .Some(_) { g + 8u64 * (j + 1u64) } else { g }, 23u64)
-                    if mine.bring(mut world, l, around, mut ways, who, what, begins(around, e, n), look, n, 0.0) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })); continue }
+                    let what = rules.mix(rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, e.out.at * 2u64 + (if e.stays { 1u64 } else { 0u64 })), if called is .Some((x, y, _)) { 4096u64 + x.to_u64() * 8192u64 + y.to_u64() } else if e.seat is .Some(_) { g + 8u64 * (j + 1u64) } else { g }, 23u64)
+                    if mine.bring(mut world, l, around, mut ways, who, what, begins(around, e, n), look, n, if called is .Some(_) { RUNS_THERE } else { 0.0 }) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })); continue }
                     if mine.roll.way_of(who) is .Some(k) { there = mine.roll.ways[k].there }
                 }
                 let before = world.walks.len()

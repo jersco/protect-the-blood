@@ -232,8 +232,9 @@ priv fn World.try_build(mut w: World, land: Land, town: u64, kind: Kind) -> bool
 priv const BOT_NEED: [u64; 5] = [250u64, 300u64, 250u64, 400u64, 200u64]
 priv const BOT_RATE: [u64; 5] = [24u64, 20u64, 16u64, 10u64, 12u64]
 /// The houses a town builds, and the soldiers it keeps.
-priv const BOT_HOUSES: u64 = 8u64
-priv const BOT_ARMY: u64 = 60u64
+priv const BOT_HOUSES: u64 = 16u64
+priv const BOT_ARMY: u64 = 140u64
+priv const BOT_FOLK: u64 = 130u64
 
 priv fn bot_max_price(a: Price, b: Price) -> Price {
     Price {
@@ -247,10 +248,11 @@ priv fn Town.bot_pending(t: Town, k: Kind) -> bool {
     false
 }
 
-priv fn Town.bot_villagers(t: Town) -> u64 { 18u64 + 10u64 * t.level }
+/// A town that has all it planned plans for more: it grows with the days.
+priv fn Town.bot_villagers(t: Town) -> u64 { std.num.min<u64>(18u64 + 10u64 * t.level + t.since / DAY * 6u64, BOT_FOLK) }
 
 priv fn Town.bot_army(t: Town) -> u64 {
-    let n = 8u64 + 5u64 * t.level + t.since / DAY * 2u64
+    let n = 8u64 + 5u64 * t.level + t.since / DAY * 6u64
     std.num.min<u64>(n, BOT_ARMY)
 }
 
@@ -428,18 +430,20 @@ priv fn World.share_hands(mut w: World, land: Land, town: u64) {
         virt[4u64] += hands * BOT_RATE[4u64]
         used += hands
     }
-    // First the goods that are short of what is planned.
+    // First the goods that are short of what is planned; then, for those still left, what there is not yet plenty of.
+    let plenty = false
     while used < pool {
         let pick = 5u64
         let least = 0u64
         for r in 0..5u64 {
             if r == 4u64 && want[4u64] >= 4u64 { continue }
             let room = if r == 2u64 || r == 3u64 { spots[2u64] > want[2u64] + want[3u64] } else { want[r] < spots[r] }
-            if !room || virt[r] >= need[r] { continue }
-            let share = virt[r] * 1000u64 / need[r]
+            let most = if plenty { cap[r] } else { need[r] }
+            if !room || virt[r] >= most { continue }
+            let share = virt[r] * 1000u64 / most
             if pick == 5u64 || share < least { pick = r; least = share }
         }
-        if pick == 5u64 { break }
+        if pick == 5u64 { if plenty { break }; plenty = true; continue }
         want[pick] += 1u64
         virt[pick] += BOT_RATE[pick]
         used += 1u64
@@ -537,17 +541,7 @@ fn World.think(mut w: World, land: Land, town: u64) {
     w.gold_habit(land, town, cap)
     let reserve = w.bot_reserve(town)
     let keep = if reserve > 0u64 { reserve } else { 100u64 }
-    let t = w.towns[town]
-    let urgent = t.armed() < 10u64
-    if t.standing(.Barracks) > 0u64 && t.armed() < t.bot_army() && t.villagers > 12u64 {
-        let unit: Unit = if t.has(.Wood, now) >= t.has(.Food, now) { .Archer } else { .Spearman }
-        let price = t.train_price(unit)
-        let food_keep = if urgent { 100u64 } else { keep }
-        if t.has(.Food, now) >= food_keep + price.food && t.has(.Wood, now) >= price.wood + 50u64 && t.has(.Gold, now) >= price.gold {
-            w.call_up(land, town)
-            let _ = w.order(land, town, .Train(unit))
-        }
-    }
+    w.arming_habit(land, town, keep)
     let t = w.towns[town]
     let filled = t.villagers >= t.bot_villagers() || t.people() >= t.room() && !t.bot_pending(.House)
     if t.level < TOP_LEVEL && t.raising == 0u64 && w.busy(town) < AT_ONCE + 1u64 && w.busy(town) < QUEUE && filled && t.has(.Wood, now) >= building_price(.Hall, t.level).wood && t.has(.Stone, now) >= building_price(.Hall, t.level).stone {
@@ -557,41 +551,29 @@ fn World.think(mut w: World, land: Land, town: u64) {
     w.bot_expand(land, town, cramped)
     w.trade_habit(land, town)
     w.craft_habit(land, town)
+    w.man_the_wall(land, town)
+    w.defence_habit(land, town)
     w.raid_habit(land, town)
     w.shrine_habit(land, town)
     w.court_habit(land, town)
 }
 
-/// How long the neighbours leave each other alone at the start.
-pub const PEACE: u64 = 6u64 * DAY
-
-/// Whether a town has anyone of its own away: carts on the road or soldiers out.
-priv fn World.out(w: World, town: u64) -> bool {
-    for p in w.parties { if p.town == town { return true } }
-    for g in w.towns[town].groups { if !w.towns[town].holds(g) { return true } }
-    false
-}
-
-/// The other towns, the nearest first.
-fn World.neighbours(w: World, town: u64) -> Vec<u64> {
-    let all: Vec<(u64, u64)> = []
-    for i in 0..w.towns.len() {
-        if i != town { all.push((far_sq(w.towns[town].tx, w.towns[town].ty, w.towns[i].tx, w.towns[i].ty), i)) }
-    }
-    all.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
-    [p.1 for p in all]
-}
-
-/// Now and then, with soldiers enough, most of them go against the nearest town they should beat, its wall and all.
-priv fn World.raid_habit(mut w: World, land: Land, town: u64) {
-    let mine = w.towns[town].soldiers()
-    if w.now < PEACE || mine < 8u64 || w.out(town) || w.roll(20u64) != 0u64 { return }
-    let at = w.towns[town].garrison()
-    let send = Troops { spearmen: at.spearmen * 5u64 / 6u64, archers: at.archers * 5u64 / 6u64, riders: at.riders * 5u64 / 6u64 }
-    for other in w.neighbours(town) {
-        if w.towns[other].soldiers() + w.towns[other].guarded() * 3u64 + w.towns[other].bows() >= send.total() { continue }
-        w.war_on(land, town, other, send)
-        return
+/// Soldiers as long as there are fewer than the town means to have: one at a time, and a whole band at once where gold
+/// lies about for it, so that a rich town that has lost its army is not weak for long.
+priv fn World.arming_habit(mut w: World, land: Land, town: u64, keep: u64) {
+    let gold = w.towns[town].has(.Gold, w.now)
+    let band: u64 = if gold > 5000u64 { 8u64 } else if gold > 1500u64 { 4u64 } else { 1u64 }
+    for _ in 0..band {
+        let t = w.towns[town]
+        if t.standing(.Barracks) == 0u64 || t.armed() + t.queue.len() >= t.bot_army() || t.villagers <= 12u64 { return }
+        // Two with spears to one with a bow and, where there are stables, one rider in four.
+        let all = t.garrison()
+        let unit: Unit = if t.standing(.Stable) > 0u64 && gold > 1500u64 && all.riders * 4u64 < all.total() { .Rider } else if all.archers * 2u64 < all.spearmen { .Archer } else { .Spearman }
+        let price = t.train_price(unit)
+        let spare = if t.armed() < 10u64 { 100u64 } else { keep }
+        if t.has(.Food, w.now) < spare + price.food || t.has(.Wood, w.now) < price.wood + 50u64 || t.has(.Gold, w.now) < price.gold { return }
+        w.call_up(land, town)
+        if w.order(land, town, .Train(unit)) is .Some(_) { return }
     }
 }
 

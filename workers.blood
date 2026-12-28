@@ -66,7 +66,25 @@ fn App.duty_at(s: App, tap: life.Tap) -> Option<rules.Duty> {
 priv fn App.duty_of(s: App, k: u64) -> Option<rules.Duty> {
     let b = s.kept.world.towns[0u64].buildings[k]
     if b.ready > 0u64 || b.kind == .Hall && s.kept.world.towns[0u64].raising > 0u64 { return .Some(.Site(b.tx, b.ty)) }
-    match b.kind { .Farm => .Some(.Gang(.Food)), .LumberCamp => .Some(.Gang(.Wood)), .Quarry => .Some(.Gang(.Stone)), .Hall | .House => .Some(.Rest), _ => .None }
+    match b.kind { .Farm => .Some(.Gang(.Food)), .LumberCamp => .Some(.Gang(.Wood)), .Quarry => .Some(.Gang(s.dug_at(b))), .Hall | .House => .Some(.Rest), _ => .None }
+}
+
+/// What is dug from a quarry of yours: whichever of stone and gold it stands nearer to, or the one that has room.
+priv fn App.dug_at(s: App, b: rules.Building) -> rules.Res {
+    let t = s.kept.world.towns[0u64]
+    if t.places_free(.Stone) == 0u64 { return .Gold }
+    if t.places_free(.Gold) == 0u64 { return .Stone }
+    let size = s.land.size
+    let (least, out) = (0xFFFFFFFFu64, rules.Res.Stone)
+    for y in b.ty.saturating_sub(12u64)..std.num.min<u64>(b.ty + 13u64, size) {
+        for x in b.tx.saturating_sub(12u64)..std.num.min<u64>(b.tx + 13u64, size) {
+            if s.kept.world.thing(s.land, x, y) is .Some(p) && p.stage == .Stands && (p.what == .Gold || p.what == .Stone) {
+                let off = rules.far_sq(x, y, b.tx, b.ty)
+                if off < least { least = off; out = p.what.res() }
+            }
+        }
+    }
+    out
 }
 
 /// Takes a tap that chooses villagers or sends them. Says whether it did.
@@ -92,9 +110,9 @@ fn App.tap_workers(mut s: App, tap: life.Tap) -> bool {
         if s.workers.len() == 1u64 && s.workers[0u64] == who { s.workers = []; s.refusal = "" } else { s.choose_workers([who]) }
         return true
     }
-    if !s.mouse && s.duty_at(tap) is .Some(duty) { s.send_workers(duty); return true }
-    // A finger has no other button: its tap on open ground sends them there. A mouse's right one does.
-    if !s.mouse && s.place_workers(tap) { return true }
+    if s.duty_at(tap) is .Some(duty) { s.send_workers(duty); return true }
+    // A tap on open ground sends them there, a finger's as well as a mouse's.
+    if s.place_workers(tap) { return true }
     s.workers = []
     s.refusal = ""
     false
@@ -164,11 +182,8 @@ fn App.send_workers(mut s: App, duty: rules.Duty) {
     // Who was told to wait somewhere is about the hall again, and who builds and is to do something else leaves the site.
     if duty == .Rest { s.map.roll.waits = [w for w in s.map.roll.waits if !s.workers.contains(w.0)] }
     let room = if duty is .Site(tx, ty) && s.kept.world.towns[0u64].crew_at(tx, ty) is .Some(c) { rules.CREW - std.num.min<u64>(c.hands, rules.CREW) } else if duty is .Gang(r) {
-        // Those at the quarries keep their places when they go from stone to gold.
-        let free = s.kept.world.towns[0u64].places_free(r)
         if s.kept.world.towns[0u64].places(r) == 0u64 { s.refusal = why_not(.Needs(r.workplace())); s.refuse(.Needs(r.workplace())); return }
-        for who in s.workers { if r != .Food && r != .Wood && (s.map.roll.gang_of(who) == .Some(2u64) || s.map.roll.gang_of(who) == .Some(3u64)) { free += 1u64 } }
-        free
+        s.kept.world.towns[0u64].places_free(r)
     } else { 1000u64 }
     if room == 0u64 {
         let no: rules.Refused = if duty is .Gang(_) { .Full } else { .Crowded }
@@ -293,7 +308,7 @@ fn App.workers_card_for(s: App, mut v: ui.View<Msg>, e: vein.Env, who: Vec<u64>,
         if s.map.roll.waits_at(one) is .Some(_) { waiting += 1u64 }
     }
     let doing = if building == n { "Building." } else if waiting == n { "Waiting where you sent them." } else if gangs.len() == 1u64 && building == 0u64 { gang_words(gangs[0u64]) } else { "At different work." }
-    let next = if say != "" { "${say}." } else if s.mouse { "Right click work or open ground." } else if n <= FEW { "Tap or pull to send them." } else { "Tap to send them." }
+    let next = if say != "" { "${say}." } else if s.mouse { "Click work or open ground." } else if n <= FEW { "Tap or pull to send them." } else { "Tap to send them." }
     s.folder(mut v, e, "workers", "villager", if gangs.len() == 1u64 && gangs[0u64] == rules.FREE && waiting == 0u64 && n > 1u64 { "$n at the fire" } else if n == 1u64 { "A villager" } else { "$n villagers" }, "$doing $next", .Workers(.LetGo)) { mut v =>
         let town = s.kept.world.towns[0u64]
         let keys: Vec<Key> = []
@@ -302,7 +317,9 @@ fn App.workers_card_for(s: App, mut v: ui.View<Msg>, e: vein.Env, who: Vec<u64>,
             let at = town.work[r.index()]
             let places = town.places(r)
             let full = places > 0u64 && at >= places
-            keys.push(Key { key: "to${r.index()}", words: "$at/$places", said: "To ${res_name(r)}", tap: .Workers(.To(.Gang(r))), strong: here, bad: full, picture: res_name(r), side: 28.0 })
+            // Without a place to work it is the key that builds one.
+            let lacks = places == 0u64 && !s.begun(r.workplace())
+            keys.push(Key { key: "to${r.index()}", words: if lacks { "Build" } else { "$at/$places" }, said: if lacks { "Build a ${lower(r.workplace())}" } else { "To ${res_name(r)}" }, tap: if lacks { .Board(.Take(r.workplace())) } else { .Workers(.To(.Gang(r))) }, strong: here, bad: full, picture: res_name(r), side: 28.0 })
         }
         keys.push(Key { key: "rest", words: "Fire", said: "Back to the fire", tap: .Workers(.To(.Rest)), picture: "house" })
         if same > n { keys.push(Key { key: "same", words: "All $same", said: if gangs.len() == 1u64 { "All $same of them" } else { "All $same" }, tap: .Workers(.Same), picture: "villager" }) }

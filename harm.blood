@@ -1,0 +1,162 @@
+/// What towers shoot, what is left of a hurt building, the fires that burn in it, and what its card says of it. The rules
+/// are in rules/harm.blood and rules/horde.blood.
+namespace realm
+
+/// How long an arrow is in the air, in real seconds.
+priv const ARROW_FLIGHT: f32 = 0.5
+/// How far a tower's arrow rises over the straight line to where it falls.
+priv const ARROW_ARC: f32 = 46.0
+/// How long a hurt building keeps its bar up, in seconds of the world: an hour.
+priv const HURT_SHOWS: u64 = 3600u64
+/// How large its bar is, for one over a head.
+priv const BAR: f32 = 2.6
+/// How many hurt buildings burn at once, at most.
+priv const HURT_FIRES: u64 = 12u64
+
+/// The arrows of the towers' last shots, four from each that flies from the tower's top to the tile it was shot at.
+fn App.arrow_volleys(s: App) -> life.World {
+    let f = s.map.frame
+    let out = life.World { wide: f.wide, high: f.high }
+    let w = s.kept.world
+    if w.volleys.len() == 0u64 { return out }
+    let speed = std.num.max<u64>(s.kept.speed, 1u64).to_f32()
+    let size = s.land.size
+    let ground = s.map.under.surface
+    let frac = s.since_whole()
+    // Where each arrow of a spread falls, a little to one side of the tile shot at.
+    let spread: [(f32, f32); 4] = [(-0.17, -0.06), (-0.06, 0.10), (0.06, -0.10), (0.17, 0.06)]
+    for v in w.volleys {
+        if s.map.seen[v.ty * size + v.tx] == 0u8 { continue }
+        let real = (w.now.saturating_sub(v.at).to_f32() + frac) / speed
+        if real > 1.6 { continue }
+        let (tx, ty) = f.place(v.tx.to_f32(), v.ty.to_f32())
+        let start_lift = ground.lift_at(f, tx, ty) + 70.0
+        for i in 0..4u64 {
+            let (ox, oy) = spread[i]
+            let (bx, by) = f.place(v.to_x.to_f32() + ox, v.to_y.to_f32() + oy)
+            let end_lift = ground.lift_at(f, bx, by) + 4.0
+            let dx = bx - tx
+            let dy = by - ty
+            let way = if dy >= 0.0 { if dx >= 0.0 { 0u64 } else { 1u64 } } else { if dx < 0.0 { 2u64 } else { 3u64 } }
+            let cut = out.cuts.len().to_u32()
+            out.cuts.push(arrow_cut(way))
+            let delay = i.to_f32() * 0.06
+            let secs = ARROW_FLIGHT + delay
+            let bend = out.bends.len().to_u32()
+            for t in [0.25f32, 0.5f32, 0.75f32] {
+                let lift = start_lift + (end_lift - start_lift) * t + ARROW_ARC * 4.0 * t * (1.0 - t)
+                out.bends.push(life.Bend { x: tx + dx * t, y: ty + dy * t, lift, first: cut, back: cut })
+            }
+            let done = std.num.clamp<f32>(real / secs, 0.0, 1.0)
+            out.walks.push(life.Walk { sprite: life.Sprite { cut: life.nothing(), x: tx, y: ty, lift: start_lift, glows: true }, to_x: bx, to_y: by, to_lift: end_lift, secs, done, first: cut, steps: 1u32, bend, bends: 3u32, wait: delay / secs })
+        }
+    }
+    out
+}
+
+/// A bar's colour for a building's health: green when whole, through amber, to red when nearly down.
+priv fn harm_bar_tint(health: u64) -> ui.Color {
+    let green = ui.Color { r: 0.36, g: 0.72, b: 0.30, a: 1.0 }
+    let amber = ui.Color { r: 0.90, g: 0.66, b: 0.16, a: 1.0 }
+    let red = ui.Color { r: 0.86, g: 0.16, b: 0.12, a: 1.0 }
+    if health >= 50u64 {
+        let k = 100u64.saturating_sub(health).to_f32() / 50.0
+        ui.Color { r: green.r + (amber.r - green.r) * k, g: green.g + (amber.g - green.g) * k, b: green.b + (amber.b - green.b) * k, a: 1.0 }
+    } else {
+        let k = 50u64.saturating_sub(health).to_f32() / 50.0
+        ui.Color { r: amber.r + (red.r - amber.r) * k, g: amber.g + (red.g - amber.g) * k, b: amber.b + (red.b - amber.b) * k, a: 1.0 }
+    }
+}
+
+/// Whether the building of town `t` is the one whose card is open at the foot.
+priv fn App.harm_picked(s: App, t: u64, b: rules.Building) -> bool {
+    let .Some(p) = s.picked else { return false }
+    match p.at {
+        .Lot(lot, town, _) => town == t && lot.x0 == b.tx && lot.y0 == b.ty
+        _ => false
+    }
+}
+
+/// Whether a horde on its way to town `t` has this building as its prey now.
+priv fn App.harm_attacked(s: App, t: u64, b: rules.Building) -> bool {
+    let tile = b.ty * s.land.size + b.tx
+    for h in s.kept.world.hordes {
+        if h.town == t && h.mood == .Comes && h.prey is .Some(tile) { return true }
+    }
+    false
+}
+
+/// Over each building in sight that is hurt, and was hurt in the last five minutes or is picked, how much of it stands.
+fn App.harm_bars(s: App) -> life.World {
+    let f = s.map.frame
+    let out = life.World { wide: f.wide, high: f.high }
+    let w = s.kept.world
+    let now = w.now
+    let ground = s.map.under.surface
+    let size = s.land.size
+    for ti in 0..w.towns.len() {
+        for k in 0..w.towns[ti].buildings.len() {
+            let b = w.towns[ti].buildings[k]
+            if b.hurt == 0u64 { continue }
+            if b.harm(now) == 0u64 { continue }
+            let lot = b.lot()
+            let (mx, my) = lot.middle()
+            if s.map.seen[my * size + mx] == 0u8 { continue }
+            if now.saturating_sub(b.hurt_at) > HURT_SHOWS && !s.harm_picked(ti, b) { continue }
+            let health = b.health(now)
+            let (x, y) = f.place((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0)
+            let lift = ground.lift_at(f, x, y) + high_of(b) + 8.0
+            let n = std.num.min<u64>(health * 12u64 / 100u64, 11u64)
+            out.sprites.push(life.Sprite { cut: bar_cut(), x, y, ahead: 90.0, lift, size: BAR, glows: true, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } })
+            out.sprites.push(life.Sprite { cut: LIVES[n], x, y: y + 0.4, ahead: 95.0, lift: lift + 1.0, size: BAR, glows: true, tint: harm_bar_tint(health) })
+        }
+    }
+    out
+}
+
+/// Fires on each building in view that has less than two thirds left: one at first, and more the less stands.
+fn App.houses_burn(s: App, mut out: Vec<life.Flame>) {
+    let f = s.map.frame
+    let w = s.kept.world
+    let now = w.now
+    let ground = s.map.under.surface
+    let view = s.map.under.view
+    let burning = 0u64
+    for t in w.towns {
+        for b in t.buildings {
+            if burning >= HURT_FIRES { return }
+            if b.hurt == 0u64 { continue }
+            let health = b.health(now)
+            if health >= 66u64 { continue }
+            let lot = b.lot()
+            let (mx, my) = lot.middle()
+            if s.map.seen[my * s.land.size + mx] == 0u8 { continue }
+            let (x, y) = f.place((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0)
+            if view is .Some(v) && (x < v.x - 60.0 || y < v.y - 60.0 || x > v.x + v.wide + 60.0 || y > v.y + v.high + 60.0) { continue }
+            burning += 1u64
+            let tall = high_of(b)
+            let across = (lot.x1 - lot.x0 + 1u64).to_f32() * 11.0
+            // Before the house, not in it: nearer to the eye and as much higher shows at the same place.
+            let near = 34.0f32
+            let lift = ground.lift_at(f, x, y) + near
+            let many = 1u64 + (66u64 - health) / 14u64
+            for k in 0..many {
+                let m = rules.mix(k, b.tx, b.ty)
+                let aside = ((m % 200u64).to_f32() / 100.0 - 1.0) * across
+                let up = tall * (0.18 + ((m >> 8u64) % 100u64).to_f32() / 100.0 * 0.42) * (1.0 - std.f32.abs(aside) / (across * 2.2))
+                let high = (20.0 + ((m >> 16u64) % 14u64).to_f32()) * (1.0 + (66u64 - health).to_f32() / 90.0)
+                out.push(life.Flame { x: x + aside, y: y + near + k.to_f32() * 0.5, lift: lift + up, high, seed: (m % 977u64).to_f32() * 0.131, broad: 1.1, smoke: 1.0 })
+            }
+        }
+    }
+}
+
+/// What the card of a building of yours says first when it is hurt, or nothing when it is whole or another's.
+fn App.harm_words(s: App, t: u64, b: rules.Building) -> str {
+    if t != 0u64 { return "" }
+    let now = s.kept.world.now
+    if b.harm(now) == 0u64 { return "" }
+    let left = b.health(now)
+    if s.harm_attacked(t, b) { return "Under attack: $left of 100." }
+    "Damaged: $left of 100. Your people mend it."
+}

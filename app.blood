@@ -100,7 +100,7 @@ pub enum TapPick { Company(u64), Villager(u64) }
 /// fight looked at, the world's second at which you went away while what happened since is still to be read, and the
 /// groups saved on the digits.
 @derive(std.Json)
-pub struct Kept { pub world: rules.World, pub speed: u64, pub wall: f64, pub read: u64 = 0, pub away: Option<u64> = .None, pub seen: u64 = 0, pub graphics: Graphics = .Auto, pub bands: Vec<Band> = [], pub map_hidden: bool = false, pub drags: bool = false, pub still_edges: bool = false, pub meter: bool = true, pub told: u64 = 0, pub hush: u64 = 0, pub soil: Option<rules.Soil> = .None }
+pub struct Kept { pub world: rules.World, pub speed: u64, pub wall: f64, pub read: u64 = 0, pub away: Option<u64> = .None, pub seen: u64 = 0, pub graphics: Graphics = .Auto, pub bands: Vec<Band> = [], pub map_hidden: bool = false, pub drags: bool = false, pub still_edges: bool = false, pub meter: bool = true, pub told: u64 = 0, pub hush: u64 = 0, pub run: u64 = 0, pub soil: Option<rules.Soil> = .None }
 
 /// The land of the preview: the home town has wood, open ground and a shore, and every town can be walked to.
 pub const SEED: u64 = 66u64
@@ -311,7 +311,7 @@ priv fn first_day(seed: u64, towns: u64) -> rules.World { rules.new_world(rules.
 
 priv fn fresh(seed: u64, towns: u64) -> Kept {
     let land = rules.land_for(seed, towns, rules.by_hand(seed, towns))
-    Kept { world: rules.new_world(land), speed: 60u64, wall: 0.0, soil: .Some(land.soil()) }
+    Kept { world: rules.new_world(land), speed: 60u64, wall: 0.0, soil: .Some(land.soil()), run: RUN }
 }
 
 /// The land of a saved world: the one that was written down as it began, with what has been laid on it since.
@@ -325,9 +325,11 @@ fn Kept.ground(k: Kept) -> rules.Land {
 /// The first rules whose worlds are carried on by every later version instead of being let go of. Whatever a later one
 /// changes in what is saved, it brings such a world up to here, step by step.
 priv const CARRIED: u64 = 15u64
+/// The run of the one realm that is kept on the phone: with a higher number here it is begun anew, once.
+priv const RUN: u64 = 1u64
 
 priv fn Kept.carried(move k: Kept) -> Kept {
-    if k.world.rules < CARRIED { return fresh(SEED, rules.TOWNS) }
+    if k.world.rules < CARRIED || k.run < RUN && std.os.target() != .Wasm { return Kept { graphics: k.graphics, meter: k.meter, ..fresh(SEED, rules.TOWNS) } }
     k.world.rules = rules.RULES
     k
 }
@@ -512,32 +514,38 @@ priv fn App.march_on(mut s: App) {
 
 /// Seconds of the wall clock between two ticks from which on nobody was there to play. The ticks come every 5 at most.
 priv const GONE: f64 = 20.0
+/// The most seconds a realm goes on by itself while nobody is there.
+priv const SLEEPS: f64 = 43200.0
 
-/// Whether time stops while nobody looks on: always, but at the pace of life, where a house takes hours to build.
+/// Whether time goes slower while nobody looks on: always, but at the pace of life, which is that already.
 pub fn waits(speed: u64) -> bool { speed != 1u64 }
 
 /// Plays the world on to the moment `wall` of the wall clock.
 priv fn App.catch_up(mut s: App, wall: f64) {
     // The world waits for a fight, and goes on with a walk's own steps.
     if s.kept.wall <= 0.0 || s.fray is .Some(_) || s.roam is .Some(_) { s.kept.wall = wall }
-    // Closed, asleep or behind something else, the realm stays as it was left. What walks sets out anew from there.
+    let before = s.kept.world.now
+    // Closed, asleep or behind something else, the realm goes on at the pace of life, and no longer than a night of the
+    // player's: an hour away is a minute of play.
     if waits(s.kept.speed) && wall > s.kept.wall && (s.hidden || wall - s.kept.wall > GONE) {
-        s.kept.wall = wall
+        let slept = std.f64.floor(wall - s.kept.wall)
+        s.kept.world.advance(s.land, before + std.f64.min(slept, SLEEPS).to_u64())
+        s.kept.wall += slept
         s.dirty = true
     }
-    let before = s.kept.world.now
-    let gone = (wall - s.kept.wall) * s.kept.speed.to_f64()
+    let gone = if s.hidden && waits(s.kept.speed) { 0.0f64 } else { (wall - s.kept.wall) * s.kept.speed.to_f64() }
     if gone >= 1.0 {
         let steps = std.f64.floor(gone).to_u64()
         // A month at most: after longer away the world has waited.
         let most = 30u64 * rules.DAY
         if steps > most { s.kept.wall = wall } else { s.kept.wall += steps.to_f64() / s.kept.speed.to_f64() }
         let t = s.kept.world.towns[0u64]
-        let was = [t.parts(.Wood, before), t.parts(.Food, before), t.parts(.Stone, before), t.parts(.Gold, before)]
+        let from = s.kept.world.now
+        let was = [t.parts(.Wood, from), t.parts(.Food, from), t.parts(.Stone, from), t.parts(.Gold, from)]
         let out: Vec<rules.Horde> = [h.clone() for h in s.kept.world.hordes]
-        s.kept.world.advance(s.land, before + std.num.min<u64>(steps, most))
+        s.kept.world.advance(s.land, from + std.num.min<u64>(steps, most))
         s.count_fallen(out)
-        s.homecoming(before, was, wall)
+        s.homecoming(from, was, wall)
     }
     s.lit_at = if s.beat > 0.0 { s.beat - (wall - s.kept.wall) } else { 0.0 }
     s.look_back(before)
@@ -749,7 +757,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 for r in turn {
                     if free == 0u64 { break }
                     let i = r.index()
-                    let taken = if r == .Stone || r == .Gold { work[rules.Res.Stone.index()] + work[rules.Res.Gold.index()] } else { work[i] }
+                    let taken = work[i]
                     if taken >= town.places(r) { continue }
                     work[i] += 1u64
                     free -= 1u64

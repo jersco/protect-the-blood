@@ -306,7 +306,7 @@ def belt(f, piece, more, buckle=True, tone=1.0):
 
 
 # The pieces of those who work. The numbers are the bits of a record's `wears`.
-TUNIC, GOWN, APRON, JERKIN, HOOD, STRAW_HAT, COIF, FELT_HAT, SHORN, LONG, SCARF, BEARD, SHAWL, SLEEVES, ROLLED, SATCHEL, AXE, HOE, HAMMER, PICK, LOG, SACK, BASKET, BUN, FULL_BEARD, SASH = range(26)
+TUNIC, GOWN, APRON, JERKIN, HOOD, STRAW_HAT, COIF, FELT_HAT, SHORN, LONG, SCARF, BEARD, SHAWL, SLEEVES, ROLLED, SATCHEL, AXE, HOE, HAMMER, PICK, LOG, SACK, BASKET, BUN, FULL_BEARD, SASH, MUG, LADLE, BROOM, TRAY = range(30)
 STEELY, PALE, BROWN = rgb(150, 154, 162), rgb(196, 170, 126), rgb(120, 84, 52)
 
 
@@ -367,6 +367,7 @@ def tools(f):
     f.tube([(*at(.212, -.050), .017, .017), (*at(.212, -.020), .021, .021), (*at(.212, .040), .021, .021), (*at(.212, .058), .018, .018)], 8, HAMMER, TOOL, RAW, METAL, STEELY * .9, dense=1)
     f.rod(at(-.205), at(.325), .0098, PICK, TOOL, RAW, WOOD, BROWN)
     f.tube([(*at(.262, -.150), .002, .003), (*at(.312, -.070), .011, .009), (*at(.326, .0), .015, .013), (*at(.312, .070), .011, .009), (*at(.262, .150), .002, .003)], 6, PICK, TOOL, RAW, METAL, STEELY * .9, dense=1, front=(0, 1, 0))
+    if f.near: household(f, at)
     # What is carried: two logs on the shoulder, a sack, a basket on the back.
     bark, wood = rgb(96, 70, 48), rgb(196, 152, 96)
     for a, b, r in (((-.33, .876, .098), (.30, .856, .104), .037), ((-.28, .930, .074), (.24, .915, .082), .029)):
@@ -379,6 +380,24 @@ def tools(f):
     r = np.random.default_rng(3)
     for i in range(9 if f.near else 3):
         f.orb((-.126 + r.uniform(-.034, .034), .760 + r.uniform(0, .02), r.uniform(-.055, .055)), .024, BASKET, CHEST, RAW, FLESH, sides=6, rows=5, tone=[rgb(168, 58, 40), rgb(186, 140, 50), rgb(110, 132, 60)][i % 3])
+
+
+def household(f, at):
+    """What is in the hands of those who are at home. Nobody sees it from far, so only the near shape has it."""
+    clay, pale = rgb(150, 92, 62), rgb(190, 152, 104)
+    f.tube([(*at(-.022), .015, .015), (*at(-.018), .018, .018), (*at(.028), .017, .017), (*at(.030), .013, .013), (*at(.020), .012, .012)], 9, MUG, TOOL, RAW, WOOD, tone=lambda p, s: clay * (1 - .6 * (s > .7))[:, None], dense=1)
+    f.tube([(*at(.018, .016), .003, .004), (*at(.010, .031), .003, .004), (*at(-.008, .030), .003, .004), (*at(-.014, .016), .003, .004)], 5, MUG, TOOL, RAW, WOOD, clay * .9, dense=1, front=(0, 0, 1))
+    f.rod(at(-.050), at(.200), .0055, LADLE, TOOL, RAW, WOOD, pale * .8)
+    f.orb(at(.212), (.021, .013, .021), LADLE, TOOL, RAW, WOOD, sides=8, rows=5, tone=pale * .75)
+    f.rod(at(-.230), at(.400), .0080, BROOM, TOOL, RAW, WOOD, pale * .7)
+    f.tube([(*at(.385), .014, .016), (*at(.410), .022, .030), (*at(.460), .026, .050), (*at(.505), .024, .062)], 9, BROOM, TOOL, RAW, STRAW, rgb(178, 142, 78), dense=1)
+    # A board across both hands, with a loaf, a cheese and a jug.
+    q = [at(a, b, c) for a in (-.006, .006) for b in (-.040, .105) for c in (-.245, .035)]
+    t = V([(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1), (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)])
+    f.add(V(q)[t.ravel()], np.arange(36).reshape(-1, 3), TRAY, TOOL, RAW, WOOD, pale * .75, out=V(at(0, .032, -.105)))
+    f.orb(at(.026, .040, -.170), (.030, .021, .048), TRAY, TOOL, RAW, FLESH, sides=10, rows=6, tone=rgb(176, 118, 58))
+    f.tube([(*at(.006, .050, -.085), .022, .022), (*at(.028, .050, -.085), .022, .022)], 9, TRAY, TOOL, RAW, FLESH, rgb(214, 180, 96), dense=1)
+    f.tube([(*at(.006, .040, -.020), .016, .016), (*at(.030, .040, -.020), .023, .023), (*at(.056, .040, -.020), .013, .013), (*at(.070, .040, -.020), .017, .017)], 9, TRAY, TOOL, RAW, WOOD, clay, dense=1)
 
 
 # The pieces of those who fight.
@@ -629,7 +648,7 @@ def picture(path):
     from PIL import Image
     import solid
     dyes = {MAIN: rgb(74, 92, 130), OTHER: rgb(176, 160, 130), HAIR: rgb(90, 58, 36), SKIN: rgb(206, 156, 122), HOSE: rgb(92, 78, 64), HIDE: rgb(104, 68, 42), STEEL: rgb(160, 164, 172), TOWN: rgb(140, 40, 44), MARE: rgb(110, 70, 44), MANE: rgb(40, 30, 26)}
-    W = [('worker', w) for w in ([TUNIC, SLEEVES, SHORN, BEARD, SATCHEL, AXE], [TUNIC, ROLLED, JERKIN, STRAW_HAT, SHORN, HOE], [GOWN, SLEEVES, APRON, SCARF], [GOWN, ROLLED, BUN, BASKET], [TUNIC, SLEEVES, HOOD, LOG], [TUNIC, ROLLED, APRON, COIF, FULL_BEARD, HAMMER], [TUNIC, SLEEVES, FELT_HAT, LONG, SHAWL, PICK, SASH], [TUNIC, SLEEVES, SHORN, SACK])]
+    W = [('worker', w) for w in ([TUNIC, SLEEVES, SHORN, BEARD, SATCHEL, AXE], [TUNIC, ROLLED, JERKIN, STRAW_HAT, SHORN, HOE], [GOWN, SLEEVES, APRON, SCARF], [GOWN, ROLLED, BUN, BASKET], [TUNIC, SLEEVES, HOOD, LOG], [TUNIC, ROLLED, APRON, COIF, FULL_BEARD, HAMMER], [TUNIC, SLEEVES, FELT_HAT, LONG, SHAWL, PICK, SASH], [TUNIC, SLEEVES, SHORN, SACK], [GOWN, SLEEVES, APRON, SCARF, TRAY], [TUNIC, ROLLED, SHORN, MUG], [GOWN, ROLLED, BUN, BROOM], [GOWN, ROLLED, APRON, COIF, LADLE])]
     W += [('fighter', w) for w in ([GAMBESON, KETTLE, SPEAR, ROUND, STUBBLE], [GAMBESON, HAUBERK, MAIL_SLEEVES, TABARD, NASAL, AVENTAIL, SPEAR, KITE], [HAUBERK, GAMBESON, PLATE, PAULDRONS, BRACERS, GREAVES, BASCINET, AVENTAIL, HALBERD, SWORD], [GAMBESON, TABARD, PLATE, PAULDRONS, GREAVES, BRACERS, GREAT_HELM, PLUME, GORGET, HEATER, SWORD, SOLDIERS_CLOAK],
                                    [GAMBESON, HOODED, BRACERS, BOW_, QUIVER], [GAMBESON, FURS, HAIR_UNDER, STUBBLE, HALBERD, SWORD])] + [('horse', [SADDLE, BLANKET]), ('horse', [CAPARISON, BARDING]), ('cart', [])]
     tiles = []

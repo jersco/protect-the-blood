@@ -21,13 +21,14 @@ struct Person {
     @location(2) wears: u32,        // a bit for each piece (folk.py); 30: a woman
     @location(3) tint: vec4<f32>,   // unorm8: their town's colour, and how much of them there is
     @location(4) own: vec4<f32>,    // unorm8: how high the sun must stand to be seen from there; the dyes of what they wear, twice, 0 for the town's; how broad they are
+    @location(5) was: vec4<f32>,    // unorm8: what they did before and one more, how far in that, how much of it is gone; and how dark it is about them
 }
 struct Corner {
-    @location(5) p: vec4<i32>,  // i16: heights over 16384: ahead, up, to the right; and how loose it hangs
-    @location(6) n: vec4<f32>,  // snorm8, the last how open the sky is
-    @location(7) c: vec4<f32>,  // unorm8, over 2
-    @location(8) b: vec4<u32>,  // u8: the two bones it hangs on, how much on the second, and the piece it is of
-    @location(9) d: vec4<u32>,  // u8: what dyes it, what it is made of
+    @location(6) p: vec4<i32>,  // i16: heights over 16384: ahead, up, to the right; and how loose it hangs
+    @location(7) n: vec4<f32>,  // snorm8, the last how open the sky is
+    @location(8) c: vec4<f32>,  // unorm8, over 2
+    @location(9) b: vec4<u32>,  // u8: the two bones it hangs on, how much on the second, and the piece it is of
+    @location(10) d: vec4<u32>,  // u8: what dyes it, what it is made of
 }
 struct Varying {
     @builtin(position) position: vec4<f32>,
@@ -431,7 +432,7 @@ fn pose_of(kind: i32, t: f32, seed: f32, clock: f32) -> Pose {
         p.look = vec2<f32>(0.70, 0.0);
     }
     if (kind == 12 || kind == 15 || kind == 16) { p = at_rest(p, kind, seed, clock); }
-    if (kind >= 40) { p = casting(p, kind - 40, seed, clock); }
+    if (kind >= 40 && kind < 44) { p = casting(p, kind - 40, seed, clock); }
     if (kind == 11) { p.rh = vec3<f32>(0.225, 0.545, 0.130); p.lh = vec3<f32>(0.225, 0.545, -0.130); p.lean = 0.24; p.turn = 0.0; }
     if (kind == 13) {
         // Down, one arm out, a knee up.
@@ -832,19 +833,13 @@ fn vs(s: Person, shape: Corner) -> Varying {
     var out: Varying;
     let told = i32(s.how.w * 65535.0 + 0.5);
     let seed = s.how.z;
-    // Sorcerers go and stand as those with a spear do, and cast in ways of their own, each craft in its own; the dead who
-    // were raised fight as they did.
-    let craft = select(-1, (told - 25) / 3, told >= 25 && told <= 36);
-    let dead = told == 37 || told == 38;
-    // Those in armour, four numbers to each kind.
-    let arms = select(-1, (told - 44) / 4, told >= 44 && told <= 59);
-    let act = (told - 44) % 4;
-    var kind = told;
-    if (craft >= 0) { let does = (told - 25) % 3; kind = select(select(40 + craft, 15, does == 1), 5, does == 0); }
-    if (arms == 3) { kind = select(select(9, 10, act == 2), 19, act == 1); }
-    else if (arms >= 0) { kind = select(select(select(22, 6, act == 2), 15, act == 1), 5, act == 0); }
-    if (dead) { kind = select(6, 15, told == 37); }
-    let way = (s.how.x + turned(kind, seed, door.time)) * TAU;
+    let doing = told_of(told);
+    let craft = doing.craft;
+    let dead = doing.dead;
+    let arms = doing.arms;
+    let act = doing.act;
+    let kind = doing.kind;
+    let way = (s.how.x + turned(select(kind, 12, kind == 72), seed, door.time)) * TAU;
     let t = s.how.y;
     let ahead = vec2<f32>(cos(way), sin(way));
     let piece = shape.b.w;
@@ -858,7 +853,7 @@ fn vs(s: Person, shape: Corner) -> Varying {
         // Their shadow: from under their feet away from the sun, as long as that is low.
         let c = vec2<f32>(shape.p.xz) / 16384.0;
         let low = clamp(0.62 / max(numbers.sun.w, 0.28), 0.30, 1.9);
-        let lies = kind == 13;
+        let lies = kind == 13 || kind == 68;
         let long = select(select(low, low * 1.35, rides), 0.45, lies);
         let wide = select(select(0.135, 0.30, rides), 0.24, lies);
         // The sun is at (-0.877, 0.481) of the ground, y counted twice.
@@ -901,8 +896,9 @@ fn vs(s: Person, shape: Corner) -> Varying {
         h = borne(b, p, shape.n.xyz, loose, kind, t, seed, door.time);
         if (w > 0.0) { g = borne(shape.b.y, p, shape.n.xyz, loose, kind, t, seed, door.time); }
     } else {
-        var k = pose_of(kind, t, seed, door.time);
-        if (arms >= 0) { k = in_harness(k, arms, act, t, seed, door.time); }
+        var k = pose_told(doing, t, seed, door.time);
+        let before_ = i32(s.was.x * 255.0 + 0.5) - 1;
+        if (before_ >= 0 && s.was.z < 0.999) { k = between(pose_told(told_of(before_), s.was.y, seed, door.time), k, s.was.z); }
         h = hung(b, p, shape.n.xyz, loose, k, kind, seed, door.time, narrow);
         if (w > 0.0) { g = hung(shape.b.y, p, shape.n.xyz, loose, k, kind, seed, door.time, narrow); }
     }
@@ -912,6 +908,10 @@ fn vs(s: Person, shape: Corner) -> Varying {
         let a = 1.50 * smoothstep(0.0, 0.8, t);
         h.p = pitched(h.p - vec3<f32>(0.0, 0.05, 0.0), a) + vec3<f32>(0.0, 0.05 + 0.115 * smoothstep(0.4, 0.9, t), 0.0);
         h.n = pitched(h.n, a);
+    }
+    if (kind == 68 && b < 20u) {
+        h.p = pitched(h.p - vec3<f32>(0.0, 0.05, 0.0), 1.5708) + vec3<f32>(0.0, 0.055, 0.0);
+        h.n = pitched(h.n, 1.5708);
     }
     // Their right hand is toward whoever looks when they go to the right.
     let q = ahead * h.p.x + vec2<f32>(-ahead.y, ahead.x) * h.p.z;
@@ -925,6 +925,7 @@ fn vs(s: Person, shape: Corner) -> Varying {
     out.c = lit(min(shape.c.rgb * 2.0 * dyed(shape.d.x, s, seed), vec3<f32>(1.0)));
     if (shape.d.x == 11u) { out.c = crafts(craft) * (0.85 + 0.15 * sin(door.time * 7.0 + seed * 50.0)) * select(1.0, 1.6, kind >= 40); }
     if (dead) { out.c = mix(vec3<f32>(dot(out.c, vec3<f32>(0.3, 0.55, 0.15))), out.c, 0.25) * vec3<f32>(0.50, 0.86, 0.58) + vec3<f32>(0.004, 0.020, 0.008); }
+    out.c *= 1.0 - s.was.w;
     out.at = vec4<f32>(screen, f32(shape.d.y), s.tint.a);
     out.own = vec4<f32>(rest, seed);
     if (numbers.sheet.w > 0.5) { out.lamp = lamplight(s.place.xy + q * vec2<f32>(1.0, 0.5) * s.place.w); }

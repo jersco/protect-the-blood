@@ -122,7 +122,9 @@ priv fn App.door_plates(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoo
     for (a, b) in plan.doors() {
         let other = if a == room { b } else if b == room { a } else { continue }
         if !known.contains(other) { continue }
-        let (x, y) = spot_point(plan, room, plan.doorway(room, other))
+        let (dx, dy) = spot_point(plan, room, plan.doorway(room, other))
+        // Over a door in a wall that stands; on the foot of a wall that was taken away to look in.
+        let (x, y) = if middle_of(plan, room, plan.doorway(room, other)).1 > 0.2 { let (ax, ay) = on_floor(0.0, 0.30); (dx + ax, dy + ay) } else { (dx, dy - 58.0) }
         let name = room_label(plan, other)
         v.col("door${room}to$other", ui.Box { w: .Fixed(120.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
             v.pin(camera, x + ABOUT, (y + ABOUT) * life.DEEP, 40.0, 0.5, 0.5)
@@ -170,19 +172,56 @@ priv fn App.rooms(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, at: Looking, pla
     }
     if life.sprites(mut v, "walls", ui.Box.fill(), rooms_sheet(), walls, camera, life.Sky {}, life.Lamps {}, true) is .Some(t) && s.inside is .Some(_) { v.answer(.Inside(.Tap(t))) }
     if flames.len() > 0u64 { life.fires(mut v, "fires", ui.Box.fill(), flames, w, h, camera, life.Sky { sky: [0.0, 0.0, 0.0, 1.0] }, true) }
-    let house = s.plan_of(at)
+    let now = v.now()
+    let house = s.plan_of(at, now)
     let marks = life.World { wide: w, high: h }
     for one in house.marks.sprites { marks.sprites.push(life.Sprite { x: one.x + ABOUT, y: one.y + ABOUT, ..one }) }
     if marks.sprites.len() > 0u64 { let _ = life.sprites(mut v, "marks", ui.Box.fill(), rooms_sheet(), marks, camera, life.Sky {}, life.Lamps {}, true, false) }
-    let people: Vec<life.Figure> = []
-    for (k, one) in house.figures {
-        let (lit, rise) = shown[k]
-        if lit < 0.02 || s.walks_in(one) { continue }
-        let (x, y) = (one.x + ABOUT, one.y + ABOUT + rise)
-        people.push(life.Figure { x, y, to_x: x, to_y: y, tint: ui.Color { r: one.tint.r * lit, g: one.tint.g * lit, b: one.tint.b * lit, a: 1.0 }, ..one })
+    // What people walk behind, and the light of the fires on them.
+    let fronts: Vec<life.Front> = []
+    let lamps: Vec<life.Lamp> = []
+    for k in 0..walls.sprites.len() {
+        if !known.contains(k) { continue }
+        let one = walls.sprites[k]
+        let look = room_look(plan, k)
+        fronts.push(life.Front { cut: one.cut, x: one.x, y: one.y, tint: one.tint, blocks: furnishing(look) })
+        for (dx, dy, tall, broad) in hearths(look) { lamps.push(life.Lamp { x: one.x + dx + 14.0, y: one.y + dy + 22.0, reach: 60.0 + tall * 4.2, strong: 0.20 + 0.16 * broad }) }
     }
-    if s.arriving is .Some(a) { people.push(walker(a, std.num.max<f32>((v.now() - a.since).to_f32(), 0.0), 1.0, ABOUT)) }
-    if people.len() > 0u64 { life.figures(mut v, "people", ui.Box.fill(), s.shapes, people, w, h, camera, candle(), true) }
+    let people: Vec<life.Figure> = []
+    let guests: Vec<life.Guest> = []
+    for (k, one) in house.figures { s.shows(mut people, k, one, shown) }
+    if mine {
+        let time = s.home.time(now)
+        let still = s.home.stopped is .Some(_)
+        // Half as bright a picture has a quarter of the light.
+        let lit: Vec<f32> = [a * a for (a, _) in shown]
+        for d in s.home.all {
+            if s.arriving is .Some(a) && d.who == .King && a.who == .King { continue }
+            if d.figure(plan, time, LOOKS, still, WHITE) is .Some((k, one)) { s.shows(mut people, k, one, shown); continue }
+            let (k, one) = d.guest(plan, time, LOOKS, still, looks(at.town, 11u64).coat, lit)
+            if shown[k].0 < 0.02 { continue }
+            one.x += ABOUT; one.to_x += ABOUT; one.y += ABOUT + shown[k].1; one.to_y += ABOUT + shown[k].1
+            guests.push(one)
+        }
+    }
+    if s.arriving is .Some(a) { people.push(walker(a, std.num.max<f32>((now - a.since).to_f32(), 0.0), 1.0, ABOUT)) }
+    if people.len() + guests.len() > 0u64 {
+        life.party(mut v, "people", ui.Box.fill(), s.shapes, people, scene.walkers(), guests, rooms_sheet(), fronts, w, h, camera, candle(), indoors(), life.Lamps { all: lamps, night: 1.0 }, { piles, who, scale => scene.put_person(mut piles, who, scale) })
+    }
+}
+
+/// How far ahead a picture of a house says where everybody goes, in seconds: a little beyond the next.
+priv const LOOKS: f32 = 0.26
+
+/// The light in a room on those who live there: dim and warm, from the fire's side.
+priv fn indoors() -> life.Sky { life.Sky { sun: [0.74, 0.57, 0.42, 1.0], sky: [0.22, 0.20, 0.21, 0.0], ground: [0.12, 0.09, 0.07, 1.0], how: [99.0, 0.0, 0.0, 1.0] } }
+
+/// One of the models, as lit as their room is and as high as it has come.
+priv fn App.shows(s: App, mut people: Vec<life.Figure>, room: u64, one: life.Figure, shown: Vec<(f32, f32)>) {
+    let (lit, rise) = shown[room]
+    if lit < 0.02 || s.walks_in(one) { return }
+    let lit = lit * lit
+    people.push(life.Figure { x: one.x + ABOUT, y: one.y + ABOUT + rise, to_x: one.to_x + ABOUT, to_y: one.to_y + ABOUT + rise, tint: ui.Color { r: one.tint.r * lit, g: one.tint.g * lit, b: one.tint.b * lit, a: 1.0 }, ..one })
 }
 
 /// Whether this is the one who is just walking in, and so is not yet where they will stand.

@@ -34,6 +34,8 @@ pub enum Inside {
     Leave
     /// The dark that hid the land has gone, after so many openings.
     Gone(u64)
+    /// They go about their day in there: one more look at where they are, after so many openings.
+    Lives(u64)
     /// To another room of it, by a door, a swipe or a tap.
     Room(u64)
     /// A hero who walked in from the street has come to the threshold, or to the room.
@@ -165,14 +167,26 @@ priv fn at_rest(c: rules.Cast, x: f32, y: f32, way: f32, tint: ui.Color, n: u64)
     }
 }
 
-fn App.plan_of(s: App, at: Looking) -> Plan {
+/// A house as it is at `now`, by the engine's clock.
+fn App.plan_of(s: App, at: Looking, now: f64) -> Plan {
     let (plan, seen) = s.rooms_of(at)
     let mine = at.town == s.kept.world.me
     let (wide, high) = plan_size(plan)
     let bodies: Vec<Body> = []
     let figures: Vec<(u64, life.Figure)> = []
     let tint = if mine { WHITE } else { ui.Color { r: 0.62, g: 0.72, b: 0.92, a: 1.0 } }
+    let lives = mine && s.home.mark > 0u64
+    if lives {
+        for d in s.home.all {
+            if d.who == .Nobody { continue }
+            let a = d.at(s.home.time(now))
+            let (cx, cy) = room_at(plan, a.room)
+            let (x, y) = on_floor(a.x, a.z)
+            bodies.push(Body { room: d.room, place: d.place, x: cx + x, y: cy + y, who: d.who })
+        }
+    }
     for r in seen {
+        if lives { break }
         let look = room_look(plan, r.room)
         let (cx, cy) = room_at(plan, r.room)
         let waiting = 0u64
@@ -242,8 +256,14 @@ priv fn App.spot_under(s: App, at: Looking, held: Carried, x: f32, y: f32) -> Op
     .None
 }
 
+/// Moments here are the engine's, as the picture has them (`s.beat`): the wall clock is another one.
 pub fn App.on_inside(mut s: App, what: Inside, mut cmds: ui.Cmds<Msg>) {
-    s.refusal = ""
+    if what is .Lives(_) {} else { s.refusal = "" }
+    s.inside_told(what, mut cmds)
+    s.hold_home(s.beat)
+}
+
+priv fn App.inside_told(mut s: App, what: Inside, mut cmds: ui.Cmds<Msg>) {
     match what {
         .Look(town, tx, ty) => {
             s.arriving = .None
@@ -251,12 +271,19 @@ pub fn App.on_inside(mut s: App, what: Inside, mut cmds: ui.Cmds<Msg>) {
             s.inside = .Some(Looking { town, tx, ty })
             s.panel = .Closed
             s.openings += 1u64
+            s.home = Home {}
+            s.settle_home(s.beat, true)
+            s.live_on(mut cmds)
+        }
+        .Lives(n) => if n == s.openings && s.inside is .Some(_) {
+            s.settle_home(s.beat, false)
+            s.live_on(mut cmds)
         }
         .Gone(n) => if n == s.openings { s.left = .None }
         .Room(room) => if s.inside is .Some(at) { s.inside = .Some(Looking { room: .Some(room), ..at }) }
         .Arrived(n) => if s.arriving is .Some(a) && a.run == n {
             if a.phase == 0u64 {
-                s.arriving = .Some(Arriving { from: a.door, to: a.next, secs: 0.9, since: cmds.now(), phase: 1u64, ..a })
+                s.arriving = .Some(Arriving { from: a.door, to: a.next, secs: 0.9, since: s.beat, phase: 1u64, ..a })
                 cmds.after(std.time.millis(920i64), .Inside(.Arrived(n)))
             } else { s.arriving = .None }
         }
@@ -277,22 +304,25 @@ pub fn App.on_inside(mut s: App, what: Inside, mut cmds: ui.Cmds<Msg>) {
             let (x, y) = (tap.x - ABOUT, tap.y - ABOUT)
             let seen = s.room_seen(at)
             match room_under(s.rooms_of(at).0, seen, x, y) {
-                .Some(room) => if room == seen { s.tap_inside(at, x, y) } else if s.known_rooms(at).contains(room) { s.inside = .Some(Looking { room: .Some(room), ..at }) }
+                .Some(room) => if room == seen { s.tap_inside(at, x, y, s.beat) } else if s.known_rooms(at).contains(room) { s.inside = .Some(Looking { room: .Some(room), ..at }) }
                 .None => if at.held is .None { s.on_inside(.Leave, mut cmds) }
             }
         }
     }
 }
 
+/// Has the picture made again a moment later, for as long as a house of one's own is looked into.
+priv fn App.live_on(s: App, mut cmds: ui.Cmds<Msg>) { if s.home.mark > 0u64 { cmds.after(std.time.millis(200i64), .Inside(.Lives(s.openings))) } }
+
 /// A finger on the house at a point of its picture: it takes somebody up, or puts down who is taken up.
-fn App.tap_inside(mut s: App, at: Looking, x: f32, y: f32) {
+fn App.tap_inside(mut s: App, at: Looking, x: f32, y: f32, now: f64) {
     if at.town != s.kept.world.me { return }
     // Somebody close to the finger, which goes for the middle of a person; closer still while one is taken up, so that
     // people can be put beside each other.
     let near: Option<Body> = .None
     let reach: f32 = if at.held is .None { 40.0 } else { 15.0 }
     let least = reach * reach
-    for b in s.plan_of(at).bodies {
+    for b in s.plan_of(at, now).bodies {
         let (dx, dy) = (x - b.x, y - b.y + 26.0)
         if dx * dx + dy * dy < least { least = dx * dx + dy * dy; near = .Some(b) }
     }
@@ -352,23 +382,26 @@ fn Seat.on(q: Seat, x: f32, y: f32) -> (f32, f32) { (q.x + (x - q.from.0) * q.si
 fn App.start_in(mut s: App, tx: u64, ty: u64, who: rules.Hero, from: (f32, f32), mut cmds: ui.Cmds<Msg>) {
     let at = Looking { town: s.kept.world.me, tx, ty }
     let q = s.seat(at)
+    s.inside = .Some(Looking { room: .Some(0u64), ..at })
+    s.home = Home {}
+    s.settle_home(s.beat, true)
     let layout = s.rooms_of(at).0
     let (px, py) = spot_point(layout, 0u64, layout.opening(.Door) ?? 0u64)
     let (tx0, ty0) = q.on(px, py)
     let (gx, gy) = room_at(layout, 0u64)
-    if who == .King { for b in s.plan_of(at).bodies { if b.who == .King && b.room == 0u64 { gx = b.x; gy = b.y } } }
+    if who == .King { for b in s.plan_of(at, s.beat).bodies { if b.who == .King && b.room == 0u64 { gx = b.x; gy = b.y } } }
     let lift_from = s.map.under.surface.lift_at(s.map.frame, from.0, from.1)
-    s.inside = .Some(Looking { room: .Some(0u64), ..at })
     s.left = .None
     s.chosen = []
     s.picked = .None
     s.panel = .Closed
     s.openings += 1u64
+    s.live_on(mut cmds)
     s.arrivals += 1u64
     let run = s.arrivals
     let far = std.f32.sqrt((tx0 - from.0) * (tx0 - from.0) + (ty0 - from.1) * (ty0 - from.1))
     let secs = std.num.clamp<f32>(far / 160.0, 0.22, 0.85)
-    s.arriving = .Some(Arriving { who, from: (from.0, from.1, lift_from), to: (tx0, ty0, q.lift), door: (px, py, 0.0), next: (gx, gy, 0.0), size: q.size, secs, since: cmds.now(), run, phase: 0u64 })
+    s.arriving = .Some(Arriving { who, from: (from.0, from.1, lift_from), to: (tx0, ty0, q.lift), door: (px, py, 0.0), next: (gx, gy, 0.0), size: q.size, secs, since: s.beat, run, phase: 0u64 })
     cmds.after(std.time.millis((secs * 1000.0).to_i64() + 40i64), .Inside(.Arrived(run)))
     cmds.after(std.time.millis(33i64), .Inside(.Tread(run)))
 }

@@ -1,0 +1,56 @@
+// The practice ground seen from above, and judged. `node workshop/arena.mjs PROGRAM OUT SCENE[,SCENE..] [SECONDS]` plays each scene of
+// arena/main.blood, writes OUT/SCENE.png (a picture a second) and says what is wrong with how they move:
+//   pressed   share of the time somebody wants to go on and does not get on (running against a wall)
+//   jerky     turns of more than 100 degrees within three tenths of a second, for each of them in a minute
+//   spins     how far they turn in all, in degrees a second
+//   idle      share of the time that hands which have nobody in reach stand still after the first ten seconds' charge
+//   near      share of the time somebody is closer than a body's width to somebody else
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
+const [program, out, scenes = 'lines', secs = '20'] = process.argv.slice(2)
+mkdirSync(out, { recursive: true })
+const SIDE = 266, SCALE = 14, COLS = 6
+for (const scene of scenes.split(',')) {
+  const lines = execFileSync(program, [scene, secs], { maxBuffer: 1 << 30 }).toString().split('\n')
+  const walls = [], posts = [], frames = []
+  for (const l of lines) {
+    const [k, ...n] = l.split(' '), v = n.map(Number)
+    if (k === 'B') walls.push(v); else if (k === 'P') posts.push(v)
+    else if (k === 'F') frames.push({ all: [], down: [] })
+    else if (k === 'A') frames.at(-1).all.push({ key: v[0], side: v[1], x: v[2], y: v[3], way: v[4], pace: v[5], wish: v[6], off: v[7], busy: v[8], kind: v[9] })
+    else if (k === 'D') frames.at(-1).down.push(v)
+  }
+  let n = 0, pressed = 0, spins = 0, idle = 0, hands = 0, near = 0, jerks = 0
+  const was = new Map()
+  frames.forEach((f, t) => {
+    for (const a of f.all) {
+      n++
+      const b = was.get(a.key) ?? []
+      if (a.wish > 0.5 && a.pace < 0.2) pressed++
+      if (b.length) { let d = a.way - b.at(-1).way; d -= Math.round(d / 6.2831853) * 6.2831853; spins += Math.abs(d) * 57.3 * 10 }
+      if (b.length > 3) { const o = b.at(-1), p = b.at(-4); const d1 = [a.x - o.x, a.y - o.y], d0 = [b.at(-3).x - p.x, b.at(-3).y - p.y], l = Math.hypot(...d1) * Math.hypot(...d0); if (l > 0.0016 && (d1[0] * d0[0] + d1[1] * d0[1]) / l < -0.2 && a.kind !== 1) jerks++ }
+      if (t > 60 && a.kind === 0 && a.off < 50) { hands++; if (a.off > 1.35 && a.pace < 0.15 && a.busy === 0) idle++ }
+      if (f.all.some(o => o !== a && Math.hypot(o.x - a.x, o.y - a.y) < 0.30)) near++
+      b.push(a); if (b.length > 8) b.shift(); was.set(a.key, b)
+    }
+  })
+  const pc = (a, b) => (100 * a / Math.max(b, 1)).toFixed(1) + '%'
+  console.log(scene.padEnd(8), 'pressed', pc(pressed, n), ' jerky', (jerks / (n / 600)).toFixed(1), ' spins', (spins / n).toFixed(0), ' idle', pc(idle, hands), ' near', pc(near, n), ' left', [1, 2].map(s => frames.at(-1).all.filter(a => a.side === s).length).join(':'))
+  // The pictures.
+  const shots = frames.filter((_, t) => t % 10 === 0), rows = Math.ceil(shots.length / COLS), W = COLS * SIDE, H = rows * SIDE
+  const px = Buffer.alloc(W * H * 3, 38)
+  const dot = (ox, oy, x, y, r, c) => { for (let j = Math.floor(y - r); j <= y + r; j++) for (let i = Math.floor(x - r); i <= x + r; i++) if (i >= 0 && j >= 0 && i < SIDE - 2 && j < SIDE - 2 && (i - x) ** 2 + (j - y) ** 2 <= r * r) { const k = ((oy + j) * W + ox + i) * 3; px[k] = c[0]; px[k + 1] = c[1]; px[k + 2] = c[2] } }
+  shots.forEach((f, s) => {
+    const ox = (s % COLS) * SIDE, oy = Math.floor(s / COLS) * SIDE, at = v => (v + 0.5) * SCALE
+    for (let j = 0; j < SIDE - 2; j++) for (let i = 0; i < SIDE - 2; i++) { const k = ((oy + j) * W + ox + i) * 3; px[k] = 58; px[k + 1] = 62; px[k + 2] = 50 }
+    for (const [x, y] of walls) for (let j = -7; j < 7; j++) for (let i = -7; i < 7; i++) dot(ox, oy, at(x) + i, at(y) + j, 0.6, [120, 116, 110])
+    for (const [x, y, r] of posts) dot(ox, oy, at(x), at(y), r * SCALE + 1, [40, 110, 50])
+    for (const [side, x, y] of f.down) dot(ox, oy, at(x), at(y), 2.4, side === 1 ? [110, 30, 30] : [30, 50, 110])
+    for (const a of f.all) {
+      const c = a.side === 1 ? [235, 80, 60] : [90, 150, 250], r = a.kind === 1 ? 4.6 : 3.2
+      dot(ox, oy, at(a.x), at(a.y), r, a.kind === 3 ? c.map(v => v * 0.7) : c)
+      for (let k = 2; k < (a.busy === 1 ? 10 : 6); k++) dot(ox, oy, at(a.x) + Math.cos(a.way) * k, at(a.y) + Math.sin(a.way) * k, 0.7, a.busy === 1 ? [255, 255, 160] : a.busy === 2 ? [255, 60, 255] : [240, 240, 240])
+    }
+  })
+  spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${W}x${H}`, '-i', '-', `${out}/${scene}.png`], { input: px })
+}

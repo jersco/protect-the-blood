@@ -76,7 +76,7 @@ def dark(f):
 
 def tatters(f, piece, dye, stuff, low, wide, deep, seed):
     """A cloak that has been through more than its bearer."""
-    m, n = (10, 25) if f.near else (5, 9)
+    m, n = (10, 25) if f.near else (8, 13)
     tear = torn(n, seed, deep)
     g, flow, tone = np.zeros((m, n, 3)), np.zeros((m, n)), np.ones((m, n))
     for i, s in enumerate(np.linspace(0, 1, m)):

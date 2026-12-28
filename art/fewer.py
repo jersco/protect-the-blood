@@ -24,6 +24,7 @@ WOODS = ('tree', 'bush', 'berry', 'berry_picked')
 BUILT, PEOPLE = 0.0045, (0.005, 0.011)
 # A part of a building of which so few pixels show, at 72 to a tile, is left out.
 SPECK = 9
+CLOAK = 17
 
 SOLID = np.dtype([('p', '<i2', 4), ('n', 'i1', 4), ('uv', '<i2', 2), ('b', 'u1', 4)])
 FOLK = np.dtype([('p', '<i2', 4), ('n', 'i1', 4), ('c', 'u1', 4), ('b', 'u1', 4), ('d', 'u1', 4)])
@@ -115,8 +116,10 @@ def person(name):
     out = []
     kind = numbers(np.stack([a['b'][:, 0], a['b'][:, 1], a['b'][:, 3], a['d'][:, 0], a['d'][:, 1]], 1))
     what = np.concatenate([a['p'] / 16384.0 * [1, 1, 1, .1], a['n'][:, :3] / 127.0 * 0.03, a['c'][:, :3] / 127.5 * 0.05, a['b'][:, 2:3] / 255.0 * 0.05], 1)
-    for most in PEOPLE:
-        s = collapse(what, kind, t, most)
+    # What a cloak has is there for it to bend: seen from near none of that goes.
+    cloth = a['b'][t[:, 0], 0] == CLOAK
+    for level, most in enumerate(PEOPLE):
+        s = np.concatenate([collapse(what, kind, t[~cloth], most), t[cloth]]) if level == 0 else collapse(what, kind, t, most)
         # The four corners of the shadow stay the first.
         b, s = compact(a, np.concatenate([[(0, 2, 1), (0, 3, 2)], s]))
         out.append((b, s))

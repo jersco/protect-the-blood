@@ -1,0 +1,224 @@
+/// What is battered and what falls: a house or a section of wall loses its roof and its stones as it is dealt harm, and at
+/// last falls in and lies there. The rules say how much of it is left; here it is broken before the player's eyes, by
+/// `life.Answer.Breaks`, and what breaks off is thrown by physics.
+///
+/// Whoever looks at a town says each second what stands there and how much of it is gone (`Field.sees_built`); what was
+/// there a second ago and is no longer has fallen. A wall's fallen sections are said to be down until they are mended.
+namespace realm.show
+
+/// What it is that is battered: a building in a town whose hall is so high, or the `n`th picture of a wall.
+@derive(Copy)
+pub enum Built { House(realm.rules.Building, u64), Wall(u64) }
+
+/// Something of a town as it stands now: its middle and half of how wide it is in tiles, how high in tiles of its shape,
+/// and how much of it is gone, from 0 to 1.
+@derive(Copy)
+pub struct Battered { pub key: u64, pub town: u64, pub what: Built, pub x: f32, pub y: f32, pub half_x: f32, pub half_y: f32, pub high: f32, pub gone: f32 = 0.0, pub down: bool = false }
+
+/// The key of what stands on a town's tile.
+pub fn built_key(town: u64, tx: u64, ty: u64, wall: bool) -> u64 { (town * 2u64 + (if wall { 1u64 } else { 0u64 })) << 40u64 | ty << 20u64 | tx }
+
+/// Something that breaks: from `from` to `to`, as `life.Answer.Breaks` counts them, since `at` in `secs` seconds.
+@derive(Copy)
+struct Wreck { is: Battered, from: f32, to: f32, at: f64, secs: f32, fell: bool = false }
+
+/// Seconds a blow takes to break off what it breaks; seconds something takes to fall in, how long a ruin lies there and
+/// how long the ground takes to close over it.
+priv const BREAKS_OFF: f32 = 0.45
+priv const FALLS_IN_SECS: f32 = 2.2
+priv const LIES_IN: f32 = 6.5
+priv const GOES_UNDER: f32 = 4.0
+/// What is near this to a burst of fire takes fire, in tiles beyond its own half.
+priv const CATCHES: f32 = 0.9
+/// If more than so many fall in one second, nobody was looking.
+priv const AT_ONCE: u64 = 6u64
+/// Metres upward to a tile of a shape's height.
+priv const HIGH_M: f32 = 2.63
+
+/// How much of it is gone to be seen now.
+priv fn Wreck.now(w: Wreck, clock: f64) -> f32 { w.from + (w.to - w.from) * std.num.clamp<f32>((clock - w.at).to_f32() / w.secs, 0.0, 1.0) }
+priv fn Battered.stone(b: Battered) -> bool { match b.what { .Wall(n) => n >= 5u64, .House(_, level) => level >= 2u64 } }
+
+/// Whether a building burns once it is broken open: most only come down. A hearth or a furnace sets fire to what falls on
+/// it, and of the houses one in five.
+pub fn takes_fire(b: realm.rules.Building) -> bool {
+    match b.kind { .Bakery | .Smelter | .Smithy => true, .House | .Stable | .Granary | .LumberCamp => realm.rules.mix(b.tx, b.ty, 71u64) % 5u64 == 0u64, _ => false }
+}
+/// Whether that one burns now, or would: by itself, or since fire was thrown at it.
+pub fn Field.burns(s: Field, key: u64, what: Built) -> bool { s.lit.contains(key) || (match what { .House(b, _) => takes_fire(b), .Wall(_) => false }) }
+/// Fire burst at `x`, `y`: what is of wood near there is alight from now on.
+fn Field.lights(mut s: Field, x: f32, y: f32, reach: f32) {
+    for b in s.stood {
+        if b.what is .Wall(_) && b.stone() || s.lit.contains(b.key) { continue }
+        if std.f32.abs(b.x - x) < b.half_x + reach * CATCHES && std.f32.abs(b.y - y) < b.half_y + reach * CATCHES { s.lit.push(b.key) }
+    }
+}
+
+/// Whether something on that tile is drawn by itself, since it is broken.
+pub fn Field.wrecked(s: Field, key: u64) -> bool { for w in s.wrecks { if w.is.key == key { return true } }; false }
+/// Whether a house lies in ruins on a place of the tiles.
+pub fn Field.ruined(s: Field, x: f32, y: f32) -> bool {
+    for w in s.wrecks { if w.fell && (s.at - w.at).to_f32() < LIES_IN + GOES_UNDER && std.f32.abs(w.is.x - x) < w.is.half_x + 0.4 && std.f32.abs(w.is.y - y) < w.is.half_y + 0.4 { return true } }
+    false
+}
+/// The keys of what has fallen in and is still seen to have.
+pub fn Field.felled(s: Field) -> Vec<u64> { [w.is.key for w in s.wrecks if w.fell] }
+pub fn Field.any_wrecked(s: Field) -> bool { s.wrecks.len() > 0u64 }
+
+/// What stands now of all the towns in sight. `acted` says that somebody saw it happen; else it only is so.
+pub fn Field.sees_built(mut s: Field, now: Vec<Battered>, acted: bool, clock: f64) {
+    let there: std.Map<u64, u64> = std.Map.new()
+    for i in 0..now.len() { there.insert(now[i].key, i) }
+    // What stood there and is gone falls in.
+    let falls: Vec<Battered> = [b for b in s.stood if !there.contains(b.key)]
+    let seen = acted && falls.len() <= AT_ONCE
+    let held: std.Map<u64, u64> = std.Map.new()
+    for i in 0..s.wrecks.len() { held.insert(s.wrecks[i].is.key, i) }
+    if seen { for b in falls { s.falls_in(b, held.get_cloned(b.key), clock) } }
+    // Those whose house nobody speaks of any more, and that did not fall.
+    let left: Vec<Wreck> = []
+    for w in s.wrecks {
+        let age = (clock - w.at).to_f32()
+        if w.fell && w.is.what is .House(_, _) { if age < LIES_IN + GOES_UNDER && !there.contains(w.is.key) { left.push(w) }; continue }
+        let .Some(i) = there.get_cloned(w.is.key) else { continue }
+        if now[i].gone > 0.0 || now[i].down { left.push(w) }
+    }
+    s.wrecks = left
+    let held: std.Map<u64, u64> = std.Map.new()
+    for i in 0..s.wrecks.len() { held.insert(s.wrecks[i].is.key, i) }
+    for b in now {
+        if b.gone <= 0.0 && !b.down { continue }
+        let .Some(i) = held.get_cloned(b.key) else {
+            if acted && !b.down { s.wrecks.push(Wreck { is: b, from: 0.0, to: b.gone, at: clock, secs: BREAKS_OFF }); s.gore.crumbles(b, b.gone, clock) }
+            else { s.wrecks.push(Wreck { is: b, from: if b.down { 2.0 } else { b.gone }, to: if b.down { 2.0 } else { b.gone }, at: clock - 100.0, secs: 1.0, fell: b.down }) }
+            continue
+        }
+        let w = s.wrecks[i]
+        if b.down { if !w.fell { if acted { s.falls_in(b, .Some(i), clock) } else { s.wrecks[i] = Wreck { is: b, from: 2.0, to: 2.0, at: clock - 100.0, secs: 1.0, fell: true } } }; continue }
+        // Built up again, or mended.
+        if w.fell || b.gone < w.to - 0.002 { s.wrecks[i] = Wreck { is: b, from: b.gone, to: b.gone, at: clock - 100.0, secs: 1.0 }; continue }
+        if b.gone > w.to + 0.004 {
+            s.wrecks[i] = Wreck { is: b, from: w.now(clock), to: b.gone, at: clock, secs: BREAKS_OFF }
+            if acted { s.gore.crumbles(b, b.gone - w.to, clock) }
+        }
+    }
+    s.stood = [b for b in now if !b.down]
+    if s.lit.len() > 0u64 { s.lit = [key for key in s.lit if there.contains(key) || s.wrecked(key)] }
+}
+
+/// It falls in: what was left of it comes down in its own dust.
+priv fn Field.falls_in(mut s: Field, b: Battered, held: Option<u64>, clock: f64) {
+    let from = if held is .Some(i) { s.wrecks[i].now(clock) } else { 0.0f32 }
+    let w = Wreck { is: b, from, to: 2.0, at: clock, secs: FALLS_IN_SECS, fell: true }
+    if held is .Some(i) { s.wrecks[i] = w } else { s.wrecks.push(w) }
+    s.gore.crumbles(b, 0.35, clock)
+    s.gore.rolls_out(b, clock)
+    // Where it burned it burns on in its ruin.
+    if b.what is .House(_, _) && s.burns(b.key, b.what) {
+        for _ in 0..3u64 {
+            let (x, y, size, secs) = (b.x + s.gore.either() * b.half_x * 0.7, b.y + s.gore.either() * b.half_y * 0.7, 8.0 + 9.0 * s.gore.chance(), 4.0 + 4.0 * s.gore.chance())
+            s.gore.blazes(.BurnsOn, x, y, size, clock + 1.3, secs)
+        }
+    }
+}
+
+/// While something falls in, stones and dust come out of it.
+fn Field.wrecks_shed(mut s: Field, clock: f64, secs: f32) {
+    for i in 0..s.wrecks.len() {
+        let w = s.wrecks[i]
+        let age = (clock - w.at).to_f32()
+        if w.fell && age > LIES_IN && age < LIES_IN + GOES_UNDER * 0.8 && s.gore.chance() < secs * 5.0 { let (x, y) = (w.is.x + s.gore.either() * w.is.half_x, w.is.y + s.gore.either() * w.is.half_y); s.gore.dusts(x, y, 9.0, clock) }
+        if !w.fell || age > 1.7 { continue }
+        s.gore.comes_down(w.is, age, secs, clock)
+    }
+}
+fn Field.sheds(s: Field) -> bool { for w in s.wrecks { if w.fell && (s.at - w.at).to_f32() < LIES_IN + GOES_UNDER { return true } }; false }
+
+/// A place in it, by luck, nearer to its outside than to its middle; and which way is out from there.
+priv fn Gore.place_in(mut g: Gore, b: Battered) -> (f32, f32, f32, f32) {
+    let (u, v) = (g.either(), g.either())
+    if std.f32.abs(u) > std.f32.abs(v) { u = if u > 0.0 { 1.0 - 0.3 * g.chance() } else { 0.3 * g.chance() - 1.0 } } else { v = if v > 0.0 { 1.0 - 0.3 * g.chance() } else { 0.3 * g.chance() - 1.0 } }
+    (b.x + u * b.half_x, b.y + v * b.half_y, u, v)
+}
+/// A block or a beam of it goes off from `up` metres.
+priv fn Gore.block(mut g: Gore, b: Battered, up: f32, hard: f32) {
+    let (x, y, dx, dy) = g.place_in(b)
+    let wood = if b.stone() { g.chance() < 0.18 } else { g.chance() < 0.72 }
+    let half = 0.05 + (if hard > 3.0 { 0.26 } else { 0.17 }) * g.chance() * g.chance()
+    let k = hard * (0.3 + g.chance())
+    let v = osmosis.Vec3.new((dx + g.either() * 0.5) * k, (dy + g.either() * 0.5) * k, hard * (0.9 * g.chance() - 0.1))
+    let life = 3.6 + 3.6 * g.chance()
+    g.litter.throw(osmosis.Thrown { at: osmosis.Vec3.new(x * TILE_M, y * TILE_M, std.num.max<f32>(up, 0.3)), v, half: osmosis.Vec3.new(half, half * 0.8, half * 0.7), bounce: 0.22, tag: if wood { WOOD } else { STONE }, life })
+}
+/// So much of it breaks off.
+priv fn Gore.crumbles(mut g: Gore, b: Battered, much: f32, clock: f64) {
+    let size = std.num.min<f32>(b.half_x * b.half_y * 4.0, 6.0)
+    let top = b.high * HIGH_M * (1.0 - 0.5 * b.gone)
+    for _ in 0..(3.0 + std.num.min<f32>(much * (30.0 + 26.0 * size), 40.0)).to_u64() { let up = top * (0.35 + 0.65 * g.chance()); g.block(b, up, 2.2) }
+    for _ in 0..(1.0 + std.num.min<f32>(much * (12.0 + 9.0 * size), 9.0)).to_u64() {
+        let (x, y, dx, dy) = g.place_in(b)
+        let (up, large, secs) = (top * (0.2 + 0.7 * g.chance()), 7.0 + 8.0 * g.chance(), 1.1 + 1.0 * g.chance())
+        g.clouds_up(Cloud { x, y, dx: dx * 0.35, dy: dy * 0.35, up, size: large, at: clock, secs, red: false, pale: b.stone() })
+    }
+}
+/// Where all of it comes down the dust is pressed out over the ground on every side.
+priv fn Gore.rolls_out(mut g: Gore, b: Battered, clock: f64) {
+    let many = (9.0 + 5.0 * std.num.min<f32>(b.half_x + b.half_y, 4.0)).to_u64()
+    let start = g.chance() * 6.2831853
+    for k in 0..many {
+        let a = start + k.to_f32() * 6.2831853 / many.to_f32() + g.either() * 0.15
+        let (c, n) = (std.f32.cos(a), std.f32.sin(a))
+        let (far, late, secs, size) = (1.1 + 0.9 * g.chance(), 0.55 + 0.35 * g.chance(), 1.5 + 1.0 * g.chance(), 12.0 + 9.0 * g.chance())
+        g.clouds_up(Cloud { x: b.x + c * b.half_x * 0.8, y: b.y + n * b.half_y * 0.8, dx: c * far, dy: n * far, up: 0.2, size, at: clock + late.to_f64(), secs, red: false, pale: b.stone() })
+    }
+}
+/// It has been coming down for `age` seconds.
+priv fn Gore.comes_down(mut g: Gore, b: Battered, age: f32, secs: f32, clock: f64) {
+    let size = 0.6 + 0.4 * std.num.min<f32>(b.half_x * b.half_y * 4.0, 5.0)
+    let left = std.num.max<f32>(1.0 - age / 1.5, 0.0)
+    let top = b.high * HIGH_M * left
+    if g.chance() < secs * 34.0 * size { let up = top * g.chance() + 0.3; g.block(b, up, 3.4) }
+    if g.chance() < secs * 26.0 * size {
+        let (x, y, dx, dy) = g.place_in(b)
+        let k = 0.5 + 0.9 * g.chance()
+        // Most of it rolls out over the ground, the rest stands over it.
+        let low = g.chance() < 0.62
+        let (large, life) = (13.0 + 13.0 * g.chance(), 1.9 + 1.7 * g.chance())
+        g.clouds_up(if low { Cloud { x, y, dx: dx * k, dy: dy * k, up: 0.25, size: large, at: clock, secs: life, red: false, pale: b.stone() } } else { Cloud { x: b.x + dx * 0.3 * b.half_x, y: b.y + dy * 0.3 * b.half_y, dx: dx * 0.2, dy: dy * 0.2, up: top * 0.6 + 0.8, size: large * 1.15, at: clock, secs: life, red: false, pale: b.stone() } })
+    }
+}
+
+/// The `n`th heap of what has come down, from `art/heaps.film`: 0 1 of a stone wall, 2 3 of a timber house, 4 5 of one of
+/// stone, 6 of a palisade.
+fn heap_cut(n: u64) -> life.Cut { life.Cut { x: 4250u16 + (n % HEAPS).to_u16(), y: 3994u16, w: 122u16, h: 90u16, foot_x: 61i16, foot_y: 60i16 } }
+const HEAPS: u64 = 7u64
+/// How high the highest is, in points.
+priv const HEAP_HIGH: f32 = 17.0
+
+priv fn Battered.heap(b: Battered) -> u64 {
+    let n = b.key / 7u64 % 2u64
+    match b.what { .Wall(_) => if b.stone() { n } else { 6u64 }, .House(_, _) => if b.stone() { 4u64 + n } else { 2u64 + n } }
+}
+
+/// All that is broken as it is seen, for a world on the ground: lifted with it by whoever asks. `clock` is the engine's.
+pub fn Field.put_wrecks(s: Field, mut out: life.World, f: Frame, clock: f64) {
+    for w in s.wrecks {
+        let (x, y) = f.place(w.is.x, w.is.y)
+        let age = (clock - w.at).to_f32()
+        let (cut, own): (life.Cut, Option<life.Cut>) = match w.is.what { .House(b, level) => { let p = pieces(b, level, b.face(), 3u64); (p.cut, p.own) }, .Wall(n) => (wall_cut(n), wall_own_cut(n)) }
+        // Long ago it is as it is: the clock of shaders goes round once an hour.
+        let from = if age > w.secs + 20.0 { w.to } else { w.from }
+        // The ground closes over what fell: it sinks away, and where it lay is open ground.
+        let sunk = if w.fell { (age - LIES_IN) / GOES_UNDER } else { 0.0f32 }
+        if sunk >= 1.0 { continue }
+        let wide = if w.is.what is .Wall(_) { 0.86f32 } else { std.num.max<f32>(w.is.half_x, w.is.half_y) * 1.08 }
+        let under = if sunk > 0.0 { sunk * sunk * (3.0 - 2.0 * sunk) * (HEAP_HIGH * wide + 2.0) } else { 0.0f32 }
+        out.sprites.push(life.Sprite { cut, x, y, lift: 0.0 - under, begun: std.num.max<f32>((w.at - std.f64.floor(w.at / 3600.0) * 3600.0).to_f32(), 0.01), spread: w.secs, glows: s.burns(w.is.key, w.is.what), answers: .Breaks(from, w.to, w.is.high) })
+        // What came down heaps up under the dust.
+        if w.fell {
+            let up = std.num.clamp<f32>((age - 0.35) / 1.5, 0.0, 1.0)
+            out.sprites.push(life.Sprite { cut: heap_cut(w.is.heap()), x, y: y + 0.5, lift: (up * (2.0 - up) - 1.0) * HEAP_HIGH * wide - under, size: wide })
+        }
+        if own is .Some(coat) && !w.fell { out.sprites.push(life.Sprite { cut: coat, x, y, tint: colour(w.is.town) }) }
+    }
+}

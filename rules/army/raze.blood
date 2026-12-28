@@ -22,7 +22,19 @@ fn World.storms(w: World, goal: Goal, tx: u64, ty: u64) -> Option<u64> {
 }
 
 /// What these soldiers do to a building with every blow, in points: iron does more than arrows.
-pub fn Troops.wreck(t: Troops, arms: Arms) -> u64 { std.num.max<u64>(((t.spearmen + t.pikemen + t.riders + t.swordsmen * 2u64 + t.knights * 2u64) * 3u64 * arms.spears + t.bows() * 2u64 * arms.bows + t.kings * 40u64 * arms.king + t.blades * 8u64 * arms.blade) / 200u64, 1u64) }
+pub fn Troops.wreck(t: Troops, arms: Arms) -> u64 { std.num.max<u64>(((t.spearmen + t.pikemen + t.riders + t.swordsmen * 2u64 + t.knights * 2u64 + t.laddermen / 2u64 + t.rams * 30u64) * 3u64 * arms.spears + t.bows() * 2u64 * arms.bows + t.kings * 40u64 * arms.king + t.blades * 8u64 * arms.blade) / 200u64, 1u64) }
+
+/// So many find room about one building or one section of wall; of those behind them every third gets a blow in.
+priv const ROOM: u64 = 24u64
+
+/// What a group does with one blow to what it batters, by how many of its town are at the same.
+priv fn World.blow_of(w: World, town: u64, i: u64) -> u64 {
+    let g = w.towns[town].groups[i]
+    let points = g.troops.wreck(w.arms(town))
+    let there = 0u64
+    for o in w.towns[town].groups { if (o.hacks > 0u64 || o.id == g.id) && o.battle == 0u64 && o.goal == g.goal { there += o.troops.total() } }
+    if there <= ROOM { points } else { std.num.max<u64>(points * (ROOM + (there - ROOM) / 3u64) / there, 1u64) }
+}
 
 /// Whether a group is at the thing it is out against.
 pub fn Group.tears(g: Group) -> bool { g.hacks > 0u64 && g.battle == 0u64 }
@@ -85,7 +97,7 @@ fn World.hack(mut w: World, land: Land, town: u64, id: u64) {
         // One that cannot be brought down has a king in it: they see that, and stop.
         if !w.frail(t, w.towns[t].buildings[k]) { w.leave_off(town, i); w.tell(town, .Barred(t, w.towns[t].buildings[k].kind)); return }
         w.fall_out(town, t)
-        let points = w.towns[town].groups[i].troops.wreck(w.arms(town))
+        let points = w.blow_of(town, i)
         if w.batter(land, t, k, points) is .Some(kind) {
             let took = w.plunder(t, std.num.max<u64>(w.towns[town].groups[i].troops.carry() / 2u64, 1u64))
             let load = w.towns[town].groups[i].load
@@ -100,7 +112,7 @@ fn World.hack(mut w: World, land: Land, town: u64, id: u64) {
         } else { w.towns[town].groups[i].hacks = w.now + BLOW }
     } else if w.wall_part_at(t, x, y) is .Some(_) {
         w.fall_out(town, t)
-        let points = w.towns[town].groups[i].troops.wreck(w.arms(town))
+        let points = w.blow_of(town, i)
         if w.batter_wall(land, t, x, y, points) {
             w.after_fall(land, town, id, t, x, y, true)
         } else { w.towns[town].groups[i].hacks = w.now + BLOW }
@@ -137,12 +149,55 @@ pub fn World.clash_now(mut w: World, land: Land, from: u64, troops: Troops) -> (
     (x, y)
 }
 
+/// What the ground of a practice fight is like.
+@derive(Copy, Eq)
+pub enum Pitch { Open, Trees, Wall }
+
+/// The nearest place of that kind to your hall, outside the wall.
+pub fn World.pitch(w: World, land: Land, kind: Pitch) -> Option<(u64, u64)> {
+    let t = w.towns[0u64]
+    let walls = w.walls()
+    for off in 3u64..(if kind == .Open { 70u64 } else { 46u64 }) {
+        for k in 0..off * 8u64 {
+            let (side, on) = (k / (off * 2u64), k % (off * 2u64))
+            let (dx, dy) = match side { 0u64 => (on.to_i64() - off.to_i64(), 0i64 - off.to_i64()), 1u64 => (off.to_i64(), on.to_i64() - off.to_i64()), 2u64 => (off.to_i64() - on.to_i64(), off.to_i64()), _ => (0i64 - off.to_i64(), off.to_i64() - on.to_i64()) }
+            let (x, y) = (t.tx.to_i64() + dx, t.ty.to_i64() + dy)
+            if x < 9i64 || y < 9i64 || x + 8i64 >= land.size.to_i64() || y + 8i64 >= land.size.to_i64() { continue }
+            let (tx, ty) = (x.to_u64(), y.to_u64())
+            let (free, trees, stones) = (0u64, 0u64, 0u64)
+            for i in 0..49u64 {
+                let at = (tx + i % 7u64 - 3u64, ty + i / 7u64 - 3u64)
+                if walls.contains(at) { stones += 1u64 } else if land.item_at(at.0, at.1) is .Some(_) { trees += 1u64 } else if land.walkable(at.0, at.1) { free += 1u64 }
+            }
+            let mid = for i in 0..4u64 { let at = (tx + i % 2u64, ty + i / 2u64); if walls.contains(at) || !land.walkable(at.0, at.1) || land.item_at(at.0, at.1) is .Some(_) { break false } } else { true }
+            if !mid { continue }
+            // An open field is one with room about it, too.
+            if kind == .Open && (free < 49u64 || (if for i in 0..289u64 { let at = (tx + i % 17u64 - 8u64, ty + i / 17u64 - 8u64); if at.0 >= land.size || at.1 >= land.size || walls.contains(at) || !land.walkable(at.0, at.1) { break true } } else { false } { true } else { false })) { continue }
+            if match kind { .Open => free == 49u64 && off > t.ring() + 3u64, .Trees => trees >= 11u64 && trees <= 20u64 && stones == 0u64, .Wall => stones >= 5u64 && stones <= 7u64 && trees <= 4u64 && off > t.ring() } { return .Some((tx, ty)) }
+        }
+    }
+    .None
+}
+
+/// A practice fight of a company of yours against one of another town's on such ground: only for trying things out.
+pub fn World.spar_on(mut w: World, land: Land, kind: Pitch, from: u64, mine: Troops, theirs: Troops) -> Option<(u64, u64)> {
+    let .Some((tx, ty)) = w.pitch(land, kind) else { return .None }
+    w.groups_made += 1u64
+    w.towns[0u64].groups.push(Group { id: w.groups_made, troops: mine, tx, ty, goal: .Tile(tx, ty) })
+    w.groups_made += 1u64
+    let id = w.groups_made
+    w.towns[from].groups.push(Group { id, troops: theirs, tx: tx + 1u64, ty, goal: .Town(0u64) })
+    w.meet(from, id)
+    .Some((tx, ty))
+}
+
 /// All your companies at the outermost house of a town whose wall is down, to tear it down: only for trying things out.
-pub fn World.storm_now(mut w: World, land: Land, on: u64) -> Option<(u64, u64)> {
+/// `kind` is which one, if it matters.
+pub fn World.storm_now(mut w: World, land: Land, on: u64, kind: Option<Kind> = .None) -> Option<(u64, u64)> {
     let best: Option<u64> = .None
     for k in 0..w.towns[on].buildings.len() {
         let b = w.towns[on].buildings[k]
-        if b.kind == .Hall || b.ready > 0u64 || !w.frail(on, b) { continue }
+        if b.kind == .Hall || b.ready > 0u64 || !w.frail(on, b) || kind is .Some(k) && b.kind != k { continue }
         if best is .Some(o) { let was = w.towns[on].buildings[o]; if w.towns[on].steps(was.tx, was.ty) >= w.towns[on].steps(b.tx, b.ty) { continue } }
         best = .Some(k)
     }
@@ -150,6 +205,8 @@ pub fn World.storm_now(mut w: World, land: Land, on: u64) -> Option<(u64, u64)> 
     let b = w.towns[on].buildings[k]
     let at = door(land, w.walls(), b.lot())
     w.towns[on].wall = 0u64
+    // Of one that was asked for nobody keeps them.
+    if kind is .Some(_) { w.towns[on].groups = [] }
     let ids: Vec<u64> = [g.id for g in w.towns[0u64].groups]
     for id in ids {
         let .Some(i) = w.group_at(0u64, id) else { continue }
@@ -161,4 +218,26 @@ pub fn World.storm_now(mut w: World, land: Land, on: u64) -> Option<(u64, u64)> 
         w.set_to(0u64, i)
     }
     .Some(at)
+}
+
+/// An army of `by` at the gate of `on` that is seen best, with so many behind the wall: only for trying things out.
+pub fn World.siege_now(mut w: World, land: Land, by: u64, on: u64, troops: Troops, inside: Troops, stone: bool) -> Option<(u64, u64)> {
+    w.towns[on].wall = if stone { 2u64 } else { 1u64 }
+    w.towns[on].hit = 0u64
+    w.towns[on].wall_hurts = []
+    let (tx, ty, far) = (w.towns[on].tx, w.towns[on].ty, w.towns[on].ring())
+    let out: Option<(u64, u64)> = .None
+    for (x, y, bx, by_) in [(tx + far, ty, tx + far + 2u64, ty), (tx, ty + far, tx, ty + far + 2u64)] {
+        if out is .None && w.standable(land, bx, by_) { out = .Some((x, y)) }
+    }
+    let .Some((x, y)) = out else { return .None }
+    w.towns[on].groups = []
+    w.groups_made += 1u64
+    let own = w.groups_made
+    w.towns[on].groups.push(Group { id: own, troops: inside, tx, ty: ty + 2u64, goal: .Home })
+    w.groups_made += 1u64
+    let id = w.groups_made
+    w.towns[by].groups.push(Group { id, troops, tx: x, ty: y, goal: .Town(on) })
+    w.meet(by, id)
+    .Some((x, y))
 }

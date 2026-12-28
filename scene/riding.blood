@@ -1,0 +1,128 @@
+/// A horse and who sits on it. How it goes is one number, its `gait`: 0 it stands, 1 it walks, each foot by itself, 2 it
+/// gallops: the hind feet one after the other, the back stretched, the fore feet, and all four gathered under it in the air.
+/// The rider gives with it: what the back does under them they do a moment later.
+namespace realm.scene
+
+/// How riders go over the land when nothing hurries them.
+priv const CANTERS: f32 = 1.6
+/// How far one round of its legs takes a horse, in the height of who rides it.
+pub fn horse_stride(gait: f32) -> f32 { mix(1.06, 2.45, std.num.clamp<f32>(gait - 1.0, 0.0, 1.0)) }
+
+/// How its back is, `t` of a round into it: how far up, how far its head is up before its tail, and how far the back is
+/// rounded, below 0 when it is stretched.
+@derive(Copy)
+struct Back { up: f32, pitch: f32, round: f32 }
+fn back_at(gait: f32, t: f32) -> Back {
+    let goes = std.num.clamp<f32>(gait, 0.0, 1.0)
+    let run = smooth(1.0, 2.0, gait)
+    let (once, twice) = (t * TAU, t * 2.0 * TAU)
+    Back {
+        up: mix(0.012 * goes * std.f32.sin(twice), 0.050 * std.f32.cos(once - 0.86 * TAU) + 0.008, run)
+        pitch: mix(0.014 * goes * std.f32.sin(twice + 0.8), 0.105 * std.f32.cos(once - 0.10 * TAU), run)
+        round: run * std.f32.cos(once - 0.88 * TAU)
+    }
+}
+
+/// What the shape of the horse is told, in the same numbers as a person's: `hips` its gait, how far up and how rounded it
+/// is, `lean` its pitch, `turn` how far its neck is down, `side` how far it leans into a bend, `eyes` where it looks.
+fn horse_as(gait: f32, rears: f32, t: f32, side: f32, seed: f32, clock: f64) -> Pose {
+    let b = back_at(gait, t)
+    let goes = std.num.clamp<f32>(gait, 0.0, 1.0)
+    let run = smooth(1.0, 2.0, gait)
+    // It stretches the neck as the back comes down, and draws it in as it comes up.
+    let nods = mix(0.055 * goes * std.f32.sin(t * 2.0 * TAU + 1.1), 0.17 * std.f32.cos((t - 0.40) * TAU) + 0.16, run)
+    let still = 1.0 - goes
+    let grazes = still * smooth(0.35, 0.8, wave(clock, 0.13, seed * 60.0))
+    // One that stands throws its head now and then, and looks about.
+    let throws = still * (1.0 - grazes) * smooth(0.93, 1.0, wave(clock, 0.61, seed * 47.0))
+    Pose {
+        hips: at(gait, b.up + 0.25 * std.f32.sin(REARS * rears), b.round), knee: rears, lean: b.pitch + 0.012 * throws + REARS * rears, side: 0.7 * side
+        turn: nods + 0.30 * rears + 0.45 * grazes - 0.22 * throws * wave(clock, 9.0, 0.0) + 0.03 * wave(clock, 0.8, seed * 20.0)
+        eyes: still * 0.30 * wave(clock, 0.27, seed * 77.0)
+        moves: goes + 0.9 * run
+    }
+}
+
+/// How far back it leans when it rears, in radians.
+priv const REARS: f32 = 0.66
+/// Whether one that stands in the press rears now, and how far: every few seconds, each in its own time.
+pub fn rears_at(seed: f32, clock: f64) -> f32 {
+    let k = part_of(seed * 37.0 + (clock / 5.6 - std.f64.floor(clock / 5.6)).to_f32())
+    smooth(0.0, 0.075, k) * (1.0 - smooth(0.15, 0.27, k)) * (0.65 + 0.35 * part_of(seed * 91.0))
+}
+/// Whoever sits on one that rears goes up with it, bent forward over its neck.
+pub fn Pose.rearing(p: Pose, rears: f32) -> Pose {
+    if rears <= 0.0 { return p }
+    let a = REARS * rears
+    let (c, s) = (std.f32.cos(a), std.f32.sin(a))
+    let out = p
+    out.rears = rears
+    out.hips = with_it(p.hips, c, s)
+    out.rf = with_it(p.rf, c, s)
+    out.lf = with_it(p.lf, c, s)
+    // The one hand holds on to the mane, the other goes with the shoulder.
+    out.lh = with_it(p.lh.plus(at(0.05 * rears, 0.03 * rears, 0.0)), c, s)
+    out.rh = p.rh.plus(out.hips.plus(p.hips.times(-1.0))).plus(at(0.02 * rears, 0.05 * rears, 0.03 * rears))
+    out.lean = p.lean + 0.10 * rears - 0.30 * a
+    out.nod = p.nod + 0.16 * rears
+    out.within_reach()
+}
+priv fn with_it(q: Spot, c: f32, s: f32) -> Spot { let (x, y) = (q.x + 0.05, q.y - 0.66); at(x * c - y * s - 0.05, y * c + x * s + 0.66 + 0.25 * s, q.z) }
+
+/// How somebody sits on a horse that goes at `gait`, `t` of a round into it; `fights`: they strike down from it.
+pub fn in_the_saddle(knight: bool, gait: f32, fights: bool, t: f32, seed: f32, clock: f64) -> Pose {
+    let p = Pose { shield: 0.30, eyes: 0.4 * wave(clock, 0.31, seed * 90.0), gait }
+    let goes = std.num.clamp<f32>(gait, 0.0, 1.0)
+    let run = smooth(1.0, 2.0, gait)
+    // It lifts them, and they give in the hips, a little late; at a gallop they stand in the stirrups.
+    let (b, late) = (back_at(gait, t), back_at(gait, t - 0.09))
+    let bob = b.up - 0.045 * b.pitch
+    let breath = 0.006 * wave(clock, 1.5, seed * 40.0)
+    p.moves = goes + 0.5 * run
+    p.hips = at(-0.045 - 0.02 * run + 0.30 * b.pitch, 0.905 + bob + 0.028 * run - 0.35 * (b.up - late.up), 0.0)
+    p.knee = 0.4
+    p.lean = 0.05 + 0.24 * run + 0.4 * (late.up / 0.05) * mix(0.10, 0.13, run) - 0.75 * late.pitch
+    p.side = 0.03 * goes * std.f32.sin(t * TAU)
+    p.nod = 0.0 - 0.10 * run + 0.30 * late.pitch
+    p.rf = at(0.075 - 0.03 * run, 0.545 + bob * 0.8, 0.170)
+    p.lf = at(0.075 - 0.03 * run, 0.545 + bob * 0.8, -0.170)
+    // The left hand goes with the horse's mouth.
+    let pumps = 0.045 * run * std.f32.cos((t - 0.42) * TAU)
+    p.rh = at(0.120 + 0.06 * run, 1.045 + late.up * 0.9 + breath, 0.170)
+    p.lh = at(0.150 + 0.07 * run + pumps, 1.000 + b.up - 0.4 * pumps, -0.030)
+    let shakes = late.up / 0.05
+    p.tool = way_to(0.10 + 0.05 * shakes, 1.0, 0.03 + 0.03 * goes * std.f32.sin(t * TAU))
+    if knight {
+        p.tool = way_to(mix(0.10, -0.40, goes) + 0.05 * shakes, mix(1.0, 0.90, goes), mix(0.06, 0.16, goes))
+        p.lh = at(0.120 + 0.04 * run + 0.5 * pumps, 0.985 + b.up, -0.175)
+    } else {
+        // The lance comes down as they go for it.
+        p.tool = way_of(toward(p.tool, at(0.86, 0.42 + 0.05 * shakes, 0.02), smooth(1.70, 2.0, gait)))
+    }
+    if !fights { return p }
+    if !knight {
+        let k = part_of((clock / 1.9).to_f32() + seed * 13.0)
+        let (draw, hit) = (smooth(0.0, 0.40, k) * (1.0 - smooth(0.46, 0.56, k)), smooth(0.47, 0.57, k) * (1.0 - smooth(0.68, 0.95, k)))
+        // Up in the stirrups, and all of them behind it.
+        p.hips = p.hips.plus(at(0.05 * hit - 0.02 * draw, 0.030 * draw + 0.020 * hit, 0.015 * hit))
+        p.lean = p.lean + 0.05 - 0.12 * draw + 0.36 * hit
+        p.turn = 0.62 * draw - 0.40 * hit
+        p.rh = at(0.020 - 0.16 * draw + 0.28 * hit, 1.120 + bob + 0.03 * draw - 0.05 * hit, 0.170 - 0.06 * hit)
+        p.tool = way_to(1.0, 0.10 + 0.10 * draw - 0.40 * hit, 0.02 + 0.10 * draw)
+        p.nod += 0.12 * hit
+        return p.within_reach()
+    }
+    // Down past the horse's shoulder on one side and up behind the head again.
+    let k = part_of((clock / 1.7).to_f32() + seed * 13.0)
+    let (raise, hit, rest) = (smooth(0.0, 0.40, k), smooth(0.42, 0.56, k), smooth(0.74, 1.0, k))
+    let w = hit * (1.0 - rest)
+    let back = raise * (1.0 - hit)
+    p.hips = p.hips.plus(at(0.03 * w, 0.040 * back - 0.010 * w, 0.030 * w))
+    p.turn = 0.68 * back - 0.50 * w
+    p.side = 0.34 * w - 0.10 * back
+    p.lean = p.lean + 0.36 * w - 0.14 * back
+    p.rh = toward(toward(at(0.140, 1.120, 0.160), at(-0.040, 1.350, 0.170), raise), at(0.260, 0.900, 0.230), w).plus(at(0.0, bob, 0.0))
+    p.tool = way_of(toward(toward(at(0.30, 0.92, 0.10), at(-0.60, 0.75, 0.10), raise * (1.0 - rest)), at(0.70, -0.70, 0.25), w))
+    p.nod += 0.16 * w
+    p.within_reach()
+}

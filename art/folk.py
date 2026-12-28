@@ -267,7 +267,8 @@ def sleeves(f, piece, dye, stuff, more, to, tone=1.0, cuff=0.0):
 
 
 def cloak(f, piece, dye, low, stuff=CLOTH, tone=1.0, wide=.150):
-    m, n = (9, 13) if f.near else (4, 6)
+    # Cloth has to bend: enough rows and folds for that even from farther off.
+    m, n = (10, 15) if f.near else (8, 11)
     g, flow, shade = np.zeros((m, n, 3)), np.zeros((m, n)), np.ones((m, n))
     for i in range(m):
         s = i / (m - 1)
@@ -577,8 +578,8 @@ def horse(f):
                     g[i, j] = (x, y - (y - low) * (t - 1) * 2, np.sign(u) * (b + (.012 + wave * np.sin(x * 60)) * (t - 1) * 2))
         f.sheet(g, piece, HBODY, dye, stuff, tone, thick=.006, toward=(0, .6, 0))
     drape(BLANKET, -.200, .090, .600, .005, TOWN, CLOTH, .85)
-    drape(CAPARISON, -.420, .150, .330, .008, TOWN, CLOTH)
-    drape(CAPARISON, .150, .335, .350, .010, TOWN, CLOTH, .95)
+    drape(CAPARISON, -.420, .150, .330, .024, TOWN, CLOTH)
+    drape(CAPARISON, .150, .335, .350, .026, TOWN, CLOTH, .95)
     f.tube(h([(.250, .800, .128, .088), (.340, .885, .112, .076), (.420, .975, .090, .064), (.480, 1.050, .076, .056)]), 10, CAPARISON, HBODY, TOWN, CLOTH, .95, bend=nod, front=(-.7, .7, 0), shut=(False, False), thin=True)
     f.tube(h([(.270, .700, .130, .096), (.325, .730, .098, .086), (.362, .745, .040, .040)]), 11, BARDING, HBODY, STEEL, METAL, front=(0, 1, 0), shut=(False, True))
     f.tube(h([(.500, 1.115, .030, .038), (.560, 1.068, .034, .036), (.640, 1.000, .024, .028), (.676, .966, .010, .014)]), 8, BARDING, HNECK, STEEL, METAL, front=(.6, .7, 0))

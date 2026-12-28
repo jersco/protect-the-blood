@@ -1,0 +1,205 @@
+/// The engine that throws stones and fire, modelled with bloodshot out of beams, bars, rope and iron. LEVEL says how coarse,
+/// from 0; `--export-glb` writes it and `siege.py` takes it from there into the game; LOOK=1 shows it as it is meant, and
+/// ARM how far its arm is drawn back, in degrees.
+///
+/// One unit is a metre, y is up, and it throws toward +x. What a mesh is made of and which part moves with it is in its
+/// albedo's red, in sixteenths: see `STUFF`.
+namespace bloodshot.siege
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+/// The parts, in the order of their numbers from 1: what stands, wheels before and behind, and the arm; of wood, iron,
+/// rope, and cloth in the town's colour.
+priv struct Stuff { pub name: str, pub look: bloodshot.V3, pub rough: f32, pub metal: f32, pub moves: u64 }
+priv const STUFF: [Stuff; 10] = [
+    Stuff { name: "beams", look: bloodshot.V3 { x: 0.115, y: 0.072, z: 0.044 }, rough: 0.82, metal: 0.0, moves: 0 },
+    Stuff { name: "iron", look: bloodshot.V3 { x: 0.10, y: 0.10, z: 0.105 }, rough: 0.45, metal: 1.0, moves: 0 },
+    Stuff { name: "skein", look: bloodshot.V3 { x: 0.30, y: 0.22, z: 0.13 }, rough: 0.9, metal: 0.0, moves: 0 },
+    Stuff { name: "banner", look: bloodshot.V3 { x: 0.30, y: 0.02, z: 0.02 }, rough: 0.95, metal: 0.0, moves: 0 },
+    Stuff { name: "fore wheel", look: bloodshot.V3 { x: 0.095, y: 0.06, z: 0.037 }, rough: 0.85, metal: 0.0, moves: 1 },
+    Stuff { name: "fore tyre", look: bloodshot.V3 { x: 0.10, y: 0.10, z: 0.105 }, rough: 0.45, metal: 1.0, moves: 1 },
+    Stuff { name: "hind wheel", look: bloodshot.V3 { x: 0.095, y: 0.06, z: 0.037 }, rough: 0.85, metal: 0.0, moves: 2 },
+    Stuff { name: "hind tyre", look: bloodshot.V3 { x: 0.10, y: 0.10, z: 0.105 }, rough: 0.45, metal: 1.0, moves: 2 },
+    Stuff { name: "arm", look: bloodshot.V3 { x: 0.135, y: 0.088, z: 0.054 }, rough: 0.8, metal: 0.0, moves: 3 },
+    Stuff { name: "arm's iron", look: bloodshot.V3 { x: 0.10, y: 0.10, z: 0.105 }, rough: 0.45, metal: 1.0, moves: 3 },
+]
+/// About which the arm turns.
+priv const PIN: bloodshot.V3 = bloodshot.V3 { x: -0.30, y: 0.80, z: 0.0 }
+
+/// A beam from `a` to `b`, so wide and so thick; its corners are worn round.
+priv fn beam(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, wide: f32, thick: f32, fine: u64) {
+    let long = b.sub(a).length()
+    let middle = a.add(b).mul(0.5)
+    let y = b.sub(a).unit()
+    // Its width lies across the engine.
+    let z = if std.f32.abs(y.z) > 0.9 { v(1.0, 0.0, 0.0) } else { v(0.0, 0.0, 1.0) }
+    let x = y.cross(z).unit()
+    m.push_beveled_box(v(thick, long, wide), if fine == 0u64 { 0.022 } else { 0.012 }, if fine == 0u64 { 2u64 } else { 1u64 }, bloodshot.Transform3D { x, y, z: x.cross(y), origin: middle })
+}
+priv fn bar(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, r: f32, s: f32, sides: u64) { m.push_tube(a, b, bloodshot.TubeOptions { r0: r, r1: s, segments: sides, cap: true }) }
+/// An iron band about a beam at `at` whose length goes along `y`.
+priv fn band(mut m: bloodshot.Mesh3D, at: bloodshot.V3, along: bloodshot.V3, wide: f32, thick: f32, high: f32) { beam(mut m, at.add(along.mul(0.0 - high * 0.5)), at.add(along.mul(high * 0.5)), wide + 0.024, thick + 0.024, 1u64) }
+
+priv fn four(mut m: bloodshot.Mesh3D, c: [bloodshot.V3; 4]) { m.push_quad(c, bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 }) }
+/// A place on the `k`th strand of the skein, `n` steps along it.
+priv fn strand(n: u64, k: u64, strands: u64, steps: u64) -> bloodshot.V3 {
+    let t = n.to_f32() / steps.to_f32()
+    let a = k.to_f32() * 6.2831853 / strands.to_f32() + t * 5.2
+    let r = 0.115 + 0.055 * std.f32.abs(t * 2.0 - 1.0)
+    PIN.add(v(std.f32.cos(a) * r, std.f32.sin(a) * r, -0.80 + 1.60 * t))
+}
+/// A place on the banner: `i` of `n` across, `j` of `k` down.
+priv fn hangs(i: u64, j: u64, n: u64, k: u64) -> bloodshot.V3 {
+    let (a, b) = (i.to_f32() / n.to_f32(), j.to_f32() / k.to_f32())
+    let torn = if j == k { 0.16 * std.f32.abs(std.f32.sin(i.to_f32() * 2.4 + 0.6)) } else { 0.0 }
+    v(0.60 + 0.05 * std.f32.sin(a * 9.0 + b * 1.5) * b + 0.10 * b, 1.99 - 0.96 * b + torn, (a - 0.5) * 1.02 * (1.0 - 0.12 * b))
+}
+/// A place on the spoon about `middle`: so far out and so deep.
+priv fn dished(i: u64, w: (f32, f32), round: u64, middle: bloodshot.V3) -> bloodshot.V3 {
+    let a = i.to_f32() * 6.2831853 / round.to_f32()
+    middle.add(v(0.0 - w.1, std.f32.cos(a) * w.0, std.f32.sin(a) * w.0))
+}
+
+priv fn made(part: u64, level: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let sides: u64 = [14u64, 8u64, 5u64][level]
+    match part {
+        0u64 => {
+            for z in [0.72f32, -0.72] {
+                beam(mut m, v(-1.75, 0.66, z), v(1.70, 0.66, z), 0.20, 0.26, level)
+                // The frame the arm strikes, held from before and behind.
+                beam(mut m, v(0.42, 0.70, z), v(0.42, 2.12, z), 0.20, 0.24, level)
+                beam(mut m, v(1.50, 0.76, z), v(0.50, 1.86, z), 0.13, 0.16, level)
+                beam(mut m, v(-0.72, 0.76, z), v(0.32, 1.60, z), 0.11, 0.13, level)
+            }
+            for x in [-1.58f32, 0.95, 1.52] { beam(mut m, v(x, 0.66, -0.84), v(x, 0.66, 0.84), 0.18, 0.18, level) }
+            beam(mut m, v(0.44, 2.10, -0.98), v(0.44, 2.10, 0.98), 0.27, 0.27, level)
+            beam(mut m, v(0.42, 1.10, -0.78), v(0.42, 1.10, 0.78), 0.15, 0.13, level)
+            // Planks one stands on to load it.
+            if level < 2u64 { for k in 0..5u64 { let x = -1.42 + k.to_f32() * 0.17; beam(mut m, v(x, 0.815, -0.74), v(x, 0.815, 0.74), 0.150, 0.035, 1u64) } } else { beam(mut m, v(-1.08, 0.815, -0.74), v(-1.08, 0.815, 0.74), 0.84, 0.035, 1u64) }
+            // The drum that draws the arm down, with its spokes.
+            bar(mut m, v(-1.62, 1.02, -0.86), v(-1.62, 1.02, 0.86), 0.085, 0.085, sides)
+            for z in [0.94f32, -0.94] { for k in 0..2u64 { let a = 0.4 + k.to_f32() * 1.5708; let (c, s) = (std.f32.cos(a) * 0.36, std.f32.sin(a) * 0.36); bar(mut m, v(-1.62 - c, 1.02 - s, z), v(-1.62 + c, 1.02 + s, z), 0.022, 0.022, 5u64) } }
+            for z in [0.60f32, -0.60] { beam(mut m, v(-1.62, 0.70, z), v(-1.62, 1.14, z), 0.10, 0.20, level) }
+        }
+        1u64 => {
+            for z in [0.72f32, -0.72] {
+                for x in [-1.20f32, 0.10, 1.22] { band(mut m, v(x, 0.66, z), v(1.0, 0.0, 0.0), 0.20, 0.26, 0.09) }
+                band(mut m, v(0.42, 1.36, z), v(0.0, 1.0, 0.0), 0.20, 0.24, 0.09)
+                band(mut m, v(0.42, 1.90, z), v(0.0, 1.0, 0.0), 0.20, 0.24, 0.10)
+                // The rope goes through an iron ring on each side and round a bar.
+                let out = if z > 0.0 { 1.0f32 } else { -1.0 }
+                bar(mut m, PIN.add(v(0.0, 0.0, 0.80 * out)), PIN.add(v(0.0, 0.0, 0.92 * out)), 0.27, 0.27, sides + 4u64)
+                beam(mut m, PIN.add(v(-0.24, 0.0, 0.95 * out)), PIN.add(v(0.24, 0.0, 0.95 * out)), 0.05, 0.08, 1u64)
+                // What it says to whoever stands before it.
+                bar(mut m, v(1.68, 0.66, z), v(2.16, 0.70, z), 0.085, 0.0, sides)
+                bar(mut m, v(0.44, 2.10, 0.98 * out), v(0.44, 2.16, 1.26 * out), 0.075, 0.0, sides)
+            }
+            for z in [0.36f32, 0.0, -0.36] { bar(mut m, v(1.58, 0.68, z), v(1.98, 0.86, z), 0.052, 0.0, 6u64) }
+            for x in [1.12f32, -1.12] { bar(mut m, v(x, 0.46, -1.10), v(x, 0.46, 1.10), 0.045, 0.045, 6u64) }
+        }
+        2u64 => {
+            // Turned hard, strand on strand.
+            let strands: u64 = [9u64, 6u64, 0u64][level]
+            if strands == 0u64 { bar(mut m, PIN.add(v(0.0, 0.0, -0.80)), PIN.add(v(0.0, 0.0, 0.80)), 0.20, 0.20, 6u64) }
+            for k in 0..strands {
+                let steps: u64 = if level == 0u64 { 14u64 } else { 6u64 }
+                for n in 0..steps { bar(mut m, strand(n, k, strands, steps), strand(n + 1u64, k, strands, steps), 0.064, 0.064, if level == 0u64 { 7u64 } else { 4u64 }) }
+            }
+            // Padding where the arm strikes, wound with cord.
+            bar(mut m, v(0.31, 2.08, -0.34), v(0.31, 2.08, 0.34), 0.145, 0.145, sides)
+            if level == 0u64 { for k in 0..7u64 { let z = -0.30 + k.to_f32() * 0.10; bar(mut m, v(0.31, 2.08, z - 0.018), v(0.31, 2.08, z + 0.018), 0.160, 0.160, sides) } }
+            // From the drum to the arm's foot.
+            bar(mut m, v(-1.60, 1.10, 0.10), v(-0.95, 0.86, 0.06), 0.020, 0.020, 4u64)
+        }
+        3u64 => {
+            // It hangs from the great beam, torn below.
+            let (n, k) = ([8u64, 5u64, 2u64][level], [6u64, 4u64, 2u64][level])
+            for i in 0..n { for j in 0..k {
+                let (p, q, r, s) = (hangs(i, j, n, k), hangs(i + 1u64, j, n, k), hangs(i + 1u64, j + 1u64, n, k), hangs(i, j + 1u64, n, k))
+                four(mut m, [p, s, r, q])
+                four(mut m, [q, r, s, p])
+            } }
+        }
+        4u64 | 6u64 => {
+            let x = if part == 4u64 { 1.12f32 } else { -1.12 }
+            for z in [1.02f32, -1.02] {
+                let spokes: u64 = [8u64, 6u64, 4u64][level]
+                bar(mut m, v(x, 0.46, z - 0.11), v(x, 0.46, z + 0.11), 0.105, 0.105, sides)
+                for k in 0..spokes { let a = k.to_f32() * 6.2831853 / spokes.to_f32(); beam(mut m, v(x + std.f32.cos(a) * 0.08, 0.46 + std.f32.sin(a) * 0.08, z), v(x + std.f32.cos(a) * 0.38, 0.46 + std.f32.sin(a) * 0.38, z), 0.055, 0.075, 1u64) }
+                m.push_mesh(bloodshot.Mesh3D.ring(0.345, 0.435, 0.125, 0.012, [20u64, 14u64, 9u64][level]), bloodshot.Transform3D.align_y(v(x, 0.46, z), v(0.0, 0.0, 1.0)))
+            }
+        }
+        5u64 | 7u64 => {
+            let x = if part == 5u64 { 1.12f32 } else { -1.12 }
+            for z in [1.02f32, -1.02] {
+                if level < 2u64 { m.push_mesh(bloodshot.Mesh3D.ring(0.430, 0.460, 0.140, 0.006, [20u64, 14u64, 9u64][level]), bloodshot.Transform3D.align_y(v(x, 0.46, z), v(0.0, 0.0, 1.0))) }
+                bar(mut m, v(x, 0.46, z), v(x, 0.46, z + (if z > 0.0 { 0.17 } else { -0.17 })), 0.062, 0.040, 7u64)
+                if level == 0u64 { for k in 0..10u64 { let a = k.to_f32() * 0.6283185; bar(mut m, v(x + std.f32.cos(a) * 0.45, 0.46 + std.f32.sin(a) * 0.45, z), v(x + std.f32.cos(a) * 0.495, 0.46 + std.f32.sin(a) * 0.495, z), 0.026, 0.012, 5u64) } }
+            }
+        }
+        8u64 => {
+            // It stands straight up here; whoever draws it lays it back.
+            beam(mut m, PIN.add(v(0.0, -0.26, 0.0)), PIN.add(v(0.0, 1.62, 0.0)), 0.17, 0.19, level)
+            // The spoon.
+            let round: u64 = [14u64, 9u64, 6u64][level]
+            let bowl: [(f32, f32); 6] = [(0.0, -0.17), (0.17, -0.13), (0.27, 0.02), (0.235, 0.02), (0.14, -0.08), (0.0, -0.11)]
+            let middle = PIN.add(v(-0.06, 1.80, 0.0))
+            for i in 0..round { for j in 0..5u64 {
+                four(mut m, [dished(i, bowl[j], round, middle), dished(i + 1u64, bowl[j], round, middle), dished(i + 1u64, bowl[j + 1u64], round, middle), dished(i, bowl[j + 1u64], round, middle)])
+            } }
+        }
+        _ => {
+            for y in [0.42f32, 0.86, 1.30, 1.55] { band(mut m, PIN.add(v(0.0, y, 0.0)), v(0.0, 1.0, 0.0), 0.17, 0.19, 0.065) }
+        }
+    }
+    m
+}
+
+priv struct Rig { parts: Vec<bloodshot.MeshId>, card: bloodshot.MeshId, look: bool, arm: f32 }
+
+priv fn expose(r: Rig, t: f32, mut s: bloodshot.Scene3D) {
+    let middle = v(0.0, 1.05, 0.0)
+    let a = 0.75 + t * 6.2831853
+    let eye = middle.add(v(std.f32.cos(a), 0.52, std.f32.sin(a)).unit().mul(9.5))
+    s.begin(bloodshot.Camera3D { eye, target: middle, fov_y_deg: 24.0, focus_distance: 9.5 }, bloodshot.Trace3D {
+        spp: 48u32, bounces: 4u32, sample_key: .Some(1u64), denoise_passes: 2u32, environment: v(0.20, 0.23, 0.29), zenith: v(0.32, 0.37, 0.46), exposure: 1.3
+    })
+    for k in 0..STUFF.len() {
+        let it = STUFF[k]
+        let back = if it.moves == 3u64 { bloodshot.Transform3D {}.rotated_about(v(0.0, 0.0, 1.0), r.arm * 0.0174533) } else { bloodshot.Transform3D {} }
+        // About its pin.
+        let turned = back.point(PIN)
+        let at = bloodshot.Transform3D { origin: PIN.sub(turned), ..back }
+        s.instance(r.parts[k], if r.look { at } else { bloodshot.Transform3D {} }, if r.look { bloodshot.Material3D { albedo: it.look, roughness: it.rough, metallic: it.metal } } else { bloodshot.Material3D { albedo: v((k.to_f32() + 1.0) / 16.0, 0.10, 0.10), roughness: 0.6 } })
+    }
+    if r.look { s.directional(r.card, v(-0.7, 0.75, 0.55), 1.0, v(3.4, 3.0, 2.5)) }
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("engine", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v => expose(r, (sample.t_ns.to_f64() / 1.0e9).to_f32(), mut stage.scene3d) }
+    }
+}
+
+priv fn film() -> bloodshot.Scene<Rig> needs { std.sys.Env } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let level = std.num.min<u64>(std.text.parse_u64(std.sys.Env.var("LEVEL") ?? "0") ?? 0u64, 2u64)
+    let parts: Vec<bloodshot.MeshId> = []
+    for k in 0..STUFF.len() { parts.push(g.add(made(k, level))) }
+    let card = g.add(bloodshot.Mesh3D.panel())
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Engine")
+    seq.seek(bloodshot.ms(1000))
+    bloodshot.Scene<Rig> {
+        title: "Engine", duration_ns: bloodshot.ms(1000)
+        rig: Rig { parts, card, look: std.sys.Env.var("LOOK") is .Some(_), arm: (std.text.parse_u64(std.sys.Env.var("ARM") ?? "70") ?? 70u64).to_f32() }
+        geometry: move g, spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(film()?) } catch { e => { std.sys.Stdio.eprintln("siege: ${e.detail}"); 1u8 } }
+    }
+}

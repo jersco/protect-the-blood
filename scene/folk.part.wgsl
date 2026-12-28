@@ -22,11 +22,12 @@ struct Person {
     @location(2) wears: u32,        // a bit for each piece (folk.py); 30: a woman
     @location(3) tint: vec4<f32>,   // unorm8: their town's colour, and how much of them there is
     @location(4) own: vec4<f32>,    // unorm8: how high the sun must stand to be seen from there; the dyes of what they wear, twice, 0 for the town's; how broad they are
-    @location(5) was: vec4<f32>,    // unorm8: the last how dark it is about them
+    @location(5) was: vec4<f32>,    // unorm8: what is gone from them, or from 128 on what alone is left (limp.blood); how much blood is on them; spare; how dark it is about them
     @location(6) p0: vec4<u32>,     // how they hold themselves, two numbers in each word (`pose_in`)
     @location(7) p1: vec4<u32>,
     @location(8) p2: vec4<u32>,
     @location(9) p3: vec4<u32>,
+    @location(15) flows: u32,       // how far the hem of a cloak is from where it would hang: ahead, and to the right
 }
 struct Corner {
     @location(10) p: vec4<i32>,  // i16: heights over 16384: ahead, up, to the right; and how loose it hangs
@@ -76,7 +77,7 @@ fn bent(a: vec3<f32>, b: vec3<f32>, one: f32, two: f32, way: vec3<f32>) -> vec3<
     return a + d * (along / long) + side / max(length(side), 0.001) * off;
 }
 
-struct Pose { hips: vec3<f32>, knee: f32, lean: f32, turn: f32, side: f32, yaw: f32, rf: vec3<f32>, rheel: f32, lf: vec3<f32>, lheel: f32, rh: vec3<f32>, relbow: f32, lh: vec3<f32>, lelbow: f32, tool: vec3<f32>, shield: f32, eyes: f32, nod: f32, moves: f32, tip: f32 }
+struct Pose { hips: vec3<f32>, knee: f32, lean: f32, turn: f32, side: f32, yaw: f32, rf: vec3<f32>, rheel: f32, lf: vec3<f32>, lheel: f32, rh: vec3<f32>, relbow: f32, lh: vec3<f32>, lelbow: f32, tool: vec3<f32>, shield: f32, eyes: f32, nod: f32, moves: f32, tip: f32, hem: vec2<f32> }
 fn pose_in(s: Person) -> Pose {
     let a = vec4<f32>(unpack2x16snorm(s.p0.x), unpack2x16snorm(s.p0.y)) * 4.0;
     let b = vec4<f32>(unpack2x16snorm(s.p0.z), unpack2x16snorm(s.p0.w)) * 4.0;
@@ -86,7 +87,7 @@ fn pose_in(s: Person) -> Pose {
     let f = vec4<f32>(unpack2x16snorm(s.p2.z), unpack2x16snorm(s.p2.w)) * 4.0;
     let g = vec4<f32>(unpack2x16snorm(s.p3.x), unpack2x16snorm(s.p3.y)) * 4.0;
     let h = vec4<f32>(unpack2x16snorm(s.p3.z), unpack2x16snorm(s.p3.w)) * 4.0;
-    return Pose(a.xyz, a.w, b.x, b.y, b.z, b.w, c.xyz, c.w, d.xyz, d.w, e.xyz, e.w, f.xyz, f.w, normalize(g.xyz + vec3<f32>(0.0, 0.0001, 0.0)), g.w, h.x, h.y, h.z, h.w);
+    return Pose(a.xyz, a.w, b.x, b.y, b.z, b.w, c.xyz, c.w, d.xyz, d.w, e.xyz, e.w, f.xyz, f.w, normalize(g.xyz + vec3<f32>(0.0, 0.0001, 0.0)), g.w, h.x, h.y, h.z, h.w, unpack2x16snorm(s.flows));
 }
 
 // A spell takes so many seconds, and is let go when so much of them is gone (spells.blood has both).
@@ -111,8 +112,19 @@ fn pitched(v: vec3<f32>, a: f32) -> vec3<f32> { return vec3<f32>(v.x * cos(a) - 
 
 fn rolled(v: vec3<f32>, a: f32) -> vec3<f32> { return vec3<f32>(v.x, v.y * cos(a) - v.z * sin(a), v.z * cos(a) + v.y * sin(a)); }
 // What goes with the hips, and what goes with the chest.
-fn hips_way(k: Pose, o: vec3<f32>) -> vec3<f32> { return pitched(yawed(o, k.yaw), -k.tip); }
+// Whoever has fallen has hips that roll with the chest.
+fn limp(k: Pose) -> f32 { return step(k.moves, -0.5); }
+fn hips_way(k: Pose, o: vec3<f32>) -> vec3<f32> { return pitched(yawed(rolled(o, k.side * limp(k)), k.yaw), -k.tip); }
 fn chest_way(k: Pose, o: vec3<f32>) -> vec3<f32> { return pitched(yawed(rolled(o, k.side), k.turn), -k.lean); }
+
+// The back is no board: the shoulders turn on the hips a rib at a time, and it bows as it bends. `o` is from the belt.
+fn spine(k: Pose, o: vec3<f32>) -> vec3<f32> {
+    let live = 1.0 - limp(k);
+    let u = clamp(o.y / 0.27, 0.0, 1.0);
+    let turn = mix(k.turn, mix(k.yaw, k.turn, u * u * (3.0 - 2.0 * u)), live);
+    let bow = sin(u * 3.14159265) * live;
+    return pitched(yawed(rolled(o, k.side), turn), -k.lean) - vec3<f32>(0.085 * (k.lean - k.tip) * bow, 0.0, 0.070 * k.side * bow);
+}
 
 struct Hung { p: vec3<f32>, n: vec3<f32> }
 
@@ -135,8 +147,9 @@ fn hung(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, k: Pose, seed: f32, cloc
     let belt = vec3<f32>(0.0, 0.500, 0.0);
     if (b == 0u) {
         let tip = k.tip + (k.lean - k.tip) * 0.35;
-        h.p = k.hips + pitched(yawed(p - belt, k.yaw), -tip);
-        h.n = pitched(yawed(n, k.yaw), -tip);
+        let roll = k.side * limp(k);
+        h.p = k.hips + pitched(yawed(rolled(p - belt, roll), k.yaw), -tip);
+        h.n = pitched(yawed(rolled(n, roll), k.yaw), -tip);
         return h;
     }
     let neck0 = vec3<f32>(0.0, 0.845, 0.0);
@@ -147,28 +160,47 @@ fn hung(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, k: Pose, seed: f32, cloc
         if (b != 2u && broad > 1.0) { o = vec3<f32>(o.x * mix(1.0, broad, 0.5), o.y, o.z * mix(1.0, broad, smoothstep(0.52, 0.70, p.y))); }
         if (b == 2u) {
             // The head keeps upright, and looks about.
-            let roll = -k.side * 0.7;
-            let yaw = k.eyes - k.turn * 0.85;
+            let down = limp(k);
+            let roll = mix(-k.side * 0.7, k.eyes, down);
+            let yaw = mix(k.eyes - k.turn * 0.85, 0.3 * k.eyes, down);
             let up = (k.lean - k.tip) * 0.7 - k.nod;
             o = neck0 + pitched(yawed(rolled((p - neck0) * select(1.0, 0.93, broad > 1.0), roll), yaw), up);
             m = pitched(yawed(rolled(n, roll), yaw), up);
         }
         if (b == 17u) {
-            // A cloak hangs from the shoulders and is left behind by who goes.
-            let l = loose * loose;
-            let back = 0.045 + 0.13 * k.moves;
-            o.x -= l * (back + 0.030 * sin(clock * (1.3 + 3.2 * min(k.moves, 1.0)) - loose * 3.0 + seed * 30.0));
-            o.z += l * 0.022 * sin(clock * (0.9 + 2.0 * min(k.moves, 1.0)) - loose * 2.0 + seed * 50.0);
-            m = normalize(m + vec3<f32>(0.0, -0.25 * loose, 0.0));
+            // A cloak is cloth: it hangs from the shoulders, is left behind by who goes and swings out of a turn, in one
+            // long bow down to the hem; what stirs it runs down it in waves, and it lies in folds that shift.
+            let l = clamp(loose, 0.0, 1.2);
+            let still = 1.0 - limp(k);
+            let far = length(k.hem);
+            let away = k.hem / max(far, 0.001);
+            let runs = clock * (2.2 + 9.0 * min(far, 0.35));
+            let wave = l * l * ((0.008 + 0.105 * far) * sin(runs - l * 4.6 + seed * 30.0) + 0.045 * far * sin(runs * 1.73 - l * 7.5 + p.z * 9.0 + seed * 11.0)) * still;
+            let bow = pow(l, 1.35);
+            var d = vec2<f32>(k.hem.x, k.hem.y) * bow + away * wave;
+            d.y += l * l * 0.012 * sin(clock * 1.3 - l * 3.0 + seed * 50.0) * still;
+            // Fold beside fold, deeper toward the hem and where it is drawn out.
+            let at_ = p.z * 58.0 + seed * 9.0 + 0.9 * sin(clock * 0.9 + l * 2.6 + seed * 20.0) * still;
+            let deep = l * (0.0085 + 0.012 * min(far, 0.3));
+            o.x -= deep * cos(at_);
+            m = normalize(m + vec3<f32>(0.0, -0.25 * loose, -0.62 * l * sin(at_)));
+            // The sides of it are drawn together when it streams, and stand off when it falls.
+            o.z *= 1.0 + l * (0.05 - 0.75 * min(far, 0.35));
+            // As long as it is it stays: what goes out comes up.
+            let long = 0.62 * max(l, 0.001);
+            let out_ = min(length(d), long * 0.94);
+            let rises = long - sqrt(max(long * long - out_ * out_, 0.0));
             // What hangs loose hangs down, however they bend, unless they lie.
-            let bends = clamp(k.lean - max(k.tip, 0.0), 0.0, 1.2);
-            let lean = k.lean - bends * 0.85 * smoothstep(0.1, 0.7, loose);
+            let bends = clamp(k.lean - max(k.tip, 0.0), -0.5, 1.2) * still;
+            let lean = k.lean - bends * 0.92 * smoothstep(0.05, 0.55, loose);
             let top = vec3<f32>(0.0, 0.300, 0.0);
-            h.p = k.hips + chest_way(k, top) + pitched(yawed(rolled(o - belt - top, k.side * (1.0 - loose)), k.turn), -lean);
+            h.p = k.hips + chest_way(k, top) + pitched(yawed(rolled(o - belt - top, k.side * (1.0 - l)), k.turn), -lean) + vec3<f32>(d.x, rises, d.y);
             h.n = pitched(yawed(m, k.turn), -lean);
+            // The outside of it looks up as it lifts.
+            h.n = normalize(h.n + vec3<f32>(-away.x, 1.0, -away.y) * (out_ / long) * 0.55 * l * vec3<f32>(0.3, 1.0, 0.3));
             return h;
         }
-        h.p = k.hips + chest_way(k, o - belt);
+        h.p = k.hips + select(chest_way(k, o - belt), spine(k, o - belt), b == 1u);
         h.n = chest_way(k, m);
         return h;
     }
@@ -187,7 +219,9 @@ fn hung(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, k: Pose, seed: f32, cloc
         let most = mix(min(l.x, r.x), max(l.x, r.x), ahead * 0.5 + 0.5);
         mine.x = mix(mine.x, most, 0.60 * smoothstep(0.0, 0.25, low));
         h.p = mine + hips_way(k, vec3<f32>(p.x * 1.05, 0.0, p.z - mix(-0.042, 0.042, side)));
-        h.p.x += loose * 0.010 * sin(clock * 1.9 + p.z * 20.0 + seed * 20.0);
+        // It is cloth too, though short: it swings after them.
+        h.p.x += loose * (0.010 * sin(clock * 1.9 + p.z * 20.0 + seed * 20.0) + 0.24 * k.hem.x + 0.02 * length(k.hem) * sin(clock * 6.0 + p.z * 24.0 + seed * 40.0));
+        h.p.z += loose * 0.26 * k.hem.y;
         h.n = hips_way(k, n);
         return h;
     }
@@ -216,15 +250,17 @@ fn hung(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, k: Pose, seed: f32, cloc
     let o = p - vec3<f32>(0.0, 0.462, select(-0.106, 0.106, b == 13u));
     if (b == 13u) {
         // Shafts and blades are a little stouter than life, or nobody would see them from up here.
-        let stout = o * vec3<f32>(1.35, 1.0, 1.35);
+        let stout = o * vec3<f32>(1.18, 1.0, 1.18);
         h.p = k.rh + swung(stout, up, k.tool);
         h.n = swung(n, up, k.tool);
         return h;
     }
     if (b == 14u) {
         // The shield turns from the side to the front.
-        h.p = k.lh + pitched(yawed(o, k.shield), -k.tip);
-        h.n = pitched(yawed(n, k.shield), -k.tip);
+        // Past the front it goes up over the head, its face to the sky.
+        let roof = 1.20 * smoothstep(1.7, 3.0, k.shield) - k.tip;
+        h.p = k.lh + pitched(yawed(o, min(k.shield, 1.5)), roof);
+        h.n = pitched(yawed(n, min(k.shield, 1.5)), roof);
         return h;
     }
     h.p = k.lh + swung(o, up, k.tool);
@@ -234,8 +270,25 @@ fn hung(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, k: Pose, seed: f32, cloc
     return h;
 }
 
+// A foot of a horse at a gallop: a quarter of the round on the ground, then folded up high under it, far back first and far
+// ahead before it comes down.
+fn gallops(p: f32, long: f32) -> vec2<f32> {
+    let t = fract(p);
+    if (t < 0.25) { return vec2<f32>(long * (0.5 - t / 0.25), 0.0); }
+    let s = (t - 0.25) / 0.75;
+    return vec2<f32>(long * (-0.5 + s * s * (3.0 - 2.0 * s) - 0.20 * sin(s * TAU)), 0.29 * sin(pow(s, 0.85) * 3.14159) * (0.55 + 0.45 * sin(s * 3.14159)));
+}
+// Where a place on the trunk of a horse is (`riding.blood`): rounded or stretched along its back, pitched, and leaning into a bend.
+fn on_back(p: vec3<f32>, k: Pose) -> vec3<f32> {
+    let c = vec3<f32>(-0.05, 0.66, 0.0);
+    var o = p - c;
+    o.y -= k.hips.z * (0.30 * o.x * o.x - 0.012);
+    o.x *= 1.0 - 0.035 * k.hips.z;
+    return c + vec3<f32>(0.0, k.hips.y, 0.0) + rolled(pitched(o, k.lean), k.side);
+}
+
 // The same for a horse and for a cart.
-fn borne(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, kind: i32, t: f32, seed: f32, clock: f32) -> Hung {
+fn borne(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, kind: i32, t: f32, seed: f32, clock: f32, k: Pose, cloth: f32) -> Hung {
     var h: Hung;
     h.p = p;
     h.n = n;
@@ -247,37 +300,85 @@ fn borne(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, kind: i32, t: f32, seed
         return h;
     }
     if (kind == 11) { h.p.y += 0.006 * sin(t * 2.0 * TAU); return h; }
-    let goes = select(1.0, 0.0, kind == 19 || kind == 13);
-    let bob = 0.015 * goes * sin(t * 2.0 * TAU);
-    if (b == 21u) {
-        let c = vec3<f32>(0.300, 0.800, 0.0);
-        let grazes = (1.0 - goes) * smoothstep(0.35, 0.8, sin(clock * 0.13 + seed * 60.0));
-        let a = 0.06 * goes * sin(t * 2.0 * TAU + 1.1) + 0.03 * sin(clock * 0.8 + seed * 20.0) - 0.45 * grazes;
-        h.p = c + pitched(p - c, a);
-        h.n = pitched(n, a);
-    }
-    if (b == 22u) {
-        let l = loose * loose;
-        h.p.x -= l * 0.16 * goes;
-        h.p.y += l * 0.06 * goes;
-        h.p.z += l * (0.05 * sin(clock * 1.7 + seed * 30.0 - loose * 2.0) + 0.05 * goes * sin(t * TAU));
-    }
+    let goes = clamp(k.hips.x, 0.0, 1.0);
+    let run = smoothstep(1.0, 2.0, k.hips.x);
     if (b >= 23u && b < 31u) {
         let i = (b - 23u) / 2u;
         let fore = i < 2u;
         let side = select(-1.0, 1.0, (i % 2u) == 0u);
-        // The near fore goes with the off hind.
-        let s = stride(t + select(0.0, 0.5, i == 1u || i == 2u), 0.62) * goes;
+        // Walking, a hind foot and then the fore foot on the same side; at a gallop the hind feet and then the fore feet.
+        let walks = stride(t + select(0.0, 0.5, i == 1u || i == 3u) + select(0.25, 0.0, fore), 0.60) * goes;
+        let runs = gallops(t - select(select(0.10, 0.0, i == 2u), select(0.52, 0.40, i == 0u), fore), 0.61);
+        let s = mix(walks, runs, run);
         let x = select(-0.300, 0.225, fore);
         let z = select(0.080, 0.078, fore) * side;
-        let hip = vec3<f32>(x, 0.660 + bob, z);
-        let hoof = vec3<f32>(x + s.x, s.y * 0.95, z);
+        let hip = on_back(vec3<f32>(x, 0.660, z), k);
+        var hoof = vec3<f32>(x + s.x + 0.05 * run * select(-1.0, 1.0, fore), s.y * 0.95, z);
+        if (k.knee > 0.0) {
+            // Up on its hind legs it paws the air, one fore foot after the other.
+            let paw = sin(clock * 11.0 + side * 1.3 + seed * 40.0);
+            if (fore) { hoof = mix(hoof, hip + vec3<f32>(0.215 + 0.085 * paw, -0.300 + 0.090 * cos(clock * 11.0 + side * 1.3 + seed * 40.0), 0.0), smoothstep(0.0, 0.35, k.knee)); }
+            else { hoof.x += 0.10 * k.knee; }
+        }
         let one = select(0.300, 0.330, fore);
         let knee = bent(hip, hoof, one, 0.660 - one, vec3<f32>(select(-1.0, 1.0, fore), 0.0, 0.0));
         if ((b - 23u) % 2u == 0u) { return on_bone(p, n, vec3<f32>(x, 0.660, z), one, hip, knee); }
         return on_bone(p, n, vec3<f32>(x, 0.660 - one, z), 0.660 - one, knee, hoof);
     }
-    h.p.y += bob;
+    if (b == 21u) {
+        // The neck from its root, the head a little more, so that it bows and does not nod like a board.
+        let c = vec3<f32>(0.300, 0.800, 0.0);
+        let far = smoothstep(0.05, 0.45, p.x - c.x);
+        let a = -k.turn * (0.72 + 0.50 * far);
+        h.p = c + yawed(pitched(p - c, a), k.eyes * far);
+        h.n = yawed(pitched(n, a), k.eyes * far);
+    }
+    if (b == 22u) {
+        // The tail streams behind it, and falls again; one that stands swishes it.
+        let l = loose * loose;
+        let c = vec3<f32>(-0.420, 0.800, 0.0);
+        let a = l * (0.28 * goes + 0.82 * run) + 0.10 * loose * k.moves * sin(t * TAU - loose * 2.4);
+        h.p = c + pitched(p - c, -a);
+        h.n = pitched(n, -a);
+        h.p.z += l * (0.055 * sin(clock * 1.7 + seed * 30.0 - loose * 2.0) + 0.045 * goes * sin(t * TAU - loose * 2.6));
+    }
+    if (cloth > 0.0) {
+        // The long cloth hangs from its back, is blown against its flanks and slaps with every stride.
+        let l = cloth * cloth;
+        let w = p.x * 13.0 + t * TAU * select(2.0, 1.0, run > 0.5);
+        h.p.x -= l * (0.045 * goes + 0.085 * run);
+        h.p.y += l * (0.030 * run + 0.022 * k.moves * sin(w));
+        h.p.z += sign(p.z) * l * (0.012 + 0.024 * k.moves * sin(w + 1.3 + 2.0 * cloth)) + l * 0.010 * sin(clock * 1.1 + p.x * 9.0 + seed * 20.0);
+        h.n = normalize(h.n + vec3<f32>(-0.55 * l * k.moves * cos(w + 1.3 + 2.0 * cloth), 0.0, 0.0));
+    }
+    h.p = on_back(h.p, k);
+    h.n = rolled(pitched(h.n, k.lean), k.side);
+    return h;
+}
+
+// The same for what an army brings against a wall (art/engines.py), which has bones from 40 on: how far its wheels have
+// turned, its log is swung and its bridge or the ladder leans is told where a person's knee, turn and lean are.
+fn worked(b: u32, p: vec3<f32>, n: vec3<f32>, wears: u32, k: Pose) -> Hung {
+    var h: Hung;
+    h.p = p;
+    h.n = n;
+    let ladder = (wears & 1u) != 0u;
+    if (ladder) { h.p = pitched(p, -k.lean); h.n = pitched(n, -k.lean); }
+    if (b == 41u || b == 42u) {
+        let x = select(0.52, 0.30, (wears & 4u) != 0u) * select(-1.0, 1.0, b == 41u);
+        let c = vec3<f32>(x, 0.115, 0.0);
+        h.p = c + pitched(p - c, k.knee);
+        h.n = pitched(n, k.knee);
+    }
+    if (b == 43u) { h.p.x += k.turn; h.p.y += k.turn * k.turn * 0.9; }
+    if (b == 45u) { let low = clamp((0.785 - p.y) / 0.435, 0.0, 1.0); h.p.x += k.turn * low; h.p.y += k.turn * k.turn * 0.9 * low; }
+    if (b == 44u) {
+        let c = vec3<f32>(0.455, 1.170, 0.0);
+        h.p = c + pitched(p - c, -k.lean);
+        h.n = pitched(n, -k.lean);
+    }
+    h.p = k.hips + pitched(rolled(h.p, k.side), -k.tip);
+    h.n = pitched(rolled(h.n, k.side), -k.tip);
     return h;
 }
 
@@ -299,6 +400,11 @@ fn dye(i: i32) -> vec3<f32> {
     if (i == 14) { return vec3<f32>(0.15, 0.18, 0.27); }
     if (i == 15) { return vec3<f32>(0.19, 0.22, 0.17); }
     if (i == 16) { return vec3<f32>(0.10, 0.115, 0.10); }
+    // Of cold and of storms: old ice and white wool, bruised violet and lead.
+    if (i == 17) { return vec3<f32>(0.42, 0.52, 0.60); }
+    if (i == 18) { return vec3<f32>(0.74, 0.78, 0.80); }
+    if (i == 19) { return vec3<f32>(0.21, 0.16, 0.31); }
+    if (i == 20) { return vec3<f32>(0.13, 0.13, 0.17); }
     return vec3<f32>(0.27, 0.25, 0.25);
 }
 // The light of each craft: a candle's, a pyre's, a storm's, and that of a bog.
@@ -306,12 +412,14 @@ fn crafts(which: i32) -> vec3<f32> {
     if (which == 0) { return vec3<f32>(1.0, 0.66, 0.22); }
     if (which == 1) { return vec3<f32>(1.0, 0.16, 0.012); }
     if (which == 2) { return vec3<f32>(0.10, 0.36, 1.0); }
+    if (which == 4) { return vec3<f32>(0.22, 0.74, 1.0); }
+    if (which == 5) { return vec3<f32>(0.42, 0.30, 1.0); }
     return vec3<f32>(0.12, 1.0, 0.20);
 }
 fn towns(tint: vec3<f32>) -> vec3<f32> {
     // Dyed by hand, and worn: no cloth is as bright as a banner.
     let grey = dot(tint, vec3<f32>(0.30, 0.55, 0.15));
-    return mix(vec3<f32>(grey) * vec3<f32>(1.08, 1.0, 0.88), tint, 0.56) * 0.64 + 0.02;
+    return mix(vec3<f32>(grey) * vec3<f32>(1.08, 1.0, 0.88), tint, 0.82) * 0.80 + 0.015;
 }
 fn chosen(which: f32, tint: vec3<f32>) -> vec3<f32> {
     let i = i32(which * 255.0 + 0.5);
@@ -358,11 +466,56 @@ fn dyed(what: u32, s: Person, seed: f32) -> vec3<f32> {
     return vec3<f32>(0.14, 0.11, 0.10);
 }
 
+// Whether a corner on bone `b` is still there of somebody from whom `lost` is gone, or belongs to the piece that is left.
+fn there(b: u32, lost: u32) -> bool {
+    let right = b == 9u || b == 11u;
+    let left = b == 10u || b == 12u;
+    let bears = b == 14u || b == 15u || b == 18u;
+    // The skirt of what they wear stays with the legs, the cloak with the chest.
+    let legs = (b >= 3u && b <= 8u) || b == 16u;
+    if (lost >= 128u) {
+        let piece = lost - 128u;
+        if (piece == 1u) { return b == 2u; }
+        if (piece == 6u) { return b == 3u || b == 5u || b == 7u; }
+        if (piece == 7u) { return b == 4u || b == 6u || b == 8u; }
+        if (piece == 2u) { return right; }
+        if (piece == 3u) { return left; }
+        if (piece == 4u) { return b == 13u; }
+        return piece == 5u && bears;
+    }
+    if ((lost & 32u) != 0u && legs || (lost & 64u) != 0u && b > 1u && !legs) { return false; }
+    return !((lost & 1u) != 0u && b == 2u || (lost & 2u) != 0u && (right || b == 13u) || (lost & 4u) != 0u && (left || bears) || (lost & 8u) != 0u && b == 13u || (lost & 16u) != 0u && bears);
+}
+// The middle of such a piece as its shape was made.
+fn middle(piece: u32) -> vec3<f32> {
+    if (piece == 1u) { return vec3<f32>(0.0, 0.930, 0.0); }
+    if (piece == 2u) { return vec3<f32>(0.0, 0.620, 0.106); }
+    if (piece == 3u) { return vec3<f32>(0.0, 0.620, -0.106); }
+    if (piece == 4u) { return vec3<f32>(0.0, 0.560, 0.106); }
+    if (piece == 6u) { return vec3<f32>(0.0, 0.265, 0.042); }
+    if (piece == 7u) { return vec3<f32>(0.0, 0.265, -0.042); }
+    return vec3<f32>(0.0, 0.462, -0.120);
+}
+
+// Where somebody comes apart who is cut in two.
+const WAIST: f32 = 0.575;
+// The line inside a limb that its flesh lies about.
+fn marrow(b: u32, p: vec3<f32>) -> vec3<f32> {
+    let side = select(-1.0, 1.0, (b % 2u) == 1u);
+    if (b == 2u) { return vec3<f32>(0.004, 0.935, 0.0); }
+    if (b >= 3u && b < 7u) { return vec3<f32>(0.0, p.y, 0.042 * side); }
+    if (b == 7u || b == 8u) { return vec3<f32>(p.x * 0.8, 0.015, 0.042 * side); }
+    if (b >= 9u && b < 13u) { return vec3<f32>(0.0, p.y, 0.106 * side); }
+    if (b >= 13u) { return vec3<f32>(0.0, p.y, select(-0.106, 0.106, b == 13u) * step(0.5, f32(b != 16u && b != 17u))); }
+    return vec3<f32>(-0.030, p.y, 0.0);
+}
+
 // What somebody does, out of the number they were told: whether they ride, or push a cart, and which craft is theirs.
 struct Told { kind: i32, craft: i32, casts: bool, dead: bool }
 fn told_of(told: i32) -> Told {
     var o: Told;
     o.craft = select(-1, (told - 25) / 3, told >= 25 && told <= 36);
+    if (told >= 76 && told <= 81) { o.craft = 4 + (told - 76) / 3; }
     o.casts = o.craft >= 0 && (told - 25) % 3 == 2;
     o.dead = told == 37 || told == 38;
     o.kind = told;
@@ -383,7 +536,8 @@ fn vs(s: Person, shape: Corner) -> Varying {
     let t = s.how.y;
     let ahead = vec2<f32>(cos(way), sin(way));
     let piece = shape.b.w;
-    if ((piece != ALWAYS && ((s.wears >> piece) & 1u) == 0u) || beside(on_screen(s.place.xy) - vec2<f32>(0.0, s.place.z * door.zoom), 5.0 * s.place.w)) {
+    let lost = u32(s.was.x * 255.0 + 0.5);
+    if ((lost != 0u && (shape.b.x < 20u && !there(shape.b.x, lost) || shape.b.x == 255u && lost >= 128u)) || (piece != ALWAYS && ((s.wears >> piece) & 1u) == 0u) || beside(on_screen(s.place.xy) - vec2<f32>(0.0, s.place.z * door.zoom), 5.0 * s.place.w)) {
         out.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         return out;
     }
@@ -395,13 +549,32 @@ fn vs(s: Person, shape: Corner) -> Varying {
         let low = clamp(0.62 / max(numbers.sun.w, 0.28), 0.30, 1.9);
         // Whoever falls or lies has it under them.
         let k = pose_in(s);
-        let down = select(smoothstep(0.40, 0.16, k.hips.y) * smoothstep(0.3, 1.2, abs(k.tip)), 0.0, rides);
+        if (told >= 82 && told <= 84) {
+            // Under it and away from the sun, as broad as it is; a ladder has next to none.
+            let half_ = select(select(vec2<f32>(0.62, 0.52), vec2<f32>(0.95, 0.50), told == 83), vec2<f32>(0.30, 0.05), told == 82);
+            let away = vec2<f32>(0.877, -0.481) * select(low * select(0.55, 0.22, told == 83), 0.02, told == 82);
+            let o = ahead * (c.x * half_.x + k.hips.x) + vec2<f32>(-ahead.y, ahead.x) * (c.y * half_.y + k.hips.z) + away * (c.x * 0.5 + 0.5);
+            let g = s.place.xy + o * vec2<f32>(1.0, 0.5) * s.place.w;
+            let screen = on_screen(g) - vec2<f32>(0.0, s.place.z * door.zoom);
+            out.position = door_place(screen);
+            out.position.z = how_deep(g, s.place.z + 0.7);
+            out.n = vec4<f32>(c * 0.9, 1.0, 0.0);
+            out.at = vec4<f32>(screen, 20.0, s.tint.a * select(1.0, 0.35, told == 82));
+            return out;
+        }
+        let slack = limp(k);
+        let down = select(smoothstep(0.40, 0.16, k.hips.y) * max(smoothstep(0.3, 1.2, abs(k.tip)), slack), 0.0, rides && slack < 0.5);
         let long = mix(select(low, low * 1.35, rides), 0.45, down);
         let wide = mix(select(0.135, 0.30, rides), 0.24, down);
         // The sun is at (-0.877, 0.481) of the ground, y counted twice.
         let from_sun = vec2<f32>(0.877, -0.481);
         var o = from_sun * (c.x * (long + 0.30) * 0.5 + (long - 0.30) * 0.5) + vec2<f32>(-from_sun.y, from_sun.x) * c.y * wide;
-        if (down > 0.0) { o = mix(o, ahead * (k.hips.x + c.x * 0.60) + vec2<f32>(-ahead.y, ahead.x) * (k.hips.z + c.y * 0.24), down); }
+        if (slack > 0.5) {
+            // Along how they lie.
+            let up = chest_way(k, vec3<f32>(0.0, 1.0, 0.0));
+            let l = ahead * up.x + vec2<f32>(-ahead.y, ahead.x) * up.z;
+            o = mix(o, l * (c.x * 0.50 + 0.06) + vec2<f32>(-l.y, l.x) * c.y * 0.20, down);
+        } else if (down > 0.0) { o = mix(o, ahead * (k.hips.x + c.x * 0.60) + vec2<f32>(-ahead.y, ahead.x) * (k.hips.z + c.y * 0.24), down); }
         let g = s.place.xy + o * vec2<f32>(1.0, 0.5) * s.place.w;
         let screen = on_screen(g) - vec2<f32>(0.0, s.place.z * door.zoom);
         out.position = door_place(screen);
@@ -432,18 +605,45 @@ fn vs(s: Person, shape: Corner) -> Varying {
             p.x += 0.014 * smoothstep(0.0, 0.04, p.x) * smoothstep(0.655, 0.715, p.y) * (1.0 - smoothstep(0.725, 0.79, p.y));
         }
     }
+    let bare = shape.d.y == 14u;
+    let rot = s.was.z;
+    // Cut in two, the trunk ends at the cut.
+    let severed = lost < 128u && (lost & 96u) != 0u && b < 2u;
+    if (severed) {
+        let over = select(p.y - WAIST, WAIST - p.y, (lost & 32u) != 0u);
+        if (over > 0.0) { p = vec3<f32>(p.xz * clamp(1.0 - over * 11.0, 0.0, 1.0), WAIST).xzy; }
+    }
+    if (rot > 0.0 && b < 20u) {
+        // Flesh and cloth fall in on the bones, here sooner and there later; and in the end the bones themselves go to dust.
+        let q = rest * vec3<f32>(61.0, 43.0, 61.0) + seed * 70.0;
+        let late = 0.5 + 0.25 * (sin(q.x + 1.9 * sin(q.y)) + sin(q.z * 1.2 + 1.7 * sin(q.y * 0.8 + 2.0)));
+        let gone = smoothstep(late * 0.62, late * 0.62 + 0.38, rot);
+        let iron = b == 13u || b == 14u || b == 15u || b == 18u;
+        p = mix(p, marrow(b, p), select(gone, smoothstep(0.80, 1.0, rot), iron));
+    }
+    // Their swords are made longer than one could swing.
+    if (b == 13u && kind >= 52 && kind < 60) { p.y = 0.462 + (p.y - 0.462) * 0.72; }
     var h: Hung;
     var g: Hung;
     let w = f32(shape.b.z) / 255.0;
-    if (b >= 20u) {
-        h = borne(b, p, shape.n.xyz, loose, kind, t, seed, door.time);
-        if (w > 0.0) { g = borne(shape.b.y, p, shape.n.xyz, loose, kind, t, seed, door.time); }
+    if (b >= 40u) { h = worked(b, p, shape.n.xyz, s.wears, pose_in(s)); }
+    else if (b >= 20u) {
+        let k = pose_in(s);
+        let cloth = select(0.0, clamp((0.70 - p.y) / 0.36, 0.0, 1.0), b == 20u && shape.d.x == 8u && shape.d.y == 1u);
+        h = borne(b, p, shape.n.xyz, loose, kind, t, seed, door.time, k, cloth);
+        if (w > 0.0) { g = borne(shape.b.y, p, shape.n.xyz, loose, kind, t, seed, door.time, k, 0.0); }
     } else {
         let k = pose_in(s);
-        h = hung(b, p, shape.n.xyz, loose, k, seed, door.time, broad);
-        if (w > 0.0) { g = hung(shape.b.y, p, shape.n.xyz, loose, k, seed, door.time, broad); }
+        if (lost >= 128u) {
+            var o = p - middle(lost - 128u);
+            if (b == 13u) { o *= vec3<f32>(1.18, 1.0, 1.18); }
+            h.p = k.hips + chest_way(k, o);
+            h.n = chest_way(k, shape.n.xyz);
+        } else { h = hung(b, p, shape.n.xyz, loose, k, seed, door.time, broad); }
+        if (w > 0.0 && lost < 128u) { g = hung(shape.b.y, p, shape.n.xyz, loose, k, seed, door.time, broad); }
     }
-    if (w > 0.0) { h.p = mix(h.p, g.p, w); h.n = mix(h.n, g.n, w); }
+    if (w > 0.0 && (lost < 128u || b >= 20u)) { h.p = mix(h.p, g.p, w); h.n = mix(h.n, g.n, w); }
+    if (bare && rot > 0.0) { h.p.y = mix(h.p.y, min(h.p.y, 0.012), smoothstep(0.0, 0.7, rot)); }
     // Their right hand is toward whoever looks when they go to the right.
     let q = ahead * h.p.x + vec2<f32>(-ahead.y, ahead.x) * h.p.z;
     let m = ahead * h.n.x + vec2<f32>(-ahead.y, ahead.x) * h.n.z;
@@ -456,7 +656,28 @@ fn vs(s: Person, shape: Corner) -> Varying {
     out.c = lit(min(shape.c.rgb * 2.0 * dyed(shape.d.x, s, seed), vec3<f32>(1.0)));
     if (shape.d.x == 11u) { out.c = crafts(craft) * (0.85 + 0.15 * sin(door.time * 7.0 + seed * 50.0)) * select(1.0, 1.6, doing.casts); }
     if (dead) { out.c = mix(vec3<f32>(dot(out.c, vec3<f32>(0.3, 0.55, 0.15))), out.c, 0.25) * vec3<f32>(0.50, 0.86, 0.58) + vec3<f32>(0.004, 0.020, 0.008); }
-    out.c *= 1.0 - s.was.w;
+    if (s.was.y > 0.0 && b < 20u) {
+        // Blood runs where it was thrown: more of it the longer they have been at it, and on what they strike with.
+        let q = rest * vec3<f32>(47.0, 26.0, 47.0) + seed * 90.0;
+        let where_ = 0.5 + 0.25 * (sin(q.x + 1.7 * sin(q.y)) + sin(q.z * 1.3 + 2.1 * sin(q.y * 0.7 + 1.0)));
+        var wet = smoothstep(1.04 - 0.46 * s.was.y, 1.12 - 0.46 * s.was.y, where_ + select(0.0, 0.30, b == 13u && rest.y > 0.62));
+        let cut = ((lost & 1u) != 0u && lost < 128u && b < 2u && rest.y > 0.825) || (lost == 129u && rest.y < 0.880)
+            || ((lost & 2u) != 0u && lost < 128u && b == 1u && rest.z > 0.075 && rest.y > 0.66) || ((lost & 4u) != 0u && lost < 128u && b == 1u && rest.z < -0.075 && rest.y > 0.66)
+            || ((lost == 130u || lost == 131u) && rest.y > 0.740);
+        if (cut) { wet = 1.0; }
+        out.c = mix(out.c, vec3<f32>(0.055, 0.0020, 0.0018) * (0.7 + 0.6 * where_), wet * 0.90);
+    }
+    if (severed && abs(rest.y - WAIST) < 0.030 || severed && (rest.y < WAIST) == ((lost & 32u) != 0u) || (lost == 134u || lost == 135u) && rest.y > 0.455) { out.c = vec3<f32>(0.070, 0.0030, 0.0024); }
+    if (rot > 0.0 && !bare && b < 20u) { out.c = mix(out.c, out.c * vec3<f32>(0.40, 0.42, 0.24) + vec3<f32>(0.004, 0.005, 0.001), smoothstep(0.0, 0.45, rot)); }
+    if (s.was.w < 0.5) { out.c *= 1.0 - s.was.w * 2.0; }
+    else {
+        // In ice: pale through and through, and rimed where it looks up.
+        let k = (s.was.w - 0.5) * 2.0;
+        let q = rest * vec3<f32>(83.0, 61.0, 83.0) + seed * 50.0;
+        let veins = 0.5 + 0.25 * (sin(q.x + 2.1 * sin(q.y)) + sin(q.z * 1.4 + 1.9 * sin(q.y * 0.7 + 1.0)));
+        let grey = dot(out.c, vec3<f32>(0.3, 0.55, 0.15));
+        out.c = mix(out.c, vec3<f32>(0.10, 0.30, 0.50) + grey * vec3<f32>(0.40, 0.62, 0.80) + vec3<f32>(0.42, 0.50, 0.55) * smoothstep(0.55, 0.95, veins + 0.35 * h.n.y), k * 0.92);
+    }
     out.at = vec4<f32>(screen, f32(shape.d.y), s.tint.a);
     out.own = vec4<f32>(rest, seed);
     if (numbers.sheet.w > 0.5) { out.lamp = lamplight(s.place.xy + q * vec2<f32>(1.0, 0.5) * s.place.w); }

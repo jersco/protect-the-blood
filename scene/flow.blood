@@ -1,0 +1,166 @@
+/// What makes one movement flow into the next. Whoever goes over to something else keeps the speed their limbs had, and what
+/// they were off by dies away as a spring lets it; what they hold swings a little after the hand; the body leans into where
+/// it is going; and a cloak hangs from the shoulders like cloth, is left behind, swings round and slaps on the back.
+///
+/// Measures are those of a pose: the body's own height, seconds, radians.
+namespace realm.scene
+
+/// How far one pose is off another, or how fast one changes: each number less the other's.
+priv fn apart(p: Spot, q: Spot, k: f32) -> Spot { at((p.x - q.x) * k, (p.y - q.y) * k, (p.z - q.z) * k) }
+fn less(a: Pose, b: Pose, k: f32) -> Pose {
+    Pose {
+        hips: apart(a.hips, b.hips, k), knee: (a.knee - b.knee) * k, lean: (a.lean - b.lean) * k, turn: (a.turn - b.turn) * k, side: (a.side - b.side) * k, yaw: (a.yaw - b.yaw) * k
+        rf: apart(a.rf, b.rf, k), rheel: (a.rheel - b.rheel) * k, lf: apart(a.lf, b.lf, k), lheel: (a.lheel - b.lheel) * k
+        rh: apart(a.rh, b.rh, k), relbow: (a.relbow - b.relbow) * k, lh: apart(a.lh, b.lh, k), lelbow: (a.lelbow - b.lelbow) * k
+        tool: apart(a.tool, b.tool, k), shield: (a.shield - b.shield) * k, eyes: (a.eyes - b.eyes) * k, nod: (a.nod - b.nod) * k, moves: (a.moves - b.moves) * k, tip: (a.tip - b.tip) * k, gait: (a.gait - b.gait) * k
+    }
+}
+
+/// What is left of how somebody held themselves when they went over to something else: how far that was off it, and how fast
+/// they moved then.
+@derive(Copy)
+pub struct Drift { pub off: Pose = Pose {}, pub rate: Pose = Pose {}, pub known: bool = false }
+
+/// Out of `was`, which a moment `secs` ago was `before`, over to `to`.
+pub fn Drift.new(before: Pose, was: Pose, to: Pose, secs: f32) -> Drift { Drift { off: less(was, to, 1.0), rate: less(was, before, 1.0 / std.num.max<f32>(secs, 0.001)), known: true } }
+
+/// What is left after `t` seconds of being `off` and moving at `rate`, by a spring of `w` that does not swing back.
+priv fn left_of(off: f32, rate: f32, w: f32, t: f32, fast: f32) -> f32 { let v = std.num.clamp<f32>(rate, 0.0 - fast, fast); (off + (v + w * off) * t) * std.f32.exp(0.0 - w * t) }
+priv fn left_at(off: Spot, rate: Spot, w: f32, t: f32, fast: f32) -> Spot { at(left_of(off.x, rate.x, w, t, fast), left_of(off.y, rate.y, w, t, fast), left_of(off.z, rate.z, w, t, fast)) }
+
+/// `to`, `t` seconds after they went over to it: the hips give way first, then the chest, the hands and what is in them.
+pub fn Drift.over(d: Drift, to: Pose, t: f32) -> Pose {
+    if !d.known || t > 0.75 { return to }
+    let (o, r) = (d.off, d.rate)
+    let p = to
+    p.hips = p.hips.plus(left_at(o.hips, r.hips, 13.0, t, 0.8))
+    p.knee += left_of(o.knee, r.knee, 12.0, t, 4.0)
+    p.lean += left_of(o.lean, r.lean, 11.0, t, 5.0)
+    p.turn += left_of(o.turn, r.turn, 11.5, t, 7.0)
+    p.side += left_of(o.side, r.side, 11.0, t, 4.0)
+    p.yaw += left_of(o.yaw, r.yaw, 13.0, t, 5.0)
+    p.rf = p.rf.plus(left_at(o.rf, r.rf, 15.0, t, 1.0))
+    p.lf = p.lf.plus(left_at(o.lf, r.lf, 15.0, t, 1.0))
+    p.rheel += left_of(o.rheel, r.rheel, 15.0, t, 4.0)
+    p.lheel += left_of(o.lheel, r.lheel, 15.0, t, 4.0)
+    p.rh = p.rh.plus(left_at(o.rh, r.rh, 12.5, t, 2.6))
+    p.lh = p.lh.plus(left_at(o.lh, r.lh, 11.5, t, 2.2))
+    p.relbow += left_of(o.relbow, r.relbow, 11.0, t, 3.0)
+    p.lelbow += left_of(o.lelbow, r.lelbow, 11.0, t, 3.0)
+    p.shield += left_of(o.shield, r.shield, 11.0, t, 5.0)
+    p.eyes += left_of(o.eyes, r.eyes, 9.0, t, 4.0)
+    p.nod += left_of(o.nod, r.nod, 8.5, t, 4.0)
+    p.moves += left_of(o.moves, r.moves, 7.0, t, 3.0)
+    p.tip += left_of(o.tip, r.tip, 9.0, t, 4.0)
+    p.gait += left_of(o.gait, 0.0, 6.0, t, 4.0)
+    // Round by the side where it would else go through the hand.
+    let tool = p.tool.plus(left_at(o.tool, r.tool, 11.5, t, 9.0))
+    let far = std.f32.sqrt(tool.x * tool.x + tool.y * tool.y + tool.z * tool.z)
+    p.tool = way_of(tool.plus(at(0.0, 0.0, 0.8 * std.num.max<f32>(0.45 - far, 0.0) + 0.0001)))
+    p.within_reach()
+}
+
+/// No hand is farther from its shoulder than an arm is long.
+fn Pose.within_reach(p: Pose) -> Pose {
+    let out = p
+    let (cl, sl, ct, st) = (std.f32.cos(p.lean), std.f32.sin(p.lean), std.f32.cos(p.turn), std.f32.sin(p.turn))
+    let (cs, ss) = (std.f32.cos(p.side), std.f32.sin(p.side))
+    for right in [true, false] {
+        // As `chest_way` of folk.part.wgsl has it.
+        let (y0, z0): (f32, f32) = (0.282, if right { 0.106 } else { -0.106 })
+        let (y1, z1) = (y0 * cs - z0 * ss, z0 * cs + y0 * ss)
+        let (x2, z2) = (0.0 - z1 * st, z1 * ct)
+        let from = p.hips.plus(at(x2 * cl + y1 * sl, y1 * cl - x2 * sl, z2))
+        let d = (if right { p.rh } else { p.lh }).plus(from.times(-1.0))
+        let far = std.f32.sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
+        if far > ARM { let hand = from.plus(d.times(ARM / far)); if right { out.rh = hand } else { out.lh = hand } }
+    }
+    out
+}
+priv const ARM: f32 = 0.318
+
+/// What of somebody comes after the rest of them.
+@derive(Copy)
+pub struct Flow {
+    known: bool = false
+    /// Where the back of the neck was over the ground, and how fast it went.
+    x: f32 = 0.0, y: f32 = 0.0, vx: f32 = 0.0, vy: f32 = 0.0
+    /// How far the hem of a cloak is from under it over the ground, and how fast it goes itself.
+    hem_x: f32 = 0.0, hem_y: f32 = 0.0, go_x: f32 = 0.0, go_y: f32 = 0.0
+    /// The pace they had a moment ago: what they have more now they lean into.
+    slow_x: f32 = 0.0, slow_y: f32 = 0.0, lean: f32 = 0.0, side: f32 = 0.0
+    /// Where what they hold points, and how fast that turns.
+    tool: Spot = Spot { x: 0.0, y: 1.0, z: 0.0 }, whip: Spot = Spot { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+/// How hard a cloak wants to hang straight, how much air holds it, and how far it can be from that.
+priv const HANGS: f32 = 30.0
+priv const AIR: f32 = 3.4
+priv const FLIES: f32 = 0.40
+/// How stiffly what is held follows the hand, and how soon it is still.
+priv const STIFF_HAND: f32 = 32.0
+priv const STILLS: f32 = 0.50
+
+/// A moment of `secs` goes by for somebody who holds themselves as `p` at `x`, `y`, looks along `way` and goes at `vx`, `vy`.
+pub fn Flow.goes(mut f: Flow, p: Pose, x: f32, y: f32, way: f32, vx: f32, vy: f32, secs: f32) {
+    let (c, s) = (std.f32.cos(way), std.f32.sin(way))
+    // The back of the neck: by the lean before the hips, by the turn of the shoulders round to the side.
+    let (ax, az) = (p.hips.x + 0.30 * std.f32.sin(p.lean) - 0.07 * std.f32.cos(p.turn), p.hips.z + 0.28 * std.f32.sin(p.side) - 0.07 * std.f32.sin(p.turn))
+    let (nx, ny) = (x + c * ax - s * az, y + s * ax + c * az)
+    if !f.known || secs <= 0.0 { f = Flow { known: true, x: nx, y: ny, slow_x: vx, slow_y: vy, tool: p.tool }; return }
+    let (mx, my) = (std.num.clamp<f32>((nx - f.x) / secs, -6.0, 6.0), std.num.clamp<f32>((ny - f.y) / secs, -6.0, 6.0))
+    f.x = nx
+    f.y = ny
+    // The hem in the world: it is pulled back under the neck, and the air holds it where it is.
+    f.go_x += (0.0 - HANGS * f.hem_x - AIR * f.go_x) * secs
+    f.go_y += (0.0 - HANGS * f.hem_y - AIR * f.go_y) * secs
+    f.hem_x += (f.go_x - mx) * secs
+    f.hem_y += (f.go_y - my) * secs
+    // It cannot go through who wears it, and it is only so long.
+    let (fore, right) = (c * f.hem_x + s * f.hem_y, c * f.hem_y - s * f.hem_x)
+    let (go_fore, go_right) = (c * f.go_x + s * f.go_y, c * f.go_y - s * f.go_x)
+    if fore > 0.015 { fore = 0.015; if go_fore > c * mx + s * my { go_fore = (c * mx + s * my) * 1.0 - 0.10 } }
+    let far = std.f32.sqrt(fore * fore + right * right)
+    if far > FLIES { fore *= FLIES / far; right *= FLIES / far; go_fore *= 0.7; go_right *= 0.7 }
+    f.hem_x = c * fore - s * right
+    f.hem_y = s * fore + c * right
+    f.go_x = c * go_fore - s * go_right
+    f.go_y = s * go_fore + c * go_right
+    // Into where they set off to, and into a bend.
+    let soft = std.num.min<f32>(secs * 4.2, 1.0)
+    f.slow_x += (vx - f.slow_x) * soft
+    f.slow_y += (vy - f.slow_y) * soft
+    let (dx, dy) = (vx - f.slow_x, vy - f.slow_y)
+    let k = std.num.min<f32>(secs * 11.0, 1.0)
+    f.lean += (std.num.clamp<f32>(0.20 * (c * dx + s * dy), -0.24, 0.30) - f.lean) * k
+    f.side += (std.num.clamp<f32>(0.15 * (c * dy - s * dx), -0.20, 0.20) - f.side) * k
+    // What they hold.
+    let step = std.num.min<f32>(secs, 0.020)
+    let pull = p.tool.plus(f.tool.times(-1.0)).times(STIFF_HAND * STIFF_HAND)
+    f.whip = f.whip.plus(pull.plus(f.whip.times(-2.0 * STILLS * STIFF_HAND)).times(step))
+    f.tool = f.tool.plus(f.whip.times(step))
+}
+
+/// `p` with all of that.
+pub fn Flow.on(f: Flow, p: Pose, way: f32) -> Pose {
+    if !f.known { return p }
+    let (c, s) = (std.f32.cos(way), std.f32.sin(way))
+    let out = p
+    out.lean += f.lean
+    out.side += f.side
+    // The hands go with the chest, and the head stays up.
+    let (up, over) = (0.26 * f.lean, 0.26 * f.side)
+    out.rh = out.rh.plus(at(up, 0.0, over))
+    out.lh = out.lh.plus(at(up, 0.0, over))
+    let far = std.f32.sqrt(f.tool.x * f.tool.x + f.tool.y * f.tool.y + f.tool.z * f.tool.z)
+    if far > 0.3 { out.tool = way_of(f.tool) }
+    out.hem = f.hem_x * c + f.hem_y * s
+    out.sways = f.hem_y * c - f.hem_x * s
+    out
+}
+
+/// How a cloak hangs of somebody of whom nothing is known but how they go: left behind, and swinging with the steps.
+fn Pose.trails(p: Pose, t: f32) -> Pose {
+    let m = std.num.clamp<f32>(p.moves, 0.0, 1.8)
+    Pose { hem: 0.0 - m * (0.125 + 0.020 * std.f32.sin(t * 2.0 * TAU - 0.8)), sways: m * 0.034 * std.f32.sin(t * TAU - 1.0), ..p }
+}

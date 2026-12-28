@@ -1,0 +1,129 @@
+/// What of the towns in sight is broken: tells the field each second what stands and how much of it is gone, and draws
+/// what is broken in place of what the map has of it.
+namespace realm
+
+/// So long a leap of the world's clock, in its seconds, that nobody saw what happened in it.
+priv const LEAPT: u64 = 1200u64
+
+/// The sort of wall on a tile of a wall built whole, as `show.wall_cut` numbers them.
+priv fn ring_sort(t: rules.Town, tx: u64, ty: u64) -> u64 {
+    let ring = t.ring()
+    let kind = if show.apart(tx, t.tx) == ring && show.apart(ty, t.ty) == ring { 2u64 } else if t.gate(tx, ty) { if tx == t.tx { 3u64 } else { 4u64 } } else if show.apart(ty, t.ty) == ring { 0u64 } else { 1u64 }
+    if t.wall >= 2u64 { kind + 5u64 } else { kind }
+}
+/// How high each of them is, in tiles of its shape.
+priv const WALL_HIGH: [f32; 10] = [1.15, 1.12, 3.07, 1.45, 1.45, 1.51, 1.51, 3.62, 3.13, 3.13]
+
+/// Every building in sight, and each section of a wall that is hurt or down.
+priv fn App.stands_there(s: App) -> Vec<show.Battered> {
+    let out: Vec<show.Battered> = []
+    let w = s.world()
+    let size = s.map.frame.size
+    for i in 0..w.towns.len() {
+        let t = w.towns[i]
+        if i != w.me && !s.map.shows(t) { continue }
+        for b in t.buildings {
+            if b.ready > 0u64 { continue }
+            let lot = b.lot()
+            let (mx, my) = lot.middle()
+            if s.map.seen[my * size + mx] == 0u8 { continue }
+            let gone = if b.hurt == 0u64 { 0.0f32 } else { b.harm(w.now).to_f32() / b.kind.toughness().to_f32() }
+            out.push(show.Battered {
+                key: show.built_key(i, b.tx, b.ty, false), town: i, what: .House(b, t.finish(b.kind, b.tx, b.ty)), x: (lot.x0 + lot.x1).to_f32() / 2.0, y: (lot.y0 + lot.y1).to_f32() / 2.0
+                half_x: (lot.x1 - lot.x0 + 1u64).to_f32() * 0.42, half_y: (lot.y1 - lot.y0 + 1u64).to_f32() * 0.42, high: high_of(b) / 27.0, gone
+            })
+        }
+        // The gate that is stormed, and the wall on both sides of it.
+        let beaten: Vec<(u64, u64)> = []
+        for g in s.builds.gates {
+            if g.town != i { continue }
+            let along_x = show.apart(g.tx, t.tx) == 0u64
+            for o in 0..3u64 {
+                let (tx, ty) = if along_x { (g.tx + o - 1u64, g.ty) } else { (g.tx, g.ty + o - 1u64) }
+                let gone = g.gone * (if o == 1u64 { 1.0 } else { 0.42 })
+                if gone < 0.01 || s.map.seen[ty * size + tx] == 0u8 { continue }
+                beaten.push((tx, ty))
+                out.push(section(i, tx, ty, ring_sort(t, tx, ty), std.num.min<f32>(gone, 0.95), g.down && o == 1u64))
+            }
+        }
+        let on: Vec<(u64, u64)> = []
+        for p in t.pieces {
+            if p.hurt == 0u64 && !p.down || s.map.seen[p.ty * size + p.tx] == 0u8 { continue }
+            if on.len() == 0u64 { on = show.wall_tiles(t) }
+            let n = show.sort_of(t, on, p.tx, p.ty, p.gate, p.stone && !p.old)
+            out.push(section(i, p.tx, p.ty, n, 1.0 - p.health().to_f32() / 100.0, p.down))
+        }
+        for h in t.wall_hurts {
+            if h.hurt == 0u64 && !h.down || beaten.contains((h.tx, h.ty)) || s.map.seen[h.ty * size + h.tx] == 0u8 { continue }
+            let whole = rules.wall_toughness(if t.gate(h.tx, h.ty) { .Gate } else if t.wall >= 2u64 { .Stone } else { .Wood })
+            out.push(section(i, h.tx, h.ty, ring_sort(t, h.tx, h.ty), std.num.min<f32>(h.hurt.to_f32() / whole.to_f32(), 0.99), h.down))
+        }
+    }
+    out
+}
+priv fn section(town: u64, tx: u64, ty: u64, n: u64, gone: f32, down: bool) -> show.Battered {
+    show.Battered { key: show.built_key(town, tx, ty, true), town, what: .Wall(n), x: tx.to_f32(), y: ty.to_f32(), half_x: 0.5, half_y: 0.5, high: WALL_HIGH[n % 10u64], gone: if down { 1.0 } else { gone }, down }
+}
+
+/// Tells the field what stands now. `acted` says that time did it and not the player's own hand.
+fn App.see_wrecks(mut s: App, acted: bool) {
+    let now = s.world().now
+    let tried = s.builds.tried
+    if acted && now == s.builds.looked && !tried { return }
+    let watched = tried || acted && s.builds.looked > 0u64 && now >= s.builds.looked && now - s.builds.looked < LEAPT
+    s.builds.tried = false
+    s.builds.looked = now
+    s.sees_gates()
+    let there = s.stands_there()
+    s.field.sees_built(there, watched && !s.hidden, s.beat)
+}
+
+/// A gate that is or was stormed, and how much of it is gone.
+@derive(Copy)
+struct Beaten { town: u64, tx: u64, ty: u64, gone: f32, down: bool }
+
+/// Finds out how the gates stand: the rules only know how much of a wall is left, so which gate it was is kept here until
+/// that is mended.
+priv fn App.sees_gates(mut s: App) {
+    let w = s.world()
+    let out: Vec<Beaten> = []
+    for b in w.battles {
+        if !b.assault || b.wall_was == 0u64 || !w.towns[b.defender].gate(b.tx, b.ty) || w.towns[b.defender].wall == 0u64 { continue }
+        out.push(Beaten { town: b.defender, tx: b.tx, ty: b.ty, gone: 1.0 - b.wall.to_f32() / b.wall_was.to_f32(), down: b.wall == 0u64 })
+    }
+    for g in s.builds.gates {
+        if g.town >= w.towns.len() || for o in out { if (o.town, o.tx, o.ty) == (g.town, g.tx, g.ty) { break true } } else { false } { continue }
+        let t = w.towns[g.town]
+        let whole = t.wall_whole()
+        if whole == 0u64 || !t.gate(g.tx, g.ty) || t.hit == 0u64 { continue }
+        let left = t.wall_left(w.now)
+        // It is put up again when half of it is mended.
+        if left >= whole { continue }
+        out.push(Beaten { gone: std.num.min<f32>(1.0 - left.to_f32() / whole.to_f32(), g.gone), down: g.down && left * 2u64 < whole, ..g })
+    }
+    s.builds.gates = out
+}
+
+/// What is broken is not drawn as the map has it.
+fn App.wreck_faint(s: App, mut faint: Vec<(u64, f32)>) {
+    if !s.field.any_wrecked() { return }
+    let w = s.world()
+    for i in 0..s.map.stands.len() {
+        match s.map.stands[i] {
+            .Building(t, k) => {
+                if t >= w.towns.len() || k >= w.towns[t].buildings.len() { continue }
+                let b = w.towns[t].buildings[k]
+                if s.field.wrecked(show.built_key(t, b.tx, b.ty, false)) { faint.push((s.map.ground + i, 0.0)) }
+            }
+            .Wall(t) => {
+                let sp = s.map.world.sprites[s.map.ground + i]
+                let (tx, ty) = s.map.frame.at(sp.x, sp.y)
+                if tx < -0.4 || ty < -0.4 { continue }
+                if s.field.wrecked(show.built_key(t, (tx + 0.5).to_u64(), (ty + 0.5).to_u64(), true)) { faint.push((s.map.ground + i, 0.0)) }
+            }
+            // Nothing springs up in a ruin.
+            .Air => { let sp = s.map.world.sprites[s.map.ground + i]; if sp.flat { continue }; let (tx, ty) = s.map.frame.at(sp.x, sp.y); if s.field.ruined(tx, ty) { faint.push((s.map.ground + i, 0.0)) } }
+            _ => {}
+        }
+    }
+}

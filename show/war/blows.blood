@@ -1,0 +1,336 @@
+/// Blows: what somebody strikes with, what becomes of whoever is struck, and how they fall when the rules say that they do.
+namespace realm.show
+
+/// With what somebody is struck, which says how deep it goes and what it takes off.
+@derive(Copy, Eq)
+enum Bite { Blade, Point, Weight, Arrow, Teeth, Fire, Bolt }
+
+/// How long a blow of theirs takes, and when in it it lands.
+fn Fighter.blow_secs(f: Fighter) -> (f32, f32) {
+    match f.does {
+        .At(m) => (m.secs(), m.lands())
+        .Strikes => match f.is.who { .Beast(.Troll) => (1.7, 0.72), .Beast(.Wolf) => (0.95, 0.40), .Beast(_) => (1.25, 0.52), .Soldier(.Crossbowman) => (4.2, 2.8), .Soldier(.Knight) => (1.7, 0.84), _ => (1.9, 1.0) }
+        _ => (0.0, 0.0)
+    }
+}
+priv fn Fighter.edge(f: Fighter) -> Bite {
+    match f.is.who {
+        .Beast(.Wolf) => .Teeth, .Beast(.Troll) => .Weight, .Beast(_) => .Blade
+        _ => match f.does { .At(.Bash | .Kick) => .Weight, .At(.Cut | .Back | .Chop | .Over) => .Blade, .At(_) => .Point, _ => if f.is.who == .Soldier(.Knight) { .Blade } else { .Point } }
+    }
+}
+
+/// A blow begins, a shot or a spell.
+fn Field.strikes(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    if me.is.who is .Beast(_) || me.rides() || me.casts() || me.arms == .Crossbow { s.turns_to(i, .Strikes, clock) }
+    else {
+        let n = s.throws()
+        let blow = me.arms.blow(n)
+        s.turns_to(i, .At(blow), clock)
+        // An edge is seen as the air it goes through.
+        let arc: Option<(f32, f32, f32)> = match blow { .Cut => .Some((1.5, -2.6, 0.55)), .Back => .Some((-1.6, 2.7, 0.50)), .Chop => .Some((0.9, -1.7, 0.95)), .Over => .Some((0.5, -0.9, 1.0)), _ => .None }
+        if arc is .Some((from, far, flat)) { s.gore.swishes_by(s.bodies[i].x, s.bodies[i].y, 1.05, me.way + from, far, flat, if me.arms == .Halberd { 20.0 } else { 15.0 }, clock + (blow.lands() - 0.17).to_f64(), 0.30) }
+    }
+    let rest = if me.shoots() { 0.5 + 1.2 * s.chance() } else if me.casts() { 0.4 + s.chance() } else { 0.22 + 0.75 * s.chance() }
+    let long = if me.casts() { 2.4 } else if me.arms == .Crossbow { 4.2 } else { s.all[i].blow_secs().0 }
+    s.all[i].next = clock + (long + rest).to_f64()
+}
+
+/// A blow has come to where it lands.
+fn Field.lands_on(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    if !(me.does is .Strikes) && !(me.does is .At(.Cut | .Back | .Thrust | .Bash | .Jab | .Stab | .Push | .Chop | .Kick | .Over | .Shoot)) { return }
+    let (ax, ay) = (std.f32.cos(me.way), std.f32.sin(me.way))
+    if me.casts() { return }
+    let close = me.does is .At(.Push)
+    if me.shoots() && !close {
+        if s.has(me.foe) is .Some(k) { s.shoots_at(i, k, clock) } else { s.shoots_off(i, clock) }
+        return
+    }
+    if me.is.stays {
+        // At what is before them: a wall, a door.
+        if me.is.ahead {
+            let (x, y) = (s.bodies[i].x + ax * 0.45, s.bodies[i].y + ay * 0.45)
+            s.gore.splinters(x, y, 0.9, 0.0 - ax, 0.0 - ay, 3u64 + s.throws() % 3u64, false)
+            if s.chance() < 0.5 { s.gore.dusts(x, y, 7.0, clock) }
+        }
+        return
+    }
+    if me.is.who == .Beast(.Troll) { s.sweeps(i, ax, ay, clock); return }
+    let .Some(k) = s.has(me.foe) else { return }
+    if s.off(i, k) > me.reach() + s.bodies[k].wide - 0.215 + 0.34 { return }
+    s.meets(me.is.fight, clock)
+    // Some ride on through them.
+    if me.rides() && me.goes() > 1.5 && s.chance() < 0.35 { s.rides_on(i, clock) }
+    if me.is.who == .Beast(.Wolf) { s.all[i].passes = clock + 0.45 + s.chance().to_f64() * 0.5; s.all[i].round = if s.chance() < 0.5 { 1.0 } else { -1.0 } }
+    let heavy = me.is.who is .Beast(.Wolf) || me.rides() || me.does is .At(.Bash | .Chop | .Kick | .Over)
+    // Who is ridden down is thrown, and so are some whom something heavy takes.
+    let topples = me.rides() && me.goes() > 1.3 && s.chance() < 0.60 || me.does is .At(.Bash | .Chop | .Kick | .Over) && s.chance() < (if me.does is .At(.Kick) { 0.34 } else { 0.17 })
+    s.is_struck(k, ax, ay, me.edge(), heavy, clock)
+    if topples { if s.has(me.foe) is .Some(n) { s.topples(n, ax, ay, if me.rides() { 5.5 } else { 3.2 }, .None, clock) } }
+    // Something of it comes back on whoever struck.
+    s.all[i].blood = std.num.min<f32>(me.blood + 0.02, 0.6)
+}
+/// The first blow of a fight has landed.
+fn Field.meets(mut s: Field, fight: u64, clock: f64) { if s.front(fight) is .Some(k) && s.fronts[k].met == 0.0 { s.fronts[k].met = clock; if s.fronts[k].charge == 0.0 { s.fronts[k].charge = clock } } }
+
+/// A troll's club goes through all who stand before it.
+priv fn Field.sweeps(mut s: Field, i: u64, ax: f32, ay: f32, clock: f64) {
+    let me = s.all[i]
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let hit: Vec<u64> = []
+    for k in 0..s.all.len() {
+        if s.all[k].is.fight != me.is.fight || s.all[k].is.side == me.is.side || s.all[k].over > 0.0 { continue }
+        let (dx, dy) = (s.bodies[k].x - x, s.bodies[k].y - y)
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        if far < 1.35 && (dx * ax + dy * ay) > far * 0.25 { hit.push(s.all[k].is.key) }
+    }
+    s.gore.slams(x + ax * 0.8, y + ay * 0.8, 0.8, clock)
+    if hit.len() > 0u64 { s.meets(me.is.fight, clock) }
+    for key in hit {
+        let .Some(k) = s.has(key) else { continue }
+        let (dx, dy) = unit_of(s.bodies[k].x - x + ax * 0.4 - ay * 0.5, s.bodies[k].y - y + ay * 0.4 + ax * 0.5)
+        s.is_struck(k, dx, dy, .Weight, true, clock)
+        if s.has(key) is .Some(n) { s.shoves(n, dx, dy, 2.4); if s.chance() < 0.75 { s.topples(n, dx, dy, 6.0, .None, clock) } }
+    }
+}
+
+/// What becomes of somebody at whom a blow is aimed that comes along `ax`, `ay`.
+fn Field.is_struck(mut s: Field, k: u64, ax: f32, ay: f32, edge: Bite, heavy: bool, clock: f64) {
+    let it = s.all[k]
+    let (x, y) = (s.bodies[k].x, s.bodies[k].y)
+    let dry = it.is.who == .Beast(.Dead) || it.is.bones
+    if it.iced(clock) {
+        s.gore.shards(x, y, 1.0, ax, ay, 2.2, 7u64)
+        if it.doomed > 0.0 { s.falls(k, ax, ay, if heavy { 5.0 } else { 3.2 }, edge, clock) } else { s.hurts(k, 0.10, clock) }
+        return
+    }
+    let high = it.is.lift / 19.0 * BODY_LONG + (if it.is.who == .Beast(.Wolf) { 0.55 } else if it.rides() { 1.6 } else { 0.95 + 0.35 * s.chance() })
+    // Nobody drops from full life: one or two blows go before the last.
+    let last = it.hale < 0.46 || edge == .Weight || edge == .Fire || clock > it.doomed + 1.9
+    if it.doomed > 0.0 && clock >= it.doomed && last {
+        if dry { for _ in 0..3u64 { s.gore.dusts(x, y, 9.0, clock) } }
+        else {
+            let many = if edge == .Arrow { 6u64 } else { 20u64 }
+            s.gore.bleeds(x, y, high, ax, ay, 1.9, many)
+            s.gore.bleeds(x, y, high, 0.0 - ax, 0.0 - ay, 1.0, many / 3u64)
+            s.gore.mists(x, y, high, ax, ay, 13.0, clock)
+        }
+        s.falls(k, ax, ay, if edge == .Weight { 6.5 } else if heavy { 4.2 } else if edge == .Arrow { 1.6 } else { 2.6 }, edge, clock)
+        return
+    }
+    // Bones hold for a few blows. Whoever raised them raises others.
+    if it.is.bones && it.hale < 0.30 { for _ in 0..3u64 { s.gore.dusts(x, y, 9.0, clock) }; s.falls(k, ax, ay, if heavy { 4.2 } else { 2.6 }, edge, clock); return }
+    if it.is.led { s.gore.sparks(x - ax * 0.2, y - ay * 0.2, high, ax, ay); return }
+    let luck = s.chance()
+    // In the middle of a blow of their own nobody wards one off.
+    let open = it.does is .At(.Cut | .Back | .Thrust | .Bash | .Jab | .Stab | .Push | .Chop | .Kick | .Over | .Shoot) || it.does is .Strikes
+    if it.is.who is .Beast(_) || it.rides() || it.casts() || it.shoots() {
+        if luck < 0.65 || it.doomed > 0.0 { s.wounds(k, high, ax, ay, dry, clock, heavy) }
+        s.shoves(k, ax, ay, if it.is.who == .Beast(.Troll) { 0.0 } else if it.rides() { 0.12 } else { 0.7 })
+        return
+    }
+    if !open && luck < 0.58 && edge != .Arrow && it.doomed == 0.0 {
+        s.gore.sparks(x - ax * 0.2, y - ay * 0.2, 1.15, ax, ay)
+        s.turns_to(k, .At(if it.arms == .Sword || it.arms == .Spear { .Block } else { .Parry }), clock)
+        s.shoves(k, ax, ay, if heavy { 1.3 } else { 0.7 })
+        // Who has warded one off strikes back.
+        s.all[k].next = std.f64.min(it.next, clock + 0.42)
+        return
+    }
+    if !open && luck < 0.70 && it.doomed == 0.0 { s.shoves(k, ax - ay * it.round * 0.8, ay + ax * it.round * 0.8, 1.7); return }
+    s.wounds(k, high, ax, ay, dry, clock, heavy)
+    if open && !heavy && luck < 0.75 { return }
+    s.turns_to(k, .At(if heavy { .Jolt } else { .Hit }), clock)
+    s.shoves(k, ax, ay, if heavy { 2.4 } else { 1.2 })
+    s.all[k].next = std.f64.max(it.next, clock + 0.6)
+}
+/// Flesh is cut, and they live.
+priv fn Field.wounds(mut s: Field, k: u64, high: f32, ax: f32, ay: f32, dry: bool, clock: f64, heavy: bool) {
+    let (x, y) = (s.bodies[k].x, s.bodies[k].y)
+    let much = (0.10 + 0.09 * s.chance()) * (if heavy { 1.5 } else { 1.0 }) + (if s.all[k].doomed > 0.0 { 0.26 } else { 0.0 })
+    s.hurts(k, much, clock)
+    if dry { s.gore.dusts(x, y, 6.0, clock); return }
+    let many = 6u64 + s.throws() % 5u64
+    s.gore.bleeds(x, y, high, ax, ay, 1.4, many)
+    if s.chance() < 0.5 { s.gore.mists(x, y, high, ax, ay, 8.0, clock) }
+    s.all[k].blood = std.num.min<f32>(s.all[k].blood + 0.12, 0.8)
+}
+fn Field.shoves(mut s: Field, k: u64, dx: f32, dy: f32, much: f32) { s.bodies[k].vx += dx * much; s.bodies[k].vy += dy * much }
+
+/// Somebody goes down, thrown along `dx`, `dy`, so hard in metres a second. From here on physics has them.
+fn Field.falls(mut s: Field, k: u64, dx: f32, dy: f32, hard: f32, edge: Bite, clock: f64, burst: Option<osmosis.Burst> = .None) {
+    let me = s.all[k]
+    let (dx, dy, hard) = s.off_the_wall(k, dx, dy, hard)
+    let (x, y) = (s.bodies[k].x, s.bodies[k].y)
+    let body = life.Body { vx: s.all[k].gx + dx * hard * 0.30, vy: s.all[k].gy + dy * hard * 0.30, ..s.bodies[k] }
+    if me.is.who is .Beast(b) {
+        let up = if burst is .Some(_) && b != .Troll { 0.5 * hard } else { 0.0f32 }
+        s.fallen.push(Corpse { who: Fighter { hale: 0.0, hurt: clock, act: realm.scene.DIES, phase: 0.0, was_act: me.act, was_phase: me.phase, acted: clock, ..me }, doll: .None, body, gone: 0u32, at: clock, rises: up })
+        if b == .Troll { for _ in 0..4u64 { s.gore.dusts(x, y, 16.0, clock) } }
+        s.takes_out(k)
+        return
+    }
+    let gone = 0u32
+    let luck = s.chance()
+    let iced = me.iced(clock) || me.ice > 0.0 && !me.is.bones
+    let up = me.is.lift / 19.0 * BODY_LONG
+    let bleeds = 0.0f32
+    // Nothing whole is left of some of those whom fire takes, or a troll.
+    let bits = iced && !me.rides() || edge == .Fire && burst is .Some(_) && hard > 5.0 && luck < 0.45 || edge == .Weight && hard > 6.0 && luck < 0.30
+    // What an edge takes off, and what a great one goes through.
+    if bits {
+        gone = realm.scene.NO_HEAD | realm.scene.NO_RIGHT_ARM | realm.scene.NO_LEFT_ARM | realm.scene.NO_WEAPON | realm.scene.NO_SHIELD | realm.scene.NO_LEGS
+        s.blows_apart(k, dx, dy, hard, clock, iced)
+    } else if edge == .Blade && !me.rides() && luck < (if hard > 4.0 { 0.34 } else { 0.09 }) {
+        gone = realm.scene.NO_LEGS
+        bleeds = 1.6
+        s.gore.spills(x, y, up + 0.95, dx, dy, 2.6, 7u64)
+        s.gore.bleeds(x, y, up + 1.0, dx, dy, 2.6, 22u64, 0.7)
+        s.gore.mists(x, y, up + 1.0, dx, dy, 17.0, clock)
+    } else if (edge == .Blade || edge == .Fire) && luck < 0.30 {
+        gone = gone | realm.scene.NO_HEAD
+        bleeds = 1.7
+        let (j, u) = (s.chance() - 0.5, 2.2 + 2.0 * s.chance())
+        s.gore.loses(.Head, me.is, x, y, up + 1.55, dx * hard * 0.7 - dy * j * 2.0, dy * hard * 0.7 + dx * j * 2.0, u, 0.6)
+    } else if (edge == .Blade || edge == .Teeth || edge == .Fire) && luck < 0.52 {
+        let right = s.chance() < 0.5
+        gone = gone | (if right { realm.scene.NO_RIGHT_ARM } else { realm.scene.NO_LEFT_ARM })
+        bleeds = 0.9
+        let j = if right { 1.0f32 } else { -1.0 }
+        s.gore.loses(if right { .RightArm } else { .LeftArm }, me.is, x, y, up + 1.2, dx * hard * 0.5 - dy * j * 1.6, dy * hard * 0.5 + dx * j * 1.6, 1.8 + 1.6 * s.chance(), 0.6)
+    }
+    // They let go of what they held.
+    if gone & realm.scene.NO_RIGHT_ARM == 0u32 {
+        gone = gone | realm.scene.NO_WEAPON
+        let (j, u) = (0.4 + 1.2 * s.chance(), 0.8 + 1.8 * s.chance())
+        s.gore.loses(.Weapon, me.is, x, y, up + 1.0, me.gx * TILE_M + dx * hard * 0.4 - std.f32.sin(me.way) * j, me.gy * TILE_M + dy * hard * 0.4 + std.f32.cos(me.way) * j, u, me.blood)
+    }
+    if gone & realm.scene.NO_LEFT_ARM == 0u32 && (me.arms == .Sword || me.arms == .Spear || me.arms == .Bow || me.rides()) && s.chance() < 0.75 {
+        gone = gone | realm.scene.NO_SHIELD
+        let (j, u) = (0.4 + 1.3 * s.chance(), 0.8 + 2.0 * s.chance())
+        s.gore.loses(.Shield, me.is, x, y, up + 1.1, me.gx * TILE_M + dx * hard * 0.5 + std.f32.sin(me.way) * j, me.gy * TILE_M + dy * hard * 0.5 - std.f32.cos(me.way) * j, u, me.blood)
+    }
+    let whose = Fighter { hale: 0.0, hurt: clock, blood: std.num.min<f32>(me.blood + 0.45, 1.0), from: s.held(k, clock), ..me }
+    let black = edge == .Bolt
+    let burns = if edge == .Fire { 3.5 + 5.0 * s.chance() } else { 0.0f32 }
+    let fight = me.is.fight
+    if (if me.is.bones || iced { Option<Dying>.None } else { s.last_throe(me, gone, edge, dx, dy, hard, clock) }) is .Some(d) {
+        let drift = realm.scene.Drift.new(s.held(k, clock - 0.02), whose.from, realm.scene.dying(d.throe, 0.0, d.secs, me.steps, me.seed(), clock), 0.02)
+        s.fallen.push(Corpse { who: Fighter { drift, ..whose }, doll: .None, body, gone, at: clock, bleeds, burns: if burns > 0.0 { burns + d.secs } else { 0.0 }, dying: .Some(d), fight, black })
+        s.takes_out(k)
+        return
+    }
+    let doll = s.thrown(k, dx, dy, hard, burst, clock)
+    doll.holds = if bits || edge == .Weight || edge == .Fire || me.down { 0.0 } else { 0.55 }
+    // The horse runs on without them.
+    if me.rides() { s.fallen.push(Corpse { who: whose, doll: .None, body: life.Body { vx: std.f32.cos(me.way) * 2.4, vy: std.f32.sin(me.way) * 2.4, ..body }, gone: realm.scene.alone(.Horse, 0.0), at: clock }) }
+    // The legs of somebody cut in two stand a moment more, and go down on their own.
+    if gone & realm.scene.NO_LEGS != 0u32 && !bits {
+        let legs = doll_of(s.held(k, clock), x, y, me.way, me.gx * 0.4, me.gy * 0.4, up)
+        for (at, share) in [(2u64, 0.9f32), (3u64, 0.7), (0u64, 1.1), (1u64, 0.9)] { legs.hit(at, osmosis.Vec3.new(0.0 - dx * share, 0.0 - dy * share, 0.0)) }
+        legs.holds = 0.45
+        s.fallen.push(Corpse { who: Fighter { is: Enters { key: 0u64, ..whose.is }, ..whose }, doll: .Some(move legs), body, gone: realm.scene.NO_CHEST, at: clock })
+    }
+    s.fallen.push(Corpse { who: whose, doll: .Some(move doll), body, gone, at: if me.is.bones { clock - s.bare_for(me) } else { clock }, bleeds: if me.is.bones || iced { 0.0 } else { bleeds }, burns, fight, black, iced })
+    s.takes_out(k)
+}
+/// The body of somebody as a blow along `dx`, `dy` throws it, or what bursts beside them.
+priv fn Field.thrown(mut s: Field, k: u64, dx: f32, dy: f32, hard: f32, burst: Option<osmosis.Burst>, clock: f64) -> osmosis.Doll {
+    let me = s.all[k]
+    let lay: Option<osmosis.Doll> = for d in s.downs { if d.key == me.is.key { break .Some(d.doll.clone()) } } else { .None }
+    let doll = if lay is .Some(d) { d.clone() } else { doll_of(s.held(k, clock), s.bodies[k].x, s.bodies[k].y, me.way, me.gx, me.gy, me.is.lift / 19.0 * BODY_LONG) }
+    let twist = s.chance() - 0.5
+    if burst is .Some(b) {
+        doll.blown(b)
+        // It takes hold of one side of them first, so that they turn over.
+        doll.hit(if twist > 0.0 { 0u64 } else { 1u64 }, osmosis.Vec3.new(0.0, 0.0, 2.0 + 4.0 * std.f32.abs(twist)))
+        return doll
+    }
+    // The blow takes them at the chest, and the head after it.
+    let lifts = 0.5 + 0.16 * hard
+    for (at, share) in [(0u64, 1.0f32 + twist), (1u64, 1.0 - twist), (2u64, 0.42), (3u64, 0.42), (4u64, 1.15), (5u64, 0.8), (6u64, 0.8), (7u64, 0.12), (8u64, 0.12)] {
+        doll.hit(at, osmosis.Vec3.new(dx * hard * share, dy * hard * share, lifts * (if at >= 7u64 { 0.4 } else { 1.0 })))
+    }
+    doll
+}
+/// Somebody is thrown off their feet and lives. Whoever sits on a horse, stands on a wall or is a beast is only pushed.
+fn Field.topples(mut s: Field, k: u64, dx: f32, dy: f32, hard: f32, burst: Option<osmosis.Burst>, clock: f64) {
+    let me = s.all[k]
+    // From a wall only those who came up it are thrown and live.
+    if me.is.led || me.over > 0.0 || me.is.lift > 0.0 && me.up == .Ground { return }
+    let (dx, dy, hard) = s.off_the_wall(k, dx, dy, hard)
+    if me.is.who is .Beast(_) || me.rides() { s.shoves(k, dx, dy, if me.is.who is .Beast(.Troll) || me.rides() { 0.2 } else { hard * 0.4 }); return }
+    let doll = s.thrown(k, dx, dy, hard, burst, clock)
+    let key = me.is.key
+    s.downs.retain { d => d.key != key }
+    s.downs.push(Toppled { key, doll: move doll, at: clock })
+    s.all[k].down = true
+    s.all[k].up = .Ground
+    s.all[k].is.lift = 0.0
+    s.all[k].does = .Ready
+    s.all[k].gx = 0.0
+    s.all[k].gy = 0.0
+}
+/// Those who were thrown lie where physics leaves them, and then get up.
+fn Field.get_up(mut s: Field, clock: f64, secs: f32) {
+    if s.downs.len() == 0u64 { return }
+    let up: Vec<u64> = []
+    for n in 0..s.downs.len() {
+        let .Some(k) = s.has(s.downs[n].key) else { up.push(s.downs[n].key); continue }
+        s.downs[n].doll.advance(s.make, secs)
+        let (x, y, pose) = doll_lies(s.downs[n].doll, s.all[k].way)
+        s.bodies[k].x = x
+        s.bodies[k].y = y
+        s.bodies[k].vx = 0.0
+        s.bodies[k].vy = 0.0
+        let long = clock - s.downs[n].at
+        if long > 0.9 && (s.downs[n].doll.rests || long > 1.7 + s.all[k].seed().to_f64()) {
+            up.push(s.downs[n].key)
+            s.all[k].down = false
+            s.all[k].from = pose
+            s.all[k].changed = clock
+            s.all[k].began = clock
+            s.all[k].does = .Ready
+            s.all[k].eases = GETS_UP
+            s.all[k].next = clock + GETS_UP.to_f64() + 0.3
+            s.all[k].thinks = 0.0
+        }
+    }
+    if up.len() > 0u64 { s.downs.retain { d => !up.contains(d.key) } }
+}
+/// Seconds it takes to get up.
+priv const GETS_UP: f32 = 0.85
+fn Field.gets_up(s: Field, i: u64, clock: f64) -> bool { s.all[i].eases > EASES && (clock - s.all[i].changed).to_f32() < s.all[i].eases * 0.8 }
+
+/// They are no longer among those who stand; the lists are put right by the caller's end of the step (`Field.buries`).
+priv fn Field.takes_out(mut s: Field, k: u64) {
+    // Nobody finds them any more by their number, or minds them.
+    s.all[k].is.key = 0u64
+    s.all[k].is.led = true
+    s.all[k].is.fight = 0u64
+    s.all[k].over = 1.0
+    s.bodies[k].out = true
+}
+/// Those who fell in this step leave the ranks.
+fn Field.buries(mut s: Field) {
+    if !(if for f in s.all { if f.is.key == 0u64 { break true } } else { false } { true } else { false }) { return }
+    s.only([f.is.key != 0u64 for f in s.all])
+}
+
+/// The body of somebody at a place on the tiles who looks along `way`, holds themselves so and goes at such a speed.
+fn doll_of(p: realm.scene.Pose, x: f32, y: f32, way: f32, vx: f32, vy: f32, up: f32) -> osmosis.Doll {
+    let (ax, ay) = (std.f32.cos(way), std.f32.sin(way))
+    let limbs = realm.scene.limbs(p)
+    osmosis.Doll.new([osmosis.Vec3.new(x * TILE_M + (ax * o.x - ay * o.z) * BODY_LONG, y * TILE_M + (ay * o.x + ax * o.z) * BODY_LONG, o.y * BODY_LONG + up) for o in limbs], [osmosis.Vec3.new(vx * TILE_M, vy * TILE_M, 0.0) for _ in limbs])
+}
+/// What everybody is made of: how the limbs of `realm.scene.limbs` hang together. Measures are those of folk.part.wgsl.
+fn body_make() -> osmosis.Make {
+    let links: Vec<osmosis.Stick> = []
+    // The trunk is one piece: every corner of it is braced against every other.
+    for (a, b, long) in [(0u64, 1u64, 0.212f32), (2u64, 3u64, 0.084), (0u64, 2u64, 0.299), (1u64, 3u64, 0.299), (0u64, 3u64, 0.328), (1u64, 2u64, 0.328), (4u64, 0u64, 0.182), (4u64, 1u64, 0.182)] { links.push(osmosis.Stick.new(a, b, long * BODY_LONG)) }
+    // The head nods and rolls and does not go into the chest; arms and legs reach as far as they do.
+    for (a, b, least, most) in [(4u64, 2u64, 0.36f32, 0.47f32), (4u64, 3u64, 0.36, 0.47), (0u64, 5u64, 0.13, 0.315), (1u64, 6u64, 0.13, 0.315), (2u64, 7u64, 0.17, 0.45), (3u64, 8u64, 0.17, 0.45), (7u64, 8u64, 0.07, 0.62), (7u64, 0u64, 0.26, 0.80), (8u64, 1u64, 0.26, 0.80)] { links.push(osmosis.Stick { a, b, least: least * BODY_LONG, most: most * BODY_LONG }) }
+    osmosis.Make { sticks: move links, thick: [t * BODY_LONG for t in [0.062f32, 0.062, 0.066, 0.066, 0.068, 0.026, 0.026, 0.042, 0.042]], heavy: [14.0f32, 14.0, 13.0, 13.0, 6.0, 3.0, 3.0, 6.0, 6.0] }
+}

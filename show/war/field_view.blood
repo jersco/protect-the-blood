@@ -5,27 +5,85 @@ namespace realm.show
 fn Enters.tag(e: Enters) -> u32 { (e.key & 0xFFFF_FFFFu64).to_u32() + 1u32 }
 /// Which way they look on the picture, in radians: 0 to the viewer.
 fn Fighter.on_picture(f: Fighter) -> f32 { let (c, s) = (std.f32.cos(f.way), std.f32.sin(f.way)); life.way((c - s) * 24.0, (c + s) * 12.0) }
-/// How deep they have sunk into the ground they fell on, in points.
-fn Fighter.sunk(f: Fighter, clock: f64, deep: f32) -> f32 {
-    if f.up() { return 0.0 }
-    std.f64.clamp((clock - f.began - LIES_THERE) / SINKS, 0.0, 1.0).to_f32() * deep
-}
+/// How deep whoever fell has sunk into the ground there, in points.
+priv fn Corpse.sunk(f: Corpse, clock: f64, deep: f32) -> f32 { std.f64.clamp((clock - f.at - LIES_THERE) / SINKS, 0.0, 1.0).to_f32() * deep }
 
-/// How somebody holds themselves at `clock`.
+/// How somebody holds themselves at `clock`, on the feet they stand on.
 fn Field.held(s: Field, i: u64, clock: f64) -> realm.scene.Pose {
     let me = s.all[i]
-    let t = (clock - me.began).to_f32()
-    let (vx, vy) = (s.bodies[i].vx, s.bodies[i].vy)
-    let pace = std.f32.sqrt(vx * vx + vy * vy)
-    let now = match me.does {
-        .At(m) | .Down(m) => realm.scene.doing(m, t)
-        _ => if me.rides() { realm.scene.in_the_saddle(me.is.who == .Soldier(.Knight), if me.does == .Strikes { .Fight } else if pace > 0.9 { .Run } else if pace > 0.12 { .Go } else { .Stand }, me.steps, 0.0, if me.does == .Strikes { t.to_f64() } else { 0.0 }) }
-            else if me.does == .Strikes { realm.scene.bends_it(t / 4.2, 0.0, 0.0) }
-            else if me.casts() { realm.scene.posed(me.is.kind, 0.0, me.seed(), clock) }
-            else { realm.scene.ready(me.arms, me.steps, pace / TALL_TILES, me.seed(), clock) }
+    if me.iced(clock) { return me.from }
+    if me.down { for d in s.downs { if d.key == me.is.key { return doll_lies(d.doll, me.way).2 } } }
+    let t = (clock - me.changed).to_f32()
+    let (x, y) = (s.bodies[i].x / TALL_TILES, s.bodies[i].y / TALL_TILES)
+    // Whoever gets up only comes to stand on their feet.
+    if me.eases > EASES && t < me.eases {
+        let k = std.num.clamp<f32>(t / me.eases, 0.0, 1.0)
+        return realm.scene.between(me.from, me.tread.under(s.held_over(i, clock), x, y, me.way), k * k * (3.0 - 2.0 * k))
     }
-    let k = std.num.clamp<f32>((clock - me.changed).to_f32() / EASES, 0.0, 1.0)
-    if k < 1.0 { realm.scene.between(me.from, now, k * k * (3.0 - 2.0 * k)) } else { now }
+    let now = s.held_over(i, clock)
+    if me.eases <= EASES { now = me.drift.over(now, t) }
+    now = me.flow.on(now, me.way)
+    if me.up is .Climbs(_, _) || me.rides() { now } else { me.tread.under(now, x, y, me.way) }
+}
+/// The same but for their feet, which are where they would have them.
+fn Field.held_over(s: Field, i: u64, clock: f64) -> realm.scene.Pose {
+    let p = s.held_by_itself(i, clock)
+    if s.sieges.len() > 0u64 && s.all[i].does == .Ready { s.under_shields(i, p, clock) } else { p }
+}
+priv fn Field.held_by_itself(s: Field, i: u64, clock: f64) -> realm.scene.Pose {
+    let me = s.all[i]
+    let t = (clock - me.began).to_f32()
+    let pace = me.goes()
+    if me.does == .Ready && me.stair > 0u64 && s.climbs_as(i, clock) is .Some(p) { return p }
+    match me.does {
+        .At(m) => realm.scene.doing(m, t)
+        _ => if me.rides() { realm.scene.in_the_saddle(me.is.who == .Soldier(.Knight), gait_at(pace), me.does == .Strikes, me.steps, if me.does == .Strikes { 0.0 } else { me.seed() }, if me.does == .Strikes { t.to_f64() } else { clock }).rearing(if me.over == 0.0 { realm.scene.rears_at(me.seed(), clock) * std.num.clamp<f32>(1.0 - pace * 1.6, 0.0, 1.0) } else { 0.0 }) }
+            else if me.does == .Strikes { realm.scene.bends_it(t / 4.2, 0.0, 0.0) }
+            else {
+                let still = if me.casts() { realm.scene.posed(me.is.kind, 0.0, me.seed(), clock) } else { realm.scene.ready(me.arms, me.steps, 0.0, me.seed(), clock) }
+                if pace > 0.1 && me.tread.run < 1.0 { still.lean += 0.05 * std.num.min<f32>(me.gx * std.f32.cos(me.way) + me.gy * std.f32.sin(me.way), 1.0) }
+                if me.tread.run <= 0.0 { return still }
+                let strides = if me.casts() { realm.scene.posed(at_rest_as(me.is.kind), me.steps, me.seed(), clock) } else { realm.scene.ready(me.arms, me.steps, std.num.max<f32>(pace / TALL_TILES, 0.6), me.seed(), clock) }
+                realm.scene.between(still, strides.strides_to(me.sidles()), me.tread.run)
+            }
+    }
+}
+/// How a horse goes at such a pace, in tiles a second.
+fn gait_at(pace: f32) -> f32 { std.num.clamp<f32>((pace - 0.08) / 0.30, 0.0, 1.0) + std.num.clamp<f32>((pace - 0.75) / 0.95, 0.0, 1.0) }
+/// Which number whoever casts has who only stands there.
+priv fn at_rest_as(kind: u32) -> u32 { let first = if kind >= 76u32 { 76u32 } else { 25u32 }; kind - (kind - first) % 3u32 + 1u32 }
+/// What is seen on somebody: blood, ice, and of whom the dead were made nothing but bones.
+priv fn Fighter.marks(f: Fighter, clock: f64) -> u32 {
+    let was = realm.scene.marred(0u32, f.blood)
+    if f.is.bones { was = realm.scene.rotten(was, 1.0) }
+    // Both hands are needed on a ladder.
+    if f.up is .Climbs(_, _) { was = was | realm.scene.NO_WEAPON }
+    if f.iced(clock) { realm.scene.frozen(was, std.f64.clamp((clock - f.froze) / 0.22, 0.0, 1.0).to_f32()) } else { was }
+}
+/// How far to the side of where they look they go, or of where they give ground to: to the right of it, in radians.
+priv fn Fighter.sidles(f: Fighter) -> f32 {
+    let (c, s) = (std.f32.cos(f.way), std.f32.sin(f.way))
+    let (along, across) = (f.gx * c + f.gy * s, f.gy * c - f.gx * s)
+    let back: f32 = if along < -0.25 * f.goes() { -1.0 } else { 1.0 }
+    std.num.clamp<f32>(std.f32.atan2(across * back, along * back), -1.5, 1.5)
+}
+
+/// How a body holds itself that physics has, as somebody who looks along `way` over the tiles, and the tile under the middle
+/// of its hips.
+fn doll_lies(d: osmosis.Doll, way: f32) -> (f32, f32, realm.scene.Pose) {
+    let (cx, cy) = ((d.at[2u64].x + d.at[3u64].x) / 2.0, (d.at[2u64].y + d.at[3u64].y) / 2.0)
+    let (ax, ay) = (std.f32.cos(way), std.f32.sin(way))
+    let nowhere = realm.scene.Spot { x: 0.0, y: 0.0, z: 0.0 }
+    let limbs: [realm.scene.Spot; 9] = [nowhere; 9]
+    for k in 0..9u64 { let p = d.at[k]; let (x, y) = ((p.x - cx) / BODY_LONG, (p.y - cy) / BODY_LONG); limbs[k] = realm.scene.Spot { x: ax * x + ay * y, y: p.z / BODY_LONG, z: ax * y - ay * x } }
+    (cx / TILE_M, cy / TILE_M, realm.scene.lying(limbs))
+}
+
+/// The record of somebody who looks along `way` over the tiles.
+priv fn cut_of(kind: u32, way: f32, steps: f32) -> life.Cut {
+    let (c, s) = (std.f32.cos(way), std.f32.sin(way))
+    let turn = 0.25 - life.way((c - s) * 24.0, (c + s) * 12.0) / 6.2831853
+    life.Cut { figure: (kind + 1u32).to_u8(), x: ((turn - std.f32.floor(turn)) * 65535.0).to_u32().to_u16(), y: (steps * 65535.0).to_u32().to_u16(), w: 1u16, h: 1u16, foot_x: 0i16, foot_y: 0i16 }
 }
 
 /// Puts all of them on the land: people among the crowds, beasts where their shapes are, and what flies about.
@@ -36,46 +94,59 @@ pub fn Field.put(s: Field, mut live: life.Live, f: Frame, ground: Surface) {
         let me = s.all[i]
         if me.is.led { continue }
         let (x, y) = f.place(s.bodies[i].x, s.bodies[i].y)
-        if x < view.x - 60.0 || y < view.y - 80.0 || x > view.x + view.wide + 60.0 || y > view.y + view.high + 80.0 { continue }
+        if !in_view(view, x, y) { continue }
         let lift = ground.lift_at(f, x, y) + me.is.lift
-        if me.is.who is .Beast(_) {
-            if s.shape(i, x, y, lift, clock) is .Some(shape) { live.figures.push(shape) }
+        if me.is.who is .Beast(_) { if me.shape(x, y, lift, clock) is .Some(shape) { live.figures.push(shape) }; continue }
+        // The horse goes by what is said here, whoever is on it by how they hold themselves.
+        let kind = if me.rides() && me.goes() < 0.14 { if me.is.who == .Soldier(.Knight) { 57u32 } else { 19u32 } } else { me.is.kind }
+        realm.scene.put_posed(mut live.people, life.Sprite { cut: cut_of(kind, me.way, me.steps), x, y, lift, tint: me.is.tint, seed: me.is.seed, was: me.marks(clock) }, live.scale, s.held(i, clock), false, clock)
+    }
+    for one in s.fallen {
+        let e = one.who.is
+        let still = one.dying is .None
+        if one.doll is .Some(_) || !still {
+            let (cx, cy, pose) = if one.doll is .Some(d) { doll_lies(d, 0.0) } else if one.dying is .Some(d) { (one.body.x, one.body.y, one.throws_up(d, clock)) } else { continue }
+            let (high, rests) = if one.doll is .Some(d) { (d.at[2u64].z, d.rests) } else { (1.0f32, false) }
+            let (x, y) = f.place(cx, cy)
+            if !in_view(view, x, y) { continue }
+            let lift = ground.lift_at(f, x, y)
+            // Whoever fire has felled burns on for a while, wherever they were thrown, and is black after it.
+            let black = if one.black { 0.80f32 } else if one.burns > 0.0 { 0.86 * std.f64.clamp((clock - one.at) / (one.burns * 0.6).to_f64(), 0.0, 1.0).to_f32() } else { 0.0f32 }
+            if one.burns > 0.0 && clock < one.at + one.burns.to_f64() {
+                live.flares.push(life.Flare { glare: .Burn, x, y, lift: lift + (high - 0.12) * POINTS_M, size: if still { 12.0 } else { 17.0 }, from: if one.dying is .Some(d) { d.from } else { one.at - 0.3 }, secs: one.burns, seed: fraction(e.key.to_f32() * 0.37), tint: FIRELIGHT })
+            }
+            let rot = if still { rot_of((clock - one.at).to_f32(), one.who.seed()) } else { 0.0f32 }
+            let was = realm.scene.rotten(realm.scene.marred(one.gone, one.who.blood), rot) 
+            was = if one.iced { realm.scene.frozen(was, 1.0 - 0.8 * std.num.clamp<f32>((clock - one.at).to_f32() / 7.0, 0.0, 1.0)) } else { realm.scene.charred(was, black) }
+            realm.scene.put_posed(mut live.people, life.Sprite { cut: cut_of(e.kind, if still { 0.0 } else { one.who.way }, 0.0), x, y, lift, tint: e.tint, seed: e.seed, was }, live.scale, pose, rests)
             continue
         }
-        let turn = 0.25 - me.on_picture() / 6.2831853
-        // The horse goes by what is said here, whoever is on it by how they hold themselves.
-        let (vx, vy) = (s.bodies[i].vx, s.bodies[i].vy)
-        let kind = if me.rides() && vx * vx + vy * vy < 0.02 { if me.is.who == .Soldier(.Knight) { 57u32 } else { 19u32 } } else { me.is.kind }
-        let cut = life.Cut { figure: (kind + 1u32).to_u8(), x: ((turn - std.f32.floor(turn)) * 65535.0).to_u32().to_u16(), y: (me.steps * 65535.0).to_u32().to_u16(), w: 1u16, h: 1u16, foot_x: 0i16, foot_y: 0i16 }
-        realm.scene.put_posed(mut live.people, life.Sprite { cut, x, y, lift: lift - me.sunk(clock, 4.0), tint: me.is.tint, seed: me.is.seed }, live.scale, s.held(i, clock))
+        let (x, y) = f.place(one.body.x, one.body.y)
+        if !in_view(view, x, y) { continue }
+        let lift = ground.lift_at(f, x, y)
+        if e.who is .Beast(_) { if one.who.shape(x, y, lift + one.up * POINTS_M - one.sunk(clock, 9.0), clock) is .Some(shape) { live.figures.push(life.Figure { ..shape }) }; continue }
+        // A horse that has lost who sat on it.
+        let kind = if e.who == .Soldier(.Knight) { 59u32 } else { 10u32 }
+        let left = std.f64.clamp((3.2 - (clock - one.at)) / 0.8, 0.0, 1.0).to_f32()
+        realm.scene.put_posed(mut live.people, life.Sprite { cut: cut_of(kind, one.who.way, one.who.steps), x, y, lift, tint: ui.Color { a: left, ..e.tint }, seed: e.seed, was: one.gone }, live.scale, realm.scene.Pose {})
     }
-    for e in s.events {
-        let (x, y) = f.place(e.x, e.y)
-        let (tx, ty) = f.place(e.x + e.dx, e.y + e.dy)
-        let (size, secs, tint): (f32, f32, ui.Color) = match e.what {
-            .Blood => (9.0, 0.50, GORE), .Gush => (15.0, 0.62, GORE)
-            .Sparks => (8.0, 0.30, ui.Color { r: 1.7, g: 1.15, b: 0.55, a: 1.0 }), .Dust => (9.0, 0.45, ui.Color { r: 0.34, g: 0.31, b: 0.27, a: 1.0 })
-        }
-        live.flares.push(life.Flare { glare: .Spray, x, y, lift: ground.lift_at(f, x, y) + e.up * 19.0, to_x: tx, to_y: ty, size, from: e.at, secs, seed: fraction(e.x * 7.3 + e.y * 3.1), tint })
-    }
-    for a in s.arrows {
-        let (x, y) = f.place(a.x, a.y)
-        let (tx, ty) = f.place(a.to_x, a.to_y)
-        // One that has hit somebody goes down with them.
-        live.flares.push(life.Flare { glare: .Arrow, x, y, lift: ground.lift_at(f, x, y) + a.up * 19.0, to_x: tx, to_y: ty, to_lift: ground.lift_at(f, tx, ty) + a.to_up * 19.0, size: 9.0, from: a.at, secs: a.secs, spread: if a.whom != 0u64 { 0.05 } else { STUCK } })
-    }
+    if s.sieges.len() > 0u64 { s.put_sieges(mut live, f, ground, clock) }
+    s.gore.put(mut live, f, ground, clock)
+    s.put_missiles(mut live, f, ground, clock)
+    s.put_lights(mut live, f, ground, clock)
+    s.put_gauges(mut live, f, ground, clock)
 }
 
 /// A beast as a figure; none for anybody else.
-fn Field.shape(s: Field, i: u64, x: f32, y: f32, lift: f32, clock: f64) -> Option<life.Figure> {
-    let me = s.all[i]
+priv fn Fighter.shape(me: Fighter, x: f32, y: f32, lift: f32, clock: f64) -> Option<life.Figure> {
     let .Beast(b) = me.is.who else { return .None }
     let who: realm.rules.Cast = .Beast(b)
     let first = acts_from(who)
     let way = me.on_picture()
     let dim: f32 = if b == .Wolf { 0.9 } else { 1.0 }
-    let g = life.Gait { born: true, act: first + me.act, was_act: first + me.was_act, phase: me.phase, was_phase: me.was_phase, go: if me.act == realm.scene.RUNS { 0.7 } else { 0.3 }, gone: std.f64.clamp((clock - me.acted) / life.PASSING.to_f64(), 0.0, 9.0).to_f32(), secs: LASTS, way, to_way: way }
-    let at = (x, y, lift - me.sunk(clock, 9.0))
+    let phase = if me.act == realm.scene.DIES { std.f64.clamp((clock - me.acted) / 0.8, 0.0, 1.0).to_f32() } else { me.phase }
+    let g = life.Gait { born: true, act: first + me.act, was_act: first + me.was_act, phase, was_phase: me.was_phase, go: if me.act == realm.scene.RUNS { 0.7 } else { 0.3 }, gone: std.f64.clamp((clock - me.acted) / life.PASSING.to_f64(), 0.0, 9.0).to_f32(), secs: LASTS, way, to_way: way }
+    let at = (x, y, lift)
     .Some(life.Figure { tag: me.is.tag(), ..g.figure(model_of(who), me.points(), at, at, me.seed(), ui.Color { r: dim, g: dim * 0.95, b: dim * 0.87, a: 1.0 }) })
 }
 /// All the beasts, for the draw that says which shapes there are.
@@ -83,7 +154,11 @@ pub fn Field.shapes(s: Field, f: Frame, ground: Surface) -> Vec<life.Figure> {
     let out: Vec<life.Figure> = []
     for i in 0..s.all.len() {
         let (x, y) = f.place(s.bodies[i].x, s.bodies[i].y)
-        if s.shape(i, x, y, ground.lift_at(f, x, y), s.at) is .Some(shape) { out.push(shape) }
+        if s.all[i].shape(x, y, ground.lift_at(f, x, y), s.at) is .Some(shape) { out.push(shape) }
+    }
+    for one in s.fallen {
+        let (x, y) = f.place(one.body.x, one.body.y)
+        if one.who.shape(x, y, ground.lift_at(f, x, y), s.at) is .Some(shape) { out.push(shape) }
     }
     out
 }
@@ -93,7 +168,7 @@ pub fn Field.tell(s: Field, mut files: Files, f: Frame, ground: Surface) {
     if s.all.len() == 0u64 { return }
     for k in 0..files.men.len() {
         let .Some(i) = s.has(files.men[k].who) else { continue }
-        if !s.all[i].up() || s.all[i].is.led { continue }
+        if s.all[i].is.led { continue }
         let (x, y) = f.place(s.bodies[i].x, s.bodies[i].y)
         let turn = 0.25 - s.all[i].on_picture() / 6.2831853
         files.men[k].x = x
@@ -109,8 +184,22 @@ pub fn Field.tell(s: Field, mut files: Files, f: Frame, ground: Surface) {
 pub fn Field.folk(s: Field, mut was: Vec<(u64, f32, f32)>, f: Frame) {
     for k in 0..was.len() {
         let .Some(i) = s.has(FOLK_KEYS | was[k].0) else { continue }
-        if !s.all[i].up() { continue }
         let (x, y) = f.place(s.bodies[i].x, s.bodies[i].y)
         was[k] = (was[k].0, x, y)
     }
+}
+
+/// What somebody in a fight does just now, for whoever only watches (arena/).
+pub struct Witnessed { pub key: u64, pub side: u64, pub x: f32, pub y: f32, pub way: f32, pub pace: f32, pub wish: f32, pub off: f32, pub busy: u64, pub mounted: bool, pub beast: bool, pub shoots: bool }
+/// All who stand, and where those lie who have fallen.
+pub fn Field.witness(s: Field) -> (Vec<Witnessed>, Vec<(u64, f32, f32)>) {
+    let out: Vec<Witnessed> = []
+    for i in 0..s.all.len() {
+        let me = s.all[i]
+        let b = s.bodies[i]
+        out.push(Witnessed { key: me.is.key, side: me.is.side, x: b.x, y: b.y, way: me.way, pace: me.goes(), wish: std.f32.sqrt(b.vx * b.vx + b.vy * b.vy), off: s.foe_off(i), busy: match me.does { .Ready => 0u64, .At(.Hit | .Jolt) => 2u64, .At(.Block | .Parry) => 3u64, .At(.Cheer) => 4u64, _ => 1u64 }, mounted: me.rides(), beast: me.is.who is .Beast(_), shoots: me.shoots() })
+    }
+    let down: Vec<(u64, f32, f32)> = []
+    for f in s.fallen { if f.doll is .Some(d) { down.push((f.who.is.side, d.at[2u64].x / TILE_M, d.at[2u64].y / TILE_M)) } else { down.push((f.who.is.side, f.body.x, f.body.y)) } }
+    (out, down)
 }

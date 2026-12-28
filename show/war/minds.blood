@@ -1,0 +1,307 @@
+/// What those in a fight are about: they form their line, go at the foe when the word is given, look for somebody they can
+/// get to, keep to their own part of the line, go round what is in the way and past their own, and stand off as far as
+/// their arms reach. Riders go through and come round again, wolves spring in and back, archers keep their distance.
+namespace realm.show
+
+/// How far before the line where they are to meet each side forms up, in tiles.
+priv const STANDS_OFF: f32 = 1.15
+/// How long they form up at least and at most, in seconds.
+priv const FORMS: f64 = 0.7
+priv const FORMS_AT_MOST: f64 = 2.6
+/// As many as this get at one of the other side at once.
+priv const AT_ONE: u64 = 2u64
+
+/// Where somebody stands until the word is given.
+priv fn Field.stand(s: Field, i: u64) -> (f32, f32) {
+    let me = s.all[i]
+    let (x, y) = (me.is.post_x, me.is.post_y)
+    let .Some(k) = s.front(me.is.fight) else { return (x, y) }
+    if !me.closes() || !s.fronts[k].armies { return (x, y) }
+    let (bx, by) = (x - me.is.dx * STANDS_OFF, y - me.is.dy * STANDS_OFF)
+    if s.around(me.is.fight) is .Some(b) && !s.blocks[b].1.clear(x, y, bx, by, 0.2) { return (x, y) }
+    (bx, by)
+}
+
+/// Whether somebody waits in their line yet. Beasts wait for nobody; who faces them lets them come.
+priv fn Field.waits(s: Field, me: Fighter, clock: f64) -> bool {
+    if !(me.is.who is .Soldier(_) | .Villager) || !me.closes() { return false }
+    let .Some(k) = s.front(me.is.fight) else { return false }
+    s.fronts[k].charge == 0.0 || clock < s.fronts[k].charge + me.seed().to_f64() * 0.30
+}
+
+/// Lines that have formed go at each other; one that beasts come at, when they are there.
+fn Field.gives_the_word(mut s: Field, clock: f64) {
+    for k in 0..s.fronts.len() {
+        let f = s.fronts[k]
+        if f.charge > 0.0 { continue }
+        let (all, ready) = (0u64, 0u64)
+        let near = 99.0f32
+        for i in 0..s.all.len() {
+            let me = s.all[i]
+            if me.is.fight != f.fight || me.over > 0.0 || !me.closes() { continue }
+            if me.is.who is .Beast(_) { near = std.num.min<f32>(near, s.foe_off(i)); continue }
+            all += 1u64
+            let (x, y) = s.stand(i)
+            let (dx, dy) = (x - s.bodies[i].x, y - s.bodies[i].y)
+            if dx * dx + dy * dy < 0.16 { ready += 1u64 }
+        }
+        let long = clock - f.began
+        let go = if f.armies { long > FORMS_AT_MOST || long > FORMS && ready * 4u64 >= all * 3u64 } else { near < 1.5 || long > 3.5 }
+        if go { s.fronts[k].charge = clock }
+    }
+}
+
+/// How far somebody is along the line, from its middle.
+priv fn Front.aside(f: Front, x: f32, y: f32) -> f32 { (y - f.y) * f.dx - (x - f.x) * f.dy }
+
+/// Looks about: whom to go at, and which way.
+fn Field.thinks(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    s.all[i].thinks = clock + (if me.closes() { 0.30 + s.chance().to_f64() * 0.25 } else { 0.5 + s.chance().to_f64() * 0.4 })
+    let about = s.around(me.is.fight)
+    // Up on a wall there is nothing in the way.
+    let ways: Option<life.Ways> = if about is .Some(b) && me.closes() && me.is.lift < 8.0 { .Some(s.blocks[b].1.ways(x, y)) } else { .None }
+    let line: Option<Front> = if s.front(me.is.fight) is .Some(k) { .Some(s.fronts[k]) } else { .None }
+    let mine: f32 = if line is .Some(f) { f.aside(x, y) } else { 0.0 }
+    let hands = for o in s.all { if o.is.fight == me.is.fight && o.is.side != me.is.side && o.over == 0.0 && o.closes() { break true } } else { false }
+    let best = 0u64
+    let least = 1.0e8f32
+    for k in 0..s.all.len() {
+        let o = s.all[k]
+        if o.is.fight != me.is.fight || o.is.side == me.is.side || o.over > 0.0 { continue }
+        let far = s.off(i, k)
+        // Nobody strikes from a wall at whoever is far under it, or the other way round.
+        if me.closes() && std.f32.abs(o.is.lift - me.is.lift) > 24.0 { continue }
+        if me.closes() {
+            if ways is .Some(w) && about is .Some(b) {
+                if w.long(s.blocks[b].1, s.bodies[k].x, s.bodies[k].y) is .Some(long) { far = long } else if far < 8.0 { continue }
+            }
+            // At one who is struck there is only so much room.
+            let at = 0u64
+            for j in 0..s.all.len() { if j != i && s.all[j].foe == o.is.key && s.all[j].closes() { at += 1u64 } }
+            let room = if o.is.who is .Beast(.Troll) { 7u64 } else if o.is.who is .Beast(_) | .Soldier(.King | .Assassin | .Rider | .Knight) { 3u64 } else { AT_ONE }
+            far += at.to_f32() * 0.55 + (if at >= room { 2.6f32 } else { 0.0 })
+            // They keep to their part of the line, and to the hands before the bows.
+            if line is .Some(f) && !me.rides() { far += 0.55 * std.f32.abs(f.aside(s.bodies[k].x, s.bodies[k].y) - mine) }
+            if me.rides() { if !o.closes() { far -= 1.6 }; if o.is.key == me.foe { far -= 0.9 } } else if hands && !o.closes() { far += 1.6 }
+            // Nobody runs after a horse.
+            if !me.rides() && o.rides() && far > 1.3 { far += 2.0 }
+            // Whoever is at them is answered first.
+            if o.foe == me.is.key { far -= 0.55 }
+        } else { far += (realm.rules.mix(me.is.key, o.is.key, (clock / 3.0).to_u64()) % 100u64).to_f32() * 0.02 }
+        if o.is.key == me.foe && !me.rides() { far -= 0.45 }
+        if far < least { least = far; best = o.is.key }
+    }
+    s.all[i].foe = best
+    // Round what stands between.
+    s.all[i].via = .None
+    if ways is .Some(w) && about is .Some(b) {
+        let (tx, ty) = if me.heads is .Some(to) { to } else if s.waits(me, clock) { s.stand(i) } else if s.has(best) is .Some(k) { (s.bodies[k].x, s.bodies[k].y) } else { (me.is.post_x, me.is.post_y) }
+        let (vx, vy) = w.first(s.blocks[b].1, tx, ty, s.bodies[i].wide)
+        if vx != tx || vy != ty { s.all[i].via = .Some((vx, vy)); s.all[i].thinks = std.f64.min(s.all[i].thinks, clock + 0.25) }
+    }
+}
+
+/// How somebody goes to a place, `stop` before it, at such a pace: softly at the end of the way.
+fn Field.bound(s: Field, i: u64, tx: f32, ty: f32, stop: f32, pace: f32) -> (f32, f32) {
+    let (gx, gy, near) = if s.all[i].via is .Some((vx, vy)) { (vx, vy, false) } else { (tx, ty, true) }
+    let (dx, dy) = (gx - s.bodies[i].x, gy - s.bodies[i].y)
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    if far < 0.03 { return (0.0, 0.0) }
+    let much = if near { std.num.clamp<f32>((far - stop) * 2.4, 0.0, 1.0) } else { 1.0 } * pace
+    if much < 0.10 { return (0.0, 0.0) }
+    (dx / far * much, dy / far * much)
+}
+
+/// Where somebody wants to go now, and how fast; and whether they strike.
+fn Field.wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
+    let me = s.all[i]
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let busy = me.does is .At(_) | .Strikes
+    if me.over > 0.0 {
+        if me.is.who is .Beast(_) { return s.bound(i, me.is.post_x, me.is.post_y, 0.0, me.pace()) }
+        if !busy && !me.rides() && !me.cried && clock - me.over > 0.25 + me.seed().to_f64() { s.all[i].cried = true; s.turns_to(i, .At(.Cheer), clock) }
+        return (0.0, 0.0)
+    }
+    if s.sieges.len() > 0u64 && s.siege_at(me.is.fight) is .Some(k) { if s.storms(i, k, clock) is .Some(go) { return go } }
+    let me = s.all[i]
+    let foe = s.has(me.foe)
+    let far = if foe is .Some(k) { s.off(i, k) } else { 99.0f32 }
+    if !me.closes() { return s.keeps_off(i, foe, far, clock) }
+    if s.waits(me, clock) {
+        // Whoever comes too near is met all the same.
+        if !(foe is .Some(k) && far < me.reach() + 0.45 && !(s.all[k].is.who is .Soldier(_))) {
+            let (sx, sy) = s.stand(i)
+            let home = std.f32.sqrt((sx - x) * (sx - x) + (sy - y) * (sy - y))
+            if !busy && !me.rides() && !me.cried && home < 0.2 && me.seed() < 0.45 { s.all[i].cried = true; if s.chance() < 0.7 { s.turns_to(i, .At(.Cheer), clock) } }
+            return s.bound(i, sx, sy, 0.0, me.pace() * 1.05)
+        }
+    }
+    let .Some(k) = foe else { return s.bound(i, me.is.post_x, me.is.post_y, 0.1, me.pace() * 0.7) }
+    if me.rides() { return s.rides_at(i, k, far, clock) }
+    let (dx, dy) = ((s.bodies[k].x - x) / std.num.max<f32>(far, 0.01), (s.bodies[k].y - y) / std.num.max<f32>(far, 0.01))
+    let reach = me.reach() + s.bodies[k].wide - 0.215
+    if busy {
+        // Into the blow until it lands, and then they stand.
+        let (_, lands) = me.blow_secs()
+        let t = (clock - me.began).to_f32()
+        if me.does is .At(.Hit | .Jolt | .Block | .Parry) || t > lands || far < reach * 0.78 { return (0.0, 0.0) }
+        let much: f32 = if me.is.who is .Beast(.Wolf) { 1.9 } else { 0.7 }
+        return (dx * much, dy * much)
+    }
+    if me.is.who is .Beast(.Wolf) && clock < me.passes {
+        // Out of reach again, and round to the side.
+        return ((0.0 - dx * 0.75 - dy * me.round * 0.8) * 1.5, (0.0 - dy * 0.75 + dx * me.round * 0.8) * 1.5)
+    }
+    // How many of their own are nearer to that one than they are.
+    let before = 0u64
+    for j in 0..s.all.len() { if j != i && s.all[j].foe == me.foe && s.all[j].closes() && s.off(j, k) < far { before += 1u64 } }
+    let room = if s.all[k].is.who is .Beast(.Troll) { 7u64 } else if s.all[k].is.who is .Beast(_) | .Soldier(.King | .Assassin | .Rider | .Knight) { 4u64 } else { AT_ONE }
+    if before >= room {
+        // Behind the others, ready to go in where one of them falls.
+        let gap = far - reach - 0.70
+        if gap > 0.12 { return s.bound(i, s.bodies[k].x, s.bodies[k].y, reach + 0.70, me.pace()) }
+        if gap < -0.25 { return (0.0 - dx * 0.5, 0.0 - dy * 0.5) }
+        return (0.0, 0.0)
+    }
+    if far > reach + 0.06 {
+        // They run at them, the first time as fast as they can.
+        let rush: f32 = if s.front(me.is.fight) is .Some(f) && s.fronts[f].charge > 0.0 && clock - s.fronts[f].charge < 2.5 { 1.22 } else { 1.0 }
+        if clock >= me.next && far < reach + 0.32 { s.strikes(i, clock) }
+        return s.bound(i, s.bodies[k].x, s.bodies[k].y, reach - 0.10, me.pace() * rush)
+    }
+    if clock >= me.next { s.strikes(i, clock); return (0.0, 0.0) }
+    // On guard: a step to a side, a step back when they are too near.
+    let sway = std.f32.sin((clock - std.f64.floor(clock / 628.0) * 628.0).to_f32() * 1.1 + me.seed() * 40.0)
+    let back = if far < reach * 0.80 { -0.55f32 } else { 0.0 }
+    let side = me.round * (if sway > 0.35 { 0.30f32 } else { 0.0 })
+    (dx * back - dy * side, dy * back + dx * side)
+}
+
+/// Those who shoot and cast, and all who have a wall between them and the others, keep to their place; when somebody comes
+/// at them in the open they give ground.
+priv fn Field.keeps_off(mut s: Field, i: u64, foe: Option<u64>, far: f32, clock: f64) -> (f32, f32) {
+    let me = s.all[i]
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let (px, py) = (me.is.post_x - x, me.is.post_y - y)
+    let home = std.f32.sqrt(px * px + py * py)
+    let busy = me.does is .At(_) | .Strikes
+    if !me.is.stays && me.is.lift <= 0.0 {
+        let near = 99.0f32
+        let who = 0u64
+        for k in 0..s.all.len() { let o = s.all[k]; if o.is.fight == me.is.fight && o.is.side != me.is.side && o.over == 0.0 && o.closes() { let d = s.off(i, k); if d < near { near = d; who = k } } }
+        if near < 0.62 && !busy && clock >= me.next { s.all[i].foe = s.all[who].is.key; s.turns_to(i, .At(.Push), clock); s.all[i].next = clock + 1.3 + s.chance().to_f64() * 0.5; return (0.0, 0.0) }
+        if near < 1.5 && home < 2.4 && !busy { let k = me.pace() * 0.85 / std.num.max<f32>(near, 0.05); return ((x - s.bodies[who].x) * k, (y - s.bodies[who].y) * k) }
+        if near < 1.5 { return (0.0, 0.0) }
+    }
+    if home > 0.12 && !busy { return s.bound(i, me.is.post_x, me.is.post_y, 0.0, me.pace()) }
+    if !busy && clock >= me.next && home < 0.5 {
+        if me.casts() {} else if me.shoots() { if foe is .Some(_) && far < 9.0 || me.is.stays { s.strikes(i, clock) } } else if me.is.ahead { s.strikes(i, clock) }
+    }
+    (0.0, 0.0)
+}
+
+/// Off to them, faster and faster, and into them with all the weight there is. Then they stay and strike from the saddle; only
+/// when they have been in the press for a while do they ride out of it in a wide bow, and come again.
+priv fn Field.rides_at(mut s: Field, i: u64, k: u64, far: f32, clock: f64) -> (f32, f32) {
+    let me = s.all[i]
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let (hx, hy) = (std.f32.cos(me.way), std.f32.sin(me.way))
+    let busy = me.does is .At(_) | .Strikes
+    let pace = me.goes()
+    if clock < me.passes {
+        let (ox, oy) = (me.off_x - x, me.off_y - y)
+        let left = std.f32.sqrt(ox * ox + oy * oy)
+        // Held up by a wall, or there: round again.
+        if left < 0.7 || pace < 0.4 && me.stuck > 0.5 { s.all[i].passes = 0.0; s.all[i].stuck = 0.0; s.all[i].thinks = 0.0 }
+        s.all[i].stuck = if pace < 0.4 { me.stuck + MOMENT } else { 0.0 }
+        let into = std.num.clamp<f32>((hx * ox + hy * oy) / std.num.max<f32>(left, 0.05) + 0.6, 0.35, 0.85)
+        let much = heaved(pace, me.pace() * into)
+        return (hx * much, hy * much)
+    }
+    let (dx, dy) = ((s.bodies[k].x - x) / std.num.max<f32>(far, 0.01), (s.bodies[k].y - y) / std.num.max<f32>(far, 0.01))
+    let ahead = hx * dx + hy * dy
+    if !busy && clock >= me.next && far < me.reach() + (if pace > 1.2 { 0.80 } else { 0.25 }) && ahead > 0.45 { s.strikes(i, clock) }
+    if far < me.reach() + 0.15 {
+        s.all[i].stuck = me.stuck + MOMENT
+        if !busy && me.stuck > 6.5 + 4.0 * me.seed() { s.all[i].stuck = 0.0; s.rides_on(i, clock); return (hx * pace, hy * pace) }
+        // Who comes at a gallop goes some way into them before the horse stands.
+        let much = heaved(pace, 0.0)
+        return (hx * much, hy * much)
+    }
+    let much = heaved(pace, me.pace() * std.num.clamp<f32>(ahead + 0.30, 0.14, 1.0) * std.num.clamp<f32>((far - me.reach()) * 1.4 + 0.25, 0.3, 1.0))
+    (hx * much, hy * much)
+}
+/// A moment of a fight, in seconds.
+priv const MOMENT: f32 = 0.016
+/// A horse is heavy: how fast it goes a moment after it went at `pace` and would go at `to`.
+priv fn heaved(pace: f32, to: f32) -> f32 { if to > pace { std.num.min<f32>(pace + 1.7 * MOMENT + 0.03, to) } else { std.num.max<f32>(pace - 3.4 * MOMENT, to) } }
+/// To a place beyond, to one side, that is open.
+fn Field.rides_on(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let (hx, hy) = (std.f32.cos(me.way), std.f32.sin(me.way))
+    let to = (x - hx * 2.0, y - hy * 2.0)
+    let mid = if s.front(me.is.fight) is .Some(k) { (s.fronts[k].x, s.fronts[k].y) } else { (x, y) }
+    for (on, side) in [(3.4f32, 1.2f32), (3.4, -1.2), (2.4, 2.2), (2.4, -2.2), (0.6, 3.0), (0.6, -3.0)] {
+        let (tx, ty) = (x + hx * on - hy * side * me.round, y + hy * on + hx * side * me.round)
+        if s.around(me.is.fight) is .Some(b) && !s.blocks[b].1.clear(x, y, tx, ty, 0.35) { continue }
+        // Not off into the fields.
+        if (tx - mid.0) * (tx - mid.0) + (ty - mid.1) * (ty - mid.1) > 22.0 && on > 1.0 { continue }
+        to = (tx, ty)
+        break
+    }
+    s.all[i].off_x = to.0
+    s.all[i].off_y = to.1
+    s.all[i].passes = clock + 3.2
+}
+
+/// Which way they turn: to whom they fight, on a longer way ahead of them, in the line where the foe will come from.
+fn Field.faces(s: Field, i: u64, clock: f64) -> f32 {
+    let me = s.all[i]
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    if me.up is .Climbs(_, _) { return std.f32.atan2(me.is.dy, me.is.dx) }
+    if me.rides() && me.over == 0.0 {
+        if clock < me.passes { return std.f32.atan2(me.off_y - y, me.off_x - x) }
+        if me.via is .Some((vx, vy)) { return std.f32.atan2(vy - y, vx - x) }
+        if s.waits(me, clock) { return if me.goes() > 0.4 { std.f32.atan2(me.gy, me.gx) } else { std.f32.atan2(me.is.dy, me.is.dx) } }
+        if s.has(me.foe) is .Some(k) { return std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x) }
+    }
+    let pace = me.goes()
+    let far = s.foe_off(i)
+    if pace > 0.62 && (me.over > 0.0 || far > 1.25 || !me.closes()) && !(me.is.who is .Beast(.Wolf) && clock < me.passes) { return std.f32.atan2(me.gy, me.gx) }
+    if me.over == 0.0 && (!me.is.stays || me.shoots()) && (!s.waits(me, clock) || me.shoots() || far < 1.6) { if s.has(me.foe) is .Some(k) { return std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x) } }
+    std.f32.atan2(me.is.dy, me.is.dx)
+}
+
+/// Past their own who are in the way, a step to the side in time and not into their backs.
+fn Field.steers(s: Field, i: u64, wx: f32, wy: f32) -> (f32, f32) {
+    let much = std.f32.sqrt(wx * wx + wy * wy)
+    let me = s.all[i]
+    if much < 0.30 || me.rides() { return (wx, wy) }
+    let (ux, uy) = (wx / much, wy / much)
+    let side = 0.0f32
+    let slows = 1.0f32
+    for k in 0..s.all.len() {
+        if k == i || s.all[k].is.fight != me.is.fight || s.all[k].is.key == me.foe { continue }
+        let (dx, dy) = (s.bodies[k].x - s.bodies[i].x, s.bodies[k].y - s.bodies[i].y)
+        let on = dx * ux + dy * uy
+        if on <= 0.0 || on > 0.95 { continue }
+        let off = dy * ux - dx * uy
+        let room = s.bodies[i].wide + s.bodies[k].wide + 0.05
+        if std.f32.abs(off) > room { continue }
+        // Who goes the same way as fast is no hindrance.
+        let same = (s.all[k].gx * ux + s.all[k].gy * uy) / much
+        if same > 0.85 { continue }
+        let near = (1.0 - on / 0.95) * (1.0 - std.f32.abs(off) / room) * (1.0 - std.num.max<f32>(same, 0.0))
+        let away: f32 = if std.f32.abs(off) < 0.04 { me.round } else if off > 0.0 { -1.0 } else { 1.0 }
+        side += away * near * 1.7
+        slows = std.num.min<f32>(slows, 1.0 - 0.45 * near)
+    }
+    if side == 0.0 { return (wx, wy) }
+    side = std.num.clamp<f32>(side, -1.1, 1.1)
+    let (nx, ny) = (ux - uy * side, uy + ux * side)
+    let long = std.f32.sqrt(nx * nx + ny * ny)
+    (nx / long * much * slows, ny / long * much * slows)
+}

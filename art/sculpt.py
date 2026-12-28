@@ -14,8 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STANDING = (('saint', 'rock', 45, 1.0), ('gargoyle', 'rock', 45, 1.0), ('hand', 'rock', 38, 1.0),
             ('ruin', 'ashlar', 40, 1.0), ('basin', 'rock', 45, 1.0))
 # By the number in a material's red, in sixteenths.
-STUFF = {1: 'ashlar', 2: 'iron', 3: 'blood', 4: 'blood'}
+STUFF = {1: 'ashlar', 2: 'iron', 3: 'blood', 4: 'blood', 5: 'timber_dark', 6: 'tiles_dark', 7: 'daub'}
 DEAD = 3
+HEAPS = 7
 
 
 def read(path):
@@ -72,6 +73,11 @@ def model(name, first, turn=0.0, size=1.0, level=0):
 
 def standing(n, level=0):
     return model(*STANDING[n], level=level)
+
+
+def heap(n):
+    """What lies there when something has come down: heaps.film."""
+    return model('heap_%d' % n, 'dressed_lime')
 
 
 def beast(m, stuff, at, turn=0.0, size=0.5):

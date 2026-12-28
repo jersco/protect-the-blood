@@ -131,7 +131,34 @@ priv fn App.step_by_words(mut s: App, step: str, mut cmds: ui.Cmds<Msg>) {
             let kind = s.play.room.world.towns[me].buildings[i].kind
             s.play.room.world.towns[me].buildings[i].hurt = kind.toughness() * (a ?? 50u64) / 100u64
             s.play.room.world.towns[me].buildings[i].hurt_at = s.play.room.world.now
-        }; s.dirty = true }
+        }; s.builds.tried = true; s.dirty = true }
+        // `axe:PERCENT:TILES:NEAR%`: so many sections of your wall, east of its south gate, lose so much; at 100 they fall. And
+        // `raze:KIND`: the first of your buildings of a kind falls.
+        "axe" => {
+            let me = s.play.room.world.me
+            let t = s.play.room.world.towns[me]
+            let many = b ?? 1u64
+            let line = [at for at in t.line() if at.1 == t.ty + t.ring() && at.0 >= t.tx + 5u64 && at.0 < t.tx + 5u64 + many]
+            let left = [h for h in t.wall_hurts if !line.contains((h.tx, h.ty))]
+            for at in line {
+                let whole = rules.wall_toughness(if t.gate(at.0, at.1) { .Gate } else if t.wall >= 2u64 { .Stone } else { .Wood })
+                left.push(rules.WallHurt { tx: at.0, ty: at.1, hurt: whole * (a ?? 50u64) / 100u64, down: (a ?? 50u64) >= 100u64 })
+            }
+            let there = (t.tx + 3u64 + many / 2u64, t.ty + t.ring() - 2u64)
+            s.play.room.world.towns[me].wall_hurts = left
+            if c is .Some(near) { s.go_to(there, near.to_f32() / 100.0, mut cmds) }
+            s.builds.tried = true
+            s.dirty = true
+        }
+        "raze" => {
+            let me = s.play.room.world.me
+            let gone = false
+            let left: Vec<rules.Building> = []
+            for one in s.play.room.world.towns[me].buildings { if !gone && one.ready == 0u64 && one.kind == (kind_said(what) ?? rules.Kind.House) { gone = true } else { left.push(one) } }
+            s.play.room.world.towns[me].buildings = left
+            s.builds.tried = true
+            s.dirty = true
+        }
         "age" => { for i in 0..s.play.room.world.towns.len() { s.play.room.world.towns[i].level = a ?? 1u64 }; s.dirty = true }
         "goods" => s.on_dev(.Goods, mut cmds)
         // Somebody of a kind comes to the gate; the one there is answered; and the wilds are heard of.
@@ -345,13 +372,54 @@ priv fn App.step_by_words(mut s: App, step: str, mut cmds: ui.Cmds<Msg>) {
             s.go_to(at, (c ?? 250u64).to_f32() / 100.0, mut cmds)
             s.dirty = true
         }
+        // `blast:MANY:REACH%:NEAR%`: fire bursts there on open ground, one after another, to be looked at.
+        "blast" => if s.play.room.world.pitch(s.play.land, .Open) is .Some((x, y)) {
+            s.go_to((x, y), (c ?? 250u64).to_f32() / 100.0, mut cmds)
+            for k in 0..(a ?? 1u64) { s.field.sets_off(x.to_f32() + (k % 3u64).to_f32() * 2.2 - 1.0, y.to_f32() - (k % 2u64).to_f32() * 2.6 + 1.0, (b ?? 120u64).to_f32() / 100.0, s.beat + 2.0 + k.to_f64() * 1.3) }
+        }
+        // `slay:blade|point|club|fire:MANY`: so many of those who fight die on the spot.
+        "slay" => s.field.slays(what, b ?? 3u64, s.beat)
+        // `arena:open|trees|wall:SET:NEAR%`: a practice fight on such ground (rules/army/raze.blood), so many of each kind.
+        "arena" => {
+            let pitch: rules.Pitch = match what { "trees" => .Trees, "wall" => .Wall, _ => .Open }
+            let sets: [(rules.Troops, rules.Troops); 7] = [
+                (rules.Troops { spearmen: 6, swordsmen: 4 }, rules.Troops { spearmen: 10 }),
+                (rules.Troops { spearmen: 9, swordsmen: 5, archers: 5 }, rules.Troops { spearmen: 10, swordsmen: 3, archers: 4, riders: 4 }),
+                (rules.Troops { riders: 5, knights: 3 }, rules.Troops { spearmen: 8, archers: 4 }),
+                (rules.Troops { swordsmen: 8, crossbowmen: 5 }, rules.Troops { spearmen: 14 }),
+                (rules.Troops { spearmen: 20, swordsmen: 12, pikemen: 8, archers: 10, knights: 6 }, rules.Troops { spearmen: 24, swordsmen: 10, riders: 8, archers: 10 }),
+                (rules.Troops { swordsmen: 3 }, rules.Troops { swordsmen: 3 }),
+                (rules.Troops { swordsmen: 7, spearmen: 6, pyromancers: 2 }, rules.Troops { spearmen: 18, archers: 4 })
+            ]
+            let (mine, theirs) = sets[std.num.min<u64>(b ?? 0u64, 6u64)]
+            if s.play.room.world.spar_on(s.play.land, pitch, 1u64, mine, theirs) is .Some(at) { s.go_to((at.0 + (number_in(w, 4u64) ?? 11u64) - 10u64, at.1 + (number_in(w, 5u64) ?? 9u64) - 10u64), (c ?? 250u64).to_f32() / 100.0, mut cmds) }
+            s.dirty = true
+        }
+        // `siege:defend|attack|wood:SET:NEAR%`: an army at a wall, yours or another lord's.
+        "siege" => {
+            let sets: [(rules.Troops, rules.Troops); 4] = [
+                (rules.Troops { spearmen: 18, swordsmen: 10, archers: 12, laddermen: 4, rams: 1 }, rules.Troops { spearmen: 12, archers: 12 }),
+                (rules.Troops { spearmen: 24, swordsmen: 16, archers: 16, crossbowmen: 8, pyromancers: 2, stormcallers: 1, laddermen: 5, rams: 1, towers: 1 }, rules.Troops { spearmen: 14, swordsmen: 8, archers: 18, cryomancers: 1, pyromancers: 1 }),
+                (rules.Troops { spearmen: 36, swordsmen: 24, archers: 24, laddermen: 6, rams: 1, towers: 1 }, rules.Troops { spearmen: 6, archers: 6 }),
+                (rules.Troops { spearmen: 16, archers: 8 }, rules.Troops { spearmen: 16, archers: 20 })
+            ]
+            let (come, stand) = sets[std.num.min<u64>(b ?? 0u64, 3u64)]
+            let (by, on) = if what == "attack" { (0u64, 1u64) } else { (1u64, 0u64) }
+            if s.play.room.world.siege_now(s.play.land, by, on, come, stand, what != "wood") is .Some(gate) {
+                // A fifth word looks so many tiles along the wall, 10 for none.
+                let at = (gate.0 + (number_in(w, 4u64) ?? 10u64) - 10u64, gate.1 + (number_in(w, 5u64) ?? 10u64) - 10u64)
+                s.all = true
+                s.go_to(at, (c ?? 220u64).to_f32() / 100.0, mut cmds)
+            }
+            s.dirty = true
+        }
         // `champion:king|assassin` takes the field and is chosen, `rage` lets both go of themselves.
         "champion" => s.sends_champion(if what == "king" { .King } else { .Assassin }, mut cmds)
         "blade" => { s.play.room.world.lend(s.play.room.world.me); s.dirty = true }
         "rage" => for who in rules.heroes() { let _ = s.give(.Court(.Rage(who))) }
         "storm" => {
             let on = std.num.clamp<u64>(a ?? 1u64, 1u64, s.play.room.world.towns.len() - 1u64)
-            if s.play.room.world.storm_now(s.play.land, on) is .Some(at) { s.all = true; s.go_to(at, (b ?? 250u64).to_f32() / 100.0, mut cmds) }
+            if s.play.room.world.storm_now(s.play.land, on, if c is .Some(k) { .Some(rules.kinds()[k]) } else { .None }) is .Some(at) { s.all = true; s.go_to(at, (b ?? 250u64).to_f32() / 100.0, mut cmds) }
             s.dirty = true
         }
         "march" => {
@@ -425,7 +493,7 @@ priv fn App.step_by_words(mut s: App, step: str, mut cmds: ui.Cmds<Msg>) {
         }
         "army" => { s.play.room.world.levy(rules.Troops { spearmen: a ?? 6u64, archers: b ?? 4u64, riders: c ?? 0u64 }); s.dirty = true }
         // So many sorcerers of each kind come to those at home.
-        "mages" => { let n = a ?? 2u64; s.play.room.world.levy(rules.Troops { menders: n, pyromancers: n, warders: n, gravecallers: n }); s.dirty = true }
+        "mages" => { let n = a ?? 2u64; s.play.room.world.levy(rules.Troops { menders: n, pyromancers: n, warders: n, gravecallers: n, cryomancers: n, stormcallers: n }); s.dirty = true }
         "hide" => { s.play.room.world.hides_now(s.play.land, a ?? 1u64); s.dirty = true }
         // The nearest place for a bridge, a ferry or a pass: chosen, and with `span:bridge:1` there at once.
         "span" => {

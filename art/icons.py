@@ -255,6 +255,31 @@ def emblems():
     for x in (54, 64, 74):
         s.line((x, 92), (x, 114), w=3, on=0)
     out['gravecaller'] = brass(s.im, metal=(170, 176, 148))
+    # Cold: a flake. Lightning: a bolt out of a claw.
+    s = Shape()
+    for i in range(6):
+        t = math.pi * i / 3 + math.pi / 6
+        at = lambda r, a=0.0: (64 + r * math.cos(t) + a * math.sin(t), 64 + r * math.sin(t) - a * math.cos(t))
+        s.line(at(0), at(60), w=8)
+        for r, long in ((26, 15), (42, 12)):
+            s.line(at(r), at(r + long, long), w=6).line(at(r), at(r + long, -long), w=6)
+    out['cryomancer'] = brass(s.oval(64, 64, 13, 13).im, [(64, 64, 6)], metal=(150, 190, 214))
+    s = Shape().poly((78, 0), (30, 70), (58, 70), (44, 128), (100, 50), (70, 50), (92, 0))
+    out['stormcaller'] = brass(s.im, metal=(170, 156, 216))
+    # Against walls: a ladder over battlements, a ram's head on its log, a tower on wheels.
+    wall = Shape().poly((0, 128), (0, 66), (22, 66), (22, 82), (42, 82), (42, 66), (64, 66), (64, 82), (86, 82), (86, 66), (106, 66), (106, 82), (128, 82), (128, 128))
+    s = Shape().line((44, 134), (58, -4), w=8).line((84, 134), (86, -4), w=8)
+    for y in range(8, 130, 17):
+        s.line((57 - y * .1, y), (86, y), w=6)
+    out['ladder'] = brass(wall.over(s).im, metal=(180, 146, 98))
+    s = Shape().line((-4, 34), (74, 58), w=30).oval(84, 62, 27, 25).poly((90, 44), (122, 66), (124, 84), (108, 90), (84, 84))
+    s.line((16, 26), (10, 52), w=5, on=0).line((44, 34), (38, 62), w=5, on=0).oval(100, 64, 4, 4, on=0)
+    horn = Shape().curve((74, 44), (40, 58), (62, 92), w=15).curve((62, 92), (84, 106), (92, 84), w=11)
+    out['ram'] = brass(s.over(horn).im, metal=(150, 146, 148))
+    s = Shape().poly((28, 112), (36, 20), (92, 20), (100, 112)).poly((30, 26), (30, 2), (44, 2), (44, 12), (57, 12), (57, 2), (71, 2), (71, 12), (84, 12), (84, 2), (98, 2), (98, 26))
+    s.line((34, 48), (94, 48), w=4, on=0).line((31, 78), (97, 78), w=4, on=0).poly((54, 104), (54, 88), (64, 82), (74, 88), (74, 104), on=0)
+    s.line((94, 48), (130, 40), w=8).oval(40, 118, 13, 13).oval(88, 118, 13, 13).oval(40, 118, 4, 4, on=0).oval(88, 118, 4, 4, on=0)
+    out['siegetower'] = brass(s.im, metal=(172, 134, 92))
     return out
 
 

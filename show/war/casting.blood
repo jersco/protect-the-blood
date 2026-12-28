@@ -1,0 +1,338 @@
+/// Sorcery in a fight, craft by craft. Each of those who cast stands in the sign of their craft, gathers, and lets go when
+/// their hands come forward: fire is thrown (fire.blood), cold runs over the ground and breaks out of it as ice, lightning
+/// comes down and leaps from one to the next, light winds up about the wounded, a dome stands over those before a warder,
+/// and spirits come up out of the ground at whoever is still alive.
+///
+/// What is seen of it are `Light`s, which go by the clock alone; what it does to somebody waits as a `Doom` for its time.
+/// Whoever is in ice is `Fighter.ice` until it lets them go; whom the rules have felled breaks in it.
+namespace realm.show
+
+/// Something of a spell that is seen for a while: places in tiles, heights in metres over the ground, sizes in points.
+@derive(Copy)
+struct Light { glare: life.Glare, x: f32, y: f32, up: f32 = 0.0, to_x: f32 = 0.0, to_y: f32 = 0.0, to_up: f32 = 0.0, size: f32, at: f64, secs: f32, seed: f32 = 0.0, tint: ui.Color, spread: f32 = 0.0 }
+/// What a spell is about to do there: ice that breaks out, or a spirit that comes to somebody.
+@derive(Copy)
+struct Doom { cold: bool, x: f32, y: f32, reach: f32, at: f64, fight: u64, side: u64, whom: u64 = 0 }
+
+/// Lights there are at once.
+priv const LIGHTS: u64 = 220u64
+/// How far cold and lightning reach, in tiles; how fast the cold runs, and how long it holds somebody.
+priv const COLD_FAR: f32 = 7.0
+priv const BOLT_FAR: f32 = 9.0
+priv const LEAPS: f32 = 2.4
+priv const RUNS_ON: f32 = 9.5
+priv const HOLDS: f32 = 1.7
+/// How high over whoever it strikes lightning comes from.
+priv const OUT_OF: f32 = 21.0
+
+fn Field.shines(mut s: Field, l: Light) { if s.lights_up.len() < LIGHTS { s.lights_up.push(l) } }
+/// Whether they are in ice.
+fn Fighter.iced(f: Fighter, clock: f64) -> bool { f.ice > clock }
+
+/// The number of a craft's sign, and how it is told by `scene.posed`.
+priv fn seal_of(u: realm.rules.Unit) -> Option<f32> { match u { .Mender => .Some(0.0), .Pyromancer => .Some(1.0), .Warder => .Some(2.0), .Gravecaller => .Some(3.0), .Cryomancer => .Some(4.0), .Stormcaller => .Some(5.0), _ => .None } }
+
+/// Whoever casts goes on with it: `clock` is what it is now and `secs` ago it was less.
+fn Field.casts_on(mut s: Field, i: u64, clock: f64, secs: f32) {
+    let me = s.all[i]
+    let .Soldier(u) = me.is.who else { return }
+    let .Some(sign) = seal_of(u) else { return }
+    let round = clock / SPELL.to_f64() + me.seed().to_f64()
+    let was = round - (secs / SPELL).to_f64()
+    let tint = craft_light(u)
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let up = me.is.lift / 19.0 * BODY_LONG
+    let (hx, hy) = (x + std.f32.cos(me.way) * 0.17, y + std.f32.sin(me.way) * 0.17)
+    // The sign under them, and what gathers between their hands.
+    if std.f64.floor(round) != std.f64.floor(was) {
+        s.shines(Light { glare: .Circle, x, y, up: up + 0.04, size: 17.0, at: clock, secs: SPELL * 1.06, seed: me.seed(), tint, spread: sign })
+        if u != .Warder && u != .Mender { s.shines(Light { glare: .Orb, x: hx, y: hy, up: up + 1.25, size: 7.0, at: clock + 0.15, secs: SPELL * LETS_GO - 0.15, seed: me.seed(), tint }) }
+        return
+    }
+    if std.f64.floor(round - LETS_GO.to_f64()) == std.f64.floor(was - LETS_GO.to_f64()) { return }
+    let second = std.f64.floor(round).to_u64() % 2u64 == 0u64
+    match u {
+        .Pyromancer => s.lets_fly(i, clock)
+        // Cold takes long to gather, or nobody would ever thaw.
+        .Cryomancer => if (std.f64.floor(round).to_u64() + me.is.seed.to_u64()) % 3u64 == 0u64 { s.chills(i, clock) }
+        .Stormcaller => s.strikes_down(i, clock)
+        .Mender => s.tends(i, clock)
+        .Warder => if second { s.shelters(i, clock) }
+        .Gravecaller => s.haunts(i, clock)
+        _ => {}
+    }
+}
+
+/// Where the others stand closest together, not nearer than `near` nor farther than `far`, and away from their own.
+fn Field.thickest(mut s: Field, i: u64, reach: f32, near: f32, far: f32) -> Option<(f32, f32)> {
+    let me = s.all[i]
+    let best: Option<(f32, f32, f32)> = .None
+    for k in 0..s.all.len() {
+        let o = s.all[k]
+        if o.is.fight != me.is.fight || o.is.side == me.is.side || o.over > 0.0 || o.down { continue }
+        if s.off(i, k) < near || s.off(i, k) > far { continue }
+        let good = s.chance() * 1.5
+        for j in 0..s.all.len() {
+            if s.all[j].is.fight != me.is.fight || s.off(j, k) > reach { continue }
+            // Not among their own, if it can be helped.
+            good += if s.all[j].is.side == me.is.side { -1.6 } else { 1.0 }
+        }
+        if best is .Some((b, _, _)) && b >= good { continue }
+        best = .Some((good, s.bodies[k].x + s.bodies[k].vx * 0.7, s.bodies[k].y + s.bodies[k].vy * 0.7))
+    }
+    if best is .Some((_, x, y)) { .Some((x, y)) } else { .None }
+}
+
+/// Cold runs over the ground from them to where the most of the others are, ice breaking out all along its way.
+priv fn Field.chills(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let reach = 0.72 + 0.22 * s.chance()
+    let .Some((tx, ty)) = s.thickest(i, reach, 0.9, COLD_FAR) else { return }
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let (dx, dy) = unit_of(tx - x, ty - y)
+    let far = std.f32.sqrt((tx - x) * (tx - x) + (ty - y) * (ty - y))
+    let ice = craft_light(.Cryomancer)
+    let on = 0.55f32
+    while on < far - reach * 0.6 {
+        let (off, late) = (s.chance() * 0.36 - 0.18, on / RUNS_ON)
+        let (gx, gy, size, seed) = (x + dx * on - dy * off, y + dy * on + dx * off, 5.0 + 5.0 * s.chance(), s.chance())
+        s.shines(Light { glare: .Ice, x: gx, y: gy, size, at: clock + late.to_f64(), secs: 0.95, seed, tint: ice })
+        if s.chance() < 0.5 { s.shines(Light { glare: .Mark, x: gx, y: gy, up: 0.02, size: 11.0, at: clock + late.to_f64(), secs: 3.0, seed, tint: ice }) }
+        on += 0.30 + 0.10 * s.chance()
+    }
+    s.awaits.push(Doom { cold: true, x: tx, y: ty, reach, at: clock + (far / RUNS_ON).to_f64(), fight: me.is.fight, side: me.is.side })
+}
+
+/// It breaks out there: spikes all about, frost over the ground, and whoever stands in it stands still.
+priv fn Field.breaks_out(mut s: Field, d: Doom, clock: f64) {
+    let ice = craft_light(.Cryomancer)
+    let (x, y, reach) = (d.x, d.y, d.reach)
+    s.shines(Light { glare: .Mark, x, y, up: 0.02, size: reach * 34.0 * 1.05, at: clock, secs: 4.2, seed: s.chance(), tint: ui.Color { r: ice.r * 0.45, g: ice.g * 0.45, b: ice.b * 0.45, a: 1.0 } })
+    s.shines(Light { glare: .Flash, x, y, size: reach * 34.0 * 2.6, at: clock, secs: 0.8, tint: ui.Color { r: 0.24, g: 0.52, b: 0.80, a: 1.0 } })
+    let many = (4.0 + reach * 3.0).to_u64()
+    let start = s.chance() * 6.2831853
+    for k in 0..many {
+        // The tallest in the middle, and outward one after another.
+        let out = if k == 0u64 { 0.0f32 } else { reach * (0.35 + 0.62 * std.f32.sqrt(k.to_f32() / many.to_f32())) }
+        let a = start + k.to_f32() * 2.399963
+        let (size, late, seed) = ((19.0 - 10.0 * out / reach) * (0.75 + 0.45 * s.chance()), out * 0.10, s.chance())
+        s.shines(Light { glare: .Ice, x: x + std.f32.cos(a) * out, y: y + std.f32.sin(a) * out, size, at: clock + late.to_f64(), secs: 1.3 + 0.7 * s.chance(), seed, tint: ice })
+    }
+    s.gore.shards(x, y, 0.3, 0.0, 0.0, 2.6 + reach, 16u64)
+    for k in 0..7u64 { let a = start + k.to_f32() * 0.8975979; let (c, n) = (std.f32.cos(a), std.f32.sin(a)); s.gore.clouds_up(Cloud { x: x + c * 0.2, y: y + n * 0.2, dx: c * reach, dy: n * reach, up: 0.15, size: 15.0, at: clock, secs: 1.3, red: false, cold: true }) }
+    let hit = s.within(x, y, reach, d.fight, d.side)
+    if hit.len() > 0u64 { s.meets(d.fight, clock) }
+    for key in hit {
+        let .Some(k) = s.has(key) else { continue }
+        s.dies_instead(k)
+        s.hurts(k, 0.20, clock)
+        let me = s.all[k]
+        if me.is.who is .Beast(_) || me.down {
+            let (dx, dy) = unit_of(s.bodies[k].x - x, s.bodies[k].y - y)
+            if me.doomed > 0.0 { s.gore.shards(s.bodies[k].x, s.bodies[k].y, 0.7, dx, dy, 2.4, 14u64); s.falls(k, dx, dy, 3.4, .Weight, clock) } else { s.shoves(k, dx, dy, 1.4) }
+            continue
+        }
+        let long = HOLDS + 0.9 * s.chance()
+        let pose = s.held(k, clock)
+        s.all[k].from = pose
+        s.all[k].froze = clock
+        s.all[k].ice = clock + (if me.doomed > 0.0 { long * 0.62 } else { long }).to_f64()
+        s.bodies[k].vx = 0.0
+        s.bodies[k].vy = 0.0
+        s.shines(Light { glare: .Ice, x: s.bodies[k].x + 0.05, y: s.bodies[k].y + 0.05, size: 9.0, at: clock + 0.05, secs: long, seed: s.chance(), tint: ice })
+    }
+    s.buries()
+}
+/// Those of the others within so much of a place, but for those behind a wall or carried by somebody else.
+fn Field.within(s: Field, x: f32, y: f32, reach: f32, fight: u64, side: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..s.all.len() {
+        let o = s.all[k]
+        if o.is.fight != fight || o.is.side == side || o.is.led || o.over > 0.0 || o.is.lift > 0.0 { continue }
+        let (dx, dy) = (s.bodies[k].x - x, s.bodies[k].y - y)
+        if dx * dx + dy * dy < reach * reach { out.push(o.is.key) }
+    }
+    out
+}
+
+/// Ice lets go of those it held, and those who were dead in it break.
+fn Field.thaws(mut s: Field, clock: f64, secs: f32) {
+    for i in 0..s.all.len() {
+        let me = s.all[i]
+        if me.ice == 0.0 || me.is.key == 0u64 { continue }
+        if me.doomed > 0.0 && clock > me.ice - 0.05 { s.falls(i, 0.0 - std.f32.cos(me.way), 0.0 - std.f32.sin(me.way), 2.2, .Weight, clock); continue }
+        if clock < me.ice { continue }
+        s.all[i].ice = 0.0
+        s.all[i].does = .Ready
+        s.all[i].changed = clock
+        s.all[i].began = clock
+        s.all[i].drift = realm.scene.Drift.new(me.from, me.from, s.held_over(i, clock), 0.02)
+        s.all[i].next = clock + 0.4
+        s.gore.shards(s.bodies[i].x, s.bodies[i].y, 0.9, 0.0, 0.0, 1.5, 9u64)
+    }
+    s.buries()
+    if s.awaits.len() == 0u64 { return }
+    let now: Vec<Doom> = [d for d in s.awaits if clock >= d.at]
+    s.awaits.retain { d => clock < d.at }
+    for d in now { if d.cold { s.breaks_out(d, clock) } else { s.takes_hold(d, clock) } }
+}
+
+/// Lightning comes down on one of them, on armour rather than on cloth, and leaps on to the next who stand near. Called
+/// while everybody is gone through (`step`), so whoever falls here is buried after it, not in here.
+priv fn Field.strikes_down(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let first: Option<u64> = .None
+    let best = -1.0f32
+    for k in 0..s.all.len() {
+        let o = s.all[k]
+        if o.is.fight != me.is.fight || o.is.side == me.is.side || o.over > 0.0 || o.is.led || s.off(i, k) > BOLT_FAR { continue }
+        let good = 2.0 * s.chance() + (if o.is.who is .Soldier(.Swordsman | .Knight | .Pikeman) { 1.1 } else { 0.0 }) + (if o.doomed > 0.0 { 1.4 } else { 0.0 })
+        if good > best { best = good; first = .Some(k) }
+    }
+    let .Some(k) = first else { return }
+    let light = craft_light(.Stormcaller)
+    let (mx, my) = (s.bodies[i].x, s.bodies[i].y)
+    // Out of the staff into the sky, and down out of it.
+    let (ox, oy) = (s.chance() * 2.0 - 1.0, s.chance() * 2.0 - 1.0)
+    s.shines(Light { glare: .Stroke, x: mx, y: my, up: 2.15, to_x: mx + ox * 0.6, to_y: my + oy * 0.6, to_up: OUT_OF, size: 1.0, at: clock - 0.10, secs: 0.22, seed: s.chance(), tint: light, spread: 0.75 })
+    s.shines(Light { glare: .Flash, x: mx, y: my, size: 60.0, at: clock - 0.10, secs: 0.35, tint: ui.Color { r: 0.30, g: 0.28, b: 0.62, a: 1.0 } })
+    let (x, y) = (s.bodies[k].x, s.bodies[k].y)
+    for n in 0..2u64 { s.shines(Light { glare: .Stroke, x: x + ox * 1.7, y: y + oy * 1.7, up: OUT_OF, to_x: x, to_y: y, to_up: 1.0, size: 1.0, at: clock + n.to_f64() * 0.13, secs: if n == 0u64 { 0.26 } else { 0.38 }, seed: s.chance(), tint: light, spread: 1.5 - 0.4 * n.to_f32() }) }
+    // The whole field is white for a moment.
+    s.shines(Light { glare: .Flash, x, y, size: 330.0, at: clock, secs: 0.42, tint: ui.Color { r: 0.62, g: 0.64, b: 1.0, a: 1.0 } })
+    s.shines(Light { glare: .Mark, x, y, up: 0.02, size: 27.0, at: clock, secs: 9.0, seed: s.chance(), tint: light, spread: 1.0 })
+    s.gore.slams(x, y, 0.45, clock)
+    s.meets(me.is.fight, clock)
+    let key = s.all[k].is.key
+    let hit: Vec<u64> = [key]
+    let (px, py) = (x, y)
+    // From one to the next, and the last of it into the ground.
+    for n in 1u64..5u64 {
+        let next: Option<u64> = .None
+        let least = LEAPS
+        for j in 0..s.all.len() {
+            let o = s.all[j]
+            if o.is.fight != me.is.fight || o.is.side == me.is.side || o.over > 0.0 || o.is.led || hit.contains(o.is.key) { continue }
+            let (dx, dy) = (s.bodies[j].x - px, s.bodies[j].y - py)
+            let far = std.f32.sqrt(dx * dx + dy * dy) - (if o.is.who is .Soldier(.Swordsman | .Knight | .Pikeman) { 0.5 } else { 0.0 })
+            if far < least { least = far; next = .Some(j) }
+        }
+        let .Some(j) = next else { break }
+        let (nx, ny) = (s.bodies[j].x, s.bodies[j].y)
+        s.shines(Light { glare: .Stroke, x: px, y: py, up: 1.05, to_x: nx, to_y: ny, to_up: 1.05, size: 1.0, at: clock + n.to_f64() * 0.06, secs: 0.40, seed: s.chance(), tint: light, spread: 1.25 })
+        s.shines(Light { glare: .Mark, x: nx, y: ny, up: 0.02, size: 13.0, at: clock + n.to_f64() * 0.06, secs: 7.0, seed: s.chance(), tint: light, spread: 1.0 })
+        hit.push(s.all[j].is.key)
+        px = nx
+        py = ny
+    }
+    for n in 0..hit.len() {
+        let .Some(j) = s.has(hit[n]) else { continue }
+        s.dies_instead(j)
+        let (jx, jy) = (s.bodies[j].x, s.bodies[j].y)
+        let (dx, dy) = if n == 0u64 { (s.chance() - 0.5, s.chance() - 0.5) } else { unit_of(jx - x, jy - y) }
+        for _ in 0..3u64 { s.gore.sparks(jx, jy, 1.2, dx, dy) }
+        // It runs over them for a moment longer.
+        s.shines(Light { glare: .Stroke, x: jx - 0.10, y: jy + 0.05, up: 0.15, to_x: jx + 0.10, to_y: jy - 0.05, to_up: 1.75, size: 1.0, at: clock + 0.10, secs: 0.55, seed: s.chance(), tint: light, spread: 0.9 })
+        if s.all[j].doomed > 0.0 { s.falls(j, dx, dy, if n == 0u64 { 6.0 } else { 3.6 }, .Bolt, clock); continue }
+        s.hurts(j, if s.all[j].is.who is .Soldier(.Swordsman | .Knight | .Pikeman) { 0.42 } else { 0.24 }, clock)
+        if n == 0u64 || s.chance() < 0.25 { s.topples(j, dx, dy, 3.6, .None, clock) }
+        else if !(s.all[j].is.who is .Beast(_)) && !s.all[j].rides() && !s.all[j].down { s.turns_to(j, .At(.Jolt), clock); s.all[j].next = clock + 1.1 }
+    }
+}
+
+/// Light winds up out of the ground about those of their own who are worst hurt.
+priv fn Field.tends(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let light = craft_light(.Mender)
+    let done: Vec<u64> = []
+    for n in 0..3u64 {
+        let worst: Option<u64> = .None
+        let least = if n == 0u64 { 2.0f32 } else { 0.94 }
+        for k in 0..s.all.len() {
+            let o = s.all[k]
+            if o.is.fight != me.is.fight || o.is.side != me.is.side || o.is.led || o.over > 0.0 || o.doomed > 0.0 || o.down || !o.closes() && o.hale > 0.9 || done.contains(k) || s.off(i, k) > 6.5 { continue }
+            let bad = o.hale + s.chance() * 0.1
+            if bad < least { least = bad; worst = .Some(k) }
+        }
+        let .Some(k) = worst else { return }
+        done.push(k)
+        let (x, y) = (s.bodies[k].x, s.bodies[k].y)
+        s.heals(k, 0.34, clock)
+        s.shines(Light { glare: .Circle, x, y, up: 0.04, size: 8.5, at: clock + n.to_f64() * 0.12, secs: 1.2, seed: s.chance(), tint: light, spread: 0.0 })
+        s.shines(Light { glare: .Wisps, x, y, size: 24.0, at: clock + n.to_f64() * 0.12, secs: 1.6, seed: s.chance(), tint: light })
+        s.shines(Light { glare: .Flash, x, y, size: 34.0, at: clock + n.to_f64() * 0.12, secs: 1.4, tint: ui.Color { r: 0.42, g: 0.30, b: 0.13, a: 1.0 } })
+    }
+}
+
+/// A dome over those of their own who stand before them; one for all the warders of a side.
+priv fn Field.shelters(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let light = craft_light(.Warder)
+    let (x, y, n, many) = (0.0f32, 0.0f32, 0.0f32, 0u64)
+    for k in 0..s.all.len() {
+        let o = s.all[k]
+        if o.is.fight != me.is.fight || o.is.side != me.is.side || o.over > 0.0 { continue }
+        if o.is.who == .Soldier(.Warder) { many += 1u64 }
+        if !o.closes() || s.off(i, k) > 5.0 { continue }
+        x += s.bodies[k].x; y += s.bodies[k].y; n += 1.0
+    }
+    if n < 1.0 { return }
+    x /= n
+    y /= n
+    let size = 38.0 + 3.0 * std.num.min<u64>(many, 8u64).to_f32()
+    for l in s.lights_up { if l.glare == .Dome && l.at + 1.0 > clock && (l.x - x) * (l.x - x) + (l.y - y) * (l.y - y) < 6.0 { return } }
+    s.shines(Light { glare: .Dome, x, y, size, at: clock, secs: SPELL * 1.9, seed: me.seed(), tint: light })
+}
+
+/// Two spirits come up where somebody lies, or before the one who calls, and go for the living.
+priv fn Field.haunts(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let light = craft_light(.Gravecaller)
+    let some: Vec<u64> = [k for k in 0..s.all.len() if s.all[k].is.fight == me.is.fight && s.all[k].is.side != me.is.side && s.all[k].over == 0.0 && !s.all[k].is.led && !s.all[k].down && s.off(i, k) < 8.0]
+    if some.len() == 0u64 { return }
+    let graves: Vec<(f32, f32)> = [(f.body.x, f.body.y) for f in s.fallen if f.fight == me.is.fight && f.doll is .Some(_)]
+    for n in 0..2u64 {
+        let k = some[s.throws() % some.len()]
+        let (x, y) = if graves.len() > 0u64 && s.chance() < 0.7 { graves[s.throws() % graves.len()] } else { (s.bodies[i].x + std.f32.cos(me.way) * 0.6 - std.f32.sin(me.way) * (n.to_f32() * 1.0 - 0.5), s.bodies[i].y + std.f32.sin(me.way) * 0.6 + std.f32.cos(me.way) * (n.to_f32() * 1.0 - 0.5)) }
+        let (tx, ty) = (s.bodies[k].x, s.bodies[k].y)
+        let far = std.f32.sqrt((tx - x) * (tx - x) + (ty - y) * (ty - y))
+        let (secs, seed) = (1.35 + 0.16 * far, s.chance())
+        s.shines(Light { glare: .Wraith, x, y, to_x: tx, to_y: ty, to_up: 0.45, size: 15.5, at: clock, secs, seed, tint: light })
+        s.shines(Light { glare: .Circle, x, y, up: 0.04, size: 9.0, at: clock, secs: 1.5, seed, tint: light, spread: 3.0 })
+        s.awaits.push(Doom { cold: false, x: tx, y: ty, reach: 1.0, at: clock + (secs * 0.80).to_f64(), fight: me.is.fight, side: me.is.side, whom: s.all[k].is.key })
+    }
+}
+/// A spirit has come to somebody and goes through them.
+priv fn Field.takes_hold(mut s: Field, d: Doom, clock: f64) {
+    let .Some(k) = s.has(d.whom) else { return }
+    s.dies_instead(k)
+    let light = craft_light(.Gravecaller)
+    let (x, y) = (s.bodies[k].x, s.bodies[k].y)
+    s.shines(Light { glare: .Flash, x, y, size: 34.0, at: clock, secs: 0.6, tint: ui.Color { r: 0.10, g: 0.46, b: 0.16, a: 1.0 } })
+    s.shines(Light { glare: .Wisps, x, y, size: 26.0, at: clock, secs: 1.1, seed: s.chance(), tint: ui.Color { r: light.r * 0.7, g: light.g * 0.7, b: light.b * 0.7, a: 1.0 } })
+    if s.all[k].doomed > 0.0 { s.falls(k, 0.0 - std.f32.cos(s.all[k].way), 0.0 - std.f32.sin(s.all[k].way), 1.8, .Point, clock); s.buries(); return }
+    s.hurts(k, 0.20, clock)
+    if !(s.all[k].is.who is .Beast(_)) && !s.all[k].rides() && !s.all[k].down && !s.all[k].iced(clock) { s.turns_to(k, .At(.Hit), clock) }
+}
+
+/// Splinters of ice fly off, along `dx`, `dy` or on all sides.
+fn Gore.shards(mut g: Gore, x: f32, y: f32, up: f32, dx: f32, dy: f32, hard: f32, many: u64) {
+    for _ in 0..many {
+        let k = hard * (0.3 + 0.8 * g.chance())
+        let half = 0.022 + 0.070 * g.chance() * g.chance()
+        let v = osmosis.Vec3.new((dx * 0.7 + g.either()) * k, (dy * 0.7 + g.either()) * k, (0.4 + g.chance()) * (0.8 + 0.6 * hard))
+        let (jx, jy, jz, life) = (g.either() * 0.15, g.either() * 0.15, g.either() * up * 0.6, 2.4 + 2.6 * g.chance())
+        g.litter.throw(osmosis.Thrown { at: osmosis.Vec3.new(x * TILE_M + jx, y * TILE_M + jy, up + jz), v, half: osmosis.Vec3.new(half * 1.5, half * 0.6, half * 0.7), bounce: 0.34, tag: ICE, life })
+    }
+}
+
+/// All that spells light up.
+fn Field.put_lights(s: Field, mut live: life.Live, f: Frame, ground: Surface, clock: f64) {
+    for l in s.lights_up {
+        if clock < l.at { continue }
+        let ((x, y), (tx, ty)) = (f.place(l.x, l.y), f.place(l.to_x, l.to_y))
+        if l.glare != .Flash && l.glare != .Stroke && !in_view(live.view, x, y) { continue }
+        let low = ground.lift_at(f, x, y)
+        live.flares.push(life.Flare { glare: l.glare, x, y, lift: low + l.up * POINTS_M, to_x: tx, to_y: ty, to_lift: low + l.to_up * POINTS_M, size: l.size, from: l.at, secs: l.secs, seed: l.seed, tint: l.tint, spread: l.spread })
+    }
+}

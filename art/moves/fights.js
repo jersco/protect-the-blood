@@ -59,6 +59,19 @@ export const MOVES = {
     [0.56, { hx: 0.080, hy: 0.436, turn: -0.10, yaw: -0.05, lean: 0.34, side: -0.03, rhx: 0.150, rhy: 0.640, rhz: 0.080, tx: 0.98, ty: 0.18, tz: -0.06, two: 0.22, rfp: 0.50, ...lunge(0.255) }],
     [0.67, { hx: 0.085, hy: 0.426, turn: -0.18, yaw: -0.08, lean: 0.48, rhx: 0.140, rhy: 0.520, rhz: 0.070, tx: 0.90, ty: -0.42, tz: -0.06, two: 0.22, rfp: 0.55, ...lunge(0.255) }],
     [0.92, { hx: 0.060, hy: 0.434, turn: -0.05, yaw: 0.00, lean: 0.42, rhx: 0.110, rhy: 0.520, rhz: 0.080, tx: 0.92, ty: -0.36, tz: -0.06, two: 0.22, rfp: 0.45, ...lunge(0.255) }]]],
+  // A boot in the belly, the shield drawn in and the blade out for balance.
+  kick: ['sword', 1.10, 0.42, false, [
+    [0.24, { hx: 0.010, hy: 0.476, turn: -0.10, yaw: -0.05, lean: 0.06, side: -0.10, rfx: 0.090, rfy: 0.235, rfz: 0.050, rfp: 0.55, knee: 0.9, rhx: -0.060, rhy: 0.690, rhz: 0.250, rhe: 0.4, tx: -0.20, ty: 0.80, tz: 0.55, lhx: 0.150, lhy: 0.720, lhz: -0.050, lfx: 0.060 }],
+    [0.42, { hx: 0.090, hy: 0.470, turn: -0.38, yaw: -0.30, lean: -0.26, side: -0.14, rfx: 0.470, rfy: 0.455, rfz: 0.030, rfp: -0.55, knee: 0.6, rhx: -0.140, rhy: 0.700, rhz: 0.300, rhe: 0.5, tx: -0.45, ty: 0.55, tz: 0.70, lhx: 0.170, lhy: 0.740, lhz: -0.060, lfx: 0.060, lfp: 0.30 }],
+    [0.52, { hx: 0.095, hy: 0.466, turn: -0.34, yaw: -0.28, lean: -0.20, side: -0.12, rfx: 0.440, rfy: 0.420, rfz: 0.035, rfp: -0.45, knee: 0.6, rhx: -0.130, rhy: 0.690, rhz: 0.300, rhe: 0.5, tx: -0.45, ty: 0.55, tz: 0.70, lhx: 0.170, lhy: 0.720, lhz: -0.070, lfx: 0.060, lfp: 0.20 }],
+    [0.74, { hx: 0.080, hy: 0.452, turn: 0.05, yaw: 0.05, lean: 0.16, side: 0.02, rfx: 0.100, rfy: 0.130, rfz: 0.080, rfp: 0.10, rhx: 0.000, rhy: 0.710, rhz: 0.240, tx: 0.10, ty: 0.92, tz: 0.30, lhx: 0.190, lhy: 0.700, lhz: -0.060, lfx: 0.080 }]]],
+  // From over the head with all they weigh behind it, down to the knee, and dragged up again.
+  over: ['sword', 1.55, 0.62, false, [
+    [0.24, { hx: -0.050, hy: 0.450, turn: 0.75, yaw: 0.35, lean: 0.02, rhx: -0.060, rhy: 0.720, rhz: 0.235, rhe: 0.4, tx: -0.50, ty: 0.70, tz: 0.40, lhx: 0.210, lhy: 0.700, lhz: -0.050 }],
+    [0.48, { hx: 0.015, hy: 0.508, turn: 0.42, yaw: 0.18, lean: -0.24, side: 0.06, nod: -0.10, rhx: -0.060, rhy: 1.060, rhz: 0.110, rhe: 0.8, tx: -0.80, ty: 0.55, tz: -0.05, lhx: 0.140, lhy: 0.930, lhz: -0.030, shield: 1.3, rfp: 0.55, lfx: 0.210, lfy: 0.125, lfp: -0.10 }],
+    [0.62, { hx: 0.110, hy: 0.412, turn: -0.20, yaw: -0.12, lean: 0.46, rhx: 0.330, rhy: 0.660, rhz: 0.040, tx: 0.98, ty: 0.02, tz: -0.06, lhx: 0.050, lhy: 0.560, lhz: -0.200, rfp: 0.70, ...lunge(0.290) }],
+    [0.71, { hx: 0.120, hy: 0.392, turn: -0.30, yaw: -0.16, lean: 0.68, nod: -0.10, rhx: 0.270, rhy: 0.440, rhz: 0.000, tx: 0.80, ty: -0.62, tz: -0.10, lhx: 0.010, lhy: 0.500, lhz: -0.230, rfp: 0.75, ...lunge(0.290) }],
+    [1.02, { hx: 0.095, hy: 0.408, turn: -0.18, yaw: -0.08, lean: 0.54, rhx: 0.230, rhy: 0.450, rhz: 0.040, tx: 0.78, ty: -0.58, tz: 0.05, lhx: 0.060, lhy: 0.540, lhz: -0.190, rfp: 0.60, ...lunge(0.280) }]]],
   // Out of the quiver, on the string, drawn with the back, held, and let go.
   shoot: ['bow', 2.10, 1.42, false, [
     [0.32, { turn: 0.35, lean: -0.02, rhx: -0.060, rhy: 0.935, rhz: 0.090, rhe: 0.7, lhx: 0.200, lhy: 0.640 }],
@@ -136,21 +149,29 @@ export const settled = k => {
   return o;
 };
 
-/** The pose of a move `t` seconds into it: through its keys, never past any of them. */
+/** How long before the hand each goes: the feet and hips first, the chest after them, and last the point of what is held. */
+const AHEAD = { hx: 0.055, hy: 0.050, hz: 0.050, knee: 0.050, yaw: 0.050, rfx: 0.055, rfy: 0.055, rfz: 0.055, rfp: 0.045, lfx: 0.055, lfy: 0.055, lfz: 0.055, lfp: 0.045, side: 0.035, turn: 0.030, lean: 0.022, eyes: 0.070, nod: -0.030, rhe: 0.010, lhe: 0.0, lhx: 0.012, lhy: 0.012, lhz: 0.012, tx: -0.012, ty: -0.012, tz: -0.012 };
+const eased = x => { const k = Math.min(Math.max(x, 0), 1); return k * k * (3 - 2 * k); };
+
+/** The pose of a move `t` seconds into it: through its keys, never past any of them, one part of the body after the other. */
 export const move = (name, t) => {
   const [from, secs, , stays, keys] = MOVES[name], guard = GUARDS[from];
   const all = [[0, guard], ...keys.map(([at, k]) => [at, { ...guard, ...k }])];
   if (!stays) all.push([secs, guard]);
-  const n = all.length, x = Math.min(Math.max(t, 0), secs), out = {};
-  let i = 0;
-  while (i < n - 2 && x > all[i + 1][0]) i++;
-  const [ta, a] = all[i], [tb, b] = all[i + 1], w = tb - ta, s = Math.min((x - ta) / w, 1);
+  const n = all.length, out = {};
+  // All begin together and are home together. Whoever is struck or draws a bow is moved by something else than the hips.
+  const late = stays || /hit|jolt|shoot|block|parry/.test(name) ? 0.35 : 1;
+  const free = eased(t / 0.14) * (1 - eased((t - secs + 0.20) / 0.20)) * late;
   for (const c of Object.keys(guard)) {
+    const x = Math.min(Math.max(t + (AHEAD[c] ?? 0) * free, 0), secs);
+    let i = 0;
+    while (i < n - 2 && x > all[i + 1][0]) i++;
+    const [ta, a] = all[i], [tb, b] = all[i + 1], w = tb - ta, s = Math.min((x - ta) / w, 1);
     const va = a[c], vb = b[c], d = (vb - va) / w;
     const slope = (j, here) => {
       if (j <= 0 || j >= n - 1) return 0;
       const l = (here - all[j - 1][1][c]) / (all[j][0] - all[j - 1][0]), r = (all[j + 1][1][c] - here) / (all[j + 1][0] - all[j][0]);
-      return l * r <= 0 ? 0 : (3 * (l + r)) / (((2 * l + r) / l + (l + 2 * r) / r) || 1) * ((l + r) ? 1 : 0);
+      return l * r <= 0 ? 0 : (2 * l * r) / (l + r);
     };
     const m0 = d === 0 ? 0 : slope(i, va), m1 = d === 0 ? 0 : slope(i + 1, vb);
     out[c] = (2 * s ** 3 - 3 * s ** 2 + 1) * va + (s ** 3 - 2 * s ** 2 + s) * m0 * w + (-2 * s ** 3 + 3 * s ** 2) * vb + (s ** 3 - s ** 2) * m1 * w;

@@ -1,0 +1,174 @@
+/// How people die in a fight, and what becomes of them then: who goes down at once and who takes a moment over it, who is cut in
+/// two or blown to pieces, and how those who lie there turn to bones and the bones to dust.
+namespace realm.show
+
+/// The last thing somebody does on their feet: what, since when and for how long; which way it takes them, and how hard they
+/// drop at the end of it.
+@derive(Copy)
+struct Dying { throe: realm.scene.Throe, from: f64, secs: f32, dx: f32, dy: f32, hard: f32, turn: f32 = 0.0 }
+
+/// Seconds somebody lies there as they fell; then their flesh goes, the bones lie there, and go to dust.
+priv const WHOLE: f32 = 11.0
+priv const ROTS: f32 = 5.5
+priv const BARES: f32 = 7.0
+priv const DUSTS: f32 = 3.2
+/// All of it at the longest, and how long a beast lies there before it sinks away.
+const GOES: f64 = 33.0
+
+/// How far whatever has lain there `age` seconds has gone: 0 as it fell, 1 bare bones, 2 dust.
+fn rot_of(age: f32, seed: f32) -> f32 {
+    let t = age - WHOLE - 6.0 * seed
+    if t <= 0.0 { return 0.0 }
+    if t < ROTS { return std.num.max<f32>(t / ROTS, 0.02) }
+    1.0 + std.num.clamp<f32>((t - ROTS - BARES) / DUSTS, 0.0, 1.0)
+}
+
+/// Whoever is felled may still have a moment: `gone` is what the blow has taken off them.
+fn Field.last_throe(mut s: Field, me: Fighter, gone: u32, edge: Bite, dx: f32, dy: f32, hard: f32, clock: f64) -> Option<Dying> {
+    if me.rides() || me.down || me.is.lift > 0.0 || me.is.who is .Beast(_) || gone & (realm.scene.NO_LEGS | realm.scene.NO_CHEST) != 0u32 { return .None }
+    let (luck, more) = (s.chance(), s.chance())
+    let throe: realm.scene.Throe = if gone & realm.scene.NO_HEAD != 0u32 { if luck < 0.75 { .Stands } else { return .None } }
+        else if edge == .Fire { if hard < 5.5 && luck < 0.75 { .Burns } else { return .None } }
+        else if edge == .Weight || hard > 5.0 { return .None }
+        else if luck < 0.30 { .Kneels } else if luck < 0.52 { .Reels } else if luck < 0.66 { .Turns } else { return .None }
+    let side = if s.chance() < 0.5 { 1.0f32 } else { -1.0 }
+    .Some(Dying { throe, from: clock, secs: throe.secs(more), dx, dy, hard, turn: match throe { .Turns => 4.4 * side, .Burns => 1.3 * side, _ => 0.0 } })
+}
+
+/// How somebody in their last throe holds themselves.
+fn Corpse.throws_up(f: Corpse, d: Dying, clock: f64) -> realm.scene.Pose {
+    let t = (clock - d.from).to_f32()
+    let p = realm.scene.dying(d.throe, t, d.secs, f.who.steps, f.who.seed(), clock)
+    let now = f.who.flow.on(f.who.drift.over(p, t), f.who.way)
+    if d.throe == .Reels || d.throe == .Turns { f.who.tread.under(now, f.body.x / TALL_TILES, f.body.y / TALL_TILES, f.who.way) } else { now }
+}
+
+/// Those who still stand though they are dead go on with it, and drop.
+fn Field.throes(mut s: Field, clock: f64, secs: f32) {
+    for n in 0..s.fallen.len() {
+        let .Some(d) = s.fallen[n].dying else { continue }
+        let who = s.fallen[n].who
+        let t = (clock - d.from).to_f32()
+        let (x, y) = (s.fallen[n].body.x, s.fallen[n].body.y)
+        if t >= d.secs {
+            let pose = s.fallen[n].throws_up(d, clock)
+            let doll = doll_of(pose, x, y, who.way, s.fallen[n].body.vx, s.fallen[n].body.vy, 0.0)
+            let (ax, ay) = (std.f32.cos(who.way), std.f32.sin(who.way))
+            // On their face from their knees, on their back from a step back.
+            let (px, py) = match d.throe { .Kneels => (ax * 1.5, ay * 1.5), .Burns => (ax * 2.4, ay * 2.4), .Stands => (d.dx * 0.8, d.dy * 0.8), _ => (d.dx * 1.8, d.dy * 1.8) }
+            for (at, share) in [(0u64, 1.0f32), (1u64, 0.85), (4u64, 1.2), (2u64, 0.3), (3u64, 0.3)] { doll.hit(at, osmosis.Vec3.new(px * share, py * share, 0.0)) }
+            doll.holds = if d.throe == .Stands { 0.15 } else { 0.35 }
+            s.fallen[n].doll = .Some(move doll)
+            s.fallen[n].dying = .None
+            s.fallen[n].at = clock
+            continue
+        }
+        // Where it takes them.
+        let (vx, vy) = match d.throe {
+            .Reels => { let k = 0.75 * (1.0 - t / d.secs) + 0.15; (d.dx * k, d.dy * k) }
+            .Turns => { let k = 0.55 * (1.0 - t / d.secs); (d.dx * k, d.dy * k) }
+            .Burns => (std.f32.cos(who.way) * 1.55, std.f32.sin(who.way) * 1.55)
+            _ => (0.0f32, 0.0f32)
+        }
+        let (nx, ny) = (x + vx * secs, y + vy * secs)
+        let free = if s.around(s.fallen[n].fight) is .Some(b) { s.blocks[b].1.clear(x, y, nx + vx * 0.12, ny + vy * 0.12, 0.18) } else { true }
+        if free { s.fallen[n].body.x = nx; s.fallen[n].body.y = ny; s.fallen[n].body.vx = vx; s.fallen[n].body.vy = vy }
+        else { s.fallen[n].body.vx = 0.0; s.fallen[n].body.vy = 0.0; if d.throe == .Burns { s.fallen[n].who.way += 5.0 * secs } }
+        s.fallen[n].who.way += d.turn * secs * (if d.throe == .Burns { std.f32.sin(t * 2.6 + who.seed() * 9.0) } else { 1.0 - 0.5 * t / d.secs })
+        let pace = std.f32.sqrt(vx * vx + vy * vy)
+        s.fallen[n].who.steps = fraction(who.steps + pace * secs / who.round_of_steps(pace))
+        let p = realm.scene.dying(d.throe, t, d.secs, s.fallen[n].who.steps, who.seed(), clock)
+        s.fallen[n].who.tread.goes(p, s.fallen[n].body.x / TALL_TILES, s.fallen[n].body.y / TALL_TILES, s.fallen[n].who.way, vx / TALL_TILES, vy / TALL_TILES, secs)
+        // Their blood goes with their heart.
+        let beat = std.f32.sin(t * 10.0)
+        let (ax, ay) = (std.f32.cos(who.way), std.f32.sin(who.way))
+        match d.throe {
+            .Stands => if beat > 0.0 && s.chance() < 75.0 * secs { s.gore.bleeds(nx, ny, 1.42, 0.0, 0.0, 3.4 * (1.0 - 0.6 * t / d.secs), 3u64, 0.20) }
+            .Reels => if beat > 0.1 && s.chance() < 45.0 * secs { s.gore.bleeds(nx, ny, 1.38, ax, ay, 1.5, 2u64, 0.25) }
+            .Kneels => if s.chance() < 9.0 * secs { s.gore.bleeds(nx + ax * 0.05, ny + ay * 0.05, 0.75, ax, ay, 0.5, 2u64, 0.5) }
+            .Turns => if s.chance() < 40.0 * secs { s.gore.bleeds(nx, ny, 1.1, ax, ay, 1.9, 2u64, 0.3) }
+            .Burns => if s.chance() < 26.0 * secs { s.gore.trails(osmosis.Vec3.new(nx * TILE_M, ny * TILE_M, 1.1), osmosis.Vec3.new(vx, vy, 1.4), 0.6, 0.03, clock) }
+        }
+    }
+}
+
+/// Raw flesh flies off them.
+fn Gore.spills(mut g: Gore, x: f32, y: f32, up: f32, dx: f32, dy: f32, hard: f32, many: u64) {
+    for _ in 0..many {
+        let k = hard * (0.25 + 0.75 * g.chance())
+        let half = 0.028 + 0.055 * g.chance() * g.chance()
+        let v = osmosis.Vec3.new((dx + g.either() * 0.8) * k, (dy + g.either() * 0.8) * k, (0.4 + g.chance()) * (0.9 + 0.40 * hard))
+        let (jx, jy, jz, life) = (g.either() * 0.12, g.either() * 0.12, g.either() * 0.15, 9.0 + 8.0 * g.chance())
+        g.litter.throw(osmosis.Thrown { at: osmosis.Vec3.new(x * TILE_M + jx, y * TILE_M + jy, up + jz), v, half: osmosis.Vec3.new(half, half * 0.7, half * 0.6), bounce: 0.10, tag: MEAT, life })
+    }
+}
+
+/// For how long whoever is but bones is taken to have lain there when they fall: they go to dust soon.
+fn Field.bare_for(s: Field, f: Fighter) -> f64 { (WHOLE + 6.0 * f.seed() + ROTS + BARES * 0.72).to_f64() }
+
+/// One of the fallen gets up again: from where somebody lies, who is there no more, or out of the ground.
+fn Field.rises(mut s: Field, e: Enters, clock: f64) -> bool {
+    let near: Option<u64> = .None
+    let least = 9.0f32
+    for n in 0..s.fallen.len() {
+        let f = s.fallen[n]
+        let .Some(d) = f.doll else { continue }
+        if !d.rests || f.gone & (realm.scene.NO_LEGS | realm.scene.NO_CHEST) != 0u32 || f.fight != e.fight { continue }
+        let (dx, dy) = (d.at[2u64].x / TILE_M - e.x, d.at[2u64].y / TILE_M - e.y)
+        if dx * dx + dy * dy < least { least = dx * dx + dy * dy; near = .Some(n) }
+    }
+    let way = std.f32.atan2(e.dy, e.dx)
+    let (x, y, from) = if near is .Some(n) { let body = std.mem.replace(mut s.fallen[n].doll, .None); let at = (e.x, e.y, realm.scene.doing(.Sunk, 2.0)); if body is .Some(d) { at = doll_lies(d, way) }; s.fallen[n].at = clock - 90.0; at } else { (e.x, e.y, realm.scene.doing(.Sunk, 2.0)) }
+    s.bodies.push(life.Body { x, y, wide: wide_of(e), weight: weight_of(e) })
+    s.all.push(Fighter { is: Enters { x, y, ..e }, arms: realm.scene.arms_of(e.kind, e.seed), way, from, changed: clock, began: clock, eases: 1.5, next: clock + 1.9, thinks: clock + 1.4 })
+    let light = craft_light(.Gravecaller)
+    let seed = s.chance()
+    s.shines(Light { glare: .Circle, x, y, up: 0.04, size: 10.5, at: clock, secs: 2.0, seed, tint: light, spread: 3.0 })
+    s.shines(Light { glare: .Wisps, x, y, size: 32.0, at: clock + 0.2, secs: 2.2, seed, tint: ui.Color { r: light.r * 0.7, g: light.g * 0.7, b: light.b * 0.7, a: 1.0 } })
+    for _ in 0..3u64 { s.gore.dusts(x, y, 9.0, clock) }
+    true
+}
+
+/// Somebody is blown to pieces: head, arms and legs each go their own way, and what is left of the trunk theirs.
+fn Field.blows_apart(mut s: Field, k: u64, dx: f32, dy: f32, hard: f32, clock: f64, iced: bool = false) {
+    let me = s.all[k]
+    let (x, y) = (s.bodies[k].x, s.bodies[k].y)
+    let (c, n) = (std.f32.cos(me.way), std.f32.sin(me.way))
+    for (piece, up, side) in [(realm.scene.Piece.Head, 1.55f32, 0.0f32), (.RightArm, 1.15, 1.0), (.LeftArm, 1.15, -1.0), (.RightLeg, 0.5, 0.6), (.LeftLeg, 0.5, -0.6)] {
+        let (j, l, u) = (s.chance() - 0.5, s.chance() - 0.5, 0.75 + 0.6 * s.chance())
+        s.gore.loses(piece, me.is, x, y, up, dx * hard * (0.35 + 0.5 * s.chance()) - n * side * 2.4 + j * 3.0, dy * hard * (0.35 + 0.5 * s.chance()) + c * side * 2.4 + l * 3.0, u * (2.2 + 0.40 * hard) * (if iced { 0.6 } else { 1.0 }), if iced { 0.0 } else { 1.0 }, iced)
+    }
+    if s.chance() < 0.8 { let u = 3.0 + 3.0 * s.chance(); s.gore.loses(.Weapon, me.is, x, y, 1.1, dx * hard * 0.5 + 1.0, dy * hard * 0.5 - 1.0, u, me.blood) }
+    if me.arms == .Sword || me.arms == .Spear { let u = 3.0 + 3.0 * s.chance(); s.gore.loses(.Shield, me.is, x, y, 1.1, dx * hard * 0.6 - 1.0, dy * hard * 0.6 + 1.0, u, me.blood) }
+    if iced {
+        s.gore.shards(x, y, 0.95, dx, dy, 2.8, 34u64)
+        for _ in 0..3u64 { let (jx, jy) = (s.chance() - 0.5, s.chance() - 0.5); s.gore.clouds_up(Cloud { x, y, dx: jx * 0.8, dy: jy * 0.8, up: 0.8, size: 12.0, at: clock, secs: 0.8, red: false, cold: true }) }
+        return
+    }
+    s.gore.spills(x, y, 0.95, dx * 0.7, dy * 0.7, hard * 0.75, 16u64)
+    s.gore.bleeds(x, y, 1.0, dx * 0.6, dy * 0.6, 2.6, 34u64, 0.9)
+    for _ in 0..3u64 { let (jx, jy) = (s.chance() - 0.5, s.chance() - 0.5); s.gore.mists(x + jx * 0.3, y + jy * 0.3, 0.9, dx + jx, dy + jy, 19.0, clock) }
+    s.gore.stains(x, y, dx, dy, 1.6, 15.0, 0.5, clock)
+}
+
+/// Fells so many of the last side at once by an edge, a point, a club or fire: only for trying things out.
+pub fn Field.slays(mut s: Field, what: str, many: u64, clock: f64) {
+    if s.all.len() == 0u64 { return }
+    let left = many
+    let side = s.all[s.all.len() - 1u64].is.side
+    let keys: Vec<u64> = [f.is.key for f in s.all if f.is.side == side]
+    for key in keys {
+        if left == 0u64 { break }
+        let .Some(k) = s.has(key) else { continue }
+        let (dx, dy) = (0.0 - std.f32.cos(s.all[k].way), 0.0 - std.f32.sin(s.all[k].way))
+        s.all[k].doomed = clock
+        match what {
+            "blade" => s.falls(k, dx, dy, 4.4, .Blade, clock)
+            "club" => s.falls(k, dx, dy, 6.6, .Weight, clock)
+            "fire" => s.falls(k, dx, dy, 4.0, .Fire, clock)
+            _ => s.falls(k, dx, dy, 2.4, .Point, clock)
+        }
+        s.buries()
+        left -= 1u64
+    }
+}

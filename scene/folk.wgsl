@@ -91,6 +91,7 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
     } else if (what == 9) {
         own *= 0.40 + 1.10 * grain(p * vec3<f32>(150.0, 60.0, 150.0));
     }
+    if (what == 14) { own *= 0.62 + 0.62 * grain(vec3<f32>(p.x * 90.0, p.y * 40.0, p.z * 90.0)); shine = 0.12; }
     // Cloth and hide give a little where the light falls on them.
     if (some > 0.0 && (what == 1 || what == 2 || what == 8)) {
         let q = vec3<f32>(p.x * 30.0, p.y * 11.0, p.z * 30.0);

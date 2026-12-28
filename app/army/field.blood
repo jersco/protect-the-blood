@@ -14,7 +14,7 @@ priv fn App.enters(s: App, k: u64, key: u64) -> show.Enters {
     let (px, py) = f.at(walk.to_x, walk.to_y)
     let up = walk.to_lift - s.map.under.surface.lift_at(f, walk.to_x, walk.to_y)
     show.Enters { key, fight: 0u64, side: 0u64, who: .Villager, town: 0u64, x, y, post_x: px, post_y: py, dx: 1.0, dy: 0.0
-        lift: if up > 2.0 { up } else { 0.0 }, kind: s.map.world.cuts[walk.first.to_u64()].figure.to_u32().saturating_sub(1u32), seed: walk.sprite.seed, tint: walk.sprite.tint }
+        lift: if up > 2.0 { up } else { 0.0 }, post_lift: if up > 2.0 { up } else { 0.0 }, kind: s.map.world.cuts[walk.first.to_u64()].figure.to_u32().saturating_sub(1u32), seed: walk.sprite.seed, tint: walk.sprite.tint }
 }
 
 /// What nobody goes through about a fight at `x`, `y`: houses, walls, water and rock.
@@ -32,7 +32,18 @@ priv fn App.in_the_way(s: App, x: u64, y: u64, walls: Vec<(u64, u64)>) -> life.B
         let (i, j) = (tx.to_i64() - left, ty.to_i64() - top)
         if i >= 0i64 && j >= 0i64 && i < wide.to_i64() && j < wide.to_i64() { solid[j.to_u64() * wide + i.to_u64()] = true }
     }
-    life.Blocks { left, top, wide, solid }
+    // Trees and rocks, where they are seen to stand.
+    let posts: Vec<(f32, f32, f32)> = []
+    for i in 0..std.num.min<u64>(s.map.stands.len(), s.map.world.sprites.len()) {
+        let .Wild(tile) = s.map.stands[i] else { continue }
+        let (tx, ty) = (tile % s.map.frame.size, tile / s.map.frame.size)
+        if tx.to_i64() < left || ty.to_i64() < top || tx.to_i64() >= left + wide.to_i64() || ty.to_i64() >= top + wide.to_i64() { continue }
+        let p = s.map.world.sprites[i]
+        if p.flat { continue }
+        let (px, py) = s.map.frame.at(p.x, p.y)
+        posts.push((px, py, if s.play.land.item_at(tx, ty) is .Some(n) && s.play.land.items[n].what is .Gold | .Stone { 0.42 } else { 0.16 }))
+    }
+    life.Blocks { left, top, wide, solid, posts }
 }
 
 /// The number of one of a horde in the field.
@@ -51,18 +62,20 @@ fn App.to_the_field(mut s: App) {
     let w = s.world()
     let f = s.map.frame
     if s.field.all.len() == 0u64 && w.battles.len() == 0u64 && !(if for h in w.hordes { if h.fighting > 0u64 { break true } } else { false } { true } else { false })
-        && !(if for t in w.towns { if for g in t.groups { if g.tears() { break true } } else { false } { break true } } else { false } { true } else { false }) { return }
+        && !(if for t in w.towns { if for g in t.groups { if g.tears() { break true } } else { false } { break true } } else { false } { true } else { false }) { s.field.sees_sieges([], s.beat); return }
     let there: Vec<show.Enters> = []
     let left: Vec<(u64, f32, f32)> = []
     let blocks: Vec<(u64, life.Blocks)> = []
     let away = s.played.roam is .Some(_) || s.played.fray is .Some(_)
     let walls: Vec<(u64, u64)> = if away { [] } else { w.walls() }
     for b in w.battles {
-        if s.battle_seen(b) && !(b.assault && b.wall > 0u64) { blocks.push((b.id * 4u64, s.in_the_way(b.tx, b.ty, walls))) }
+        // At a wall that holds everybody keeps to their side of it by themselves (show/war/siege.blood).
+        if s.battle_seen(b) { blocks.push((b.id * 4u64, s.in_the_way(b.tx, b.ty, if b.assault && b.wall > 0u64 { [] } else { walls }))) }
     }
     for h in w.hordes {
         if s.horde_seen(h) && h.fighting > 0u64 && !h.wall { blocks.push((h.id * 4u64 + 1u64, s.in_the_way(h.tx, h.ty, walls))) }
     }
+    let sieges: Vec<show.Besieged> = if away { [] } else { s.walls_stormed() }
     for m in s.map.files.men {
         let .Some(k) = m.walk else { continue }
         if k >= s.map.world.walks.len() || m.town >= w.towns.len() { continue }
@@ -84,8 +97,30 @@ fn App.to_the_field(mut s: App) {
                 }
             }
         }
+        // An engine fights nobody; at a wall it is told of with that.
+        if m.unit.engine() {
+            if fight is .Some((id, _, _)) { for n in 0..sieges.len() { if sieges[n].fight == id { sieges[n].engines.push((m.who, m.unit)) } } }
+            continue
+        }
+        // Up there only who has come up: whoever is on the way to it still is on the ground.
+        let siege: Option<u64> = if fight is .Some((id, _, _)) { for n in 0..sieges.len() { if sieges[n].fight == id { break .Some(n) } } else { .None } } else { .None }
+        if siege is .Some(n) {
+            if m.unit == .Ladderman { sieges[n].ladders += 1u64 }
+            let (px, py) = (e.x - e.post_x, e.y - e.post_y)
+            if e.lift > 0.0 && px * px + py * py > 0.5 { e.lift = 0.0 }
+        }
+        // His ladder is told of by itself: he fights with what lies at hand.
+        if m.unit == .Ladderman { e.kind = 5u32 }
         if fight is .Some((id, side, shut)) { there.push(show.Enters { fight: id, side, dx, dy, gap, stays: shut || e.lift > 0.0, ahead: gap < 1.35, ..e }) }
         else if !e.led { left.push((m.who, e.post_x, e.post_y)) }
+    }
+    // The dead whom sorcery has raised stand with those who raised them.
+    if !away {
+        for r in show.raised_in(w) {
+            let (tx, ty) = (std.num.max<f32>(r.x, 0.0).to_u64(), std.num.max<f32>(r.y, 0.0).to_u64())
+            if tx >= f.size || ty >= f.size || s.map.seen[ty * f.size + tx] == 0u8 { continue }
+            there.push(show.Enters { key: r.key, fight: r.fight, side: r.side, who: .Soldier(.Spearman), town: r.town, group: show.RAISED_KEYS, x: r.x, y: r.y, post_x: r.x, post_y: r.y, dx: r.dx, dy: r.dy, kind: if r.odd % 3u64 == 0u64 { 54u32 } else { 6u32 }, seed: (r.odd % 65536u64).to_u16(), tint: ui.Color { r: 0.30, g: 0.30, b: 0.27, a: 1.0 }, bones: true })
+        }
     }
     if !away {
         // Townsfolk who have come running with what lay at hand.
@@ -129,6 +164,7 @@ fn App.to_the_field(mut s: App) {
             if !slain { left.push((e.is.key, e.is.x, e.is.y)) }
         }
     }
+    s.field.sees_sieges(move sieges, s.beat)
     s.field.meet(there, left, move blocks, s.beat)
     s.hide_the_fighting()
 }
@@ -165,4 +201,22 @@ fn App.folk_now(s: App, clock: f64) -> Vec<(u64, f32, f32)> {
 fn near_time(h: rules.Horde, now: u64) -> rules.Horde {
     let base = now.saturating_sub(5000u64)
     rules.Horde { since: h.since.saturating_sub(base), next: h.next.saturating_sub(base), fighting: if h.fighting == 0u64 { 0u64 } else { std.num.max<u64>(h.fighting.saturating_sub(base), 1u64) }, sore: [], ..h.clone() }
+}
+
+/// The walls that are stormed in sight, with nobody in them yet.
+priv fn App.walls_stormed(s: App) -> Vec<show.Besieged> {
+    let out: Vec<show.Besieged> = []
+    let w = s.world()
+    for k in 0..w.battles.len() {
+        let b = w.battles[k]
+        if !b.assault || b.wall_was == 0u64 || !s.battle_seen(b) { continue }
+        let f = show.front_of(w, b)
+        let (came, _) = w.sides(k)
+        let per = std.num.max<u64>((came.total() + show.SHOWN - 1u64) / show.SHOWN, 1u64)
+        out.push(show.Besieged {
+            fight: b.id * 4u64, x: f.x, y: f.y, dx: f.dx, dy: f.dy, stone: b.wall_level >= 2u64, broken: b.wall == 0u64, walk: show.walks_beside(w.towns[b.defender], f)
+            room: std.num.max<u64>(came.climbers().total() / per, 1u64) + 2u64, tint: show.colour(b.attacker)
+        })
+    }
+    out
 }

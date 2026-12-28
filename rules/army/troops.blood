@@ -300,6 +300,7 @@ fn World.head(mut w: World, land: Land, town: u64, id: u64, goal: Goal) {
     }
     w.aim(land, town, id)
     w.meet(town, id)
+    if w.falls_in(town, id) { return }
     w.settle_in(town, id)
     w.hold_shrines()
 }
@@ -347,8 +348,8 @@ fn World.tiles(w: World, land: Land, from: (u64, u64), to: (u64, u64)) -> Option
 /// How long the step from one tile to the next one takes these soldiers of `town`.
 pub fn World.step_secs(_w: World, land: Land, _town: u64, a: (u64, u64), b: (u64, u64), troops: Troops) -> u64 {
     let far = land.leg(a, b)
-    // As fast as the slowest of them: only riders and heroes go faster.
-    let pace = if troops.mounted() + troops.heroes() == troops.total() { PACE * 2u64 / 3u64 } else { PACE }
+    // As fast as the slowest of them: only riders and heroes go faster, and an engine has to be pushed.
+    let pace = if troops.mounted() + troops.heroes() == troops.total() { STRIDE * 2u64 / 3u64 } else if troops.engines() > 0u64 { STRIDE * 3u64 / 2u64 } else { STRIDE }
     far * pace / 10u64
 }
 
@@ -450,6 +451,7 @@ fn World.step(mut w: World, land: Land, town: u64, id: u64) {
     } else { w.towns[town].groups[i].next = 0u64 }
     w.shot_at(town, id, std.num.min<u64>(took, ROUND))
     w.followed(land, town, id)
+    if w.falls_in(town, id) { return }
     w.rouse(town, id)
     w.waylay(land, town, id)
     w.meet(town, id)
@@ -528,23 +530,43 @@ priv fn World.join(mut w: World, town: u64, id: u64, told: bool = false) {
         if j == i || !w.towns[town].groups[j].stands(tx, ty, goal) || w.towns[town].groups[j].beaten != w.towns[town].groups[i].beaten { continue }
         if !told && w.towns[town].groups[i].troops.heroes() + w.towns[town].groups[j].troops.heroes() > 0u64 { continue }
         // The older one keeps its number.
-        let other = w.towns[town].groups[j].id
-        let (keep, gone) = if other < id { (j, i) } else { (i, j) }
-        let (kept, left) = (w.towns[town].groups[keep].id, w.towns[town].groups[gone].id)
-        w.towns[town].groups[keep].troops = w.towns[town].groups[keep].troops.and(w.towns[town].groups[gone].troops)
-        for r in resources() {
-            let load = w.towns[town].groups[keep].load
-            w.towns[town].groups[keep].load = load.with(r, load.of(r) + w.towns[town].groups[gone].load.of(r))
-        }
-        if w.towns[town].groups[gone].been_out { w.towns[town].groups[keep].been_out = true }
-        let _ = (try w.towns[town].groups.remove(gone)).ok()
-        for t in 0..w.towns.len() {
-            for g in 0..w.towns[t].groups.len() {
-                if w.towns[t].groups[g].goal == .Group(town, left) { w.towns[t].groups[g].goal = .Group(town, kept) }
-            }
-        }
+        w.one_of(town, if w.towns[town].groups[j].id < id { (j, i) } else { (i, j) })
         return
     }
+}
+
+/// The second of two groups of a town goes over into the first.
+priv fn World.one_of(mut w: World, town: u64, two: (u64, u64)) {
+    let (keep, gone) = two
+    let (kept, left) = (w.towns[town].groups[keep].id, w.towns[town].groups[gone].id)
+    w.towns[town].groups[keep].troops = w.towns[town].groups[keep].troops.and(w.towns[town].groups[gone].troops)
+    for r in resources() {
+        let load = w.towns[town].groups[keep].load
+        w.towns[town].groups[keep].load = load.with(r, load.of(r) + w.towns[town].groups[gone].load.of(r))
+    }
+    if w.towns[town].groups[gone].been_out { w.towns[town].groups[keep].been_out = true }
+    let _ = (try w.towns[town].groups.remove(gone)).ok()
+    for t in 0..w.towns.len() {
+        for g in 0..w.towns[t].groups.len() {
+            if w.towns[t].groups[g].goal == .Group(town, left) { w.towns[t].groups[g].goal = .Group(town, kept) }
+        }
+    }
+}
+
+/// How near one company comes to another it is to join, in tiles, before the two are one: the men walk over to their
+/// places by themselves, and need not first stand on the same spot.
+const FALLS_IN: u64 = 3u64
+
+/// A company bound for another of its own town that is near it by now becomes one with it, be that one on its way or not.
+priv fn World.falls_in(mut w: World, town: u64, id: u64) -> bool {
+    let .Some(i) = w.group_at(town, id) else { return false }
+    let .Group(t, other) = w.towns[town].groups[i].goal else { return false }
+    if t != town || w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].way.len() > FALLS_IN + 1u64 { return false }
+    let .Some(j) = w.group_at(town, other) else { return false }
+    let at = (w.towns[town].groups[j].tx, w.towns[town].groups[j].ty)
+    if w.towns[town].groups[j].battle != 0u64 || w.towns[town].groups[j].beaten || steps_apart(w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, at.0, at.1) > FALLS_IN { return false }
+    w.one_of(town, (j, i))
+    true
 }
 
 /// A shrine is held by whoever has soldiers standing by it: by the one who held it for as long as they do.

@@ -6,7 +6,7 @@ namespace realm
 /// The place of a fight in sight: what stands before it opens, and torches light it. It stays so for a while after, for
 /// those who won it and those who lie there. `key` is whose fight it is, `from` and `until` are by the clock of the engine.
 @derive(Copy)
-pub struct Fought { key: u64, x: f32, y: f32, lift: f32, wide: f32, from: f64, until: Option<f64> = .None }
+pub struct Fought { key: u64, x: f32, y: f32, lift: f32, wide: f32, from: f64, until: Option<f64> = .None, shut: bool = false }
 /// Seconds it stays open after the last blow, in which the torches go, and in which it closes.
 priv const STAYS_OPEN: f64 = 7.0
 priv const DIMS: f64 = 5.0
@@ -20,18 +20,25 @@ fn App.look_for_fights(mut s: App) {
     for b in s.world().battles {
         if !s.battle_seen(b) { continue }
         let front = show.front_of(s.world(), b)
+        if b.assault && b.wall_was > 0u64 {
+            // At a wall that is stormed only the ground before it opens, never the wall under those who are up on it.
+            let (x, y) = f.place(front.x + front.dx * 3.4, front.y + front.dy * 3.4)
+            now.push(Fought { key: b.id * 2u64, x, y, lift: ground.lift_at(f, x, y), wide: 60.0, from: s.beat, shut: front.dx + front.dy < 0.0 })
+            continue
+        }
         let (x, y) = f.place(front.x, front.y)
-        now.push(Fought { key: b.id * 2u64, x, y, lift: ground.lift_at(f, x, y), wide: 46.0, from: s.beat })
+        now.push(s.opened(b.id * 4u64, Fought { key: b.id * 2u64, x, y, lift: ground.lift_at(f, x, y), wide: 46.0, from: s.beat }))
     }
     for h in s.world().hordes {
         if h.fighting == 0u64 || !s.horde_seen(h) { continue }
         let (x, y) = f.place(h.tx.to_f32(), h.ty.to_f32())
-        now.push(Fought { key: h.id * 2u64 + 1u64, x, y, lift: ground.lift_at(f, x, y), wide: 36.0, from: s.beat })
+        now.push(s.opened(h.id * 4u64 + 1u64, Fought { key: h.id * 2u64 + 1u64, x, y, lift: ground.lift_at(f, x, y), wide: 36.0, from: s.beat }))
     }
     let out: Vec<Fought> = []
     for was in s.fought {
         let on: Option<Fought> = for one in now { if one.key == was.key { break .Some(one) } } else { .None }
-        if on is .Some(one) { out.push(Fought { from: was.from, ..one }) }
+        // It goes along with them, a little at a time.
+        if on is .Some(one) { let k = 0.35f32; out.push(Fought { from: was.from, x: was.x + (one.x - was.x) * k, y: was.y + (one.y - was.y) * k, wide: was.wide + (one.wide - was.wide) * k, ..one }) }
         else {
             let until = was.until ?? s.beat + STAYS_OPEN
             if s.beat < until + CLOSES { out.push(Fought { until: .Some(until), ..was }) }
@@ -44,11 +51,19 @@ fn App.look_for_fights(mut s: App) {
     s.fought = out
 }
 
+/// The place of a fight as those in it have it: about the middle of them, and as wide as they are spread.
+priv fn App.opened(s: App, fight: u64, one: Fought) -> Fought {
+    let .Some((tx, ty, far)) = s.field.spread(fight) else { return one }
+    let (x, y) = s.map.frame.place(tx, ty)
+    Fought { x, y, lift: s.map.under.surface.lift_at(s.map.frame, x, y), wide: std.num.clamp<f32>(far * 33.94 * 1.25 + 14.0, 40.0, 92.0), ..one }
+}
+
 /// Before them the woods and houses open.
 fn App.fight_spots(s: App) -> Vec<life.Spot> {
     let out: Vec<life.Spot> = []
     for one in s.fought {
         if out.len() >= 8u64 { break }
+        if one.shut { continue }
         let until = one.until ?? s.beat + 1.0
         out.push(life.Spot { x: one.x, y: one.y, lift: one.lift, wide: one.wide, turns: if s.beat < until { within_the_hour(one.from) } else { 0.0 - within_the_hour(until) } })
     }
@@ -86,29 +101,6 @@ fn App.fly(s: App, mut out: life.World, from: (f32, f32), up: f32, to: (f32, f32
     }
     let done = std.num.clamp<f32>(real / secs, 0.0, 1.0)
     out.walks.push(life.Walk { sprite: life.Sprite { cut: life.nothing(), x: tx, y: ty, lift: start, size: 0.5, glows: true }, to_x: bx, to_y: by, to_lift: end, secs, done, first: cut, steps: 1u32, bend, bends: 3u32, wait: wait / secs })
-}
-
-/// Over each side of a fight, how much of it is left: yours green, theirs red.
-fn App.battle_bars(s: App, mut out: life.World) {
-    let f = s.map.frame
-    let w = s.world()
-    for k in 0..w.battles.len() {
-        let b = w.battles[k]
-        if !s.battle_seen(b) { continue }
-        let front = show.front_of(w, b)
-        let (att, def) = w.sides(k)
-        for (attacks, now, came, owner) in [(true, att, b.came, b.attacker), (false, def, b.stood, b.defender)] {
-            if now.total() == 0u64 { continue }
-            let way: f32 = if attacks { 1.0 } else { -1.0 }
-            let deep = (front.stands(attacks) + 0.5) * way
-            let (x, y) = f.place(front.x + front.dx * deep, front.y + front.dy * deep)
-            let lift = s.map.under.surface.lift_at(f, x, y) + 34.0
-            let n = std.num.min<u64>(now.total() * 12u64 / std.num.max<u64>(came.total(), 1u64), 11u64)
-            let tint = if owner == w.me { ui.Color { r: 0.36, g: 0.72, b: 0.30, a: 1.0 } } else { ui.Color { r: 0.86, g: 0.16, b: 0.12, a: 1.0 } }
-            out.sprites.push(life.Sprite { cut: show.bar_cut(), x, y, ahead: 90.0, lift, size: 1.5, glows: true, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } })
-            out.sprites.push(life.Sprite { cut: show.LIVES[n], x, y: y + 0.4, ahead: 95.0, lift: lift + 1.0, size: 1.5, glows: true, tint })
-        }
-    }
 }
 
 /// Every company there was before the world went on, for `count_dead`.

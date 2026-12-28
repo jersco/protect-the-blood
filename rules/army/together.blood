@@ -20,11 +20,14 @@ pub struct Keep {
 }
 pub const STRAIGHT: u64 = 0xFFFFFFFFu64
 
-/// The four ways a company can look, in the order of `Group.face` from 1 on.
-priv const FACES: [(i64, i64); 4] = [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64)]
+/// The ways a company can look, in the order of `Group.face` from 1 on: the land's own four, which they take by
+/// themselves, and the four between those, for whoever is told to.
+priv const FACES: [(i64, i64); 8] = [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64), (1i64, 1i64), (-1i64, 1i64), (-1i64, -1i64), (1i64, -1i64)]
+pub const FACINGS: u64 = 8u64
 
 /// The step a company looks along, in tiles; none when nobody told it.
-pub fn Group.looks(g: Group) -> Option<(i64, i64)> { if g.face == 0u64 || g.face > 4u64 { .None } else { .Some(FACES[g.face - 1u64]) } }
+pub fn Group.looks(g: Group) -> Option<(i64, i64)> { step_of(g.face) }
+pub fn step_of(face: u64) -> Option<(i64, i64)> { if face == 0u64 || face > FACINGS { .None } else { .Some(FACES[face - 1u64]) } }
 
 /// No line is wider than so many tiles.
 priv const BROAD: u64 = 8u64
@@ -103,10 +106,45 @@ priv struct Placed { id: u64, i: u64, at: (u64, u64), line: u64, wide: u64, deep
 /// The way one of them takes: whom, where to, by where, its tiles, and how long that is in tenths of a tile.
 priv struct Trek { id: u64, i: u64, at: (u64, u64), ends: (u64, u64), by: u64, turns: Vec<u64>, legs: u64 }
 
-/// What to tell each of these companies of a town so that they go as one body: whom, where, and how it keeps with the rest.
-pub fn World.drawn_up(w: World, land: Land, town: u64, ids: Vec<u64>, goal: Goal) -> Vec<(u64, Goal, Keep)> {
-    let out: Vec<(u64, Goal, Keep)> = []
+/// So many tiles to the right and ahead of somebody who looks along `f`, as a step on the land.
+priv fn aside_of(f: (i64, i64), aside: i64, ahead: i64) -> (i64, i64) {
+    let (x, y) = (f.0 * ahead - f.1 * aside, f.1 * ahead + f.0 * aside)
+    // Between the land's own ways a step is longer than a tile.
+    if f.0 != 0i64 && f.1 != 0i64 { (nearly(x), nearly(y)) } else { (x, y) }
+}
+priv fn nearly(x: i64) -> i64 { (x * 5i64 + (if x < 0i64 { -3i64 } else { 3i64 })) / 7i64 }
+
+/// These companies in their lines, for whoever looks along `face`.
+priv fn World.in_lines(w: World, town: u64, ids: Vec<u64>, face: u64) -> Vec<Placed> {
+    let (fx, fy) = FACES[face - 1u64]
     let all: Vec<Placed> = []
+    for id in ids {
+        let .Some(i) = w.group_at(town, id) else { continue }
+        let g = w.towns[town].groups[i]
+        // How far to the right they are of where all look.
+        all.push(Placed { id, i, at: (g.tx, g.ty), line: g.troops.line(), wide: g.troops.wide(), deep: g.troops.deep(), right: g.ty.to_i64() * fx - g.tx.to_i64() * fy, ahead: 0i64, aside: 0i64 })
+    }
+    lines(mut all)
+    all
+}
+
+/// Where each of these companies would stand that are sent to `end` to look along `face`.
+pub fn World.stands_at(w: World, land: Land, town: u64, ids: Vec<u64>, end: (u64, u64), face: u64) -> Vec<(u64, (u64, u64))> {
+    let taken: Vec<(u64, u64)> = []
+    let out: Vec<(u64, (u64, u64))> = []
+    if face == 0u64 || face > FACINGS { return out }
+    for p in w.in_lines(town, ids, face) {
+        let at = w.room_near(land, town, ids, taken, end, aside_of(FACES[face - 1u64], p.aside, p.ahead))
+        taken.push(at)
+        out.push((p.id, at))
+    }
+    out
+}
+
+/// What to tell each of these companies of a town so that they go as one body: whom, where, and how it keeps with the rest.
+/// On open ground they come to stand looking along `face`; 0 is as they came, or toward a foe.
+pub fn World.drawn_up(w: World, land: Land, town: u64, ids: Vec<u64>, goal: Goal, face: u64 = 0) -> Vec<(u64, Goal, Keep)> {
+    let out: Vec<(u64, Goal, Keep)> = []
     let pace = 0u64
     // They set out from about where most of the men are: a few from elsewhere do not have all the others turn round.
     let (sum_x, sum_y, men) = (0u64, 0u64, 0u64)
@@ -118,17 +156,13 @@ pub fn World.drawn_up(w: World, land: Land, town: u64, ids: Vec<u64>, goal: Goal
         sum_x += g.tx * many
         sum_y += g.ty * many
         men += many
-        all.push(Placed { id, i, at: (g.tx, g.ty), line: g.troops.line(), wide: g.troops.wide(), deep: g.troops.deep(), right: 0i64, ahead: 0i64, aside: 0i64 })
     }
-    if all.len() == 0u64 { return out }
+    if men == 0u64 { return out }
     let from = (sum_x / men, sum_y / men)
     let .Some(end) = w.end_of(land, town, goal) else { return out }
-    let face = w.facing(town, from, end, goal)
-    let (fx, fy) = FACES[face - 1u64]
-    // To the right of one who looks that way.
-    let (rx, ry) = (0i64 - fy, fx)
-    for k in 0..all.len() { all[k].right = all[k].at.0.to_i64() * rx + all[k].at.1.to_i64() * ry }
-    lines(mut all)
+    let face = if face == 0u64 || face > FACINGS { w.facing(town, from, end, goal) } else { face }
+    let toward = FACES[face - 1u64]
+    let all = w.in_lines(town, ids, face)
     let lone = all.len() == 1u64
     let to_ground = goal is .Tile(_, _)
     let far = steps_apart(from.0, from.1, end.0, end.1)
@@ -140,7 +174,7 @@ pub fn World.drawn_up(w: World, land: Land, town: u64, ids: Vec<u64>, goal: Goal
     for p in all {
         let ends = end
         if to_ground {
-            ends = w.room_near(land, town, ids, taken, end, (rx * p.aside + fx * p.ahead, ry * p.aside + fy * p.ahead))
+            ends = w.room_near(land, town, ids, taken, end, aside_of(toward, p.aside, p.ahead))
             taken.push(ends)
         }
         // They fall in a little ahead of where they are, so that nobody has to go back for it.
@@ -148,7 +182,7 @@ pub fn World.drawn_up(w: World, land: Land, town: u64, ids: Vec<u64>, goal: Goal
         let turns: Vec<u64> = []
         if !lone && far >= FAR + deep.to_u64() {
             let ahead = p.ahead + deep + 1i64
-            let on = w.room_near(land, town, ids, by_taken, from, (rx * p.aside + fx * ahead, ry * p.aside + fy * ahead))
+            let on = w.room_near(land, town, ids, by_taken, from, aside_of(toward, p.aside, ahead))
             by_taken.push(on)
             if on != p.at && w.tiles(land, p.at, on) is .Some(first) && w.tiles(land, on, ends) is .Some(then) && first.len() <= far { by = on.1 * land.size + on.0; turns = then; for t in first { turns.push(t) } }
         }
@@ -190,6 +224,12 @@ priv fn World.shut(w: World, land: Land) -> Vec<bool> {
     let out = [!land.walkable(k % land.size, k / land.size) for k in 0u64..(land.size * land.size)]
     for (x, y) in w.walls() { if x < land.size && y < land.size { out[y * land.size + x] = true } }
     out
+}
+
+/// The way a company of a town would look that is sent to a tile and told nothing more, as `Group.face`.
+pub fn World.would_face(w: World, town: u64, id: u64, end: (u64, u64)) -> u64 {
+    let .Some(i) = w.group_at(town, id) else { return 1u64 }
+    w.facing(town, (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty), end, .Tile(end.0, end.1))
 }
 
 /// Which of the four ways they look at the end: toward a foe who is near there, and else on as they came.
@@ -325,7 +365,7 @@ priv fn waits(mine: Vec<Passed>, gone: Vec<Passed>) -> u64 {
 }
 
 fn World.together_refusal(w: World, land: Land, town: u64, id: u64, goal: Goal, keep: Keep) -> Option<Refused> {
-    if keep.pace > STRIDE * 2u64 || keep.face > 4u64 || keep.wait > PATIENCE { return .Some(.TooMuch) }
+    if keep.pace > STRIDE * 2u64 || keep.face > FACINGS || keep.wait > PATIENCE { return .Some(.TooMuch) }
     if keep.by != STRAIGHT && (keep.by >= land.size * land.size || !w.standable(land, keep.by % land.size, keep.by / land.size)) { return .Some(.NoRoad) }
     w.send_refusal(land, town, .Group(id), w.of(town, .Group(id)), goal)
 }

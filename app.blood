@@ -112,12 +112,6 @@ pub struct Band { pub troops: Vec<u64> = [], pub hands: Vec<u64> = [] }
 @derive(Copy, Eq)
 pub enum TapPick { Company(u64), Villager(u64) }
 
-/// What is saved: the world, how fast its time goes, the moment of the wall clock at which it stood so, the last
-/// fight looked at, the world's second at which you went away while what happened since is still to be read, and the
-/// groups saved on the digits.
-@derive(std.Json)
-pub struct Kept { pub world: rules.World, pub speed: u64, pub wall: f64, pub read: u64 = 0, pub away: Option<u64> = .None, pub seen: u64 = 0, pub graphics: Graphics = .Auto, pub bands: Vec<Band> = [], pub map_hidden: bool = false, pub drags: bool = false, pub still_edges: bool = false, pub meter: bool = true, pub music: bool = true, pub sounds: bool = true, pub told: u64 = 0, pub hush: u64 = 0, pub run: u64 = 0, pub soil: Option<rules.Soil> = .None, pub ties: Ties = Ties {} }
-
 /// The land of the preview: the home town has wood, open ground and a shore, and every town can be walked to.
 pub const SEED: u64 = rules.SEED
 
@@ -131,10 +125,11 @@ pub struct App {
     /// The arms chosen on the racks of the open card.
     racking: rules.Arm = .Spear
     system: vein.System = vein.System {}
-    land: rules.Land = rules.new_land(SEED)
     /// Where the sheet of buildings offers to put each kind.
     lots: Lots = Lots {}
-    pub kept: Kept = fresh(SEED, rules.TOWNS)
+    /// The realm on the screen, whoever keeps it; and what else this device keeps.
+    pub play: realm.room.Play = first_play()
+    pub kept: Kept = Kept {}
     /// The world as it is drawn, made anew when `shown` no longer says what is in it.
     pub map: Map = first_map()
     /// The models: the assassin, and the beast.
@@ -351,56 +346,20 @@ pub fn settled(seed: u64, towns: u64, days: u64) -> rules.World {
     w
 }
 
-/// A realm at its first morning: a hall, a few people and a little of everything.
-priv fn first_day(seed: u64, towns: u64) -> rules.World { rules.new_world(rules.land_for(seed, towns, rules.by_hand(seed, towns))) }
-
-priv fn fresh(seed: u64, towns: u64) -> Kept {
-    let land = rules.land_for(seed, towns, rules.by_hand(seed, towns))
-    let world = rules.new_world(land)
-    // The first scout rides out by themselves: the land opens while the town is begun.
-    let _ = world.order(land, world.me, .Explore(true))
-    Kept { world, speed: 60u64, wall: 0.0, soil: .Some(land.soil()), run: RUN }
-}
-
-/// The land of a saved world: the one that was written down as it began, with what has been laid on it since.
-fn Kept.ground(k: Kept) -> rules.Land {
-    let land: Option<rules.Land> = if k.soil is .Some(s) { s.land() } else { .None }
-    let land = land ?? k.world.ground()
-    let _ = land.lay(k.world.spans)
-    land
-}
-
-/// The first rules whose worlds are carried on by every later version instead of being let go of. Whatever a later one
-/// changes in what is saved, it brings such a world up to here, step by step.
-priv const CARRIED: u64 = 15u64
-/// The run of the one realm that is kept on the phone: with a higher number here it is begun anew, once.
-priv const RUN: u64 = 1u64
-
-priv fn Kept.carried(move k: Kept) -> Kept {
-    if k.world.rules < CARRIED || k.run < RUN && std.os.target() != .Wasm { return Kept { graphics: k.graphics, meter: k.meter, music: k.music, ties: k.ties.clone(), ..fresh(SEED, rules.TOWNS) } }
-    k.world.carry_iron()
-    k.world.rules = rules.RULES
-    k
-}
-
 /// So many steps after the game was opened all that the land paints with is ready (`life.Show.ahead`).
 const OPENS: u64 = 24u64
 
 priv fn first_map() -> Map {
     let land = rules.new_land(SEED)
-    draw_map(land, Ground.new(land), first_day(SEED, rules.TOWNS), Show {})
+    draw_map(land, Ground.new(land), rules.new_world(land), Show {})
 }
 
-pub fn App.save(s: App) -> str { s.to_keep() }
-
 pub fn App.load(data: str) -> App {
-    let kept = std.json.decode<Kept>(data) ?? fresh(SEED, rules.TOWNS)
-    let kept = kept.carried()
-    let land = kept.ground()
-    kept.world.light_fires(land)
-    let map = draw_map(land, Ground.new(land), kept.world, Show { speed: kept.speed })
-    let crowd = kept.world.towns.len()
-    App { kept, land, map, crowd }
+    let (play, kept) = read_saved(data)
+    play.room.world.light_fires(play.land)
+    let map = draw_map(play.land, Ground.new(play.land), play.room.world, Show { speed: play.speed() })
+    let crowd = play.room.world.towns.len()
+    App { kept, play, map, crowd }
 }
 
 /// Midday, in minutes after midnight.
@@ -505,38 +464,38 @@ priv fn drawn(w: rules.World, year: Option<u64>, all: bool, speed: u64, watching
 
 priv fn App.refresh(mut s: App) {
     // What has been built over water is walked on from now on; where rock was cut through, the ground itself is another.
-    let laid = s.land.spans
-    if s.land.lay(s.kept.world.spans) {
-        for k in laid..s.kept.world.spans.len() { if s.kept.world.spans[k].kind == .Pass { s.map.under = Ground {} } }
+    let laid = s.play.land.spans
+    if s.play.land.lay(s.play.room.world.spans) {
+        for k in laid..s.play.room.world.spans.len() { if s.play.room.world.spans[k].kind == .Pass { s.map.under = Ground {} } }
     }
     // A group that has joined another or is gone is no longer chosen.
-    let left: Vec<u64> = [id for id in s.chosen if s.kept.world.group_at(s.kept.world.me, id) is .Some(_)]
+    let left: Vec<u64> = [id for id in s.chosen if s.play.room.world.group_at(s.play.room.world.me, id) is .Some(_)]
     if left.len() != s.chosen.len() { s.chosen = left }
     let roam: Option<(u64, u64)> = if s.roam is .Some(r) { .Some(r.told) } else { .None }
     let piece: Option<(u64, u64)> = if s.roam is .Some(r) && r.walk.who == .Assassin { .Some((r.walk.x0, r.walk.y0)) } else { .None }
-    if drawn(s.kept.world, s.dev.year, s.all, s.kept.speed, s.watching, s.map, roam, s.beat) != s.shown {
+    if drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.watching, s.map, roam, s.beat) != s.shown {
         // Another land has other people.
-        let same = s.map.under.seed == s.land.seed
+        let same = s.map.under.seed == s.play.land.seed
         let roll = if same { s.map.roll.again() } else { Roll {} }
         let was: Vec<(u64, f32, f32)> = if same { s.map.whereabouts(s.beat) } else { [] }
         let files = if same { s.map.files_at(s.beat) } else { Files {} }
         let faces: Vec<(u64, f32)> = if same { s.map.faces(s.beat) } else { [] }
         let under = std.mem.replace(mut s.map.under, Ground {})
-        let under = if under.seed == s.land.seed { under } else { Ground.new(s.land) }
+        let under = if under.seed == s.play.land.seed { under } else { Ground.new(s.play.land) }
         let old = if same { s.map.hand_over() } else { Before {} }
-        s.map = redraw(s.land, move under, s.kept.world, Show { all: s.all, faces, speed: s.kept.speed, watch: s.watching, roam, piece, year: s.dev.year, roll, was, clock: s.beat, files }, move old)
+        s.map = redraw(s.play.land, move under, s.play.room.world, Show { all: s.all, faces, speed: s.play.speed(), watch: s.watching, roam, piece, year: s.dev.year, roll, was, clock: s.beat, files }, move old)
         // By what is seen on the new map, which may be more than on the last.
-        s.shown = drawn(s.kept.world, s.dev.year, s.all, s.kept.speed, s.watching, s.map, roam, s.beat)
+        s.shown = drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.watching, s.map, roam, s.beat)
         if s.workers.len() > 0u64 { s.workers = [who for who in s.workers if s.map.roll.has(who)] }
     }
     // A saved group loses those of its company or its villagers who are gone.
     let bands_changed = false
-    for k in 0..s.kept.bands.len() {
-        let was = (s.kept.bands[k].troops.len(), s.kept.bands[k].hands.len())
-        let troops: Vec<u64> = [id for id in s.kept.bands[k].troops if s.kept.world.group_at(s.kept.world.me, id) is .Some(_)]
-        let hands: Vec<u64> = [who for who in s.kept.bands[k].hands if s.map.roll.has(who)]
+    for k in 0..s.kept.place.bands.len() {
+        let was = (s.kept.place.bands[k].troops.len(), s.kept.place.bands[k].hands.len())
+        let troops: Vec<u64> = [id for id in s.kept.place.bands[k].troops if s.play.room.world.group_at(s.play.room.world.me, id) is .Some(_)]
+        let hands: Vec<u64> = [who for who in s.kept.place.bands[k].hands if s.map.roll.has(who)]
         if troops.len() != was.0 || hands.len() != was.1 {
-            s.kept.bands[k] = Band { troops, hands }
+            s.kept.place.bands[k] = Band { troops, hands }
             bands_changed = true
         }
     }
@@ -547,12 +506,12 @@ priv fn App.refresh(mut s: App) {
 /// Seconds of the world gone since the last whole one it was brought to, by the clock of the engine.
 fn App.since_whole(s: App) -> f32 {
     if s.lit_at <= 0.0 || s.roam is .Some(_) || s.fray is .Some(_) { return 0.0 }
-    (std.f64.clamp(s.beat - s.lit_at, 0.0, 1.5) * s.kept.speed.to_f64()).to_f32()
+    (std.f64.clamp(s.beat - s.lit_at, 0.0, 1.5) * s.play.speed().to_f64()).to_f32()
 }
 
 /// Puts those on the road where the time now has them: the engine walks them on from there until the next draw.
 priv fn App.march_on(mut s: App) {
-    let w = s.kept.world
+    let w = s.play.room.world
     s.map.at = s.beat
     // The world counts whole seconds, and people walk on between two of them.
     let more = s.since_whole()
@@ -567,7 +526,7 @@ priv fn App.march_on(mut s: App) {
             }
             .Company(town, id, since, due, behind, led) => {
                 let live = if s.ranger_by_key(town, id) is .Some(ri) {
-                    due > 0u64 && s.kept.world.rangers[ri].next > 0u64
+                    due > 0u64 && s.play.room.world.rangers[ri].next > 0u64
                 } else if due > 0u64 && w.group_at(town, id) is .Some(i) {
                     w.towns[town].groups[i].next > 0u64
                 } else { false }
@@ -585,64 +544,48 @@ priv fn App.march_on(mut s: App) {
     }
 }
 
-/// Seconds of the wall clock between two ticks from which on nobody was there to play. The ticks come every 5 at most.
-priv const GONE: f64 = 20.0
-/// The most seconds a realm goes on by itself while nobody is there.
-priv const SLEEPS: f64 = 43200.0
+/// What stood before the world went on, to tell what became of it.
+priv struct WorldWas { now: u64, stores: [u64; 5], soldiers: Vec<(u64, u64, rules.Troops, bool)>, hordes: Vec<rules.Horde> }
 
-/// Whether time goes slower while nobody looks on: always, but at the pace of life, which is that already.
-pub fn waits(speed: u64) -> bool { speed != 1u64 }
+fn App.world_was(s: App) -> WorldWas {
+    let w = s.play.room.world
+    let t = w.towns[w.me]
+    WorldWas { now: w.now, stores: t.stores(w.now), soldiers: s.mustered(), hordes: [h.clone() for h in w.hordes] }
+}
 
-/// Plays the world on to the moment `wall` of the wall clock.
+/// The world has gone on: who fell, who came home and what they brought is shown.
+fn App.tells_since(mut s: App, was: WorldWas, wall: f64) {
+    s.count_folk(was.hordes)
+    s.count_fallen(was.hordes)
+    s.count_dead(was.soldiers)
+    s.homecoming(was.now, was.stores, wall)
+}
+
+/// Plays the realm on to the moment `wall` of the wall clock.
 fn App.catch_up(mut s: App, wall: f64) {
-    if s.with_friends() { s.follow_clock(wall); return }
     // The world waits for a fight, and goes on with a walk's own steps.
-    if s.kept.wall <= 0.0 || s.fray is .Some(_) || s.roam is .Some(_) { s.kept.wall = wall }
-    let before = s.kept.world.now
-    // Closed, asleep or behind something else, the realm goes on at the pace of life, and no longer than a night of the
-    // player's: an hour away is a minute of play.
-    if waits(s.kept.speed) && wall > s.kept.wall && (s.hidden || wall - s.kept.wall > GONE) {
-        let slept = std.f64.floor(wall - s.kept.wall)
-        // The steward keeps the town meanwhile.
-        s.kept.world.looks(s.land, s.kept.world.me, false)
-        s.kept.world.advance(s.land, before + std.f64.min(slept, SLEEPS).to_u64())
-        s.kept.world.looks(s.land, s.kept.world.me, true)
-        s.kept.wall += slept
-        s.dirty = true
-    }
-    let gone = if s.hidden && waits(s.kept.speed) { 0.0f64 } else { (wall - s.kept.wall) * s.kept.speed.to_f64() }
-    if gone >= 1.0 {
-        let steps = std.f64.floor(gone).to_u64()
-        // A month at most: after longer away the world has waited.
-        let most = 30u64 * rules.DAY
-        if steps > most { s.kept.wall = wall } else { s.kept.wall += steps.to_f64() / s.kept.speed.to_f64() }
-        let t = s.kept.world.towns[s.kept.world.me]
-        let from = s.kept.world.now
-        let was = [t.parts(.Wood, from), t.parts(.Food, from), t.parts(.Stone, from), t.parts(.Gold, from), t.parts(.Iron, from)]
-        let before_all = s.mustered()
-        let out: Vec<rules.Horde> = [h.clone() for h in s.kept.world.hordes]
-        s.kept.world.advance(s.land, from + std.num.min<u64>(steps, most))
-        s.count_folk(out)
-        s.count_fallen(out)
-        s.count_dead(before_all)
-        s.homecoming(from, was, wall)
-    }
-    s.lit_at = if s.beat > 0.0 { s.beat - (wall - s.kept.wall) } else { 0.0 }
+    if s.fray is .Some(_) || s.roam is .Some(_) { s.play.holds(thousandths(wall)) }
+    let was = s.world_was()
+    if s.play.run(thousandths(wall), !s.hidden) { s.tells_since(was, wall) }
+    s.lit_at = if s.beat > 0.0 { s.beat - s.play.since(wall) } else { 0.0 }
     s.uncover()
-    s.look_back(before)
+    s.look_back(was.now)
     s.call_to_arms()
 }
+
+/// The wall clock as a match counts it.
+fn thousandths(wall: f64) -> u64 { (std.f64.max(wall, 0.0) * 1000.0).to_u64() }
 
 /// The mist lifts where your villagers and your carts go: they are looked for where they are drawn. Companies, scouts and
 /// heroes lift it by the rules themselves.
 fn App.uncover(mut s: App) {
     let n = s.map.frame.size
-    if n != s.land.size || s.map.seen.len() != n * n { return }
-    let me = s.kept.world.me
+    if n != s.play.land.size || s.map.seen.len() != n * n { return }
+    let me = s.play.room.world.me
     let at: Vec<(f32, f32)> = [(x, y) for (_, x, y) in s.map.whereabouts(s.beat)]
     for k in 0..s.map.walkers.len() {
         let .Party(id, _) = s.map.walkers[k] else { continue }
-        for p in s.kept.world.parties {
+        for p in s.play.room.world.parties {
             if p.id != id || p.town != me { continue }
             let one = life.walker(s.map.world.walks[k], s.map.world, s.beat - s.map.at, s.beat)
             at.push((one.x, one.y))
@@ -663,27 +606,25 @@ fn App.uncover(mut s: App) {
 /// screen. Off the screen an app may be asleep, closed or still running, so the time between two ticks says nothing.
 fn App.look_back(mut s: App, before: u64) {
     if s.hidden { return }
-    let last = if s.kept.seen == 0u64 { before } else { s.kept.seen }
-    s.kept.seen = s.kept.world.now
-    if s.kept.world.now < last + AWAY || s.kept.away is .Some(_) { return }
+    let last = if s.kept.place.seen == 0u64 { before } else { s.kept.place.seen }
+    s.kept.place.seen = s.play.room.world.now
+    if s.play.room.world.now < last + AWAY || s.kept.place.away is .Some(_) { return }
     // With nothing to tell there is no leaving to remember: what happens while you look on is not news of it.
-    s.kept.away = .Some(last)
-    if !s.has_news() { s.kept.away = .None }
+    s.kept.place.away = .Some(last)
+    if !s.has_news() { s.kept.place.away = .None }
     s.dirty = true
 }
 
 /// The wall clock's moment at which the world comes to `second`.
-pub fn App.moment(s: App, second: u64) -> f64 {
-    s.kept.wall + second.saturating_sub(s.kept.world.now).to_f64() / s.kept.speed.to_f64()
-}
+pub fn App.moment(s: App, second: u64) -> f64 { s.play.moment(second) }
 
 /// How often the figures on screen are counted anew.
 priv fn App.period(s: App) -> std.time.Duration {
-    std.time.millis(if s.kept.speed == 1u64 { 5000i64 } else if s.kept.speed == 60u64 { 1000i64 } else { 500i64 })
+    std.time.millis(if s.play.speed() == 1u64 { 5000i64 } else if s.play.speed() == 60u64 { 1000i64 } else { 500i64 })
 }
 
 fn App.give(mut s: App, order: rules.Order) -> bool {
-    match s.ask(order) {
+    match s.play.order(order) {
         .Some(no) => { s.refuse(no); false }
         .None => { s.dirty = true; true }
     }
@@ -694,8 +635,9 @@ fn App.go_home(mut s: App, mut cmds: ui.Cmds<Msg>) { s.go_to(s.hall_tile(), NEAR
 
 /// A new season for `towns` kings on the land of `seed`, from the wall clock's moment `wall`.
 fn App.begin(mut s: App, seed: u64, towns: u64, wall: f64) {
-    s.kept = Kept { wall, speed: s.kept.speed, graphics: s.kept.graphics, map_hidden: s.kept.map_hidden, drags: s.kept.drags, still_edges: s.kept.still_edges, meter: s.kept.meter, music: s.kept.music, sounds: s.kept.sounds, ties: s.kept.ties.clone(), ..fresh(seed, towns) }
-    s.land = s.kept.ground()
+    let (room, land, soil) = new_realm(seed, towns, s.play.speed(), thousandths(wall))
+    s.play.begins(room, land, soil)
+    s.kept.place = Place {}
     s.let_go()
 }
 
@@ -713,7 +655,7 @@ fn App.let_go(mut s: App) {
     s.group_at = 0.0
     s.last_pick = .None
     s.last_pick_at = 0.0
-    s.kept.hush = 0u64
+    s.kept.place.hush = 0u64
     s.panel = .Closed
     s.inside = .None
     s.left = .None
@@ -777,15 +719,15 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     s.saw_done(before)
     s.finished(was_pins, wall)
     s.sweep_answers(wall)
-    if s.kept.meter != s.metered { s.metered = s.kept.meter; application.frame_meter(mut cmds, s.metered) }
+    if s.kept.settings.meter != s.metered { s.metered = s.kept.settings.meter; application.frame_meter(mut cmds, s.metered) }
     let mid = s.stages()
     let was_has = s.town_has()
     let heard_before = s.hears()
     match msg {
         .Start => if !s.ticking { s.ticking = true; s.friends_begin(wall); cmds.after(s.period(), .Step) }
         .Step => { cmds.after(s.period(), .Step); if s.opened < OPENS { s.opened += 1u64 }; s.music_tick(wall, mut cmds); s.friends_tick(wall, mut cmds) }
-        .Beat(run) => if run == s.run && s.watching is .Some(watch) && report_at(s.kept.world, watch.report) is .Some(k) {
-            if watch.round <= verdict(s.kept.world.reports[k]) {
+        .Beat(run) => if run == s.run && s.watching is .Some(watch) && report_at(s.play.room.world, watch.report) is .Some(k) {
+            if watch.round <= verdict(s.play.room.world.reports[k]) {
                 s.watching = .Some(Watch { round: watch.round + 1u64, ..watch })
                 cmds.after(std.time.millis(900i64), .Beat(run))
             }
@@ -819,14 +761,14 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.done = .None
         }
         .Close => { s.picked = .None; s.done = .None }
-        .Told(at) => { s.kept.told = std.num.max<u64>(s.kept.told, at); s.dirty = true }
-        .LookHorde(id) => if s.kept.world.horde_at(id) is .Some(k) { let h = (s.kept.world.hordes[k].tx, s.kept.world.hordes[k].ty); s.go_to(h, 1.6, mut cmds) }
+        .Told(at) => { s.kept.place.told = std.num.max<u64>(s.kept.place.told, at); s.dirty = true }
+        .LookHorde(id) => if s.play.room.world.horde_at(id) is .Some(k) { let h = (s.play.room.world.hordes[k].tx, s.play.room.world.hordes[k].ty); s.go_to(h, 1.6, mut cmds) }
         .FallOn(goal) => s.fall_on(goal)
         .Answer(id, yes) => { if s.give(.Answer(id, yes)) { s.dirty = true } }
         .Later(id) => s.later = id
         .Gate => {
             s.later = 0u64
-            if before_gate(s.land, s.kept.world.towns[s.kept.world.me]) is .Some((at, _, _)) { s.go_to(at, 1.7, mut cmds) }
+            if before_gate(s.play.land, s.play.room.world.towns[s.play.room.world.me]) is .Some((at, _, _)) { s.go_to(at, 1.7, mut cmds) }
         }
         .Arms(up) => { if s.give(.Arms(up)) { s.dirty = true } }
         .Shrine(k) => { s.workers = []; s.picked = .Some(s.what_shrine(k)) }
@@ -835,21 +777,21 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if kept.len() == s.folds.len() { kept.push(part) }
             s.folds = kept
         }
-        .Graphics(g) => { s.kept.graphics = g; s.dirty = true }
-        .MouseDrags(on) => { s.kept.drags = on; s.dirty = true }
-        .StillEdges(on) => { s.kept.still_edges = on; s.dirty = true }
-        .Meter(on) => { s.kept.meter = on; s.dirty = true }
-        .MusicOn(on) => { s.kept.music = on; s.dirty = true; s.music_tick(wall, mut cmds) }
-        .SoundsOn(on) => { s.kept.sounds = on; s.dirty = true }
+        .Graphics(g) => { s.kept.settings.graphics = g; s.dirty = true }
+        .MouseDrags(on) => { s.kept.settings.drags = on; s.dirty = true }
+        .StillEdges(on) => { s.kept.settings.still_edges = on; s.dirty = true }
+        .Meter(on) => { s.kept.settings.meter = on; s.dirty = true }
+        .MusicOn(on) => { s.kept.settings.music = on; s.dirty = true; s.music_tick(wall, mut cmds) }
+        .SoundsOn(on) => { s.kept.settings.sounds = on; s.dirty = true }
         .Sound(id, e) => s.music_hear(id, e, wall)
         .Friends(what) => s.on_friends(what.clone(), wall, mut cmds)
-        .MapFold => { s.kept.map_hidden = !s.kept.map_hidden; s.dirty = true }
-        .Site(tx, ty) => if s.workers.len() > 0u64 && s.work_at(tx, ty) is .Some(r) { s.send_workers(.Gang(r)) } else if s.workers.len() > 0u64 && s.kept.world.towns[s.kept.world.me].crew_at(tx, ty) is .Some(_) { s.send_workers(.Site(tx, ty)) } else {
+        .MapFold => { s.kept.settings.map_hidden = !s.kept.settings.map_hidden; s.dirty = true }
+        .Site(tx, ty) => if s.workers.len() > 0u64 && s.work_at(tx, ty) is .Some(r) { s.send_workers(.Gang(r)) } else if s.workers.len() > 0u64 && s.play.room.world.towns[s.play.room.world.me].crew_at(tx, ty) is .Some(_) { s.send_workers(.Site(tx, ty)) } else {
             // A place of work that calls for people gets as many as are free, at one press; its card then has more or fewer.
             if s.work_at(tx, ty) is .Some(r) {
-                let me = s.kept.world.me
-                let n = would_fill(s.kept.world.towns[me], r)
-                if n > 0u64 { let _ = s.give(.Work(r, s.kept.world.towns[me].working(r) + n)) }
+                let me = s.play.room.world.me
+                let n = would_fill(s.play.room.world.towns[me], r)
+                if n > 0u64 { let _ = s.give(.Work(r, s.play.room.world.towns[me].working(r) + n)) }
             }
             s.stamped = []; s.workers = []; s.chosen = []; s.picked = .Some(Picked { title: "", detail: "", offer: .Site(tx, ty) })
         }
@@ -864,15 +806,15 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         // One more there: somebody with nothing to do, or else one of the largest other gang.
         .More(r) => {
-            let me = s.kept.world.me
-            let town = s.kept.world.towns[me]
+            let me = s.play.room.world.me
+            let town = s.play.room.world.towns[me]
             if town.places_free(r) > 0u64 && town.idle() == 0u64 && town.most_at(r) is .Some(other) { let _ = s.give(.Work(other, town.working(other) - 1u64)) }
-            if s.kept.world.towns[me].idle() > 0u64 { let _ = s.give(.Work(r, s.kept.world.towns[me].working(r) + 1u64)) }
+            if s.play.room.world.towns[me].idle() > 0u64 { let _ = s.give(.Work(r, s.play.room.world.towns[me].working(r) + 1u64)) }
         }
         // Those with nothing to do, over the free places: food first until four work there, then wood, stone and gold
         // in turn, and the rest at the farms once nothing else has room.
         .ShareOut => {
-            let town = s.kept.world.towns[s.kept.world.me]
+            let town = s.play.room.world.towns[s.play.room.world.me]
             let before = town.work.clone()
             let work = town.work.clone()
             while before.len() < rules.resources().len() { before.push(0u64) }
@@ -922,7 +864,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Cross(what) => s.on_cross(what)
         .Heard(at) => s.heard = std.num.max<u64>(s.heard, at)
         .RealmTab(i) => { s.realm_tab = std.num.min<u64>(i, 2u64); if i == 1u64 { s.on_friends(.Look, wall, mut cmds) } }
-        .Hush => { s.kept.hush = s.kept.world.now + rules.DAY; s.dirty = true }
+        .Hush => { s.kept.place.hush = s.play.room.world.now + rules.DAY; s.dirty = true }
         .Wall => if s.give(.Wall) { s.panel = .Closed }
         .Claim => if s.give(.Claim) { s.panel = .Closed }
         .WallOut => if s.give(.WallOut) { s.panel = .Closed }
@@ -932,7 +874,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Recall(k) => {
             // Every company of yours that guards it.
             let guards: Vec<(u64, rules.Troops)> = []
-            for g in s.kept.world.towns[s.kept.world.me].groups { if g.goal == .Shrine(k) { guards.push((g.id, g.troops)) } }
+            for g in s.play.room.world.towns[s.play.room.world.me].groups { if g.goal == .Shrine(k) { guards.push((g.id, g.troops)) } }
             for (id, troops) in guards { if s.give(.Send(.Group(id), troops, .Home)) { s.panel = .Closed } }
         }
         .Give(i) => s.deal.give = i
@@ -953,10 +895,10 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.chosen = []
             s.placing = .None
     s.fencing = .None
-            s.kept.read = std.num.max<u64>(s.kept.read, id)
+            s.kept.place.read = std.num.max<u64>(s.kept.place.read, id)
             s.dirty = true
         }
-        .Read(id) => { s.kept.read = id; s.dirty = true }
+        .Read(id) => { s.kept.place.read = id; s.dirty = true }
         .Done => s.watching = .None
         .BuildOn(tx, ty) => { s.panel = .Build; s.picked = .None; s.plot = .Some((tx, ty)) }
         .Board(what) => s.on_board(what, mut cmds)
@@ -966,24 +908,24 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Feed(r) => { let _ = s.give(.Feed(r)) }
         .Drill(unit, many) => { for _ in 0..many { if !s.give(.Train(unit)) { break } } }
         .Untrain(k) => {
-            let me = s.kept.world.me
-            let queue = s.kept.world.towns[me].queue
+            let me = s.play.room.world.me
+            let queue = s.play.room.world.towns[me].queue
             if k < queue.len() {
                 let kind = queue[k].unit.trained_at()
                 let before = s.town_parts()
                 if s.give(.Untrain(k)) {
-                    for b in s.kept.world.towns[me].buildings {
+                    for b in s.play.room.world.towns[me].buildings {
                         if b.kind == kind && b.ready == 0u64 { s.float_gain(before, kind, (b.tx, b.ty), 26.0, wall); break }
                     }
                 }
             }
         }
         .Work(res, hands) => { s.done = .None; let _ = s.give(.Work(res, std.num.max<i64>(hands, 0i64).to_u64())) }
-        .Speed(speed) => { s.kept.speed = speed; s.dirty = true }
+        .Speed(speed) => { s.play.goes(speed); s.dirty = true }
         .Whole(all) => s.all = all
         .Den(tx, ty) => {
             s.go_to((tx, ty), 1.6, mut cmds)
-            for k in 0..s.kept.world.lairs.len() { if s.kept.world.lairs[k].tx == tx && s.kept.world.lairs[k].ty == ty { s.picked = s.what_den(k) } }
+            for k in 0..s.play.room.world.lairs.len() { if s.play.room.world.lairs[k].tx == tx && s.play.room.world.lairs[k].ty == ty { s.picked = s.what_den(k) } }
         }
         .Look(tx, ty) => {
             s.go_to((tx, ty), 1.5, mut cmds)
@@ -994,7 +936,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Viewed(_) => {}
         .Face(turn) => s.face(turn)
         .Spin(by) => s.spun += by
-        .Welcomed => { s.kept.away = .None; s.dirty = true }
+        .Welcomed => { s.kept.place.away = .None; s.dirty = true }
         .Shut => s.shut = true
         .Inside(what) => s.on_inside(what, mut cmds)
         .Court(deed) => { let _ = s.give(.Court(deed)) }
@@ -1002,8 +944,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Woods(on) => s.woods = on
         .Fray(what) => s.on_fray(what, mut cmds)
         .Roam(what) => s.on_roam(what, mut cmds)
-        .Over => { s.begin(s.kept.world.seed, s.kept.world.towns.len(), cmds.now()); s.go_home(mut cmds); restarted = true }
-        .NewSeason => { s.begin(rules.next_seed(s.kept.world.seed, s.crowd), s.crowd, cmds.now()); s.go_home(mut cmds); restarted = true }
+        .Over => { s.begin(s.play.room.world.seed, s.play.room.world.towns.len(), cmds.now()); s.go_home(mut cmds); restarted = true }
+        .NewSeason => { s.begin(rules.next_seed(s.play.room.world.seed, s.crowd), s.crowd, cmds.now()); s.go_home(mut cmds); restarted = true }
         .Crowd(i) => s.crowd = CROWDS[std.num.min<u64>(i, CROWDS.len() - 1u64)]
         .Leave(on) => s.leaving = on
         .Refuse(no) => s.refuse(no)

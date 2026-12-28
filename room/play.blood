@@ -1,0 +1,168 @@
+/// A realm as a player has it before them, whoever keeps it. Their own is kept by their device: a match like those of the
+/// server (`Room`), with one seat in it and the same clock. One with friends is kept by the server, and here is what it
+/// told and what was ordered since (`Guest`). Who shows it or plays it need not ask which it is: they read `room.world`,
+/// give orders, and run it by the clock on the wall.
+namespace realm.room
+
+pub struct Play {
+    pub room: Room
+    pub land: realm.rules.Land
+    /// The land of your own realm as it began, to be written down with it.
+    pub soil: Option<realm.rules.Soil> = .None
+    /// The talk with a server. It may go on while a realm of your own is played.
+    pub guest: Guest = Guest {}
+    /// Your own realm and its land, while one with friends is before you.
+    own: Option<(Room, realm.rules.Land)> = .None
+    /// The land of the realm the server opens, until its world comes; and where that stood when you last looked on.
+    opens: Option<realm.rules.Land> = .None
+    from: u64 = 0
+    /// When the server was last heard.
+    heard: u64 = 0
+}
+
+/// The one player of a realm of their own.
+priv const ALONE: u64 = 1u64
+/// So long without a step nobody was there: a game that is open is run every few seconds.
+priv const GONE: u64 = 20000u64
+/// So long without a word from the server its line counts as cut: it says the hour every two seconds.
+pub const DEAF: u64 = 9000u64
+
+/// What came of the server's words, for whoever shows the realm.
+pub enum Heard {
+    Nothing
+    /// Your key or your name is another, or the list of matches is.
+    Known, Listed
+    /// The realm of friends is before you in place of your own; the world's second at which you last saw it.
+    Arrived(u64)
+    /// It is there again after the line was cut.
+    Back
+    /// Something in the world has changed.
+    Changed
+    Refused(realm.rules.Refused)
+    Sorry(str)
+}
+
+/// A match for one: the person has the town the world is seen from.
+pub fn room_for_one(move world: realm.rules.World, speed: u64, wall: u64) -> Room {
+    let town = world.me
+    let now = world.now
+    Room { world, tempo: .Set(speed), seats: [Seat { town, player: ALONE, name: "", seen: now }], wall }
+}
+
+/// A realm of your own comes before you, in place of whatever was.
+pub fn Play.begins(mut p: Play, move room: Room, move land: realm.rules.Land, move soil: realm.rules.Soil) {
+    p.room = room
+    p.land = land
+    p.soil = .Some(soil)
+    p.own = .None
+}
+
+pub fn Play.with_friends(p: Play) -> bool { p.own is .Some(_) }
+
+/// The room of your own realm, which is the one to save.
+pub fn Play.own_room(p: Play) -> Room { if p.own is .Some((room, _)) { room.clone() } else { p.room.clone() } }
+
+/// An order of yours. It is carried out at once; in a realm with friends the server has the last word.
+pub fn Play.order(mut p: Play, order: realm.rules.Order) -> Option<realm.rules.Refused> {
+    if p.with_friends() {
+        if order.by_hand() { return .Some(.Gone) }
+        let no = p.room.world.order(p.land, p.room.world.me, order)
+        if no is .None { p.guest.orders(order) }
+        return no
+    }
+    let number = p.room.seats[0u64].last(ALONE) + 1u64
+    match p.room.order(p.land, 0u64, ALONE, number, order) { .No(no) => .Some(no), _ => .None }
+}
+
+/// How many seconds of the world go by in one of yours.
+pub fn Play.speed(p: Play) -> u64 { p.room.tempo.speed(true) }
+
+/// In your own realm time goes as you say.
+pub fn Play.goes(mut p: Play, speed: u64) { if !p.with_friends() { p.room.tempo = .Set(speed) } }
+
+/// Time stands still up to now: something is played out by hand.
+pub fn Play.holds(mut p: Play, wall: u64) { p.room.wall = wall }
+
+/// Plays the realm on to this moment; `there` is whether anybody looks on. True when something may have happened.
+pub fn Play.run(mut p: Play, wall: u64, there: bool) -> bool {
+    if p.with_friends() {
+        // The clock goes on between two words of the server; what happens is its to say. With the line cut the world stands.
+        p.room.tick(std.num.min<u64>(wall, p.heard + DEAF))
+        return false
+    }
+    if p.room.wall == 0u64 { p.room.wall = wall }
+    let stirred = false
+    // Closed, asleep or behind something else: the steward keeps the town meanwhile.
+    if !there || wall > p.room.wall + GONE {
+        let _ = p.room.looks(p.land, ALONE, false)
+        if p.room.run(p.land, wall, false) { stirred = true }
+    }
+    if there {
+        let _ = p.room.looks(p.land, ALONE, true)
+        if p.room.run(p.land, wall, true) { stirred = true }
+    }
+    stirred
+}
+
+/// The moment on the wall clock at which the world comes to a second, in seconds.
+pub fn Play.moment(p: Play, second: u64) -> f64 { p.room.wall.to_f64() / 1000.0 + second.saturating_sub(p.room.world.now).to_f64() / p.speed().to_f64() }
+
+/// How many seconds have gone by, at `wall` seconds, since the world came to its last whole one.
+pub fn Play.since(p: Play, wall: f64) -> f64 { std.f64.max(wall - p.room.wall.to_f64() / 1000.0, 0.0) }
+
+// The server's side of it.
+
+/// Something came over the line.
+pub fn Play.stirs(mut p: Play, wall: u64) { p.heard = wall }
+pub fn Play.deaf(p: Play, wall: u64) -> bool { wall > p.heard + DEAF }
+
+pub fn Play.hears(mut p: Play, words: str, wall: u64) -> Heard {
+    match p.guest.heard(words) {
+        .Nothing => .Nothing
+        .Known => .Known
+        .Listed => .Listed
+        .Entered { land, from } => { p.opens = .Some(land); p.from = from; .Nothing }
+        .World { now, speed, changed } => {
+            if std.mem.replace(mut p.opens, .None) is .Some(land) { return p.arrives(land, now, speed, wall) }
+            if !p.with_friends() { return .Nothing }
+            p.sets(now, speed, wall)
+            if !changed { return .Nothing }
+            p.room.world = p.guest.world(p.land, p.room.world.now)
+            .Changed
+        }
+        .Refused(no) => {
+            if p.with_friends() { p.room.world = p.guest.world(p.land, p.room.world.now) }
+            .Refused(no)
+        }
+        .Sorry(why) => { p.guest.wish = .Look; .Sorry(why) }
+        .Broken => { p.guest.afresh(); .Nothing }
+    }
+}
+
+priv fn Play.arrives(mut p: Play, move land: realm.rules.Land, now: u64, speed: u64, wall: u64) -> Heard {
+    let _ = land.lay(p.guest.world(land, now).spans)
+    let room = Room { world: p.guest.world(land, now), tempo: .Set(speed), wall }
+    let was = std.mem.replace(mut p.room, room)
+    let ground = std.mem.replace(mut p.land, land)
+    // After a cut line everything is as it was in your hands.
+    if p.with_friends() && p.guest.invite == p.guest.was { return .Back }
+    p.guest.was = p.guest.invite.clone()
+    if !p.with_friends() { p.own = .Some((was, ground)) }
+    .Arrived(p.from)
+}
+
+/// Words are under way for longer or shorter: the soonest of them says best what the hour is.
+priv fn Play.sets(mut p: Play, now: u64, speed: u64, wall: u64) {
+    p.room.tempo = .Set(speed)
+    let here = p.room.world.now + wall.saturating_sub(p.room.wall) * speed / 1000u64
+    if now > here || now + 3u64 * speed < here { p.room.wall = wall; p.room.world.now = now }
+}
+
+/// Back to the realm of your own, as you left it.
+pub fn Play.comes_home(mut p: Play, for_good: bool) -> bool {
+    let .Some((room, land)) = std.mem.replace(mut p.own, .None) else { return false }
+    p.guest.leaves(for_good)
+    p.room = room
+    p.land = land
+    true
+}

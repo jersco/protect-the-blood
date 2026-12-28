@@ -8,21 +8,16 @@ namespace realm
 pub struct Ties { pub key: str = "", pub name: str = "", pub server: str = "", pub invite: str = "", pub passed: str = "" }
 
 pub struct Far {
-    pub guest: realm.room.Guest = realm.room.Guest {}
     /// The number of the line, 0 for none, and whether it is open.
     line: u64 = 0
     open: bool = false
-    /// Your own realm, while one with friends is on the screen.
-    pub home: Option<Kept> = .None
-    /// By the wall clock: when the server was last heard, and when it is called again; and how often it was in vain.
-    heard: f64 = 0.0
+    /// What you left open in your own realm, while one with friends is on the screen.
+    pub place: Option<Place> = .None
+    /// By the wall clock: when the server is called again; and how often it was in vain.
     again: f64 = 0.0
     tries: u64 = 0
     /// Since when nobody looks on.
     unseen: f64 = 0.0
-    /// The land of the realm that was opened, until its world comes, and where that stood when you last looked on.
-    land: Option<rules.Land> = .None
-    from: u64 = 0
     /// The invitation that is typed or pasted.
     code: str = ""
     weeks: bool = false
@@ -50,30 +45,13 @@ pub enum FriendsMsg {
     Line(u64, http.Event)
 }
 
-/// Seconds without a word from the server after which the line counts as cut: it says the hour every two.
-priv const DEAF: f64 = 9.0
 /// Seconds after which a realm nobody looks at is left alone, so that it does not go on at the pace of an evening.
 priv const TURNED: f64 = 30.0
 
-/// Whether the realm on the screen is one with friends.
-pub fn App.with_friends(s: App) -> bool { s.far.home is .Some(_) }
-
-/// An order of yours, whoever keeps the world. In a realm with friends it goes to the server too.
-fn App.ask(mut s: App, order: rules.Order) -> Option<rules.Refused> {
-    let me = s.kept.world.me
-    let far = s.with_friends()
-    if far && order.by_hand() { return .Some(.Gone) }
-    let no = s.kept.world.order(s.land, me, order)
-    if no is .None && far { s.far.guest.orders(order) }
-    no
-}
-
 /// Somebody of yours walked over a tile.
 fn App.tread(mut s: App, tx: u64, ty: u64) {
-    let me = s.kept.world.me
-    let known = s.kept.world.towns[me].trod.len()
-    s.kept.world.trodden(s.land, me, tx, ty)
-    if s.with_friends() && s.kept.world.towns[me].trod.len() > known { s.far.guest.orders(.Trod(tx, ty)) }
+    let w = s.play.room.world
+    if !w.towns[w.me].has_trod(s.play.land.size, tx, ty) { let _ = s.play.order(.Trod(tx, ty)) }
 }
 
 /// The address of the server's line. On the web it is where the page came from.
@@ -104,34 +82,34 @@ pub fn invitation(words: str) -> Link {
 
 /// The game was opened: back into the realm you were in.
 fn App.friends_begin(mut s: App, wall: f64) {
-    s.far.guest.device = (wall * 1000.0).to_u64() % 1099511627776u64
-    s.far.guest.key = s.kept.ties.key.clone()
-    s.far.guest.name = s.kept.ties.name.clone()
-    if s.kept.ties.invite != "" && s.far.guest.stage == .Off { s.reach(.Enter(s.kept.ties.invite.clone())) }
+    s.play.guest.device = (wall * 1000.0).to_u64() % 1099511627776u64
+    s.play.guest.key = s.kept.ties.key.clone()
+    s.play.guest.name = s.kept.ties.name.clone()
+    if s.kept.ties.invite != "" && s.play.guest.stage == .Off { s.reach(.Enter(s.kept.ties.invite.clone())) }
 }
 
 /// Asks the server for this, calling it first if need be.
 priv fn App.reach(mut s: App, move wish: realm.room.Wish) {
     s.far.why = ""
     if s.kept.ties.address() == "" { s.far.why = "Paste the whole link you were sent: it says where the realm is."; return }
-    s.far.guest.name = s.kept.ties.name.clone()
-    s.far.guest.wants(move wish)
-    if s.far.guest.stage == .Off { s.far.guest.calls(); s.far.again = 0.0; s.far.tries = 0u64 }
+    s.play.guest.name = s.kept.ties.name.clone()
+    s.play.guest.wants(move wish)
+    if s.play.guest.stage == .Off { s.play.guest.calls(); s.far.again = 0.0; s.far.tries = 0u64 }
 }
 
 /// Looks after the line, once a step.
 fn App.friends_tick(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
-    if s.far.guest.stage == .Off { return }
+    if s.play.guest.stage == .Off { return }
     if s.hidden { if s.far.unseen == 0.0 { s.far.unseen = wall } } else { s.far.unseen = 0.0 }
     let turned = s.far.unseen > 0.0 && wall - s.far.unseen > TURNED
-    if s.far.line != 0u64 && (turned || wall - s.far.heard > DEAF) {
+    if s.far.line != 0u64 && (turned || s.play.deaf(thousandths(wall))) {
         http.finish(mut cmds, s.far.line)
         s.cut(wall)
     }
     if s.far.line == 0u64 && !turned && wall >= s.far.again {
-        s.far.guest.calls()
+        s.play.guest.calls()
         s.far.open = false
-        s.far.heard = wall
+        s.play.stirs(thousandths(wall))
         s.far.line = http.socket(mut cmds, s.kept.ties.address())
     }
 }
@@ -140,16 +118,16 @@ fn App.friends_tick(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
 priv fn App.cut(mut s: App, wall: f64) {
     s.far.line = 0u64
     s.far.open = false
-    s.far.guest.calls()
+    s.play.guest.calls()
     s.far.again = wall + (1u64 << std.num.min<u64>(s.far.tries, 3u64)).to_f64()
     s.far.tries += 1u64
 }
 
 /// What is to be said goes out.
 fn App.friends_say(mut s: App, mut cmds: ui.Cmds<Msg>) {
-    if !s.far.open || s.far.guest.out.len() == 0u64 { return }
-    for words in s.far.guest.out { http.write(mut cmds, s.far.line, words) }
-    s.far.guest.out = []
+    if !s.far.open || s.play.guest.out.len() == 0u64 { return }
+    for words in s.play.guest.out { http.write(mut cmds, s.far.line, words) }
+    s.play.guest.out = []
 }
 
 fn App.on_friends(mut s: App, move what: FriendsMsg, wall: f64, mut cmds: ui.Cmds<Msg>) {
@@ -158,7 +136,7 @@ fn App.on_friends(mut s: App, move what: FriendsMsg, wall: f64, mut cmds: ui.Cmd
         .Code(code) => { s.far.code = code; s.far.why = "" }
         .Weeks(on) => s.far.weeks = on
         .Begins(on) => { s.far.begins = on; s.far.why = "" }
-        .Look => if s.kept.ties.key != "" && s.far.guest.stage == .Off && s.kept.ties.address() != "" { s.reach(.Look) }
+        .Look => if s.kept.ties.key != "" && s.play.guest.stage == .Off && s.kept.ties.address() != "" { s.reach(.Look) }
         .Begin => {
             if s.kept.ties.name.trim() == "" { s.far.why = "Say what the others should call you."; return }
             let server = invitation(s.far.code).server
@@ -190,9 +168,9 @@ fn App.on_friends(mut s: App, move what: FriendsMsg, wall: f64, mut cmds: ui.Cmd
             s.far.again = 0.0
             s.far.passing = pass.clone()
             s.reach(.Enter(invite))
-            s.far.guest.pass = pass
+            s.play.guest.pass = pass
         }
-        .Share => s.far.guest.shares()
+        .Share => s.play.guest.shares()
         .CopyShare => { clipboard.copy(mut cmds, s.share_words()); s.far.copied.mark("share") }
         .Home => s.come_home(false, wall, mut cmds)
         .Part(on) => s.far.parting = on
@@ -200,9 +178,9 @@ fn App.on_friends(mut s: App, move what: FriendsMsg, wall: f64, mut cmds: ui.Cmd
         .Copy => { clipboard.copy(mut cmds, s.invite_words()); s.far.copied.mark("invite") }
         .Line(line, e) => {
             if line != s.far.line { return }
-            s.far.heard = wall
+            s.play.stirs(thousandths(wall))
             match e {
-                .Opened => { s.far.open = true; s.far.guest.opened() }
+                .Opened => { s.far.open = true; s.play.guest.opened() }
                 .Message(words) => s.hear(words, wall, mut cmds)
                 .Closed | .Failed(_) => s.cut(wall)
                 _ => {}
@@ -212,113 +190,55 @@ fn App.on_friends(mut s: App, move what: FriendsMsg, wall: f64, mut cmds: ui.Cmd
 }
 
 priv fn App.hear(mut s: App, words: str, wall: f64, mut cmds: ui.Cmds<Msg>) {
-    match s.far.guest.heard(words) {
+    let was = s.world_was()
+    match s.play.hears(words, thousandths(wall)) {
         .Nothing | .Listed => {}
         .Known => {
             s.far.tries = 0u64
-            if s.far.passing != "" && s.far.guest.pass == "" { s.kept.ties.passed = s.far.passing.clone(); s.kept.ties.name = s.far.guest.name.clone(); s.far.passing = "" }
-            s.kept.ties.key = s.far.guest.key.clone()
+            if s.far.passing != "" && s.play.guest.pass == "" { s.kept.ties.passed = s.far.passing.clone(); s.kept.ties.name = s.play.guest.name.clone(); s.far.passing = "" }
+            s.kept.ties.key = s.play.guest.key.clone()
             s.dirty = true
         }
-        .Entered { land, from } => { s.far.land = .Some(land); s.far.from = from }
-        .World { now, speed, changed } => {
-            let fresh = std.mem.replace(mut s.far.land, .None)
-            if fresh is .Some(land) { s.arrive(land, now, speed, wall, mut cmds) } else { s.follows(now, speed, changed, wall) }
+        .Arrived(from) => {
+            if s.far.place is .None { s.far.place = .Some(s.kept.place.clone()) }
+            s.kept.place = Place { seen: from }
+            s.arrived()
+            s.let_go()
+            if s.danger_place() is .Some(at) { s.go_to(at, 1.8, mut cmds) } else { s.go_home(mut cmds) }
         }
-        .Refused(no) => {
-            s.refusal = why_not(no)
-            s.refuse(no)
-            let now = s.kept.world.now
-            s.follows(now, s.kept.speed, true, wall)
-        }
+        .Back => s.arrived()
+        .Changed => s.tells_since(was, wall)
+        .Refused(no) => { s.refusal = why_not(no); s.refuse(no) }
         .Sorry(why) => {
             s.far.why = why
-            s.far.guest.wish = .Look
-            if s.far.guest.stage != .Inside { s.kept.ties.invite = "" }
+            if s.play.guest.stage != .Inside { s.kept.ties.invite = "" }
         }
-        .Broken => s.far.guest.afresh()
     }
 }
 
-/// The realm that was opened comes on the screen.
-priv fn App.arrive(mut s: App, move land: rules.Land, now: u64, speed: u64, wall: f64, mut cmds: ui.Cmds<Msg>) {
-    let _ = land.lay(s.far.guest.world(land, now).spans)
-    let world = s.far.guest.world(land, now)
-    // After a cut line everything stays as it was in your hands.
-    let back = s.with_friends() && s.kept.ties.invite == s.far.guest.invite
-    if !s.with_friends() { s.far.home = .Some(s.kept.clone()) }
-    s.kept.ties.invite = s.far.guest.invite.clone()
+/// A realm with friends is on the screen: this device goes back into it when it is opened again.
+priv fn App.arrived(mut s: App) {
+    s.kept.ties.invite = s.play.guest.invite.clone()
     s.far.why = ""
     s.dirty = true
-    if back {
-        s.land = land
-        s.kept.world = world
-        s.kept.wall = wall
-        s.kept.speed = speed
-        return
-    }
-    s.kept = Kept { world, speed, wall, seen: s.far.from, graphics: s.kept.graphics, map_hidden: s.kept.map_hidden, drags: s.kept.drags, still_edges: s.kept.still_edges, meter: s.kept.meter, music: s.kept.music, ties: s.kept.ties.clone() }
-    s.land = land
-    s.let_go()
-    if s.danger_place() is .Some(at) { s.go_to(at, 1.8, mut cmds) } else { s.go_home(mut cmds) }
-}
-
-/// The server's world as it is now.
-priv fn App.follows(mut s: App, now: u64, speed: u64, changed: bool, wall: f64) {
-    if !s.with_friends() { return }
-    s.kept.speed = speed
-    // Words are under way for longer or shorter: the soonest of them says best what the hour is.
-    let here = s.kept.world.now.to_f64() + (wall - s.kept.wall) * speed.to_f64()
-    let off = now.to_f64() - here
-    if off > 0.0 || off < -3.0 * speed.to_f64() { s.kept.wall = wall; s.kept.world.now = now }
-    if !changed { return }
-    let mustered = s.mustered()
-    let out: Vec<rules.Horde> = [h.clone() for h in s.kept.world.hordes]
-    s.kept.world = s.far.guest.world(s.land, s.kept.world.now)
-    s.count_folk(out)
-    s.count_fallen(out)
-    s.count_dead(mustered)
-}
-
-/// The clock goes on between two words of the server; what happens is its to say.
-fn App.follow_clock(mut s: App, wall: f64) {
-    let before = s.kept.world.now
-    let speed = std.num.max<u64>(s.kept.speed, 1u64).to_f64()
-    // With the line cut the world stands, soon after.
-    let gone = (std.f64.min(wall, s.far.heard + DEAF) - s.kept.wall) * speed
-    if gone >= 1.0 {
-        let steps = std.f64.floor(gone)
-        s.kept.wall += steps / speed
-        s.kept.world.pass(before + steps.to_u64())
-    }
-    s.lit_at = if s.beat > 0.0 { s.beat - std.f64.max(wall - s.kept.wall, 0.0) } else { 0.0 }
-    s.uncover()
-    s.look_back(before)
 }
 
 /// Back to the realm of your own, as you left it.
 priv fn App.come_home(mut s: App, for_good: bool, wall: f64, mut cmds: ui.Cmds<Msg>) {
-    let .Some(kept) = std.mem.replace(mut s.far.home, .None) else { return }
-    s.far.guest.leaves(for_good)
+    if !s.play.comes_home(for_good) { return }
     s.far.parting = false
-    s.kept = Kept { graphics: s.kept.graphics, map_hidden: s.kept.map_hidden, drags: s.kept.drags, still_edges: s.kept.still_edges, meter: s.kept.meter, music: s.kept.music, ties: Ties { invite: "", ..s.kept.ties.clone() }, ..kept }
-    s.land = s.kept.ground()
+    s.kept.ties.invite = ""
+    s.kept.place = std.mem.replace(mut s.far.place, .None) ?? Place {}
     s.let_go()
     s.catch_up(wall)
     s.go_home(mut cmds)
 }
 
-/// What is saved: your own realm always, with what holds for the device as it is now.
-pub fn App.to_keep(s: App) -> str {
-    let .Some(home) = s.far.home else { return std.json.encode(s.kept) }
-    std.json.encode(Kept { graphics: s.kept.graphics, map_hidden: s.kept.map_hidden, drags: s.kept.drags, still_edges: s.kept.still_edges, meter: s.kept.meter, music: s.kept.music, ties: s.kept.ties.clone(), ..home.clone() })
-}
-
 /// What a friend is sent.
-pub fn App.invite_words(s: App) -> str { if s.far.guest.site == "" { s.far.guest.invite.clone() } else { "${s.far.guest.site}?join=${s.far.guest.invite}" } }
+pub fn App.invite_words(s: App) -> str { if s.play.guest.site == "" { s.play.guest.invite.clone() } else { "${s.play.guest.site}?join=${s.play.guest.invite}" } }
 
 /// What another device of yours is opened with.
-pub fn App.share_words(s: App) -> str { "${s.far.guest.site}?pass=${s.far.guest.shared}&join=${s.far.guest.invite}" }
+pub fn App.share_words(s: App) -> str { "${s.play.guest.site}?pass=${s.play.guest.shared}&join=${s.play.guest.invite}" }
 
 priv fn people_words(names: Vec<str>) -> str {
     let out = ""
@@ -327,7 +247,7 @@ priv fn people_words(names: Vec<str>) -> str {
 }
 
 priv fn App.line_words(s: App) -> str {
-    match s.far.guest.stage {
+    match s.play.guest.stage {
         .Off => ""
         .Calling => if s.far.tries > 1u64 { "The server does not answer. Trying again." } else { "Calling the server" }
         .Greeted | .Inside => ""
@@ -339,13 +259,13 @@ fn App.friends_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     if s.far.why != "" { vein.text(mut v, e, "why", s.far.why, .Footnote, .Red) }
     let line = s.line_words()
     if line != "" { vein.text(mut v, e, "line", line, .Footnote, .Secondary) }
-    if s.with_friends() { s.friends_inside(mut v, e); return }
+    if s.play.with_friends() { s.friends_inside(mut v, e); return }
     vein.section(mut v, e, "you", "", "") { mut v =>
         vein.field(mut v, e, "name", vein.FieldOptions { hint: "Your name", name: "Your name" }, s.kept.ties.name) { move x => .Friends(.Name(move x)) }
     }
-    if s.far.guest.list.len() > 0u64 {
+    if s.play.guest.list.len() > 0u64 {
         vein.section(mut v, e, "mine", "Your realms", "") { mut v =>
-            for m in s.far.guest.list {
+            for m in s.play.guest.list {
                 vein.row(mut v, e, m.invite, vein.Row { title: m.name.clone(), caption: people_words(m.people), value: if m.over { "Over" } else { "Day ${m.day}" }, tap: .Some(.Friends(.Enter(m.invite.clone()))) })
             }
         }
@@ -364,7 +284,7 @@ fn App.friends_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
 }
 
 priv fn App.friends_inside(s: App, mut v: ui.View<Msg>, e: vein.Env) {
-    let g = s.far.guest
+    let g = s.play.guest
     vein.section(mut v, e, "bid", g.title, "Whoever opens the link gets a town of their own. The computer leads the towns nobody has taken.") { mut v =>
         vein.row(mut v, e, "code", vein.Row { title: "Invitation", value: g.invite.clone() })
     }
@@ -376,7 +296,7 @@ priv fn App.friends_inside(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     }
     vein.section(mut v, e, "here", "Who plays", "") { mut v =>
         for h in g.here {
-            vein.row(mut v, e, "at${h.town}", vein.Row { title: if h.town == s.kept.world.me { "${h.name} (you)" } else { h.name.clone() }, caption: s.kept.world.towns[h.town].name.clone(), value: if h.there { "Here" } else { "Away" } })
+            vein.row(mut v, e, "at${h.town}", vein.Row { title: if h.town == s.play.room.world.me { "${h.name} (you)" } else { h.name.clone() }, caption: s.play.room.world.towns[h.town].name.clone(), value: if h.there { "Here" } else { "Away" } })
         }
     }
     vein.section(mut v, e, "out", "", "") { mut v =>

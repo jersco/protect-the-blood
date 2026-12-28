@@ -18,9 +18,6 @@ picture compiles nothing.
 - **Shapes drawn live:** `solid.py` (with `look.c`) makes the buildings, walls and rocks into shapes for the graphics chip,
   `life.py` the wild animals, `folk.py` the townsfolk, soldiers and horses, and `models.py FOLDER [NAME ...]` the figures
   seen up close (king, guards, archers, servants, assassin, outlaws, monsters). `make.sh` does not run these.
-- **Heaps:** what lies where a house or a wall came down. `heaps.film` lets blocks, beams and tiles fall on one another with
-  bloodshot's rigid bodies; `sh carve.sh WORK heaps` writes where they lie into `sculpts/heap_*.glb`, and `sculpt.py` and
-  `python3 solid.py WORK ../assets --only heap` make them shapes.
 - **Siege engines, skeleton:** `python3 engines.py ../assets` makes the ladder, the ram and the tower as one shape in three
   pieces, and `python3 skeleton.py ../assets` what is left of somebody, on the same bones as `folk.py`. `scene/folk` draws
   both with the people.

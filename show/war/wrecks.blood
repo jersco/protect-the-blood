@@ -1,6 +1,6 @@
-/// What is battered and what falls: a house or a section of wall loses its roof and its stones as it is dealt harm, and at
-/// last falls in and lies there. The rules say how much of it is left; here it is broken before the player's eyes, by
-/// `life.Answer.Breaks`, and what breaks off is thrown by physics.
+/// What is battered and what falls: a house or a section of wall stands with blocks knocked out of it, then with its top bitten
+/// off, and at last comes down. The rules say how much of it is left; here it is broken before the player's eyes, by
+/// `life.Answer.Breaks`, and its blocks are thrown by physics (breach.blood).
 ///
 /// Whoever looks at a town says each second what stands there and how much of it is gone (`Field.sees_built`); what was
 /// there a second ago and is no longer has fallen. A wall's fallen sections are said to be down until they are mended.
@@ -18,16 +18,15 @@ pub struct Battered { pub key: u64, pub town: u64, pub what: Built, pub x: f32, 
 /// The key of what stands on a town's tile.
 pub fn built_key(town: u64, tx: u64, ty: u64, wall: bool) -> u64 { (town * 2u64 + (if wall { 1u64 } else { 0u64 })) << 40u64 | ty << 20u64 | tx }
 
-/// Something that breaks: from `from` to `to`, as `life.Answer.Breaks` counts them, since `at` in `secs` seconds.
+/// Something that breaks: from `from` to `to`, as `life.Answer.Breaks` counts them, since `at` in `secs` seconds. If it `fell`,
+/// `from` is how much of it was gone before.
 @derive(Copy)
 struct Wreck { is: Battered, from: f32, to: f32, at: f64, secs: f32, fell: bool = false }
 
-/// Seconds a blow takes to break off what it breaks; seconds something takes to fall in, how long a ruin lies there and
-/// how long the ground takes to close over it.
+/// Seconds a blow takes to break off what it breaks, how long a ruin lies there and how long the ground takes to close over it.
 priv const BREAKS_OFF: f32 = 0.45
-priv const FALLS_IN_SECS: f32 = 2.2
-priv const LIES_IN: f32 = 6.5
-priv const GOES_UNDER: f32 = 4.0
+const LIES_IN: f32 = 6.5
+const GOES_UNDER: f32 = 4.0
 /// What is near this to a burst of fire takes fire, in tiles beyond its own half.
 priv const CATCHES: f32 = 0.9
 /// If more than so many fall in one second, nobody was looking.
@@ -35,9 +34,12 @@ priv const AT_ONCE: u64 = 6u64
 /// Metres upward to a tile of a shape's height.
 priv const HIGH_M: f32 = 2.63
 
+/// How much of it is seen to be gone, for how much the rules say: nothing at first, then blocks out of its face, then a bite out of
+/// its top. Between them only chips fly.
+fn seen_gone(gone: f32) -> f32 { if gone < 0.34 { 0.0 } else if gone < 0.67 { 0.18 } else { 0.60 } }
 /// How much of it is gone to be seen now.
 priv fn Wreck.now(w: Wreck, clock: f64) -> f32 { w.from + (w.to - w.from) * std.num.clamp<f32>((clock - w.at).to_f32() / w.secs, 0.0, 1.0) }
-priv fn Battered.stone(b: Battered) -> bool { match b.what { .Wall(n) => n >= 5u64, .House(_, level) => level >= 2u64 } }
+fn Battered.stone(b: Battered) -> bool { match b.what { .Wall(n) => n >= 5u64, .House(_, level) => level >= 2u64 } }
 
 /// Whether a building burns once it is broken open: most only come down. A hearth or a furnace sets fire to what falls on
 /// it, and of the houses one in five.
@@ -69,51 +71,68 @@ pub fn Field.any_wrecked(s: Field) -> bool { s.wrecks.len() > 0u64 }
 pub fn Field.sees_built(mut s: Field, now: Vec<Battered>, acted: bool, clock: f64) {
     let there: std.Map<u64, u64> = std.Map.new()
     for i in 0..now.len() { there.insert(now[i].key, i) }
-    // What stood there and is gone falls in.
+    let was: std.Map<u64, f32> = std.Map.new()
+    for b in s.stood { was.insert(b.key, b.gone) }
+    // What stood there and is gone comes down.
     let falls: Vec<Battered> = [b for b in s.stood if !there.contains(b.key)]
     let seen = acted && falls.len() <= AT_ONCE
-    let held: std.Map<u64, u64> = std.Map.new()
-    for i in 0..s.wrecks.len() { held.insert(s.wrecks[i].is.key, i) }
-    if seen { for b in falls { s.falls_in(b, held.get_cloned(b.key), clock) } }
+    let down: Vec<Gives> = []
+    if seen { for b in falls { down.push(s.falls_in(b, clock)) } }
     // Those whose house nobody speaks of any more, and that did not fall.
     let left: Vec<Wreck> = []
     for w in s.wrecks {
         let age = (clock - w.at).to_f32()
         if w.fell && w.is.what is .House(_, _) { if age < LIES_IN + GOES_UNDER && !there.contains(w.is.key) { left.push(w) }; continue }
         let .Some(i) = there.get_cloned(w.is.key) else { continue }
-        if now[i].gone > 0.0 || now[i].down { left.push(w) }
+        if seen_gone(now[i].gone) > 0.0 || now[i].down { left.push(w) }
     }
     s.wrecks = left
     let held: std.Map<u64, u64> = std.Map.new()
     for i in 0..s.wrecks.len() { held.insert(s.wrecks[i].is.key, i) }
     for b in now {
         if b.gone <= 0.0 && !b.down { continue }
-        let .Some(i) = held.get_cloned(b.key) else {
-            if acted && !b.down { s.wrecks.push(Wreck { is: b, from: 0.0, to: b.gone, at: clock, secs: BREAKS_OFF }); s.gore.crumbles(b, b.gone, clock); s.sounds(if b.stone() { .Cracks } else { .Splinters }, b.x, b.y, 0.7) }
-            else { s.wrecks.push(Wreck { is: b, from: if b.down { 2.0 } else { b.gone }, to: if b.down { 2.0 } else { b.gone }, at: clock - 100.0, secs: 1.0, fell: b.down }) }
+        let known = held.get_cloned(b.key)
+        if b.down {
+            if known is .Some(i) && s.wrecks[i].fell { continue }
+            if acted { down.push(s.falls_in(b, clock)) }
+            else {
+                let long_ago = Wreck { is: b, from: 0.0, to: 2.0, at: clock - 100.0, secs: 1.0, fell: true }
+                if known is .Some(i) { s.wrecks[i] = long_ago } else { s.wrecks.push(long_ago) }
+            }
+            continue
+        }
+        let more = b.gone - (was.get_cloned(b.key) ?? 0.0)
+        if acted && more > 0.004 { s.gore.crumbles(b, more, clock); s.sounds(if b.stone() { .Cracks } else { .Splinters }, b.x, b.y, 0.7) }
+        let to = seen_gone(b.gone)
+        let .Some(i) = known else {
+            if to > 0.0 { s.wrecks.push(if acted { Wreck { is: b, from: 0.0, to, at: clock, secs: BREAKS_OFF } } else { Wreck { is: b, from: to, to, at: clock - 100.0, secs: 1.0 } }) }
             continue
         }
         let w = s.wrecks[i]
-        if b.down { if !w.fell { if acted { s.falls_in(b, .Some(i), clock) } else { s.wrecks[i] = Wreck { is: b, from: 2.0, to: 2.0, at: clock - 100.0, secs: 1.0, fell: true } } }; continue }
         // Built up again, or mended.
-        if w.fell || b.gone < w.to - 0.002 { s.wrecks[i] = Wreck { is: b, from: b.gone, to: b.gone, at: clock - 100.0, secs: 1.0 }; continue }
-        if b.gone > w.to + 0.004 {
-            s.wrecks[i] = Wreck { is: b, from: w.now(clock), to: b.gone, at: clock, secs: BREAKS_OFF }
-            if acted { s.gore.crumbles(b, b.gone - w.to, clock); s.sounds(if b.stone() { .Cracks } else { .Splinters }, b.x, b.y, 0.7) }
-        }
+        if w.fell || to < w.to { s.wrecks[i] = Wreck { is: b, from: to, to, at: clock - 100.0, secs: 1.0 } }
+        else if to > w.to { s.wrecks[i] = Wreck { is: b, from: w.now(clock), to, at: clock, secs: BREAKS_OFF } }
     }
     s.stood = [b for b in now if !b.down]
     if s.lit.len() > 0u64 { s.lit = [key for key in s.lit if there.contains(key) || s.wrecked(key)] }
+    if down.len() > 0u64 { s.come_down(down, clock) }
 }
 
-/// It falls in: what was left of it comes down in its own dust.
-priv fn Field.falls_in(mut s: Field, b: Battered, held: Option<u64>, clock: f64) {
-    let from = if held is .Some(i) { s.wrecks[i].now(clock) } else { 0.0f32 }
-    let w = Wreck { is: b, from, to: 2.0, at: clock, secs: FALLS_IN_SECS, fell: true }
-    if held is .Some(i) { s.wrecks[i] = w } else { s.wrecks.push(w) }
+/// It comes down, in its own dust. Says what of it there is to fall, and which way.
+priv fn Field.falls_in(mut s: Field, b: Battered, clock: f64) -> Gives {
+    let gone = 0.0f32
+    let w = Wreck { is: b, from: 0.0, to: 2.0, at: clock, secs: b.falls_secs(), fell: true }
+    let held = false
+    for i in 0..s.wrecks.len() {
+        if s.wrecks[i].is.key != b.key { continue }
+        held = true
+        gone = if s.wrecks[i].fell { 0.0 } else { s.wrecks[i].now(clock) }
+        s.wrecks[i] = Wreck { from: gone, ..w }
+    }
+    if !held { s.wrecks.push(w) }
     s.gore.crumbles(b, 0.35, clock)
-    s.gore.rolls_out(b, clock)
     s.sounds(if b.what is .Wall(_) { .WallFalls } else { .HouseFalls }, b.x, b.y)
+    s.gore.rolls_out(b, clock)
     // Where it burned it burns on in its ruin.
     if b.what is .House(_, _) && s.burns(b.key, b.what) {
         for _ in 0..3u64 {
@@ -121,9 +140,11 @@ priv fn Field.falls_in(mut s: Field, b: Battered, held: Option<u64>, clock: f64)
             s.gore.blazes(.BurnsOn, x, y, size, clock + 1.3, secs)
         }
     }
+    let (dx, dy) = s.pressed(b)
+    Gives { is: b, gone, dx, dy }
 }
 
-/// While something falls in, stones and dust come out of it.
+/// While something falls in, dust comes out of it.
 fn Field.wrecks_shed(mut s: Field, clock: f64, secs: f32) {
     for i in 0..s.wrecks.len() {
         let w = s.wrecks[i]
@@ -178,7 +199,6 @@ priv fn Gore.comes_down(mut g: Gore, b: Battered, age: f32, secs: f32, clock: f6
     let size = 0.6 + 0.4 * std.num.min<f32>(b.half_x * b.half_y * 4.0, 5.0)
     let left = std.num.max<f32>(1.0 - age / 1.5, 0.0)
     let top = b.high * HIGH_M * left
-    if g.chance() < secs * 34.0 * size { let up = top * g.chance() + 0.3; g.block(b, up, 3.4) }
     if g.chance() < secs * 26.0 * size {
         let (x, y, dx, dy) = g.place_in(b)
         let k = 0.5 + 0.9 * g.chance()
@@ -189,18 +209,6 @@ priv fn Gore.comes_down(mut g: Gore, b: Battered, age: f32, secs: f32, clock: f6
     }
 }
 
-/// The `n`th heap of what has come down, from `art/heaps.film`: 0 1 of a stone wall, 2 3 of a timber house, 4 5 of one of
-/// stone, 6 of a palisade.
-fn heap_cut(n: u64) -> life.Cut { life.Cut { x: 4250u16 + (n % HEAPS).to_u16(), y: 3994u16, w: 122u16, h: 90u16, foot_x: 61i16, foot_y: 60i16 } }
-const HEAPS: u64 = 7u64
-/// How high the highest is, in points.
-priv const HEAP_HIGH: f32 = 17.0
-
-priv fn Battered.heap(b: Battered) -> u64 {
-    let n = b.key / 7u64 % 2u64
-    match b.what { .Wall(_) => if b.stone() { n } else { 6u64 }, .House(_, _) => if b.stone() { 4u64 + n } else { 2u64 + n } }
-}
-
 /// All that is broken as it is seen, for a world on the ground: lifted with it by whoever asks. `clock` is the engine's.
 pub fn Field.put_wrecks(s: Field, mut out: life.World, f: Frame, clock: f64) {
     for w in s.wrecks {
@@ -208,19 +216,16 @@ pub fn Field.put_wrecks(s: Field, mut out: life.World, f: Frame, clock: f64) {
         let age = (clock - w.at).to_f32()
         let turn = if w.is.what is .House(b, _) { quarter_turn(b.turn) } else { 0.0f32 }
         let (cut, own): (life.Cut, Option<life.Cut>) = match w.is.what { .House(b, level) => { let p = pieces(b, level, b.face(), 3u64); (p.cut, p.own) }, .Wall(n) => (wall_cut(n), wall_own_cut(n)) }
+        if w.fell {
+            if age > CRACKS + w.secs + 0.1 { continue }
+            out.sprites.push(life.Sprite { cut, x, y, turn, begun: in_hour(w.at + CRACKS.to_f64()), spread: w.secs, answers: .Breaks(w.from, w.to, w.is.high) })
+            continue
+        }
         // Long ago it is as it is: the clock of shaders goes round once an hour.
         let from = if age > w.secs + 20.0 { w.to } else { w.from }
-        // The ground closes over what fell: it sinks away, and where it lay is open ground.
-        let sunk = if w.fell { (age - LIES_IN) / GOES_UNDER } else { 0.0f32 }
-        if sunk >= 1.0 { continue }
-        let wide = if w.is.what is .Wall(_) { 0.86f32 } else { std.num.max<f32>(w.is.half_x, w.is.half_y) * 1.08 }
-        let under = if sunk > 0.0 { sunk * sunk * (3.0 - 2.0 * sunk) * (HEAP_HIGH * wide + 2.0) } else { 0.0f32 }
-        out.sprites.push(life.Sprite { cut, x, y, turn, lift: 0.0 - under, begun: std.num.max<f32>((w.at - std.f64.floor(w.at / 3600.0) * 3600.0).to_f32(), 0.01), spread: w.secs, glows: s.burns(w.is.key, w.is.what), answers: .Breaks(from, w.to, w.is.high) })
-        // What came down heaps up under the dust.
-        if w.fell {
-            let up = std.num.clamp<f32>((age - 0.35) / 1.5, 0.0, 1.0)
-            out.sprites.push(life.Sprite { cut: heap_cut(w.is.heap()), x, y: y + 0.5, lift: (up * (2.0 - up) - 1.0) * HEAP_HIGH * wide - under, size: wide })
-        }
-        if own is .Some(coat) && !w.fell { out.sprites.push(life.Sprite { cut: coat, x, y, turn, tint: colour(w.is.town) }) }
+        out.sprites.push(life.Sprite { cut, x, y, turn, begun: in_hour(w.at), spread: w.secs, glows: s.burns(w.is.key, w.is.what), answers: .Breaks(from, w.to, w.is.high) })
+        if own is .Some(coat) { out.sprites.push(life.Sprite { cut: coat, x, y, turn, tint: colour(w.is.town) }) }
     }
 }
+/// The engine's clock as shaders have it, and never quite 0, which means that nothing began.
+priv fn in_hour(clock: f64) -> f32 { std.num.max<f32>((clock - std.f64.floor(clock / 3600.0) * 3600.0).to_f32(), 0.01) }

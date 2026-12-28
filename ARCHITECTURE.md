@@ -103,7 +103,7 @@ in one `show.Field`, and only has to come out the same: whoever the rules fell, 
 | `deaths`, `gore` | last moments, lying there, bones, dust; blood, limbs, sparks and splinters (`osmosis.Litter`) |
 | `gauges` | what is left of each, over their head; of houses and walls `app/army/gauges.blood` says it |
 | `parapet`, `siege` | those up on a wall; ladders, ram and tower, told from the gate |
-| `wrecks` | houses and walls that break (`life.Answer.Breaks`), shed stones and leave a heap |
+| `wrecks`, `breach` | houses and walls that break (`life.Answer.Breaks`): two states of damage, stones and dust at every hit; what falls is let go of as its own blocks, course by course from its top, and lies there (`osmosis.World`) |
 | `heard` | what of all this makes a noise, and where; `app/sound/noises.blood` plays the nearest and weightiest of it |
 
 `app/army/wrecks.blood` says each second what stands and how much of it is gone (`Field.sees_built`), and fades what the map

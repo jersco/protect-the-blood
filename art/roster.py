@@ -203,7 +203,7 @@ def gloom():
 
 
 def wild():
-    out = [Thing('heap.%d' % n, lambda n=n: sculpt.heap(n), (1.4, 0.7, 1.4, 1.0), baked=True) for n in range(sculpt.HEAPS)]
+    out = []
     for i in range(nature.TREES):
         out.append(Thing('tree.%d' % i, lambda i=i: _grown(nature.tree(i)), (1.3, 2.8, 3.0, 0.85)))
     for kind, many, seed in (('peak', PEAKS, 40), ('foothill', FOOTHILLS, 80)):

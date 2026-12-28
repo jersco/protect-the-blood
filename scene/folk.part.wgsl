@@ -634,6 +634,8 @@ fn vs(s: Person, shape: Corner) -> Varying {
     }
     // Their swords are made longer than one could swing.
     if (b == 13u && kind >= 52 && kind < 60) { p.y = 0.462 + (p.y - 0.462) * 0.72; }
+    // A shaft is never thinner than a pixel, or it would break up into dots from afar.
+    if (b == 13u) { p += shape.n.xyz * clamp(0.6 / (s.place.w * door.zoom * door.scale) - 0.0088, 0.0, 0.02); }
     var h: Hung;
     var g: Hung;
     let w = f32(shape.b.z) / 255.0;
@@ -663,6 +665,9 @@ fn vs(s: Person, shape: Corner) -> Varying {
     let screen = on_screen(on) - vec2<f32>(0.0, high * door.zoom);
     out.position = door_place(screen);
     out.position.z = how_deep(on, high);
+    // What is worn over all else (an apron and a jerkin, a tabard and plate) counts a little nearer about the hips, so that
+    // the cloth under it does not come through where both bend.
+    if ((piece == 2u || piece == 3u) && b < 20u) { out.position.z -= 0.010 * (1.0 - smoothstep(0.60, 0.70, rest.y)) * s.place.w / how_far(); }
     out.n = vec4<f32>(normalize(vec3<f32>((m.x + m.y) * 0.70710678, (m.y - m.x) * 0.70710678, h.n.y)), shape.n.w);
     out.c = lit(min(shape.c.rgb * 2.0 * dyed(shape.d.x, s, seed), vec3<f32>(1.0)));
     if (shape.d.x == 11u) { out.c = crafts(craft) * (0.85 + 0.15 * sin(door.time * 7.0 + seed * 50.0)) * select(1.0, 1.6, doing.casts); }

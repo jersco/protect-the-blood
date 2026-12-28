@@ -86,12 +86,34 @@ land lets go of a part by putting a new one in its place, so nothing can be forg
 
 ## A fight in sight
 
-The rules say who fights, how many are left and how long it lasts; they know no single soldier. Who strikes whom is for the eye:
+The rules say who fights, how many are left and how long it lasts; they know no single soldier. All else is made for the eye
+in one `show.Field`, and only has to come out the same: whoever the rules fell, falls by the next blow.
 
-1. `App.to_the_field` (`app/army/field.blood`) tells each second who is in a fight that is seen: soldiers, beasts and townsfolk.
-2. `show.Field` (`show/war/field.blood`) finds each of them somebody to fight, moves them, and lets as many fall as the rules say.
-   Bodies that push past each other are `life.Body`; how they hold themselves is `scene/pose.blood`, from the keyframes in `art/moves`.
-3. `App.frame` moves it on picture by picture (`life.frame_live`), without drawing the map anew.
+1. `App.to_the_field` (`app/army/field.blood`) tells it each second who is in a fight that is seen: soldiers, beasts and the
+   townsfolk who stand up to them, and what nobody goes through there (`life.Blocks`).
+2. `App.frame` moves it on (`Field.goes_on`) and draws it picture by picture (`life.frame_live`, `Field.put`), without
+   drawing the map anew. `files_now` and `folk_now` tell the map where its people are by then.
+
+| In `show/war/` | What it does |
+|---|---|
+| `field`, `minds`, `blows` | who is in it; the lines, whom each goes for and how; strikes, hits and falls |
+| `horde`, `mob` | what comes by night, and the townsfolk who meet it |
+| `missiles`, `fire`, `casting` | arrows, thrown fire, sorcery; what a spell does waits as a `Doom` for its time |
+| `deaths`, `gore` | last moments, lying there, bones, dust; blood, limbs, sparks and splinters (`osmosis.Litter`) |
+| `gauges` | what is left of each, over their head; of houses and walls `app/army/gauges.blood` says it |
+| `parapet`, `siege` | those up on a wall; ladders, ram and tower, told from the gate |
+| `wrecks` | houses and walls that break (`life.Answer.Breaks`), shed stones and leave a heap |
+
+`app/army/wrecks.blood` says each second what stands and how much of it is gone (`Field.sees_built`), and fades what the map
+has of it. Fire and spells are `life.Flare`s: Life has their picture books.
+
+How a body holds itself is worked out once for each person (`scene/pose.blood`): standing, walking and work in `doing`, blows
+and falls from `art/moves` (`moves.gen.blood`), a horse and rider in `riding`. `footing` keeps feet where they were put,
+`flow` carries one movement into the next, `dying` is the last thing done on one's feet, `limp` hands the limbs to physics
+(`osmosis.Doll`) and back. `scene/folk.blood` puts them all into the draw, skeletons and the engines of a siege among them.
+
+`arena/` is a practice ground without the game: a few on each side, with walls and trees, run as fast as it goes.
+`workshop/arena.mjs` draws what it wrote and judges how they move: pressed, jerky, idle, too close.
 
 ## What is known of the land
 

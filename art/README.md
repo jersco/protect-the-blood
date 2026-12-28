@@ -18,6 +18,16 @@ picture compiles nothing.
 - **Shapes drawn live:** `solid.py` (with `look.c`) makes the buildings, walls and rocks into shapes for the graphics chip,
   `life.py` the wild animals, `folk.py` the townsfolk, soldiers and horses, and `models.py FOLDER [NAME ...]` the figures
   seen up close (king, guards, archers, servants, assassin, outlaws, monsters). `make.sh` does not run these.
+- **Heaps:** what lies where a house or a wall came down. `heaps.film` lets blocks, beams and tiles fall on one another with
+  bloodshot's rigid bodies; `sh carve.sh WORK heaps` writes where they lie into `sculpts/heap_*.glb`, and `sculpt.py` and
+  `python3 solid.py WORK ../assets --only heap` make them shapes.
+- **Siege engines, skeleton:** `python3 engines.py ../assets` makes the ladder, the ram and the tower as one shape in three
+  pieces, and `python3 skeleton.py ../assets` what is left of somebody, on the same bones as `folk.py`. `scene/folk` draws
+  both with the people.
+- **Moves:** how people walk, stand on guard, strike and fall is written in `moves/` (`steps.js`, `fights.js`, on the body of
+  `rig.js`); `node art/moves/export.mjs`, from the game's folder, writes `../scene/moves.gen.blood`.
+- **The people's corners:** after `folk.py`, `heavies.py` or `mages.py` changed them, the forge's copies must follow:
+  `node workshop/forge/store.mjs` (see Adaptions below).
 - **Sculptures and dead trees:** `sculpt.film` carves the weeping saint, the gargoyle, the hand, the drowned cathedral, the
   basin of blood and three dead trees out of distance fields with bloodshot's own mesher and thins them; `sh carve.sh WORK
   [NUMBER …]` writes them into `sculpts/*.glb` in half a minute, and `sculpt.py` lays the stuffs of the land on them. Then

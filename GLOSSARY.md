@@ -65,6 +65,30 @@ _Avoid_: fight (for that)
 
 **Truce**: hours in which nobody may attack a town that lost much while its ruler was away.
 
+## A fight in sight
+
+**Field**: all that is seen of the fights now going on, and of what they break.
+
+**Siege**: a wall that is stormed, as it is seen.
+_Avoid_: assault (where a player can read it)
+
+**Engine**: a ladder, a ram or a tower that is brought against a wall. It fights nobody.
+
+**Parapet**: the walk on top of a wall, where soldiers can stand.
+
+**Throe**: the last thing somebody does on their own feet who does not drop at once.
+
+**Doom**: what a spell is about to do there, waiting for its time.
+
+**Gauge**: the bar over a fighter, a house, a wall or a company that shows how much is left.
+_Avoid_: health bar, HP (where a player can read it)
+
+**Wreck**: a house or a section of wall that is broken or has fallen in.
+
+**Heap**: what lies where a wreck fell.
+
+**Practice ground**: the arena: small fights run without the game about them, to see how people move.
+
 ## Time and playing
 
 **Order**: anything a town can be told to do. It is refused for a reason or carried out.

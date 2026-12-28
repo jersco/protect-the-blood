@@ -83,24 +83,30 @@ priv fn App.army_part(s: App, mut v: ui.View<Msg>, e: vein.Env, to: rules.Place)
     }
 }
 
+/// What is offered is another; or it is sent to a town.
+pub enum Barter { Deals(Deal), Send(u64) }
+
+fn App.on_barter(mut s: App, what: Barter) {
+    match what {
+        .Deals(d) => s.sheets.deal = d
+        .Send(to) => {
+            let d = s.sheets.deal
+            if s.give(.Trade(to, rules.goods(res_at(d.give), d.some), rules.goods(res_at(d.want), d.ask))) { s.sheets.panel = .Closed }
+        }
+    }
+}
+
 priv fn App.trade_part(s: App, mut v: ui.View<Msg>, e: vein.Env, to: u64) {
     let town = s.town()
     let d = s.sheets.deal
     let (give, want) = (res_at(d.give), res_at(d.want))
     vein.section(mut v, e, "trade", "Trade", "They take it if what you bring is worth a tenth more to them, and they can spare the rest.") { mut v =>
-        if town.iron_shown(s.world().now) {
-            vein.picker(mut v, e, "give", ["Wood", "Food", "Stone", "Gold", "Iron"], d.give, { i => .Give(i) })
-        } else {
-            vein.picker(mut v, e, "give", ["Wood", "Food", "Stone", "Gold"], d.give, { i => .Give(i) })
-        }
+        let goods: Vec<str> = if town.iron_shown(s.world().now) { ["Wood", "Food", "Stone", "Gold", "Iron"] } else { ["Wood", "Food", "Stone", "Gold"] }
+        vein.picker(mut v, e, "give", goods, d.give, { i => .Barter(.Deals(Deal { give: i, ..d })) })
         let have = town.has(give, s.world().now)
-        vein.stepper(mut v, e, "some", "Bring ${d.some} ${res_name(give)}", d.some.to_i64(), { n => .GiveSome(n) }, vein.StepSpec { min: 0i64, max: std.num.max<u64>(have, d.some).to_i64(), by: 50i64, name: "Bring" })
-        if town.iron_shown(s.world().now) {
-            vein.picker(mut v, e, "want", ["Wood", "Food", "Stone", "Gold", "Iron"], d.want, { i => .Want(i) })
-        } else {
-            vein.picker(mut v, e, "want", ["Wood", "Food", "Stone", "Gold"], d.want, { i => .Want(i) })
-        }
-        vein.stepper(mut v, e, "ask", "For ${d.ask} ${res_name(want)}", d.ask.to_i64(), { n => .AskSome(n) }, vein.StepSpec { min: 0i64, max: 2000i64, by: 50i64, name: "For" })
+        vein.stepper(mut v, e, "some", "Bring ${d.some} ${res_name(give)}", d.some.to_i64(), { n => .Barter(.Deals(Deal { some: std.num.max<i64>(n, 0i64).to_u64(), ..d })) }, vein.StepSpec { min: 0i64, max: std.num.max<u64>(have, d.some).to_i64(), by: 50i64, name: "Bring" })
+        vein.picker(mut v, e, "want", goods, d.want, { i => .Barter(.Deals(Deal { want: i, ..d })) })
+        vein.stepper(mut v, e, "ask", "For ${d.ask} ${res_name(want)}", d.ask.to_i64(), { n => .Barter(.Deals(Deal { ask: std.num.max<i64>(n, 0i64).to_u64(), ..d })) }, vein.StepSpec { min: 0i64, max: 2000i64, by: 50i64, name: "For" })
         let load = rules.goods(give, d.some)
         let no = s.world().refusal(s.play.land, s.world().me, .Trade(to, load, rules.goods(want, d.ask)))
         let carts = rules.carts_for(load)
@@ -108,7 +114,7 @@ priv fn App.trade_part(s: App, mut v: ui.View<Msg>, e: vein.Env, to: u64) {
             title: if carts == 1u64 { "Send a cart" } else { "Send $carts carts" }
             caption: if no is .Some(why) { why_not(why) } else { s.road_words(.Town(to), rules.Troops {}) }
             picture: .Image(picture_of("cart"))
-            tap: if no is .None { .Some(.Trade(to)) } else { .None }
+            tap: if no is .None { .Some(.Barter(.Send(to))) } else { .None }
         })
     }
 }
@@ -165,7 +171,7 @@ pub fn App.neighbours(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     vein.section(mut v, e, "fights", "Battles", "") { mut v =>
         for k in mine {
             let r = w.reports[k]
-            vein.row(mut v, e, "fight${r.id}", vein.Row { title: s.fight_title(r), caption: "${wait_words(w.now.saturating_sub(r.at) / s.play.speed())} ago", tap: .Some(.Watch(r.id)) })
+            vein.row(mut v, e, "fight${r.id}", vein.Row { title: s.fight_title(r), caption: "${wait_words(w.now.saturating_sub(r.at) / s.play.speed())} ago", tap: .Some(.Watch(.On(r.id))) })
         }
     }
 }
@@ -223,10 +229,37 @@ pub fn App.news_card(s: App, mut v: ui.View<Msg>, e: vein.Env, id: u64) {
     let .Some(k) = show.report_at(s.world(), id) else { return }
     let r = s.world().reports[k]
     let ago = wait_words(s.world().now.saturating_sub(r.at) / s.play.speed())
-    tell_line(mut v, e, Telling { key: "news", picture: "spearman", words: s.fight_title(r), detail: "$ago ago", go: .Some(.Watch(id)), act: "Watch", acts: .Watch(id), hide: .Read(id) })
+    tell_line(mut v, e, Telling { key: "news", picture: "spearman", words: s.fight_title(r), detail: "$ago ago", go: .Some(.Watch(.On(id))), act: "Watch", acts: .Watch(.On(id)), hide: .Watch(.Seen(id)) })
 }
 
 /// Under the fight as it is watched: where it stands, and at the end what came of it.
+/// A fight that is over, looked at again, by its report's number: begun, marked as seen, its next step (of the watching
+/// with that number), and the end of it.
+pub enum Watching { On(u64), Seen(u64), Beat(u64), Done }
+
+fn App.on_watching(mut s: App, what: Watching, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .On(id) => {
+            s.hand = Hand {}
+            s.sheets.panel = .Closed
+            s.played.watching = .Some(show.Watch { report: id, round: 0u64 })
+            s.played.run += 1u64
+            // The march in takes longer than a round.
+            cmds.after(std.time.millis(2000i64), .Watch(.Beat(s.played.run)))
+            s.kept.place.read = std.num.max<u64>(s.kept.place.read, id)
+            s.dirty = true
+        }
+        .Seen(id) => { s.kept.place.read = id; s.dirty = true }
+        .Beat(run) => if run == s.played.run && s.played.watching is .Some(watch) && show.report_at(s.play.room.world, watch.report) is .Some(k) {
+            if watch.round <= show.verdict(s.play.room.world.reports[k]) {
+                s.played.watching = .Some(show.Watch { round: watch.round + 1u64, ..watch })
+                cmds.after(std.time.millis(900i64), .Watch(.Beat(run)))
+            }
+        }
+        .Done => s.played.watching = .None
+    }
+}
+
 pub fn App.watch_card(s: App, mut v: ui.View<Msg>, e: vein.Env, watch: show.Watch) {
     let .Some(k) = show.report_at(s.world(), watch.report) else { return }
     let r = s.world().reports[k]
@@ -264,8 +297,8 @@ pub fn App.watch_card(s: App, mut v: ui.View<Msg>, e: vein.Env, watch: show.Watc
             }
         }
         let keys: Vec<Key> = []
-        if over { keys.push(Key { key: "again", words: "Watch again", said: "Watch again", tap: .Watch(watch.report) }) }
-        keys.push(Key { key: "done", words: "Done", said: "Done", tap: .Done, strong: true })
+        if over { keys.push(Key { key: "again", words: "Watch again", said: "Watch again", tap: .Watch(.On(watch.report)) }) }
+        keys.push(Key { key: "done", words: "Done", said: "Done", tap: .Watch(.Done), strong: true })
         key_row(mut v, e, "do", keys)
     }
 }

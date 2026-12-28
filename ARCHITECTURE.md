@@ -57,6 +57,23 @@ carries an order out at once so that nothing waits, and takes the server's word 
 4. `World.advance` moves time from one event to the next. There are no ticks: a world nobody looks at costs nothing, and it comes out the
    same whether it is run in one go or a second at a time.
 
+## A tap's way
+
+`App.update` (`app/app.blood`) only sends on. Each subject has its own message and answers it in its own file:
+
+| Message | Says | Answered by |
+|---|---|---|
+| `Tapped` | a tap on the map; `App.at` finds once what lies under it (`Hit`) | `App.on_tap`, `app/hud/tapped.blood` |
+| `Order`, `Decide` | an order as the rules know it | `App.give` |
+| `Town` | who works where, what is trained | `App.on_town`, `app/town/hands.blood` |
+| `Board`, `Masonry` | what is being placed, and walls | `app/build/` |
+| `Troops`, `Workers` | those chosen on the map | `app/army/orders.blood`, `app/town/workers.blood` |
+| `Barter`, `Watch` | goods for goods, and a fight looked at | `app/army/warroom.blood` |
+| `Roam`, `Fray`, `Inside` | a hero on the land, a fight in a house, looking into one | `app/wilds/`, `app/army/`, `app/house/` |
+| `Go` | the eye sent somewhere | `App.goes`, `app/eye.blood` |
+| `Set` | how the player wants the game | `App.sets`, `app/saved.blood` |
+| `Friends` | playing with friends | `app/friends.blood` |
+
 ## What the app keeps
 
 `App` (`app/app.blood`) has the `Play`, what is saved, the picture of the map, and what the player is at, in parts that

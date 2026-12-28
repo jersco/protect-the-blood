@@ -75,7 +75,7 @@ street between, or a patch of fields, with what is left of the stores counted do
 it, or Build, puts it down (where nothing will go it shakes its head), and for eight seconds Undo takes it back. A mouse carries it and clicks; arrows, Return and
 Escape do the same from the keys. Nothing turns: every building has one face. The board and the building seen through
 are sprites under the map's camera that walk from tile to tile, so nothing is drawn anew while they glide or the map
-moves (`placing.blood`; the board's pieces are `art/board.py`).
+moves (`app/build/`; the board's pieces are `art/board.py`).
 
 **The wall** runs eleven tiles out from the middle of the town, with a gate in each side; towns build inside it and
 villagers walk through the gates. That ring is what the computer's towns put up. A player **draws** theirs

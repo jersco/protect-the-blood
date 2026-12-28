@@ -36,6 +36,6 @@ so use 24 worlds for them. `raiding/` tells one town's nights in words.
 ## What came of it for the player
 - **Visitors** (`rules/wilds/callers.blood`; `app/wilds/gate.blood`, `show/people/visitors.blood`): traders, swords for hire, people looking for a home, a
   hunter, a monk, a feast, and heralds who ask for tribute before their lord comes. They walk up to the gate and wait.
-- **Dens** (`dens.blood`): each lair looks like who lives there, and a red ring is round those that come tonight.
+- **Dens** (`app/wilds/dens.blood`): each lair looks like who lives there, and a red ring is round those that come tonight.
 - **Pay** (`rules/town/pay.blood`): the first twelve soldiers serve for nothing, four others cost two gold an hour, a swordsman
   counts twice and a knight three times. Without gold one of them goes home at every meal, and one more for each forty.

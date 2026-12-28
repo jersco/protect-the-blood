@@ -1,7 +1,7 @@
 """Makes the buildings, walls, sites, ruins and rocks as shapes the game turns before the eye, from the same models the
 sheet is drawn from.
 
-    python3 solid.py WORK ASSETS TABLE_BLOOD [--only PREFIX]
+    python3 solid.py WORK ASSETS [--only PREFIX]
 
 Of each model only what can be seen from the game's height is kept, first what shows most; each corner knows how open the
 sky over it is and how high the sun must stand to reach it. Life's `shapes.wgsl` draws them."""
@@ -441,56 +441,10 @@ for name, make in WOOD.items():
     THINGS[name] = roster.Thing(name, lambda make=make: make(0), (1.3, 2.8, 3.0, 0.85))
 # The same shape as another, in another stone.
 SAME = {'hall_sand.%d' % a: 'hall.%d' % a for a in roster.AGES}
-# What each kind that solid.py brought after the others adds to the table of shapes: its look and its cloth, by age.
-ENTRIES = {
-    'smelter': ['        s.shape(smelter_aged_look(age), "solids/smelter.$a")',
-                '        s.cloth(smelter_aged_own(age))'],
-    'smithy': ['        s.shape(smithy_aged_look(age), "solids/smithy.$a")',
-               '        s.cloth(smithy_aged_own(age))'],
-    'orchard': ['        s.shape(orchard_aged_look(age), "solids/orchard.$a")'],
-    'piggery': ['        s.shape(piggery_aged_look(age), "solids/piggery.$a")',
-                '        s.cloth(piggery_aged_own(age))'],
-    'bakery': ['        s.shape(bakery_aged_look(age), "solids/bakery.$a")',
-               '        s.cloth(bakery_aged_own(age))'],
-    'granary': ['        s.shape(granary_aged_look(age), "solids/granary.$a")',
-                '        s.cloth(granary_aged_own(age))'],
-    'market': ['        s.shape(market_aged_look(age), "solids/market.$a")',
-               '        s.cloth(market_aged_own(age))'],
-    'armoury': ['        s.shape(armoury_aged_look(age), "solids/armoury.$a")',
-                '        s.cloth(armoury_aged_own(age))'],
-    'sanctum': ['        s.shape(sanctum_aged_look(age), "solids/sanctum.$a")',
-                '        s.cloth(sanctum_aged_own(age))'],
-}
-ANCHOR = '        s.cloth(store_aged_own(age))\n'
-
-
-def write_table(path, kinds, stuffs):
-    """Adds the shapes just built to TABLE_BLOOD, leaving every other byte of it as it was; only the count of stuffs
-    is brought up to date."""
-    if not os.path.exists(path):
-        return
-    text = open(path).read()
-    text = re.sub(r'(priv const STUFFS: u32 = )\d+(u32)', lambda m: '%s%du32' % (m.group(1), stuffs), text, count=1)
-    block = ''
-    for kind in ENTRIES:
-        lines = ENTRIES[kind]
-        if kind in kinds or any(line.strip() in text for line in lines):
-            block += '\n'.join(lines) + '\n'
-    if block:
-        for lines in ENTRIES.values():
-            for line in lines:
-                text = text.replace(line + '\n', '')
-        if ANCHOR in text:
-            text = text.replace(ANCHOR, ANCHOR + block, 1)
-        else:
-            text = text.replace('    s.done()\n', block + '    s.done()\n', 1)
-        with open(path, 'w') as f:
-            f.write(text)
-
 
 def main():
-    work, assets, table = sys.argv[1:4]
-    only = tuple(sys.argv[5].split(',')) if len(sys.argv) > 5 and sys.argv[4] == '--only' else ''
+    work, assets = sys.argv[1:3]
+    only = tuple(sys.argv[4].split(',')) if len(sys.argv) > 4 and sys.argv[3] == '--only' else ''
     os.makedirs(work, exist_ok=True)
     library()
     things = [n for n in THINGS if n.startswith(only)]
@@ -529,8 +483,7 @@ def main():
         art.save(os.path.join(assets, 'solids.webp'), quality=84, alpha_quality=70, method=6, exact=True)
         with open(known, 'w') as f:
             json.dump({'names': names, 'across': across, 'down': down}, f)
-    write_table(table, [n.split('.')[0] for n in done], len(base))
-    print(len(done), 'shapes,', total, 'bytes,', os.path.getsize(os.path.join(assets, 'solids.webp')), 'of pictures;', names)
+    print(len(base), 'stuffs (`STUFFS` in show/pieces/solids.blood),', len(done), 'shapes,', total, 'bytes,', os.path.getsize(os.path.join(assets, 'solids.webp')), 'of pictures;', names)
 
 
 if __name__ == '__main__':

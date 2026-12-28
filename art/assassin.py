@@ -191,9 +191,9 @@ def mantle(rows, n, jag, seed, name, k):
 mantle([(1.520, .082, .090, -.008), (1.496, .120, .108, -.012), (1.462, .172, .124, -.014), (1.405, .206, .142, -.018), (1.325, .216, .160, -.022)], 24, .085, 4, 'mantle', .55)
 # On the shoulders, over the mantle: two small jagged plates, and claws that bend up from them.
 for i, (y, reach, lift) in enumerate(((1.462, .150, .045), (1.425, .165, .010))):
-    m.add(flare(V(.120, y, -.014), X, Z, reach, .95, 1.25, .060, lift, .034, 41 + i, 7, .008), lambda i, j, p: (CHEST, ARM_L, .45), iron(), 1.3, mirror=True, name='plate', crease=26)
+    m.add(flare(V(.120, y, -.014), X, Z, reach, .95, 1.25, .060, lift, .034, 41 + i, 7, .008), lambda i, j, p: (CHEST, ARM_L, .45), iron(base=rgb(36, 36, 41)), 1.3, mirror=True, name='plate', crease=26, edge=.35)
 for z, up in ((.045, .095), (-.030, .130), (-.095, .090)):
-    m.add(claw([V(.205, 1.445, z), V(.245, 1.470 + up * .3, z * 1.2), V(.250, 1.460 + up, z * 1.3)], .015, 5), lambda i, j, p: (CHEST, ARM_L, .45), iron(), 1.2, mirror=True, name='claw', key='claw', crease=30)
+    m.add(claw([V(.205, 1.445, z), V(.245, 1.470 + up * .3, z * 1.2), V(.250, 1.460 + up, z * 1.3)], .015, 5), lambda i, j, p: (CHEST, ARM_L, .45), iron(base=rgb(36, 36, 41)), 1.2, mirror=True, name='claw', key='claw', crease=30, edge=.5)
 RAG = 170    # a strip's corner says how far aside of its middle it lies, in millimetres from this
 LONG = 3.0   # what a whole turn of the cloth's own number is in metres (figures.wgsl, CLOTH_LONG)
 def rag(base, seed, holes=1.0):

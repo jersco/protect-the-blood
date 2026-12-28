@@ -99,7 +99,7 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
         let g = grain(p * 24.0 + v.own.w * 30.0);
         let blow = floor(p * 58.0 + vec3<f32>(g, grain(p * 31.0), grain(p * 27.0 + vec3<f32>(3.0, 1.0, 2.0))) * 2.2);
         n = normalize(n + (vec3<f32>(speck(blow), speck(blow + 13.0), speck(blow + 29.0)) - 0.5) * 0.34 * some);
-        own *= (0.70 + 0.50 * grain(p * 62.0)) * (0.88 + 0.24 * speck(blow + 7.0));
+        own *= (0.70 + 0.50 * grain(p * 62.0)) * mix(1.0, 0.88 + 0.24 * speck(blow + 7.0), some);
         own = mix(own, vec3<f32>(0.070, 0.036, 0.021) * (0.4 + g), smoothstep(0.52, 0.86, grain(p * 21.0 + v.own.w * 11.0)) * 0.55);
         own = mix(own, vec3<f32>(0.012, 0.011, 0.011), smoothstep(0.42, 0.20, g) * 0.60);
         if (near_ > 0.0) {

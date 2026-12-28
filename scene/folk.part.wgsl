@@ -455,7 +455,7 @@ fn dyed(what: u32, s: Person, seed: f32) -> vec3<f32> {
     if (what == 7u) {
         let k = fract(seed * 9.1);
         // Black from the forge, blacker, or gone brown.
-        return select(select(vec3<f32>(0.25, 0.25, 0.265), vec3<f32>(0.185, 0.185, 0.20), k > 0.50), vec3<f32>(0.27, 0.225, 0.19), k > 0.85);
+        return select(select(vec3<f32>(0.30, 0.30, 0.32), vec3<f32>(0.235, 0.235, 0.25), k > 0.50), vec3<f32>(0.32, 0.265, 0.225), k > 0.85);
     }
     if (what == 8u) { return towns(s.tint.rgb); }
     let k = fract(seed * 17.3);

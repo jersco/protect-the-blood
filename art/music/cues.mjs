@@ -30,7 +30,6 @@ call('on-goods', small, (s) => { for (const [at, h] of [[0, 2900], [0.12, 3500],
 call('on-ring', { ...big, loud: -20 }, (s) => { 'd5 e5 ab5 bb5 e6 d6 ab5 bb5'.split(' ').forEach((n, i) => s.put('glass', i * 0.3, 1, 440 * 2 ** (({ d5: 74, e5: 76, ab5: 80, bb5: 82, e6: 88, d6: 86 })[n] / 12 - 69 / 12), { db: -18, a: 2.2, b: 0.4, pan: (i % 3) - 1 })); voice(s, 0.5, 'd5+ab5:4', { db: -21, a: 4, b: 2, rise: 0.5 }); s.put('bronze', 0, 5, 62, { db: -26 }) })
 call('on-found', small, (s) => { harp(s, 0, 'a3 d4 e4 a4:3', { unit: 0.33, db: -13 }); flute(s, 0.9, 'd5:0.5 e5:2', { db: -18 }) })
 call('on-truce', big, (s) => { s.pad('sing', 0, 'Gm:2 D:4', { voices: 4, about: 58, db: -15, a: 0, b: 1 }); s.bass('pipe', 0, 'Gm:2 D:4', { floor: 38, db: -24, a: 3, over: 0.02 }); bells(s, 2, 'd5', { db: -22, a: 4 }) })
-call('on-rank', big, (s) => { horn(s, 0, 'd3:0.5 a3:0.5 d4:2', { db: -12, b: 0.3 }); hit(s, 1, -9, 48, 1.3); s.pad('sing', 1, 'Dm:2', { voices: 4, about: 63, db: -16, rise: 0.15 }); clink(s, 1, 2100, -20, 1.2) })
 call('on-refused', { ...tap, loud: -23 }, (s) => { bassLute(s, 0, 'd3:0.4 c#3:1', { db: -10, a: 0.75 }); knock(s, 0, 150, -16, 0.12) })
 
 // ---- What is chosen ----
@@ -54,7 +53,6 @@ call('at-armoury', tap, (s) => { s.put('wind', 0, 0.8, 3000, { db: -20, a: 1.9, 
 call('at-sanctum', { ...tap, hall: [3.4, -8] }, (s) => { for (const [at, h] of [[0, 1175], [0.25, 1661], [0.5, 1865]]) s.put('glass', at, 1, h, { db: -17, a: 1.6, b: 0.4, pan: at * 2 - 0.5 }); voice(s, 0.2, 'd4+ab4:2', { db: -17, a: 4, b: 2 }) })
 call('at-shrine', { ...tap, hall: [4, -7] }, (s) => { monks(s, 0, 'd3+a3:2.5', { db: -13 }); bells(s, 0, 'd5', { db: -20, a: 3 }) })
 call('at-fire', tap, (s) => { lute(s, 0, 'd3+a3+d4+f4:2', { db: -11, roll: 0.03 }); const f = frame(s, -17); f(0, 3); f(0.75, 0); f(1, 0); s.put('wind', 0, 2, 700, { db: -25, a: 1.3, rise: 0.2, over: 0 }) })
-call('at-people', { ...tap, loud: -27 }, (s) => lute(s, 0, 'a4:0.3 d5:1', { db: -12 }))
 call('at-troops', { ...tap, loud: -25 }, (s) => { hit(s, 0, -10, 78, 0.35); hit(s, 0.3, -13, 92, 0.25); clink(s, 0.3, 1900, -26, 0.35) })
 call('at-king', { ...tap, hall: [2.4, -11], loud: -22 }, (s) => { horn(s, 0, 'd3:0.5 a3:0.25 d4:1.5', { db: -12, b: 0.3 }); hit(s, 0.75, -11, 52) })
 call('at-assassin', { ...tap, hall: [2.8, -10], loud: -24 }, (s) => { viol(s, 0, 'd4:0.4 eb4:0.3 ab3:1.4', { db: -13 }); s.put('wind', 0, 1.6, 2600, { db: -24, a: 0.4, rise: 0.3, over: 0 }) })

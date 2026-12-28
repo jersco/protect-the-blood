@@ -23,7 +23,7 @@ folder brings it into the game.
 
     Workspace { toolchain: "0.0.23", members: ["pkg/audio", "pkg/audio/sfx", "src"] }
 
-with `bodies/` as `src`, then `blood build src -o bodies` and `./bodies PACK`, which writes a WAV for each variation.
+with `bodies/` as `src` and its two files named `.blood` instead of `.film` (or this game would take them for its own), then `blood build src -o bodies` and `./bodies PACK`, which writes a WAV for each variation.
 
 ## Without a gap
 

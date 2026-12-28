@@ -1,0 +1,231 @@
+/// The marks over the map: rings and lights on those chosen, the thing picked and the waves of what was just put down.
+namespace realm
+
+/// How many points across the ring round one on foot is, and round a rider; and the pixels of the sheet marks are given for.
+const RING_WIDE: f32 = 33.0
+priv fn ring_wide(s: life.Sprite) -> f32 { if show.rides(s.cut) { 32.0 } else { 17.0 } }
+const MARK_PX: f32 = 0.17f32
+const OWN_MARK: ui.Color = ui.Color { r: 1.0, g: 0.93, b: 0.68, a: 1.0 }
+const FOE_MARK: ui.Color = ui.Color { r: 1.0, g: 0.36, b: 0.26, a: 1.0 }
+const WILD_MARK: ui.Color = ui.Color { r: 0.93, g: 0.95, b: 0.88, a: 1.0 }
+const GOAL_MARK: ui.Color = ui.Color { r: 0.62, g: 0.95, b: 0.55, a: 1.0 }
+
+/// The door's clock as it was when `what` last changed; under 0 while it is as it was at first.
+priv fn since<Msg>(mut v: ui.View<Msg>, key: str, what: u64) -> f32 {
+    let kept = v.kept(key, 3u64)
+    let short = (what % 16777213u64).to_f32()
+    if kept[1u64] == 0.0 { kept[0u64] = short; kept[1u64] = 1.0; kept[2u64] = -1.0 }
+    else if kept[0u64] != short { kept[0u64] = short; kept[2u64] = (v.now() % 3600.0).to_f32() }
+    let came = kept[2u64]
+    v.keep(key, move kept)
+    came
+}
+
+/// The waves from what was put down last, for a sheet whose pixels are `px` points, while they run.
+fn App.waves_now(s: App, mut v: ui.View<Msg>, px: f32) -> Vec<life.Sprite> {
+    let out: Vec<life.Sprite> = []
+    let came = since(mut v, "waves", s.builds.begun)
+    if came < 0.0 { return out }
+    let age = (v.now() % 3600.0).to_f32() - came
+    if age < 0.0 || age > 0.6 { return out }
+    for lot in s.builds.waves {
+        let (x, y) = show.lot_foot(s.map.frame, lot)
+        out.push(life.mark(.Wave, px, x, y, s.map.under.surface.lift_at(s.map.frame, x, y), 150.0 * (lot.x1 - lot.x0 + 1u64).to_f32(), OWN_MARK, came_at(came)))
+    }
+    out
+}
+
+/// The mark of what a tap here would choose: where, the ground's height there, and how wide.
+fn App.can_choose(s: App, tap: life.Tap) -> Option<(f32, f32, f32, f32)> {
+    let f = s.map.frame
+    let .Some(i) = tap.sprite else { return .None }
+    if i < s.map.ground || i - s.map.ground >= s.map.stands.len() { return .None }
+    let one = s.map.world.sprites[i]
+    match s.map.stands[i - s.map.ground] {
+        .Building(t, k) => {
+            let lot = s.world().towns[t].buildings[k].lot()
+            let (x, y) = show.lot_foot(f, lot)
+            .Some((x, y, s.map.under.surface.lift_at(f, x, y), 62.0 * (lot.x1 - lot.x0 + 1u64).to_f32()))
+        }
+        .Company(_, _) => .Some((one.x, one.y, one.lift, 46.0))
+        .Wild(_) => if one.flat { .None } else { .Some((one.x, one.y, one.lift, 46.0)) }
+        _ => .None
+    }
+}
+
+/// One ring round all of a company, which goes along with them. Those who stand about a town have none: it would be round
+/// half of that.
+priv fn App.company_ring(s: App, mut out: life.World, t: u64, id: u64, light: ui.Color, came: f32) {
+    let who: Vec<(u64, f32, f32)> = []
+    let (left, right, top, foot) = (std.f32.MAX, 0.0f32 - std.f32.MAX, std.f32.MAX, 0.0f32 - std.f32.MAX)
+    for k in 0..s.map.walkers.len() {
+        if !(s.map.walkers[k] is .Company(town, one, _, _, _, _) && town == t && one == id) { continue }
+        let walk = s.map.world.walks[k]
+        if walk.sprite.ahead >= show.ALOFT || walk.sprite.cut.figure == 0u8 { continue }
+        // Where they are bound in their ranks, not where they still hurry from.
+        let now = life.walker(life.Walk { off_secs: 0.0, ..walk }, s.map.world, s.beat - s.map.at, s.beat)
+        who.push((k, now.x, now.y))
+        left = std.num.min<f32>(left, now.x); right = std.num.max<f32>(right, now.x)
+        top = std.num.min<f32>(top, now.y); foot = std.num.max<f32>(foot, now.y)
+    }
+    if who.len() == 0u64 { return }
+    let (x, y) = ((left + right) / 2.0, (top + foot) / 2.0)
+    let (reach, near, lead) = (0.0f32, std.f32.MAX, 0u64)
+    for i in 0..who.len() {
+        let (dx, dy) = (who[i].1 - x, 2.0 * (who[i].2 - y))
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        reach = std.num.max<f32>(reach, far)
+        if far < near { near = far; lead = i }
+    }
+    if reach > WIDEST { return }
+    // It walks as the one in their midst does.
+    let (k, wx, wy) = who[lead]
+    let walk = s.map.world.walks[k]
+    let (dx, dy) = (x - wx, y - wy)
+    let bend = out.bends.len().to_u32()
+    for b in walk.bend..(walk.bend + walk.bends) { let one = s.map.world.bends[b.to_u64()]; out.bends.push(life.Bend { x: one.x + dx, y: one.y + dy, first: 0u32, back: 0u32, ..one }) }
+    out.walks.push(life.Walk { sprite: life.mark(.Band, MARK_PX, walk.sprite.x + dx, walk.sprite.y + dy, walk.sprite.lift, 2.0 * (reach + 20.0), light, came_at(came)), to_x: walk.to_x + dx, to_y: walk.to_y + dy, off_secs: 0.0, first: 0u32, steps: 1u32, bend, ..walk })
+}
+/// A company that stands wider than this about its middle has no ring round it, in points of the map.
+priv const WIDEST: f32 = 78.0
+
+/// A light under the feet of everybody chosen and a ring round their company, those on the march too, and round one of your two who is; and a wider,
+/// pale one where each company chosen is bound.
+fn App.marks(s: App, mut v: ui.View<Msg>) -> life.World {
+    let plain = life.mark(.Ring, MARK_PX, 0.0, 0.0, 0.0, RING_WIDE, OWN_MARK)
+    let out = life.World { wide: s.map.frame.wide, high: s.map.frame.high, cuts: [plain.cut, life.mark(.Arrow, MARK_PX, 0.0, 0.0, 0.0, 10.0, OWN_MARK).cut] }
+    // A company of somebody else's that was tapped is marked as yours are, in red.
+    let other: Option<(u64, u64)> = if s.hand.picked is .Some(p) && p.at is .Group(t, id) { .Some((t, id)) } else { .None }
+    let light = if other is .Some((t, _)) && t != s.world().me { FOE_MARK } else { OWN_MARK }
+    // The ring round their company says who they are: under each only a little of it.
+    let faint = ui.Color { a: 0.45, ..light }
+    // What is chosen, where it is bound, what the mouse is over: each springs in when it changes.
+    let who = 7u64
+    for id in s.hand.chosen { who = rules.mix(who, id, 1u64) }
+    // Some of a company: each of those has a ring, and the company none.
+    let some = s.few_now() is .Some(_)
+    if some && s.hand.few is .Some(f) { for one in f.men { who = rules.mix(who, one, 4u64) } }
+    for one in s.hand.workers { who = rules.mix(who, one, 2u64) }
+    if other is .Some((t, id)) { who = rules.mix(who, t, id + 3u64) }
+    if s.chosen_point() is .Some((x, y)) { who = rules.mix(who, x.to_bits().to_u64(), y.to_bits().to_u64()) }
+    if s.hand.picked is .Some(p) && p.offer is .Stray(one) { who = rules.mix(who, 5u64, if one == .King { 1u64 } else { 2u64 }) }
+    let bound = 7u64
+    for id in s.hand.chosen { if s.world().group_at(s.world().me, id) is .Some(i) { let way = s.town().groups[i].way; if way.len() > 0u64 { bound = rules.mix(bound, id, way[0u64]) } } }
+    let came = since(mut v, "chosen", who)
+    let sent = since(mut v, "bound", bound)
+    if s.mouse && s.hand.over is .Some((x, y, lift, wide)) {
+        let hover = since(mut v, "over", rules.mix(9u64, x.to_bits().to_u64(), y.to_bits().to_u64()))
+        out.sprites.push(life.mark(.Over, MARK_PX, x, y, lift, wide, OWN_MARK, came_at(hover)))
+    }
+    // What those pulled along would come to is framed in the colour of what they would do there.
+    let aimed = since(mut v, "aimed", if s.hand.aim is .Some(a) { rules.mix(11u64, a.x.to_bits().to_u64(), a.y.to_bits().to_u64()) } else { 3u64 })
+    if s.hand.aim is .Some(a) { out.sprites.push(life.mark(if a.lot { .Lot } else { .Ring }, MARK_PX, a.x, a.y, a.lift, a.wide, pull_light(a.kind), came_at(aimed))) }
+    for one in s.waves_now(mut v, MARK_PX) { out.sprites.push(one) }
+    let last: (f32, f32) = (-1.0, -1.0)
+    for i in s.map.stays.grown..s.map.stands.len() {
+        if !(s.map.stands[i] is .Company(t, id) && (t == s.world().me && s.hand.chosen.contains(id) || other is .Some((ot, oid)) && ot == t && oid == id)) { continue }
+        let p = s.map.world.sprites[s.map.ground + i]
+        // One for the body, the coat and the hair of each.
+        if (p.x, p.y) == last || p.ahead >= show.ALOFT { continue }
+        last = (p.x, p.y)
+        out.sprites.push(life.mark(.Ring, MARK_PX, p.x, p.y, p.lift, ring_wide(p) * 1.3, light, came_at(came)))
+    }
+    for k in 0..s.map.walkers.len() {
+        if !(s.map.walkers[k] is .Company(t, id, _, _, _, _) && (t == s.world().me && s.hand.chosen.contains(id) || other is .Some((ot, oid)) && ot == t && oid == id)) { continue }
+        let walk = s.map.world.walks[k]
+        if walk.sprite.ahead >= show.ALOFT || some && !s.is_told(s.hand.chosen[0u64], k) { continue }
+        let bend = out.bends.len().to_u32()
+        for b in walk.bend..(walk.bend + walk.bends) { out.bends.push(life.Bend { first: 0u32, back: 0u32, ..s.map.world.bends[b.to_u64()] }) }
+        out.walks.push(life.Walk { sprite: life.mark(if some { .Ring } else { .Foot }, MARK_PX, walk.sprite.x, walk.sprite.y, walk.sprite.lift, ring_wide(walk.sprite), if some { light } else { faint }, came_at(came)), first: 0u32, steps: 1u32, bend, ..walk })
+    }
+    if !some { for id in s.hand.chosen { s.company_ring(mut out, s.world().me, id, light, came) } }
+    if other is .Some((t, id)) { s.company_ring(mut out, t, id, light, came) }
+    for id in s.hand.chosen {
+        let .Some(i) = s.world().group_at(s.world().me, id) else { continue }
+        let way = s.town().groups[i].way
+        if way.len() == 0u64 { continue }
+        let (x, y) = s.map.frame.place((way[0u64] % s.play.land.size).to_f32(), (way[0u64] / s.play.land.size).to_f32())
+        out.sprites.push(life.mark(.Goal, MARK_PX, x, y, s.map.under.surface.lift_at(s.map.frame, x, y), 66.0, GOAL_MARK, came_at(sent)))
+    }
+    s.worker_marks(mut out, came)
+    s.picked_mark(mut out, came)
+    if s.hand.picked is .Some(p) && p.offer is .Stray(chosen) {
+        for (who, x, y, lift) in s.stray_places() { if who == chosen { out.sprites.push(life.mark(.Ring, MARK_PX, x, y, lift, 30.0, OWN_MARK, came_at(came))); out.sprites.push(life.mark(.Arrow, MARK_PX, x, y, lift + 19.0, 9.0, OWN_MARK, came_at(came))) } }
+    }
+    out
+}
+
+/// The lot of what is chosen, and whose it is.
+fn App.picked_lot(s: App, p: Picked) -> Option<(rules.Lot, u64, f32)> {
+    match p.at { .Lot(lot, t, high) => return .Some((lot, t, high)), _ => {} }
+    if p.offer is .Site(tx, ty) { for b in s.town().buildings { if b.tx == tx && b.ty == ty { return .Some((b.lot(), s.world().me, high_of(b))) } } }
+    .None
+}
+
+/// How high over its lot what stands there reaches, in points of the map.
+fn high_of(b: rules.Building) -> f32 {
+    let lot = b.lot()
+    let across = (lot.x1 - lot.x0).to_f32()
+    match b.kind { .Hall => 112.0, .Farm => 18.0, .Tower => 72.0, .LumberCamp => 38.0, .Quarry => 38.0, _ => 48.0 + 14.0 * across }
+}
+
+/// Where the thing tapped stands, for the light on it.
+fn App.chosen_point(s: App) -> Option<(f32, f32)> {
+    let .Some(p) = s.hand.picked else { return .None }
+    if s.picked_lot(p) is .Some((lot, _, _)) { return .Some(show.lot_foot(s.map.frame, lot)) }
+    if p.at is .Thing(tile) {
+        let f = s.map.frame
+        let n = s.play.land.size
+        let (tx, ty) = ((tile % n).to_f32(), (tile / n).to_f32())
+        let (cx, cy) = f.place(tx, ty)
+        // Its sprites lie in the squares about the tile, by the tile's middle; the one nearest that is the tree itself.
+        let best: Option<(f32, f32)> = .None
+        let near = std.f32.MAX
+        if s.map.packed.plots.len() >= 64u64 && f.wide > 0.0 && f.high > 0.0 {
+            let (sw, sh) = (f.wide / 8.0, f.high / 8.0)
+            let gx0 = std.num.clamp<f32>(std.f32.floor((cx - 48.0) / sw), 0.0, 7.0).to_u64()
+            let gx1 = std.num.clamp<f32>(std.f32.floor((cx + 48.0) / sw), 0.0, 7.0).to_u64()
+            let gy0 = std.num.clamp<f32>(std.f32.floor((cy - 48.0) / sh), 0.0, 7.0).to_u64()
+            let gy1 = std.num.clamp<f32>(std.f32.floor((cy + 48.0) / sh), 0.0, 7.0).to_u64()
+            for gy in gy0..=gy1 {
+                for gx in gx0..=gx1 {
+                    let sq = gy * 8u64 + gx
+                    let from = s.map.packed.plots[sq].from.to_u64()
+                    let many = s.map.packed.plots[sq].many.to_u64()
+                    for i in from..from + many {
+                        if i >= s.map.stands.len() || i >= s.map.world.sprites.len() { continue }
+                        if !(s.map.stands[i] is .Wild(at) && at == tile) { continue }
+                        let one = s.map.world.sprites[i]
+                        let d = (one.x - cx) * (one.x - cx) + (one.y - cy) * (one.y - cy)
+                        if d < near { near = d; best = .Some((one.x, one.y)) }
+                    }
+                }
+            }
+        }
+        return best
+    }
+    .None
+}
+
+/// The thing that was tapped: the edge of its lot, or a ring round it, and an arrow over it.
+priv fn App.picked_mark(s: App, mut out: life.World, came: f32) {
+    let .Some(p) = s.hand.picked else { return }
+    let f = s.map.frame
+    if s.picked_lot(p) is .Some((lot, t, high)) {
+        let (x, y) = show.lot_foot(f, lot)
+        let lift = s.map.under.surface.lift_at(f, x, y)
+        let tint = if t == s.world().me { OWN_MARK } else if t == NOBODYS { WILD_MARK } else { FOE_MARK }
+        out.sprites.push(life.mark(.Lot, MARK_PX, x, y, lift, 62.0 * (lot.x1 - lot.x0 + 1u64).to_f32(), tint, came_at(came)))
+        out.sprites.push(life.mark(.Arrow, MARK_PX, x, y, lift + high, 15.0, tint, came_at(came)))
+        return
+    }
+    if p.at is .Thing(_) && s.chosen_point() is .Some((x, y)) {
+        let lift = s.map.under.surface.lift_at(f, x, y)
+        out.sprites.push(life.mark(.Ring, MARK_PX, x, y, lift, 58.0, WILD_MARK, came_at(came)))
+        out.sprites.push(life.mark(.Arrow, MARK_PX, x, y, lift + 46.0, 12.0, WILD_MARK, came_at(came)))
+    }
+}
+
+/// The time of the clock at which a mark came, as `life.mark` takes it; under 0 it has long been there.
+fn came_at(at: f32) -> Option<f64> { if at < 0.0 { .None } else { .Some(at.to_f64()) } }
+

@@ -1,0 +1,126 @@
+/// The tray of what can be built, low at the foot of the screen: the land stays in sight and goes on moving over it. A
+/// tap on a card puts that building before you on the land; a card pulled up goes out on to the land under the finger,
+/// and is built where that lets it go.
+namespace realm
+
+/// How high a card stands, how wide it is, and how far apart they are, in points.
+priv const CARD_H: f32 = 136.0
+priv const CARD_W: f32 = 92.0
+priv const CARD_GAP: f32 = 6.0
+/// What is pulled out of the tray is so far over the finger, so that the finger does not hide it.
+priv const OVER_FINGER: f32 = 62.0
+
+/// The shelves, as the tray names them.
+fn shelf_names() -> [str; 5] { ["Town", "War", "Ways", "Gear", "Food"] }
+/// And the order they stand in there.
+priv const SHELVES: [u64; 5] = [0u64, 4u64, 1u64, 2u64, 3u64]
+
+/// Lies over the land that `camera` moves, at its foot.
+fn App.tray(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+    let up = s.sheets.panel == .Build && !s.hand.fetching
+    let at = v.live("tray_in", if up { 1.0 } else { 0.0 }, if up { CARD_IN } else { CARD_OUT }, 0.0, true)
+    if !up && !s.hand.fetching && !(at.x > 0.002) { return }
+    let safe = e.look.safe
+    let wide = std.num.min<f32>(v.width() - 12.0, 640.0)
+    v.col("tray_place", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: safe.bottom * 0.5 + 6.0 } }) { mut v =>
+        v.col("tray", ui.Box { w: .Fixed(wide), align: .Center, gap: 6.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+            if e.look.calm { v.follow(at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0, opacity: 1.0 }]) }
+            else { v.follow(at, [ui.Stop { at: 0.0, y: 60.0, opacity: 0.0 }, ui.Stop { at: 1.0, y: 0.0, opacity: 1.0 }]) }
+            v.painted(ui.Painted { painter: SLAB })
+            if s.sheets.panel == .Build {
+                v.key(.Escape, ui.Mods {}, .Open(.Closed))
+                build_keys(mut v)
+            }
+            v.row("shelves", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                let names = shelf_names()
+                for i in SHELVES {
+                    let on = s.sheets.shelf == i
+                    vein.pressable(mut v, e, "shelf$i", names[i], ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, .Shelf(i)) { mut v, _down =>
+                        v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+                            v.text("name", names[i], v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Title3), color: .Some(if on { ink(GILT) } else { e.color(.Secondary) }) }))
+                            v.rect("line", ui.Box { w: .Fixed(34.0), h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BLOOD, if on { 1.0 } else { 0.0 })), radius: 1.0, pad: ui.Insets.zero() }) })
+                        }
+                    }
+                }
+                vein.pressable(mut v, e, "close", "Close", ui.Box { w: .Fixed(44.0), h: .Fill, align: .Center, justify: .Center }, .Open(.Closed)) { mut v, _down => vein.span(mut v, e, "sign", "×", .Title2, .Secondary) }
+            }
+            let all = s.wares()
+            if s.sheets.panel == .Build { pick_keys(mut v, all.clone()) }
+            let need = all.len().to_f32() * (CARD_W + CARD_GAP) - CARD_GAP + 20.0
+            vein.side_scroll(mut v, e, "cards${s.sheets.shelf}", need, CARD_H, { mut v =>
+                v.row("row", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: CARD_GAP, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+                    for i in 0..all.len() {
+                        v.col("card$i", ui.Box { w: .Fixed(CARD_W), h: .Fixed(CARD_H) }) { mut v =>
+                            if all[i].kind is .Some(kind) && all[i].tap is .Some(_) { s.fetched(mut v, camera, kind) }
+                            tray_card(mut v, e, all[i].clone(), s.town(), s.world().now, s.mouse)
+                        }
+                    }
+                }
+            }, wide - 10.0, CARD_GAP, 0.0, .None, .Some(ui.Color.from_rgb(0x15101au32, 1.0)))
+        }
+    }
+}
+
+/// Hears a finger that pulls the innermost open card up: from then on the building is under it on the land. Let go over
+/// the tray it goes back.
+priv fn App.fetched(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, kind: rules.Kind) {
+    let heard = v.pan(.Vertical)
+    let begins = heard is .Some(ev) && ev.kind is .Start
+    if !begins && !(s.hand.fetching && s.hand.placing is .Some(q) && q.kind == kind) { return }
+    let f = s.map.frame
+    let all = ui.Rect { x: 0.0, y: 0.0, w: v.width(), h: v.height() }
+    // What it is taken by is a point under it, for the finger not to hide it.
+    let under = (0.0f32, 0.0f32)
+    if heard is .Some(ev) {
+        let (sx, sy) = life.point(camera, all, ev.x - ev.dx, ev.y - ev.dy - OVER_FINGER)
+        under = s.map.under.surface.relief.under(f.tiles(), sx, sy, camera.turn.x)
+    }
+    let .Some((x, y)) = s.carry(mut v, camera, heard, under, false) else { return }
+    let .Some(at) = show.lot_about(f, kind, x, y).0 else { return }
+    if begins { v.answer(.Board(.Fetch(kind, at))); return }
+    let .Some(p) = s.hand.placing else { return }
+    if heard is .Some(ev) && ev.kind is .Cancel { v.answer(.Board(.Leave)); return }
+    if heard is .Some(ev) && ev.kind is .End {
+        if ev.y > v.height() - 170.0 { v.answer(.Board(.PutBack)); return }
+        let to = s.eased(p, at, x, y, 2i64)
+        v.answer(.Board(.Drop(Placing { from: to, to, ..p })))
+        return
+    }
+    let next = Placing { from: at, to: at, ..p }
+    if !next.is_at(p) { v.feel(.Tick); v.answer(.Board(.Move(next))) }
+}
+
+/// One thing that can be built: its picture, its name, and what it takes, red where the stores have less.
+priv fn tray_card(mut v: ui.View<Msg>, e: vein.Env, w: Ware, town: rules.Town, now: u64, mouse: bool) {
+    let off = w.tap is .None
+    let dead = off && w.no is .None
+    let tap = w.tap ?? match w.no { .Some(no) => .Refuse(no), .None => .Close }
+    key_press(mut v, e, "ware", w.said, ui.Box { w: .Fill, h: .Fill }, tap.clone(), KeyLook { painter: KEY, index: 1u64, off: dead, refused: off }) { mut v =>
+        v.stack("face", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("plate", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 1.0, pad: ui.Insets { left: 5.0, top: 5.0, right: 5.0, bottom: 6.0 } }) { mut v =>
+                v.col("picture", ui.Box { w: .Fixed(54.0), h: .Fixed(54.0), style: v.style(ui.Style { opacity: if off { 0.45 } else { 1.0 }, pad: ui.Insets.zero() }) }) { mut v => icon(mut v, "picture", w.picture, 54.0) }
+                v.text_box("name", w.name, .Hug, .Hug, v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Headline).shrinks(0.7), color: .Some(if off { e.color(.Tertiary) } else { ink(GILT) }) }), 1u64)
+                let goods = 0u64
+                for r in rules.resources() {
+                    if w.price.of(r) == 0u64 { continue }
+                    goods += 1u64
+                }
+                v.row("goods", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: if goods > 2u64 { 0.0 } else { 2.0 } }) { mut v =>
+                    for r in rules.resources() {
+                        if w.price.of(r) == 0u64 { continue }
+                        icon(mut v, res_name(r), res_name(r), if goods > 2u64 { 11.0 } else { 17.0 })
+                        vein.span(mut v, e, "n${r.index()}", "${w.price.of(r)}", if goods > 2u64 { .Caption2 } else { .Caption }, if town.has(r, now) < w.price.of(r) { .Red } else { .Primary })
+                    }
+                }
+                vein.span(mut v, e, "wait", if dead { w.use.clone() } else { w.wait.clone() }, .Caption2, if dead { .Red } else { .Tertiary }, 0.7)
+            }
+            if w.count > 0u64 || mouse && w.letter != "" {
+                v.row("corner", ui.Box { w: .Fill, h: .Fixed(20.0), align: .Center, pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                    if mouse && w.letter != "" { vein.span(mut v, e, "letter", w.letter.clone(), .Caption2, .Secondary) }
+                    v.spacer("gap", .Fill, .Fixed(1.0))
+                    if w.count > 0u64 { vein.span(mut v, e, "count", "${w.count}", .Caption2, .Secondary) }
+                }
+            }
+        }
+    }
+}

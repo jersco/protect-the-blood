@@ -107,7 +107,7 @@ in one `show.Field`, and only has to come out the same: whoever the rules fell, 
 | `heard` | what of all this makes a noise, and where; `app/sound/noises.blood` plays the nearest and weightiest of it |
 
 `app/army/wrecks.blood` says each second what stands and how much of it is gone (`Field.sees_built`), and fades what the map
-has of it. Fire and spells are `life.Flare`s: Life has their picture books.
+has of it. Fire and spells are `life.Flare`s, which Life works out as bodies in the air.
 
 How a body holds itself is worked out once for each person (`scene/pose.blood`): standing, walking and work in `doing`, blows
 and falls from `art/moves` (`moves.gen.blood`), a horse and rider in `riding`. `footing` keeps feet where they were put,

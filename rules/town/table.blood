@@ -124,6 +124,69 @@ fn Town.want(mut t: Town, r: Res, n: u64) {
     t.wants[r.index()] = n
 }
 
+/// The same, said by its ruler: from then on nobody goes there or leaves by themselves.
+fn Town.say_hands(mut t: Town, r: Res, n: u64) {
+    t.want(r, n)
+    while t.own_say.len() < resources().len() { t.own_say.push(false) }
+    t.own_say[r.index()] = true
+}
+
+/// Whether those with nothing to do find work by themselves here.
+pub fn Town.sharing(t: Town) -> bool { !t.bot && t.shares == .Some(true) }
+
+/// Whether the number at a good is one its ruler has set, while the others find themselves.
+pub fn Town.has_say(t: Town, r: Res) -> bool { t.sharing() && r.index() < t.own_say.len() && t.own_say[r.index()] }
+
+/// Lets the people of a town find work by themselves from now on, with no number set by hand, or ends that.
+fn World.share(mut w: World, land: Land, town: u64, on: bool) {
+    w.towns[town].shares = .Some(on)
+    w.towns[town].own_say = []
+    if on { w.fill_places(land, town) }
+}
+
+/// The gang that can best spare somebody where people find work by themselves: the largest whose number nobody set, that
+/// at the food last.
+priv fn Town.gives_up(t: Town) -> Option<Res> {
+    let best: Option<Res> = .None
+    let most = 0u64
+    for r in resources() { if r != .Food && !t.has_say(r) && t.working(r) > most { most = t.working(r); best = .Some(r) } }
+    if best is .None && !t.has_say(.Food) && t.working(.Food) > 0u64 { .Some(.Food) } else { best }
+}
+
+/// Whether somebody can be made a soldier or a scout: one at the fire, or one a gang can spare.
+pub fn Town.has_recruit(t: Town) -> bool { t.idle() > 0u64 || t.sharing() && t.gives_up() is .Some(_) }
+
+/// Sees to it that somebody is at the fire who can be trained.
+fn World.frees_one(mut w: World, land: Land, town: u64) {
+    if w.towns[town].idle() > 0u64 || !w.towns[town].sharing() { return }
+    let .Some(r) = w.towns[town].gives_up() else { return }
+    let n = w.towns[town].working(r) - 1u64
+    w.towns[town].settle(w.now)
+    w.towns[town].work[r.index()] = n
+    w.towns[town].want(r, n)
+    w.tend(land, town)
+}
+
+/// The most who change to the food at one meal while it runs short.
+priv const TO_FOOD: u64 = 2u64
+
+/// While less comes in than is eaten and little is left, some go to get food: from the fire, or else from another gang.
+priv fn World.sees_to_food(mut w: World, land: Land, town: u64) {
+    for _ in 0..TO_FOOD {
+        let t = w.towns[town]
+        if t.has_say(.Food) || t.rate(.Food) >= 0i64 || t.has(.Food, w.now) >= t.people() * 4u64 || t.places_free(.Food) == 0u64 { return }
+        if t.idle() == 0u64 && t.gives_up() == .Some(.Food) { return }
+        w.frees_one(land, town)
+        if w.towns[town].idle() == 0u64 { return }
+        let n = w.towns[town].working(.Food) + 1u64
+        w.towns[town].settle(w.now)
+        w.towns[town].work[Res.Food.index()] = n
+        let wanted = std.num.max<u64>(w.towns[town].wanted(.Food), n)
+        w.towns[town].want(.Food, wanted)
+        w.tend(land, town)
+    }
+}
+
 /// A new place of work stands, or one is woken: it calls for hands.
 fn World.calls_hands(mut w: World, land: Land, town: u64, kind: Kind) {
     if w.towns[town].bot { return }
@@ -134,8 +197,10 @@ fn World.calls_hands(mut w: World, land: Land, town: u64, kind: Kind) {
     w.fill_places(land, town)
 }
 
-/// Those at the fire go where hands are wanted, to eat first. A neighbour of the computer's sees to it itself.
+/// Those at the fire go where hands are wanted, to eat first, and where people find work by themselves the rest are
+/// shared out. A neighbour of the computer's sees to it itself.
 fn World.fill_places(mut w: World, land: Land, town: u64) {
+    if w.towns[town].sharing() { w.sees_to_food(land, town) }
     if w.towns[town].bot || w.towns[town].idle() == 0u64 { return }
     let sent = false
     for r in [Res.Food, Res.Wood, Res.Stone, Res.Iron, Res.Gold] {
@@ -145,7 +210,27 @@ fn World.fill_places(mut w: World, land: Land, town: u64) {
         w.towns[town].work[r.index()] += n
         sent = true
     }
+    if w.towns[town].sharing() && w.towns[town].idle() > 0u64 {
+        let work = w.towns[town].shared_out()
+        w.towns[town].settle(w.now)
+        for r in resources() {
+            let n = work[r.index()]
+            if n <= w.towns[town].working(r) { continue }
+            let wanted = std.num.max<u64>(w.towns[town].wanted(r), n)
+            w.towns[town].want(r, wanted)
+            w.towns[town].work[r.index()] = n
+            sent = true
+        }
+    }
     if sent { w.tend(land, town) }
+}
+
+/// How many more there is a place for at a good, for those who find work by themselves: none where the ruler has set the
+/// number, and at a smelter no more than it calls, for iron eats up wood and stone.
+priv fn Town.open_places(t: Town, r: Res) -> u64 {
+    if t.has_say(r) { return 0u64 }
+    let free = t.places_free(r)
+    if t.sharing() && r == .Iron { std.num.min<u64>(free, (t.standing(.Smelter) * Kind.Smelter.calls()).saturating_sub(t.working(r))) } else { free }
 }
 
 /// The hands at each resource if those with nothing to do were shared out: food first until four or a fifth of the
@@ -154,7 +239,7 @@ pub fn Town.shared_out(t: Town) -> [u64; 5] {
     let work: [u64; 5] = [t.working(.Wood), t.working(.Food), t.working(.Stone), t.working(.Gold), t.working(.Iron)]
     let free = t.idle()
     let food = Res.Food.index()
-    let first = std.num.min<u64>(free, std.num.min<u64>(std.num.max<u64>(4u64, t.people() / 5u64).saturating_sub(work[food]), t.places(.Food).saturating_sub(work[food])))
+    let first = std.num.min<u64>(free, std.num.min<u64>(std.num.max<u64>(4u64, t.people() / 5u64).saturating_sub(work[food]), t.open_places(.Food)))
     work[food] += first
     free -= first
     let turn = [Res.Wood, Res.Stone, Res.Gold, Res.Iron]
@@ -164,14 +249,14 @@ pub fn Town.shared_out(t: Town) -> [u64; 5] {
         for r in turn {
             if free == 0u64 { break }
             let i = r.index()
-            if work[i] >= t.places(r) { continue }
+            if work[i] >= t.working(r) + t.open_places(r) { continue }
             work[i] += 1u64
             free -= 1u64
             moving = true
         }
     }
     if free > 0u64 {
-        let more = std.num.min<u64>(free, t.places(.Food).saturating_sub(work[food]))
+        let more = std.num.min<u64>(free, (t.working(.Food) + t.open_places(.Food)).saturating_sub(work[food]))
         work[food] += more
     }
     work
@@ -190,4 +275,5 @@ fn World.nod(mut w: World, land: Land, town: u64, k: u64) {
         w.towns[town].work[r.index()] = std.num.min<u64>(w.towns[town].work[r.index()], most)
     }
     w.tend(land, town)
+    if w.towns[town].sharing() { w.fill_places(land, town) }
 }

@@ -1,58 +1,124 @@
-"""The town wall, a piece to a tile: a palisade of sharpened logs, later a stone wall with a walk on top; square
-towers at the corners and a gatehouse in the middle of each side. All of it stands twice as high as a man or more. `along` is 'x' or 'z', the way the wall runs."""
+"""The town wall, a piece to a tile: a palisade of sharpened logs, later a stone wall with a broad flagged walk on top
+wide enough for two rows of soldiers, heavy buttresses and a crenellated parapet on both sides low enough to see over
+from the waist; square towers at the corners and a gatehouse in the middle of each side. All of it stands twice as high
+as a man or more. `along` is 'x' or 'z', the way the wall runs."""
 import numpy as np
 
 import gothic as G
 import parts as P
 import props as R
-from mesh import Model, rng, unit, v, UP
+from mesh import Model, rng, v
 
 PI = np.pi
 # How the pieces are numbered, as the game chooses them.
 KINDS = ['straight_x', 'straight_z', 'corner', 'gate_x', 'gate_z']
 
+# The height of the walk a soldier stands on, in tiles: 36 points of the map's for stone, 15 behind a palisade, and
+# 29.394 points to a tile. `parapet.blood` has the same numbers.
+STONE_WALK = 36.0 / 29.394
+WOOD_WALK = 15.0 / 29.394
+# How deep a stone wall is, and where its two rows stand either side of the middle; and where the one row of a palisade
+# stands behind the middle, on its plank walk.
+STONE_DEEP = 0.92
+STONE_ROW = 0.16
+WOOD_ROW = 0.24
+
+
+def _waist(m, mat, y0, y1, low, high, skip=(), offset=(0.0, 0.0)):
+    """A block from y0 to y1, its foot the rectangle `low` and its top `high`, each (x0, x1, z0, z1)."""
+    (a0, a1, b0, b1), (c0, c1, d0, d1) = low, high
+    faces = {
+        '+z': ([(a0, y0, b1), (a1, y0, b1), (c1, y1, d1), (c0, y1, d1)], (0, 0, 1)),
+        '-z': ([(a1, y0, b0), (a0, y0, b0), (c0, y1, d0), (c1, y1, d0)], (0, 0, -1)),
+        '+x': ([(a1, y0, b1), (a1, y0, b0), (c1, y1, d0), (c1, y1, d1)], (1, 0, 0)),
+        '-x': ([(a0, y0, b0), (a0, y0, b1), (c0, y1, d1), (c0, y1, d0)], (-1, 0, 0)),
+        '+y': ([(c0, y1, d1), (c1, y1, d1), (c1, y1, d0), (c0, y1, d0)], (0, 1, 0)),
+        '-y': ([(a0, y0, b0), (a1, y0, b0), (a1, y0, b1), (a0, y0, b1)], (0, -1, 0)),
+    }
+    for name, (pts, out) in faces.items():
+        if name not in skip:
+            m.poly(mat, pts, out=out, offset=offset)
+
 
 def _stake(m, x, z, h, r, seed, mat='logs'):
     g = rng(seed)
     top = h * g.uniform(0.93, 1.08)
-    lean = v(g.uniform(-0.012, 0.012), 0, g.uniform(-0.012, 0.012))
     m.cylinder(mat, (x, -0.02, z), r * g.uniform(0.9, 1.06), top, 7, top=False)
     m.cone('timber_pale', v(x, top - 0.02, z), r * 0.98, 0.09, 7)
 
 
-def _palisade_run(m, a, b, h=0.98, seed=3):
-    """Stakes from x=a to x=b along the x axis, with a plank walk behind (on the -z side)."""
-    r = 0.052
+def _palisade_run(m, a, b, h=1.0, seed=3):
+    """Stakes from x=a to x=b along the x axis at z=0.10, with a plank walk behind them at WOOD_WALK, wide enough for
+    one row at z=-WOOD_ROW, on posts and braces."""
+    front, back = -0.11, -0.37
+    face = 0.10
+    r = 0.054
     n = max(1, int(round((b - a) / (r * 1.85))))
     step = (b - a) / n
     for i in range(n):
-        _stake(m, a + step * (i + 0.5), 0.02, h, step * 0.53, seed * 50 + i)
-    for y in (h * 0.3, h * 0.72):
-        m.beam('timber_dark', v(a, y, 0.075), v(b, y, 0.075), 0.035, 0.022)
-    m.box('planks', v((a + b) / 2, h * 0.62, -0.12), (b - a, 0.03, 0.17))
-    for x in np.arange(a + 0.12, b, 0.34):
-        m.beam('timber', v(x, 0, -0.18), v(x, h * 0.62, -0.18), 0.036)
-        m.beam('timber', v(x, h * 0.28, -0.18), v(x, h * 0.6, -0.04), 0.022)
+        _stake(m, a + step * (i + 0.5), face, h, step * 0.56, seed * 50 + i)
+    for y in (h * 0.30, h * 0.72):
+        m.beam('timber_dark', v(a, y, face - 0.06), v(b, y, face - 0.06), 0.042, 0.028)
+    # the plank walk, its edge beams, and the posts and braces that carry it
+    mid = (front + back) / 2
+    m.box('planks', v((a + b) / 2, WOOD_WALK - 0.016, mid), (b - a, 0.03, front - back), offset=(a, 0))
+    m.beam('timber_dark', v(a, WOOD_WALK - 0.045, front + 0.012), v(b, WOOD_WALK - 0.045, front + 0.012), 0.06, 0.055)
+    m.beam('timber_dark', v(a, WOOD_WALK - 0.045, back + 0.022), v(b, WOOD_WALK - 0.045, back + 0.022), 0.06, 0.055)
+    for x in np.arange(a + 0.125, b, 0.25):
+        m.beam('timber', v(x, 0, back + 0.03), v(x, WOOD_WALK - 0.06, back + 0.03), 0.055)
+        m.beam('timber_dark', v(x, 0.10, back + 0.035), v(x, WOOD_WALK - 0.085, front - 0.035), 0.034, 0.03)
+    m.beam('timber_dark', v(a, 0.20, back + 0.03), v(b, 0.20, back + 0.03), 0.04, 0.035)
 
 
-def _stone_run(m, a, b, h=1.16, thick=0.38, seed=5):
+def _stone_run(m, a, b, seed=5):
+    """A stone wall from x=a to x=b along the x axis: a battered foot, a body with stepped buttresses, a flagged walk at
+    STONE_WALK wide enough for two rows, and a crenellated parapet along each side."""
     g = rng(seed)
     mid, long = (a + b) / 2, b - a
-    m.box('fieldstone', v(mid, h / 2, 0), (long, h, thick), skip=('-y',), offset=(a * 0.7, 0))
-    m.box('fieldstone_dark', v(mid, 0.07, 0), (long, 0.14, thick + 0.07), skip=('-y',), offset=(a * 0.7, 0.3))
-    m.box('rock_pale', v(mid, h + 0.012, 0), (long, 0.035, thick + 0.05))
-    m.box('cobble', v(mid, h + 0.033, 0), (long, 0.01, thick - 0.12))
-    # merlons along both edges, the outer (+z) ones higher
-    count = max(1, int(round(long / 0.2)))
-    step = long / count
-    for i in range(count):
-        x = a + step * (i + 0.5)
-        for z, high in ((thick / 2 - 0.026, 0.14), (-thick / 2 + 0.026, 0.07)):
-            m.box('ashlar', v(x, h + 0.028 + high / 2, z), (step * 0.56, high, 0.085), jitter=0.005,
+    walk, half = STONE_WALK, STONE_DEEP / 2
+    face, inner = 0.385, 0.32          # the wall's body, and where the parapets begin
+    outer = inner + 0.13               # the parapets' outer faces
+    # the sloped foot, the body over it, and the pale string course that carries the parapets
+    _waist(m, 'fieldstone_dark', 0.0, 0.21, (a - 0.002, b + 0.002, -half, half), (a, b, -face, face), skip=('-y',))
+    _waist(m, 'fieldstone', 0.20, walk - 0.05, (a, b, -face, face), (a, b, -face, face), skip=('-y',), offset=(mid * 0.7, 0))
+    m.box('rock_pale', v(mid, walk - 0.04, 0), (long + 0.004, 0.036, outer * 2 + 0.01), skip=('-y',))
+    # the walk: dark joints under pale flagstones in two rows, the middle of the wall between them
+    m.box('cobble', v(mid, walk - 0.018, 0), (long + 0.004, 0.012, inner * 2), skip=('-y',))
+    for i, x in enumerate((mid - 0.25, mid + 0.25)):
+        for j, z in enumerate((-0.16, 0.16)):
+            m.box('rock_pale' if (i + j) % 2 else 'rock', v(x, walk - 0.008, z), (0.474, 0.016, 0.296),
+                  jitter=0.002, seed=seed * 31 + i * 2 + j, skip=('-y',))
+    # a stepped buttress in the middle of each long side, from the foot up under the string course
+    for s in (-1, 1):
+        za, zb = sorted((s * face, s * half))
+        _waist(m, 'ashlar', 0.12, 0.62, (mid - 0.14, mid + 0.14, za, zb), (mid - 0.14, mid + 0.14, za, zb),
+               skip=('-y',), offset=(mid, 0.3))
+        za2, zb2 = sorted((s * face, s * (half - 0.03)))
+        _waist(m, 'rock_pale', 0.62, 0.71, (mid - 0.14, mid + 0.14, za, zb), (mid - 0.103, mid + 0.103, za2, zb2))
+        _waist(m, 'ashlar', 0.70, walk - 0.055, (mid - 0.103, mid + 0.103, za2, zb2), (mid - 0.103, mid + 0.103, za2, zb2),
+               skip=('-y',), offset=(mid, 0.6))
+        # little corbels carrying the parapet out over the wall
+        for dx in (-0.40, -0.25, 0.25, 0.40):
+            za3, zb3 = sorted((s * (face - 0.01), s * 0.445))
+            _waist(m, 'ashlar', walk - 0.095, walk - 0.05, (mid + dx - 0.035, mid + dx + 0.035, za3, zb3),
+                   (mid + dx - 0.025, mid + dx + 0.025, za3, zb3))
+    # the parapets: a low wall with a coping, and four merlons a tile, low enough to see over from the waist
+    sill = walk + 0.10
+    for s in (-1, 1):
+        z = s * (inner + outer) / 2
+        m.box('ashlar', v(mid, (walk - 0.03 + sill) / 2, z), (long, sill - walk + 0.03, outer - inner), skip=('-y',),
+              offset=(mid, 0.2))
+        m.box('rock_pale', v(mid, sill + 0.013, z), (long, 0.026, outer - inner + 0.02))
+        for i in range(4):
+            x = mid - 0.375 + i * 0.25
+            m.box('ashlar', v(x, sill + 0.026 + 0.07, z), (0.14, 0.14, outer - inner), jitter=0.004,
                   seed=seed * 9 + i + int(z * 100), offset=(g.random(), g.random()), skip=('-y',))
-            m.box('rock_pale', v(x, h + 0.036 + high, z), (step * 0.6, 0.02, 0.1))
-    for x in np.arange(a + 0.25, b, 0.5):
-        m.box('void', v(x, h * 0.55, thick / 2 + 0.002), (0.024, 0.12, 0.006))
+            m.box('rock_pale', v(x, sill + 0.026 + 0.14 + 0.011, z), (0.156, 0.022, outer - inner + 0.02))
+    # arrow slits and their sills on both long faces, between the buttress and the ends
+    for s in (-1, 1):
+        for dx in (-0.27, 0.27):
+            m.box('void', v(mid + dx, 0.72, s * (face + 0.004)), (0.026, 0.13, 0.01))
+            m.box('rock_pale', v(mid + dx, 0.648, s * (face + 0.008)), (0.07, 0.024, 0.03))
 
 
 def straight(age, seed=3):
@@ -63,47 +129,61 @@ def straight(age, seed=3):
         _stone_run(m, -0.5, 0.5, seed=seed)
     g = rng(seed, 3)
     for i in range(7):
-        R.tuft(m, (g.uniform(-0.5, 0.5), 0, g.choice([-1, 1]) * g.uniform(0.22, 0.34)), g.uniform(0.05, 0.08), seed * 7 + i)
+        R.tuft(m, (g.uniform(-0.46, 0.46), 0, g.choice([-1, 1]) * g.uniform(0.47, 0.53)), g.uniform(0.05, 0.08), seed * 7 + i)
     return m
 
 
 def _wood_tower(m, at, w, h, seed, flag=True):
-    """A square watch platform on posts, boarded, under a thatch."""
+    """A square watch platform on corner posts over a boarded blockhouse, under a thatch; its floor stands `h` high
+    and is `w` wide, its timber body nearly a tile across so that a palisade joins it on any side."""
     x, y, z = at
     for sx in (-1, 1):
         for sz in (-1, 1):
-            m.beam('logs', v(x + sx * w * 0.46, 0, z + sz * w * 0.46), v(x + sx * w * 0.38, h + 0.34, z + sz * w * 0.38), 0.07)
-    m.box('planks_dark', v(x, h * 0.42, z), (w * 0.74, h * 0.84, w * 0.74), skip=('-y',), turn=True)
-    m.box('planks', v(x, h, z), (w * 1.08, 0.04, w * 1.08))
-    for d, wide in ((v(0, 0, 1), (w * 1.08, 0.13, 0.025)), (v(1, 0, 0), (0.025, 0.13, w * 1.08)),
-                    (v(0, 0, -1), (w * 1.08, 0.13, 0.025)), (v(-1, 0, 0), (0.025, 0.13, w * 1.08))):
-        m.box('planks', v(x, h + 0.085, z) + d * w * 0.53, wide, turn=True)
-    G.spire(m, (x, h + 0.34, z), w * 0.58, 0.62, 'shingles', 4, 'timber_dark', crockets=False, top=0.1)
-    for f in P.faces(x, z, w * 0.74, w * 0.74, ('+x', '+z')):
-        m.box('void', f.p(0, h * 0.6, 0.006), (0.04, 0.1, 0.01), yaw=f.yaw)
+            m.beam('logs', v(x + sx * (w / 2 - 0.055), 0, z + sz * (w / 2 - 0.055)),
+                   v(x + sx * (w / 2 - 0.10), h + 0.42, z + sz * (w / 2 - 0.10)), 0.09)
+    m.box('planks_dark', v(x, h * 0.42, z), (w - 0.07, h * 0.84, w - 0.07), skip=('-y',), turn=True)
+    P.frame(m, x, z, w - 0.07, w - 0.07, 0.06, h * 0.84, 'timber_dark', 0.055, 0.32, seed, sides=('+x', '+z', '-x', '-z'))
+    for d in (-1, 1):
+        m.beam('timber_dark', v(x - w * 0.46, h - 0.06, z + d * w * 0.44), v(x + w * 0.46, h - 0.06, z + d * w * 0.44), 0.065)
+        m.beam('timber_dark', v(x + d * w * 0.44, h - 0.06, z - w * 0.46), v(x + d * w * 0.44, h - 0.06, z + w * 0.46), 0.065)
+    m.box('planks', v(x, h, z), (w, 0.05, w))
+    for d, wide in ((v(0, 0, 1), (w, 0.15, 0.028)), (v(1, 0, 0), (0.028, 0.15, w)),
+                    (v(0, 0, -1), (w, 0.15, 0.028)), (v(-1, 0, 0), (0.028, 0.15, w))):
+        m.box('planks', v(x, h + 0.10, z) + d * (w * 0.52 - 0.014), wide, turn=True)
+    G.spire(m, (x, h + 0.32, z), w * 0.40, 0.78, 'thatch', 4, 'timber_dark', flag=(0.36, 0.32, 0.20, 0.15, 1.0) if flag else None,
+            crockets=False, top=0.1)
 
 
 def corner(age, seed=8):
     m = Model()
     if age == 1:
-        _wood_tower(m, (0, 0, 0), 0.66, 1.30, seed)
-        P.flag(m, v(0, 2.14, 0), 0.34, 0.26, 0.14, phase=1.0)
+        _wood_tower(m, (0, 0, 0), 1.05, 1.36, seed)
         return m
-    w, h = 0.76, 1.66
-    m.box('fieldstone_dark', v(0, 0.09, 0), (w + 0.09, 0.18, w + 0.09), skip=('-y',))
-    m.box('fieldstone', v(0, h / 2, 0), (w, h, w), skip=('-y',))
-    P.quoins(m, 0, 0, w, w, 0.19, h - 0.02, 'ashlar', seed)
-    m.box('rock_pale', v(0, h + 0.02, 0), (w + 0.1, 0.05, w + 0.1))
-    m.box('cobble', v(0, h + 0.05, 0), (w - 0.14, 0.012, w - 0.14))
-    for f in P.faces(0, 0, w + 0.1, w + 0.1):
-        for u in (-w * 0.38, 0.0, w * 0.38):
-            m.box('ashlar', f.p(u, h + 0.12, -0.04), (0.13, 0.15, 0.08), yaw=f.yaw, jitter=0.005, seed=int(u * 71) + 90)
-            m.box('rock_pale', f.p(u, h + 0.205, -0.04), (0.145, 0.022, 0.095), yaw=f.yaw)
-    for f in P.faces(0, 0, w, w, ('+x', '+z')):
-        for y in (0.5, 0.95, 1.36):
-            m.box('void', f.p(0, y, 0.008), (0.035, 0.14, 0.012), yaw=f.yaw)
-            m.box('rock_pale', f.p(0, y - 0.085, 0.012), (0.075, 0.022, 0.03), yaw=f.yaw)
-    G.spire(m, (0, h + 0.08, 0), 0.3, 0.74, 'slate', 8, flag=(0.26, 0.28, 0.17, 0.25, 2.0))
+    w, top, half = 1.0, 2.0, 0.53
+    # a battered foot and a square body, with dressed corners and two string courses
+    _waist(m, 'fieldstone_dark', 0.0, 0.24, (-half, half, -half, half), (-w / 2, w / 2, -w / 2, w / 2), skip=('-y',))
+    m.box('fieldstone', v(0, (0.22 + top) / 2, 0), (w, top - 0.22, w), skip=('-y',), offset=(0.3, 0.2))
+    P.quoins(m, 0, 0, w, w, 0.26, top - 0.03, 'ashlar', seed)
+    for y in (0.86, 1.42):
+        m.box('rock_pale', v(0, y, 0), (w + 0.05, 0.045, w + 0.05))
+    # corbels under a projecting gallery, and its merlons round all four sides
+    for f in P.faces(0, 0, w, w):
+        for u in (-0.36, -0.12, 0.12, 0.36):
+            m.box('ashlar', f.p(u, top - 0.05, 0.035), (0.075, 0.10, 0.075), yaw=f.yaw, jitter=0.004, seed=int(u * 53) + 90)
+    g = w + 0.10
+    m.box('rock_pale', v(0, top + 0.02, 0), (g + 0.02, 0.045, g + 0.02))
+    m.box('ashlar', v(0, top + 0.135, 0), (g, 0.18, g), skip=('-y',), offset=(0.4, 0.1))
+    for f in P.faces(0, 0, g, g):
+        for u in (-0.37, 0.0, 0.37):
+            m.box('ashlar', f.p(u, top + 0.225 + 0.07, -0.06), (0.16, 0.14, 0.11), yaw=f.yaw, jitter=0.004, seed=int(u * 71) + 91)
+            m.box('rock_pale', f.p(u, top + 0.225 + 0.14 + 0.011, -0.06), (0.178, 0.022, 0.13), yaw=f.yaw)
+    # tall lit windows and slits on the two faces the eye sees, and a banner on each
+    for f in (P.Face('+z', 0, 0, w, w), P.Face('+x', 0, 0, w, w)):
+        G.lancet(m, f, 0.0, 0.82, 0.085, 0.27, 'rock_pale')
+        m.box('void', f.p(0, 0.43, 0.008), (0.035, 0.15, 0.012), yaw=f.yaw)
+        m.box('rock_pale', f.p(0, 0.34, 0.03), (0.085, 0.024, 0.05), yaw=f.yaw)
+        P.banner(m, f, 0.0, 1.92, 0.21, 0.54)
+    G.spire(m, (0, top + 0.08, 0), 0.43, 0.94, 'slate', 8, flag=(0.30, 0.34, 0.21, 0.25, 2.0))
     return m
 
 
@@ -114,57 +194,104 @@ def _turned(piece):
     return m
 
 
-GATE_HIGH = 1.55
-
-
 def gate(age, seed=12):
     """Along x, the way through along z: high enough for a rider with his lance up."""
-    m = Model()
-    m.merge(_gate(age, seed), scale=np.array([1.0, GATE_HIGH, 1.0]))
-    return m
+    return _gate(age, seed)
+
+
+def _arch(m, face_out, z, spring, w, mat='ashlar', thick=0.055, depth=0.07, n=5):
+    """A pointed arch of stone over an opening `w` wide in the plane of z, both halves."""
+    for s in (-1, 1):
+        pts = [v(s * (w / 2 - w * np.cos(a)), spring + w * np.sin(a), z) for a in np.linspace(0, PI / 3, n + 1)]
+        for a, b in zip(pts, pts[1:]):
+            m.beam(mat, a, b, thick, depth, up=(0, 0, face_out))
+
+
+def _stone_gate(m, seed):
+    """Two tall towers either side of a pointed gate, a crenellated gallery over it and the town's cloth."""
+    tw, tx, deep = 0.336, 0.342, 0.90
+    top = 2.02
+    for s in (-1, 1):
+        cx = s * tx
+        _waist(m, 'fieldstone_dark', 0.0, 0.21, (cx - 0.195, cx + 0.195, -0.47, 0.47),
+               (cx - 0.17, cx + 0.17, -deep / 2, deep / 2), skip=('-y',))
+        m.box('fieldstone', v(cx, (0.19 + top) / 2, 0), (tw, top - 0.19, deep), skip=('-y',), offset=(s * 0.4, 0))
+        P.quoins(m, cx, 0, tw, deep, 0.23, top - 0.04, 'ashlar', seed + s)
+        m.box('rock_pale', v(cx, top + 0.02, 0), (tw + 0.05, 0.045, deep + 0.05))
+        # the projecting gallery and its merlons
+        gx, gz = tw + 0.08, deep + 0.08
+        m.box('ashlar', v(cx, top + 0.135, 0), (gx, 0.18, gz), skip=('-y',), offset=(0.2, 0.1))
+        for f in P.faces(cx, 0, gx, gz):
+            us = (-0.33, 0.0, 0.33) if f.wide > 0.6 else (-0.105, 0.105)
+            for u in us:
+                m.box('ashlar', f.p(u, top + 0.225 + 0.07, -0.05), (0.15, 0.14, 0.10), yaw=f.yaw, jitter=0.004,
+                      seed=int(u * 67) + 92)
+                m.box('rock_pale', f.p(u, top + 0.225 + 0.14 + 0.011, -0.05), (0.168, 0.022, 0.12), yaw=f.yaw)
+        P.hip_roof(m, cx, 0, tw, deep, top + 0.36, 0.70, 'slate', 0.05, seed + s + 3, ridge='lead', finial='iron')
+        front = P.Face('+z', cx, 0, tw, deep)
+        G.lancet(m, front, 0.0, 0.92, 0.085, 0.22, 'rock_pale')
+        P.banner(m, front, 0.0, 1.82, 0.16, 0.56)
+        if s > 0:
+            G.lancet(m, P.Face('+x', cx, 0, tw, deep), 0.0, 0.98, 0.075, 0.22, 'rock_pale')
+    # the gate itself: a block with a pointed passage, filled by dark behind its arched door
+    gw, gd = 0.36, 0.92
+    spring, ow = 0.86, 0.28
+    apex = spring + ow * 0.866
+    high = 1.64
+    m.box('fieldstone', v(0, (apex + high) / 2, 0), (gw, high - apex, gd), skip=('-y',), offset=(0.5, 0.2))
+    for s in (-1, 1):
+        m.box('fieldstone', v(s * (ow / 2 + gw / 2) / 2, spring / 2, 0), (gw / 2 - ow / 2, spring, gd), skip=('-y',),
+              offset=(s * 0.3, 0.1))
+    # the spandrels above the arch, on both faces
+    arch = [(ow / 2 - ow * np.cos(a), ow * np.sin(a)) for a in np.linspace(0, PI / 3, 6)]
+    for s in (-1, 1):
+        z = s * (gd / 2 + 0.002)
+        for side in (-1, 1):
+            corner = v(side * gw / 2, spring, z)
+            rim = [corner, v(side * gw / 2, high, z), v(0, high, z), v(0, apex, z)]
+            rim += [v(side * x, spring + y, z) for x, y in arch[:-1]]
+            for a, b in zip(rim[1:], rim[2:]):
+                m.poly('fieldstone', [corner, a, b], out=(0, 0, s), offset=(0.2, 0.3))
+        _arch(m, s, s * (gd / 2 + 0.02), spring, ow)
+        for side in (-1, 1):
+            m.box('ashlar', v(side * (ow / 2 + 0.022), spring / 2, z + s * 0.02), (0.055, spring, 0.05), offset=(0, 0))
+    # the dark tunnel, the door with its bands, and the raised portcullis
+    m.box('void', v(0, (apex + 0.02) / 2, -0.11), (ow + 0.04, apex + 0.02, 0.62))
+    m.box('planks', v(0, (spring - 0.01) / 2, 0.24), (ow - 0.03, spring - 0.01, 0.03), turn=True)
+    m.box('void', v(0, (spring - 0.01) / 2, 0.257), (0.012, spring - 0.02, 0.008))
+    for y in (0.20, 0.62):
+        m.box('iron', v(0, y, 0.26), (ow - 0.05, 0.024, 0.01))
+    for i in range(4):
+        x = -0.075 + i * 0.05
+        m.box('ashlar', v(x, 0.935, 0.255), (0.032, 0.09, 0.045), jitter=0.003, seed=40 + i)
+    # the crenellated gallery and the town's flag over the gate
+    m.box('rock_pale', v(0, high + 0.022, 0), (gw + 0.05, 0.045, gd + 0.05))
+    for s in (-1, 1):
+        for i in range(4):
+            x = -0.135 + i * 0.09
+            m.box('ashlar', v(x, high + 0.045 + 0.068, s * (gd / 2 - 0.07)), (0.065, 0.135, 0.11), jitter=0.003,
+                  seed=seed + i + int(s * 3))
+            m.box('rock_pale', v(x, high + 0.045 + 0.135 + 0.011, s * (gd / 2 - 0.07)), (0.08, 0.022, 0.13))
+    P.flag(m, v(0, high + 0.08, 0), 0.52, 0.30, 0.20, 0.15, 0.5)
 
 
 def _gate(age, seed):
     m = Model()
     if age == 1:
         for s in (-1, 1):
-            for x in (0.3, 0.45):
-                _stake(m, s * x, 0.02, 0.74, 0.07, seed + int(x * 10) + s)
-            m.beam('logs', v(s * 0.24, 0, 0.0), v(s * 0.24, 0.92, 0.0), 0.11)
-        m.beam('timber_dark', v(-0.34, 0.66, 0), v(0.34, 0.66, 0), 0.09)
-        P.gable_roof(m, 0, 0, 0.62, 0.34, 0.9, 0.2, 'thatch', 'x', 0.1, 0.06, seed, gable='planks', thatch=True)
-        m.box('planks', v(0, 0.8, 0), (0.48, 0.2, 0.08), turn=True)
+            for x in (0.40, 0.47):
+                _stake(m, s * x, 0.10, 0.78, 0.062, seed + int(x * 10) + s)
+            m.beam('logs', v(s * 0.27, 0, 0.04), v(s * 0.27, 1.0, 0.04), 0.09)
+        m.beam('timber_dark', v(-0.36, 0.78, 0.04), v(0.36, 0.78, 0.04), 0.085)
+        P.gable_roof(m, 0, 0.02, 0.68, 0.52, 1.04, 0.30, 'thatch', 'x', 0.1, 0.06, seed, gable='planks', thatch=True)
+        m.box('planks', v(0, 0.88, 0.10), (0.54, 0.18, 0.10), turn=True)
         for s in (-1, 1):
-            m.box('planks_dark', v(s * 0.11, 0.3, 0.02), (0.2, 0.56, 0.04), turn=True)
-            for y in (0.14, 0.45):
-                m.box('iron', v(s * 0.11, y, 0.045), (0.18, 0.02, 0.008))
-        P.banner(m, P.Face('+z', 0, 0, 0.6, 0.1), 0.0, 0.9, 0.14, 0.2)
+            m.box('planks_dark', v(s * 0.088, 0.35, 0.11), (0.172, 0.70, 0.04), turn=True)
+            for y in (0.17, 0.52):
+                m.box('iron', v(s * 0.088, y, 0.134), (0.16, 0.022, 0.008))
+        P.banner(m, P.Face('+z', 0, 0.34, 0.56, 0.1), 0.0, 1.0, 0.15, 0.24)
         return m
-    h = 1.06
-    for s in (-1, 1):
-        cx = s * 0.34
-        m.box('fieldstone_dark', v(cx, 0.08, 0), (0.36, 0.16, 0.66), skip=('-y',))
-        m.box('fieldstone', v(cx, h / 2, 0), (0.31, h, 0.6), skip=('-y',), offset=(s * 0.4, 0))
-        P.quoins(m, cx, 0, 0.31, 0.6, 0.17, h - 0.02, 'ashlar', seed + s)
-        P.hip_roof(m, cx, 0, 0.34, 0.6, h + 0.05, 0.6, 'slate', 0.05, seed + s + 3, ridge='lead', finial='iron')
-        m.box('rock_pale', v(cx, h + 0.022, 0), (0.37, 0.045, 0.66))
-        m.box('void', v(cx, 0.72, 0.308), (0.035, 0.15, 0.01))
-    m.box('fieldstone', v(0, 0.86, 0), (0.38, 0.2, 0.42), offset=(0.5, 0.2))
-    m.box('void', v(0, 0.38, -0.02), (0.38, 0.76, 0.34))
-    for i in range(7):
-        a0, a1 = PI * i / 7, PI * (i + 1) / 7
-        p = lambda a: v(-np.cos(a) * 0.19, 0.56 + np.sin(a) * 0.17, 0.215)
-        m.beam('ashlar', p(a0), p(a1), 0.07, 0.05, up=(0, 0, 1))
-        m.poly('planks_dark', [v(0, 0.56, 0.16), p(a0) - v(0, 0.02, 0.055), p(a1) - v(0, 0.02, 0.055)], out=(0, 0, 1))
-    m.box('planks_dark', v(0, 0.28, 0.16), (0.36, 0.56, 0.02), turn=True)
-    for y in (0.14, 0.42):
-        m.box('iron', v(0, y, 0.175), (0.35, 0.022, 0.008))
-    for i in range(4):
-        x = -0.12 + i * 0.08
-        m.box('ashlar', v(x, 1.0, 0.18), (0.05, 0.09, 0.07), jitter=0.004, seed=40 + i)
-    for s in (-1, 1):
-        P.banner(m, P.Face('+z', s * 0.34, 0, 0.31, 0.6), 0.0, 0.62, 0.15, 0.34)
-    P.flag(m, v(0, 0.96, 0), 0.5, 0.24, 0.15, phase=0.5)
+    _stone_gate(m, seed)
     return m
 
 

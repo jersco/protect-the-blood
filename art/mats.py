@@ -150,6 +150,10 @@ MATERIALS = {
     'lit': M(FLAT, tint=(255, 184, 92), glow=1.0),
     'fire': M(FLAT, tint=(255, 132, 40), glow=2.2),
     'flame': M(FLAT, tint=(255, 208, 96), glow=2.6),
+    # the sorcerers' cold light: violet glass, the flames of their braziers, the shard over their tower
+    'hexglass': M(FLAT, tint=(58, 52, 205), glow=1.6, rough=0.2),
+    'hexfire': M(FLAT, tint=(52, 58, 232), glow=2.2),
+    'hexcore': M(FLAT, tint=(128, 104, 255), glow=2.8),
     'skin': M(FLAT, tint=(214, 158, 116), rough=0.8),
     'hair': M(FLAT, tint=(76, 50, 34), rough=0.9),
     'locks': M((T.cloth, dict(seed=73)), 2.0, group=3),

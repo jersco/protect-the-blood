@@ -28,15 +28,16 @@ NOT = ('tuft', 'worn', 'ground_catch', 'reed', 'wheat', 'wheat_green', 'sprouts'
 # Allowed for the farm alone: its grain is grown as shapes.
 GRAIN = ('sprouts', 'wheat', 'wheat_green')
 # Stuffs first used by the farm: they go after the others so that their numbers stay.
-FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin')
+FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hexfire', 'hexcore')
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
-         'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury')
+         'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury',
+         'sanctum')
 # How many triangles, near and from far.
 MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220),
-        'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (900, 60),
+        'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (1350, 90),
         'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140),
         'smelter': (3000, 240), 'smithy': (3000, 240), 'orchard': (4500, 340), 'piggery': (3000, 240), 'bakery': (3000, 240),
-        'granary': (3000, 240), 'market': (4500, 360), 'armoury': (3000, 240)}
+        'granary': (3000, 240), 'market': (4500, 360), 'armoury': (3000, 240), 'sanctum': (5200, 420)}
 SIDE = 256          # of a texture, in pixels
 ROUND = 32          # from how many sides it is looked at
 FINE = 72.0         # pixels to a tile then
@@ -44,7 +45,7 @@ FINE = 72.0         # pixels to a tile then
 SUN = np.array([-0.28, 0.96]) / 1.0
 STEPS = [0.06, 0.15, 0.25, 0.36, 0.5, 0.65, 0.85, 1.1, 1.4, 1.8, 2.3]
 METAL = {'glass', 'gilt', 'steel', 'iron', 'gold', 'lead'}
-SHARP = {'window', 'lit', 'fire', 'flame', 'void', 'glass'}
+SHARP = {'window', 'lit', 'fire', 'flame', 'void', 'glass', 'hexglass', 'hexfire', 'hexcore'}
 
 
 def library():
@@ -250,7 +251,7 @@ def packed(pos, nrm, uv, mat, part, tri, sky, sun, names, tag=None):
     out['uv'] = np.clip(np.round(uv * 2048), -32767, 32767)
     out['b'][:, 0] = [names.index(m) for m in mat]
     crop = {'wheat': 32, 'wheat_green': 64, 'sprouts': 128}
-    flag = {m: (1 if m == 'window' else 2 if m == 'own' else 4 if m in ('fire', 'flame', 'lit') else 8 if m in METAL else 0) | crop.get(m, 0) for m in names}
+    flag = {m: (1 if m == 'window' else 2 if m == 'own' else 4 if m in ('fire', 'flame', 'lit', 'hexglass', 'hexfire', 'hexcore') else 8 if m in METAL else 0) | crop.get(m, 0) for m in names}
     out['b'][:, 2] = [flag[m] for m in mat]
     out['b'][:, 1] = np.round(np.clip(sun / 2.5, 0, 1) * 255)
     # A stalk's random number stays in the last byte; 16 marks a real grain corner (not the dark row inside).
@@ -371,6 +372,8 @@ ENTRIES = {
                '        s.cloth(market_aged_own(age))'],
     'armoury': ['        s.shape(armoury_aged_look(age), "solids/armoury.$a")',
                 '        s.cloth(armoury_aged_own(age))'],
+    'sanctum': ['        s.shape(sanctum_aged_look(age), "solids/sanctum.$a")',
+                '        s.cloth(sanctum_aged_own(age))'],
 }
 ANCHOR = '        s.cloth(store_aged_own(age))\n'
 

@@ -199,6 +199,73 @@ fn at_rest(from_: Pose, kind: i32, seed: f32, clock: f32) -> Pose {
     return p;
 }
 
+// A spell takes so many seconds, and is let go when so much of them is gone (spells.blood has both).
+const SPELL: f32 = 2.4;
+const LETS_GO: f32 = 0.42;
+fn spell_at(seed: f32, clock: f32) -> f32 { return fract(clock / SPELL + seed); }
+// How large what they hold in the left hand is.
+fn gathered(craft: i32, casts: bool, seed: f32, clock: f32) -> f32 {
+    if (!casts) { return 0.30 + 0.08 * sin(clock * 2.1 + seed * 30.0); }
+    let c = spell_at(seed, clock);
+    if (craft == 0) { return 1.1 + 0.25 * sin(c * 2.0 * TAU); }
+    return 0.25 + 1.55 * smoothstep(0.02, LETS_GO - 0.04, c) * (1.0 - smoothstep(LETS_GO, LETS_GO + 0.05, c));
+}
+fn casting(from_: Pose, craft: i32, seed: f32, clock: f32) -> Pose {
+    var p = from_;
+    let c = spell_at(seed, clock);
+    let draw = smoothstep(0.0, LETS_GO - 0.08, c) * (1.0 - smoothstep(LETS_GO - 0.05, LETS_GO + 0.03, c));
+    let hit = smoothstep(LETS_GO - 0.04, LETS_GO + 0.04, c) * (1.0 - smoothstep(0.66, 0.96, c));
+    let shiver = 0.004 * sin(clock * 31.0 + seed * 9.0);
+    p.rf = vec3<f32>(-0.12, 0.057, 0.085);
+    p.lf = vec3<f32>(0.13, 0.057, -0.070);
+    p.look = vec2<f32>(0.0, 0.0);
+    p.moves = 0.55 + 0.9 * hit;
+    if (craft == 0) {
+        // Both arms up, and the light goes out from them to those about.
+        let w = 0.5 + 0.5 * sin(c * TAU);
+        p.hips.y = 0.492 + 0.010 * w;
+        p.lean = -0.08 - 0.05 * w;
+        p.rh = vec3<f32>(0.100, 0.840 + 0.070 * w, 0.170);
+        p.lh = vec3<f32>(0.150 - 0.02 * w, 0.900 + 0.080 * w, -0.190);
+        p.tool = normalize(vec3<f32>(0.10, 1.0, 0.10));
+        p.look.y = -0.30;
+        p.rf = vec3<f32>(-0.050, 0.057, 0.070);
+        p.lf = vec3<f32>(0.060, 0.057, -0.065);
+        p.moves = 0.55;
+    } else if (craft == 1) {
+        // Drawn back behind the head, and hurled with the whole body after it.
+        p.lean = 0.04 - 0.22 * draw + 0.34 * hit;
+        p.turn = -0.55 * draw + 0.65 * hit;
+        p.hips = vec3<f32>(-0.05 * draw + 0.10 * hit, 0.480 - 0.040 * hit, 0.0);
+        p.lf.x += 0.08 * hit;
+        p.rh = vec3<f32>(0.080 - 0.150 * draw + 0.260 * hit, 0.700 + 0.200 * draw + 0.040 * hit, 0.170);
+        p.lh = mix(vec3<f32>(0.120, 0.720, -0.090), vec3<f32>(0.040, 0.860 + shiver, -0.200), draw);
+        p.lh = mix(p.lh, vec3<f32>(0.330, 0.800, -0.060), hit);
+        p.tool = normalize(vec3<f32>(0.15 - 0.55 * draw + 1.15 * hit, 1.0 - 0.45 * hit, 0.05));
+    } else if (craft == 2) {
+        // Feet apart, bent into it, the staff planted before them and a hand held against what comes.
+        p.lean = 0.16 + shiver + 0.06 * hit;
+        p.hips = vec3<f32>(0.02, 0.452, 0.0);
+        p.rf = vec3<f32>(-0.170, 0.057, 0.090);
+        p.lf = vec3<f32>(0.170, 0.057, -0.080);
+        p.rh = vec3<f32>(0.200, 0.690 + shiver, 0.080);
+        p.lh = vec3<f32>(0.290 + 0.040 * hit, 0.780 + shiver, -0.090);
+        p.tool = normalize(vec3<f32>(0.10 + 0.06 * hit, 1.0, 0.0));
+    } else {
+        // A hand down to the graves, and up with what was in them.
+        let down = smoothstep(0.0, 0.24, c) * (1.0 - smoothstep(0.30, 0.52, c));
+        let up = smoothstep(0.30, 0.52, c) * (1.0 - smoothstep(0.74, 1.0, c));
+        p.lean = 0.10 + 0.50 * down - 0.20 * up;
+        p.hips = vec3<f32>(-0.04 * down, 0.480 - 0.095 * down + 0.014 * up, 0.0);
+        p.rh = vec3<f32>(0.080, 0.660 + 0.150 * up, 0.210);
+        p.lh = mix(vec3<f32>(0.160, 0.620, -0.130), vec3<f32>(0.240, 0.260, -0.090), down);
+        p.lh = mix(p.lh, vec3<f32>(0.190, 1.040 + shiver, -0.160), up);
+        p.tool = normalize(vec3<f32>(0.12 * up, 1.0, 0.16));
+        p.look.y = 0.25 * down - 0.35 * up;
+    }
+    return p;
+}
+
 // How a body stands: x is ahead, y up, z to its right, in its own height. Feet are where the ankles are.
 fn pose_of(kind: i32, t: f32, seed: f32, clock: f32) -> Pose {
     var p: Pose;
@@ -364,6 +431,7 @@ fn pose_of(kind: i32, t: f32, seed: f32, clock: f32) -> Pose {
         p.look = vec2<f32>(0.70, 0.0);
     }
     if (kind == 12 || kind == 15 || kind == 16) { p = at_rest(p, kind, seed, clock); }
+    if (kind >= 40) { p = casting(p, kind - 40, seed, clock); }
     if (kind == 11) { p.rh = vec3<f32>(0.225, 0.545, 0.130); p.lh = vec3<f32>(0.225, 0.545, -0.130); p.lean = 0.24; p.turn = 0.0; }
     if (kind == 13) {
         // Down, one arm out, a knee up.
@@ -569,7 +637,23 @@ fn dye(i: i32) -> vec3<f32> {
     if (i == 5) { return vec3<f32>(0.66, 0.50, 0.26); }
     if (i == 6) { return vec3<f32>(0.52, 0.26, 0.20); }
     if (i == 7) { return vec3<f32>(0.33, 0.40, 0.47); }
+    // What sorcerers wear: bone white and flax, dried blood and soot, night blue and slate, mould and pitch.
+    if (i == 9) { return vec3<f32>(0.92, 0.87, 0.76); }
+    if (i == 10) { return vec3<f32>(0.72, 0.62, 0.46); }
+    if (i == 11) { return vec3<f32>(0.34, 0.10, 0.08); }
+    if (i == 12) { return vec3<f32>(0.17, 0.12, 0.12); }
+    if (i == 13) { return vec3<f32>(0.24, 0.29, 0.42); }
+    if (i == 14) { return vec3<f32>(0.15, 0.18, 0.27); }
+    if (i == 15) { return vec3<f32>(0.19, 0.22, 0.17); }
+    if (i == 16) { return vec3<f32>(0.10, 0.115, 0.10); }
     return vec3<f32>(0.27, 0.25, 0.25);
+}
+// The light of each craft: a candle's, a pyre's, a storm's, and that of a bog.
+fn crafts(which: i32) -> vec3<f32> {
+    if (which == 0) { return vec3<f32>(1.0, 0.66, 0.22); }
+    if (which == 1) { return vec3<f32>(1.0, 0.16, 0.012); }
+    if (which == 2) { return vec3<f32>(0.10, 0.36, 1.0); }
+    return vec3<f32>(0.12, 1.0, 0.20);
 }
 fn towns(tint: vec3<f32>) -> vec3<f32> {
     // Dyed by hand, and worn: no cloth is as bright as a banner.
@@ -624,8 +708,15 @@ fn dyed(what: u32, s: Person, seed: f32) -> vec3<f32> {
 @vertex
 fn vs(s: Person, shape: Corner) -> Varying {
     var out: Varying;
-    let kind = i32(s.how.w * 65535.0 + 0.5);
+    let told = i32(s.how.w * 65535.0 + 0.5);
     let seed = s.how.z;
+    // Sorcerers go and stand as those with a spear do, and cast in ways of their own, each craft in its own; the dead who
+    // were raised fight as they did.
+    let craft = select(-1, (told - 25) / 3, told >= 25 && told <= 36);
+    let dead = told == 37 || told == 38;
+    var kind = told;
+    if (craft >= 0) { let does = (told - 25) % 3; kind = select(select(40 + craft, 15, does == 1), 5, does == 0); }
+    if (dead) { kind = select(6, 15, told == 37); }
     let way = (s.how.x + turned(kind, seed, door.time)) * TAU;
     let t = s.how.y;
     let ahead = vec2<f32>(cos(way), sin(way));
@@ -659,6 +750,11 @@ fn vs(s: Person, shape: Corner) -> Varying {
     let loose = f32(shape.p.w) / 16384.0;
     var p = rest;
     let b = shape.b.x;
+    if (craft >= 0) {
+        // What they gather in the left hand swells until it is let go; the fire on a staff is never still.
+        if (piece == 15u) { let c = vec3<f32>(0.030, 0.432, -0.106); p = c + (p - c) * gathered(craft, kind >= 40, seed, door.time); }
+        if (shape.d.y == 10u) { p.x += 0.010 * loose * sin(door.time * 11.0 + p.y * 34.0 + seed * 40.0); p.z += 0.010 * loose * sin(door.time * 8.3 + p.y * 27.0 + seed * 70.0); }
+    }
     let woman = ((s.wears >> 30u) & 1u) == 1u && b < 20u;
     let narrow = select(1.0, 0.90, woman);
     if (b < 2u || b == 16u) {
@@ -699,6 +795,8 @@ fn vs(s: Person, shape: Corner) -> Varying {
     out.position.z = how_deep(on, high);
     out.n = vec4<f32>(normalize(vec3<f32>((m.x + m.y) * 0.70710678, (m.y - m.x) * 0.70710678, h.n.y)), shape.n.w);
     out.c = lit(min(shape.c.rgb * 2.0 * dyed(shape.d.x, s, seed), vec3<f32>(1.0)));
+    if (shape.d.x == 11u) { out.c = crafts(craft) * (0.85 + 0.15 * sin(door.time * 7.0 + seed * 50.0)) * select(1.0, 1.6, kind >= 40); }
+    if (dead) { out.c = mix(vec3<f32>(dot(out.c, vec3<f32>(0.3, 0.55, 0.15))), out.c, 0.25) * vec3<f32>(0.50, 0.86, 0.58) + vec3<f32>(0.004, 0.020, 0.008); }
     out.at = vec4<f32>(screen, f32(shape.d.y), s.tint.a);
     out.own = vec4<f32>(rest, seed);
     if (numbers.sheet.w > 0.5) { out.lamp = lamplight(s.place.xy + q * vec2<f32>(1.0, 0.5) * s.place.w); }

@@ -7,9 +7,12 @@
 fn fs(v: Varying) -> @location(0) vec4<f32> {
     let cover = min(v.at.w, 1.0) * door_cover(v.at.xy);
     let fine = length(fwidth(v.own.xyz));
-    let what = i32(v.at.z + 0.5);
+    let stuff = i32(v.at.z + 0.5);
+    // Cloth that smoulders and iron with runes are cloth and iron first.
+    let what = select(select(stuff, 1, stuff == 12), 3, stuff == 13);
     // Without a sky it is shown as it was painted: none of the light and none of the grain is worked out.
     if (numbers.how.w < 0.5) { return vec4<f32>(v.c, 1.0) * cover; }
+    if (what == 10) { return vec4<f32>(as_seen(v.c * (3.2 + 5.0 * max(dot(normalize(v.n.xyz), to_eye()), 0.0))), 1.0) * cover; }
     let p = v.own.xyz;
     let near_ = 1.0 - smoothstep(0.004, 0.016, fine);
     let some = 1.0 - smoothstep(0.012, 0.05, fine);
@@ -115,5 +118,20 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
         light += v.lamp * own * (nz2 * nz2) * 0.6 * shine;
     }
     light += (numbers.sun.rgb * v.sun * 0.06 + numbers.sky.rgb * 0.06) * edge * open;
+    if (stuff == 12) {
+        // Embers eat their way up from the hem.
+        let eaten = grain(vec3<f32>(p.x * 34.0, p.y * 30.0 - door.time * 0.55, p.z * 34.0));
+        let low = 1.0 - smoothstep(0.06, 0.46, p.y);
+        light = light * (1.0 - 0.6 * low * eaten) + vec3<f32>(1.0, 0.17, 0.015) * smoothstep(0.80 - 0.34 * low, 1.02 - 0.34 * low, eaten) * low * 3.2;
+    }
+    if (stuff == 13) {
+        // Signs cut into the iron, that brighten one after the other.
+        let q = vec2<f32>(atan2(p.z, p.x) * 3.2, p.y * 24.0);
+        let cell = floor(q);
+        let f = fract(q) - 0.5;
+        let a = speck(vec3<f32>(cell, 3.0)) - 0.5;
+        let cut = max(smoothstep(0.13, 0.05, abs(f.x - a * 0.5)) * step(abs(f.y), 0.36), smoothstep(0.13, 0.05, abs(f.y - a * 0.7)) * step(abs(f.x), 0.30));
+        light += vec3<f32>(0.08, 0.32, 1.0) * cut * some * (0.7 + 1.6 * pow(0.5 + 0.5 * sin(door.time * 1.6 - cell.y * 0.8 + cell.x), 3.0));
+    }
     return vec4<f32>(as_seen(light), 1.0) * cover;
 }

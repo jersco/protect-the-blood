@@ -1,12 +1,21 @@
-/// Soldiers on a town's own wall. They go up from the tile behind it and stay there until they are told otherwise. Bows
-/// reach far from up there, at whoever comes by night and at armies that go by, and nothing below reaches those who draw
-/// them; spears are of use only right under them.
+/// Soldiers on a town's own wall, on the walk of a stone one or the planks behind a palisade. They go up from the tile
+/// behind it and stay there until they are told otherwise. Bows reach far from up there, at whoever comes by night and at
+/// armies that go by; spears are of use only right under them. Behind stone nothing below reaches them, behind wood the
+/// bows of those who batter the wall do, half as well as in the open. Who stands on a piece that breaks falls with it.
 namespace realm.rules
 
 /// How far a bow shoots from a wall, in tiles as a square is measured.
 pub const WALL_REACH: u64 = 9u64
 /// How near those with spears on a wall must have a foe.
 priv const LUNGE: u64 = 3u64
+
+/// How many find room on one piece of a stone wall, in two rows, and of a palisade, in one.
+priv const STONE_PLACES: u64 = 6u64
+priv const WOOD_PLACES: u64 = 3u64
+/// How many pieces a company spreads over to either side of where it was sent.
+priv const SPREADS: u64 = 12u64
+/// How much of what bows do in the open they do to those behind a palisade, in hundredths.
+priv const OVER_WOOD: u64 = 50u64
 
 /// Whether a piece of a town's own wall stands on a tile on which there is room for soldiers.
 pub fn Town.has_walk(t: Town, tx: u64, ty: u64) -> bool {
@@ -15,6 +24,27 @@ pub fn Town.has_walk(t: Town, tx: u64, ty: u64) -> bool {
     // Where a drawn wall turns or ends there is a turret, which has no room.
     t.piece_at(tx, ty) is .Some(k) && t.pieces[k].stands() && !t.pieces[k].gate && t.runs(tx, ty) is .Some(_)
 }
+
+/// Whether those on this piece stand behind stone.
+pub fn Town.stone_walk(t: Town, tx: u64, ty: u64) -> bool {
+    if t.piece_at(tx, ty) is .Some(k) { t.pieces[k].sort() == .Stone } else { t.wall >= 2u64 }
+}
+
+/// How many soldiers find room on a piece of the wall.
+pub fn Town.places_up(t: Town, tx: u64, ty: u64) -> u64 { if !t.has_walk(tx, ty) { 0u64 } else if t.stone_walk(tx, ty) { STONE_PLACES } else { WOOD_PLACES } }
+
+/// How many of those sent to a piece find room on it and on those beside it.
+pub fn Town.room_up(t: Town, tx: u64, ty: u64) -> u64 {
+    let along = t.runs_x(tx, ty)
+    let n = t.places_up(tx, ty)
+    for k in 1u64..=SPREADS {
+        n += if along { t.places_up(tx + k, ty) + t.places_up(tx.saturating_sub(k), ty) } else { t.places_up(tx, ty + k) + t.places_up(tx, ty.saturating_sub(k)) }
+    }
+    n
+}
+
+/// Whether the wall runs along x through a tile, drawn or bought.
+priv fn Town.runs_x(t: Town, tx: u64, ty: u64) -> bool { if t.wall > 0u64 && t.steps(tx, ty) == t.ring() { apart(ty, t.ty) == t.ring() } else { t.runs(tx, ty) ?? false } }
 
 /// Which way the wall runs through a tile: true along x, false along y, none where it turns, meets another or ends.
 pub fn Town.runs(t: Town, tx: u64, ty: u64) -> Option<bool> {
@@ -44,14 +74,17 @@ pub fn Group.is_up(g: Group) -> bool { g.goal is .Wall(_, _) && g.way.len() == 0
 /// How many bows on a town's wall reach a tile.
 pub fn Town.wall_bows(t: Town, tx: u64, ty: u64) -> u64 {
     let n = 0u64
-    for g in t.groups { if g.is_up() && steps_apart(g.tx, g.ty, tx, ty) <= WALL_REACH { n += g.troops.bows() } }
+    for g in t.groups { if g.is_up() && steps_apart(g.tx, g.ty, tx, ty) <= WALL_REACH { n += t.bows_out(g) } }
     n
 }
+
+/// Those bows of a group on the wall that have a place to shoot from.
+priv fn Town.bows_out(t: Town, g: Group) -> u64 { if g.goal is .Wall(x, y) { std.num.min<u64>(g.troops.bows(), t.room_up(x, y)) } else { 0u64 } }
 
 /// How many archers a town has on its wall.
 fn Town.bows_up(t: Town) -> u64 {
     let n = 0u64
-    for g in t.groups { if g.is_up() { n += g.troops.bows() } }
+    for g in t.groups { if g.is_up() { n += t.bows_out(g) } }
     n
 }
 
@@ -87,4 +120,46 @@ fn World.go_out_with_it(mut w: World, land: Land, town: u64, was: u64) {
         w.towns[town].groups[i].goal = .Wall(x, y)
         w.aim(land, town, id)
     }
+}
+
+/// Company `id` of `by` batters a wall of `town` and its bows shoot up at those behind a palisade near by for `secs`.
+fn World.shot_up_at(mut w: World, by: u64, id: u64, town: u64, secs: u64) {
+    let .Some(k) = w.group_at(by, id) else { return }
+    let g = w.towns[by].groups[k]
+    let bows = g.troops.bows()
+    if bows == 0u64 { return }
+    for i in 0..w.towns[town].groups.len() {
+        let up = w.towns[town].groups[i]
+        let .Wall(x, y) = up.goal else { continue }
+        if !up.is_up() || steps_apart(x, y, g.tx, g.ty) > WALL_REACH || w.towns[town].stone_walk(x, y) { continue }
+        let n = w.bows_fell(by, bows, secs, OVER_WOOD)
+        w.let_fly(Loosed { at: w.now, town: by, tx: g.tx, ty: g.ty, to_x: x, to_y: y })
+        w.fall_off(town, i, n)
+        break
+    }
+    w.prune(town)
+}
+
+/// A piece of the wall of `town` breaks, and those of a company that stood on it fall. The others make room elsewhere.
+fn World.fall_with(mut w: World, land: Land, town: u64, tx: u64, ty: u64, places: u64) {
+    for i in 0..w.towns[town].groups.len() {
+        let g = w.towns[town].groups[i]
+        let .Wall(x, y) = g.goal else { continue }
+        if !g.is_up() || !(tx == x || ty == y) || steps_apart(x, y, tx, ty) > SPREADS { continue }
+        // They fill it from the middle to both sides, one piece after another.
+        let off = steps_apart(x, y, tx, ty)
+        let before = if off == 0u64 { 0u64 } else if tx > x || ty > y { off * 2u64 - 1u64 } else { off * 2u64 }
+        w.fall_off(town, i, std.num.min<u64>(g.troops.total().saturating_sub(before * places), places))
+    }
+    w.prune(town)
+    w.come_over(land, town)
+}
+
+/// So many of a company are dead. A sorcerer, a king or an assassin among them comes down unhurt.
+priv fn World.fall_off(mut w: World, town: u64, i: u64, n: u64) {
+    let gone = w.towns[town].groups[i].troops.first(n)
+    if gone.total() == 0u64 { return }
+    w.towns[town].settle(w.now)
+    w.towns[town].groups[i].troops = w.towns[town].groups[i].troops.less(gone)
+    w.soldiers_lost(town, gone.total())
 }

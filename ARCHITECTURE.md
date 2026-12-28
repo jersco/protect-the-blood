@@ -48,6 +48,17 @@ The app holds a `Play` (`room/play.blood`) and need not ask which of the two it 
 So a new order, building or rule works in both on the day it is written. With friends the server decides: the app
 carries an order out at once so that nothing waits, and takes the server's word when it comes. [FRIENDS.md](FRIENDS.md) has the rest.
 
+## Every realm of your own can be told again
+
+The rules come out the same whenever the same orders are given at the same seconds. So a realm is kept as its tale
+(`room/tale.blood`): the whole world at the start of a day, and every order of that day with its second, day after day. That is a
+`Chapter`, a few kilobytes. `Play.watches` runs one in a room of its own while yours waits, `Play.seeks` goes to any second of it,
+and `Play.takes_over` goes on from there as a realm of its own. A new chapter begins each time the game is opened, so newer rules
+never tell an old day wrong for long.
+
+The realm on the screen is saved with the app. The others lie in `realms/ID/` with their chapters, written before anything is let
+go of (`app/games.blood`).
+
 ## An order's way
 
 1. A key says `Msg.Order(.Wall)`. There is one message for all orders; `Msg.Decide` closes the sheet as well.
@@ -74,6 +85,7 @@ carries an order out at once so that nothing waits, and takes the server's word 
 | `Set` | how the player wants the game | `App.sets`, `app/saved.blood` |
 | `Noise` | time to play what was heard; nothing on the screen changes by it | `App.listens`, `app/sound/noises.blood` |
 | `Friends` | playing with friends | `app/friends.blood` |
+| `Games` | the realms of your own, and looking back at one | `app/games.blood`, `app/looking_back.blood` |
 
 ## What the app keeps
 

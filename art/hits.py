@@ -1,7 +1,7 @@
 """What is written over a fight: the numbers of a blow, a few words, the splash behind them, the beam across a barred
 door and the ring where a great club comes down. Letters are Grenze Gotisch, which the app has already.
 
-    python3 hits.py ../assets ../hits.blood"""
+    python3 hits.py ../assets ../show/pieces/hits.blood"""
 import os
 import sys
 
@@ -115,7 +115,7 @@ def main(assets, table):
     def cut(name):
         px, py, w, h = places[name]
         return 'scene.Cut { x: %du16, y: %du16, w: %du16, h: %du16, foot_x: %di16, foot_y: %di16 }' % (px, py, w, h, w // 2, h // 2)
-    out = ['/// Made by art/hits.py: what is written over a fight, cut from assets/hits.webp. Each stands by its middle.', 'namespace realm', '',
+    out = ['/// Made by art/hits.py: what is written over a fight, cut from assets/hits.webp. Each stands by its middle.', 'namespace realm.show', '',
            'fn hits_sheet() -> scene.Sheet { scene.Sheet { source: "asset:hits.webp", wide: %du32, high: %du32, px: 0.25f32 } }' % sheet.size, '',
            'const DIGITS: [scene.Cut; 10] = [', *['    %s,' % cut('digit%d' % n) for n in range(10)], ']', '',
            '/// ' + ', '.join(WORDS) + '.', 'const HIT_WORDS: [scene.Cut; %d] = [' % len(WORDS), *['    %s,' % cut('word%d' % i) for i in range(len(WORDS))], ']', '',

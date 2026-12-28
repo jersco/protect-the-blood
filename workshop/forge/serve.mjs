@@ -6,15 +6,15 @@ import { facts, forget, keep, kept, models, reshape, sheet } from './store.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), realm = join(here, '../..'), text = (f) => readFileSync(join(realm, f), 'utf8')
 const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript', mjs: 'text/javascript', webp: 'image/webp' }
-/** The towns' colours, as `map.blood` has them. */
-const towns = () => [...(text('map.blood').match(/fn colour\([\s\S]*?\n\}/)?.[0] ?? '').matchAll(/srgb\((\d+)u8, (\d+)u8, (\d+)u8/g)].map((m) => m.slice(1, 4).map((x) => x / 255)).slice(0, 10)
+/** The towns' colours, as `show/map.blood` has them. */
+const towns = () => [...(text('show/map.blood').match(/fn colour\([\s\S]*?\n\}/)?.[0] ?? '').matchAll(/srgb\((\d+)u8, (\d+)u8, (\d+)u8/g)].map((m) => m.slice(1, 4).map((x) => x / 255)).slice(0, 10)
 
 /** Answers what begins with `/studio/forge`: `[what, type]`, or null for what it does not have. */
 export async function forge(path, url, body, codes) {
     const name = url.searchParams.get('name') ?? ''
     if (path === '') return [readFileSync(join(here, 'forge.html')), TYPES.html]
     if (/^\/\w+\.m?js$/.test(path) && existsSync(join(here, path))) return [readFileSync(join(here, path)), TYPES.js]
-    if (path === '/facts') { const c = codes(); return [JSON.stringify({ ...(await facts()), sheet: sheet(), light: text('light.blood'), towns: towns(), kept: kept(), codes: { solids: c.solids, folk: c.folk } })] }
+    if (path === '/facts') { const c = codes(); return [JSON.stringify({ ...(await facts()), sheet: sheet(), light: text('show/land/light.blood'), towns: towns(), kept: kept(), codes: { solids: c.solids, folk: c.folk } })] }
     if (path === '/raw' && /^[\w.]+$/.test(name)) return [(await models([name]))[0], 'application/octet-stream']
     if (path === '/asset' && /^(folk\/)?[\w.]+$/.test(name) && existsSync(join(realm, 'assets', name))) return [readFileSync(join(realm, 'assets', name)), TYPES[name.split('.').pop()] ?? 'application/octet-stream']
     if (path === '/body' && /^\w+\.\d\.v$/.test(name)) return [readFileSync(join(realm, 'art/bodies', name)), 'application/octet-stream']

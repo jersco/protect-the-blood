@@ -1,0 +1,465 @@
+/// A house and those who live in it: who they are, what they do at an hour of the day, and the ways they walk for it.
+namespace realm.show
+
+/// What somebody does at a stop.
+@derive(Copy, Eq)
+enum Doing { Stands, Watches, Talks, Warms, Sits, Throne, Sleeps, Stirs, Works, Hammers, Sweeps, Drinks, Bows }
+
+/// A stop of somebody's round: where in a room (as `furnishing` measures it), which way they look, what they do and for how
+/// long, and what is in their hands on the way to the next (a number of `folk.wgsl`).
+@derive(Copy)
+pub struct Stay { pub room: u64, pub x: f32, pub z: f32, pub dx: f32, pub dz: f32, pub does: Doing, pub secs: f32, pub bears: u8 = 71, pub lift: f32 = 0.0 }
+
+/// A walk through one room.
+priv struct Lap { room: u64, points: Vec<(f32, f32)>, long: f32 }
+
+/// Somebody at home. `who` is nobody of the rules for those who are only there to be looked at.
+pub struct Dweller {
+    pub who: realm.rules.Who = .Nobody
+    /// Where the rules have them.
+    pub room: u64 = 0
+    pub place: u64 = 0
+    pub seed: u64
+    pub size: f32 = 1.0
+    /// How fast they walk, in the art's measure a second.
+    pub pace: f32 = 0.24
+    pub stays: Vec<Stay>
+    pub laps: Vec<Vec<Lap>> = []
+    pub round_: f64 = 0.0
+}
+
+/// A house and who is in it, as long as it is looked into.
+pub struct Home {
+    pub mark: u64 = 0
+    pub all: Vec<Dweller> = []
+    /// 0 by night, 1 by day, 2 when they eat; as it was when the house was opened.
+    pub hours: u64 = 1
+    /// How long the house has stood still, since when it does now, for somebody taken up to be put down in peace.
+    pub skipped: f64 = 0.0
+    pub stopped: Option<f64> = .None
+}
+
+pub fn Home.time(h: Home, now: f64) -> f64 { (h.stopped ?? now) - h.skipped }
+
+/// Where somebody is and what they do at one moment.
+@derive(Copy)
+pub struct Seen {
+    pub room: u64, pub x: f32, pub z: f32, pub lift: f32, pub way: f32
+    pub does: Option<Doing>
+    pub bears: u8
+    /// How far they have gone on this walk; how long they have done what they do, and all it takes.
+    pub far: f32, pub since: f32, pub secs: f32
+    pub was: Option<Doing>, pub was_bears: u8, pub changed: bool
+    /// How dark it is about them: they come out of a door and go into another.
+    pub dark: f32
+}
+
+/// How a way over a floor looks in the picture, in radians from the viewer to the right.
+priv fn faces_to(dx: f32, dz: f32) -> f32 { life.way(dx - dz, (dx + dz) * 0.5) }
+
+/// `b` as the turn nearest to `a`.
+priv fn near_turn(a: f32, b: f32) -> f32 { b - 6.2831853 * std.f32.floor((b - a) / 6.2831853 + 0.5) }
+
+pub fn floor_span(plan: realm.rules.Layout, room: u64) -> (f32, f32) { let (w, d) = room_floor(room_look(plan, room)); (w / ROOMY, d / ROOMY) }
+
+pub fn cell_of(plan: realm.rules.Layout, room: u64, x: f32, z: f32) -> u64 {
+    let (w, d) = floor_span(plan, room)
+    let cols = plan.wide(room)
+    let col = std.num.clamp<f32>((x / w + 0.5) * cols.to_f32(), 0.0, cols.to_f32() - 0.01).to_u64()
+    let row = std.num.clamp<f32>((z / d + 0.5) * realm.rules.DEEP.to_f32(), 0.0, realm.rules.DEEP.to_f32() - 0.01).to_u64()
+    plan.cell(room, col, row)
+}
+
+pub fn middle_of(plan: realm.rules.Layout, room: u64, place: u64) -> (f32, f32) {
+    let (w, d) = floor_span(plan, room)
+    let (x, z) = plan.across(room, place)
+    (((x.to_f32() + 0.5) / plan.wide(room).to_f32() - 0.5) * w, ((z.to_f32() + 0.5) / realm.rules.DEEP.to_f32() - 0.5) * d)
+}
+
+/// Whether one can walk straight from one point to another, `free` cells only.
+priv fn straight(plan: realm.rules.Layout, room: u64, free: Vec<bool>, a: (f32, f32), b: (f32, f32)) -> bool {
+    let (dx, dz) = (b.0 - a.0, b.1 - a.1)
+    let long = std.f32.sqrt(dx * dx + dz * dz)
+    let n = (long / 0.035).to_u64() + 1u64
+    let (sx, sz) = (-dz / std.num.max<f32>(long, 0.001) * 0.045, dx / std.num.max<f32>(long, 0.001) * 0.045)
+    for i in 0..=n {
+        let t = i.to_f32() / n.to_f32()
+        for side in [-1.0f32, 1.0f32] { if !free[cell_of(plan, room, a.0 + dx * t + sx * side, a.1 + dz * t + sz * side)] { return false } }
+    }
+    true
+}
+
+/// The way through a room from one point to another round what stands in it.
+priv fn walk_round(plan: realm.rules.Layout, room: u64, a: (f32, f32), b: (f32, f32)) -> Vec<(f32, f32)> {
+    let (cols, many) = (plan.wide(room), plan.wide(room) * realm.rules.DEEP)
+    let free: Vec<bool> = [plan.ground(room, i) == .Free for i in 0..many]
+    let (from, to) = (cell_of(plan, room, a.0, a.1), cell_of(plan, room, b.0, b.1))
+    free[from] = true
+    free[to] = true
+    if from == to || straight(plan, room, free, a, b) { return [a, b] }
+    let came: Vec<u64> = Vec.filled<u64>(many, many)
+    came[from] = from
+    let next: Vec<u64> = [from]
+    let at = 0u64
+    while at < next.len() && came[to] == many {
+        let here = next[at]
+        at += 1u64
+        let (x, z) = plan.across(room, here)
+        for k in 0..8u64 {
+            // Straight ones first, so that a way is not more crooked than it must be.
+            let (dx, dz): (i64, i64) = match k { 0u64 => (1i64, 0i64), 1u64 => (-1i64, 0i64), 2u64 => (0i64, 1i64), 3u64 => (0i64, -1i64), 4u64 => (1i64, 1i64), 5u64 => (1i64, -1i64), 6u64 => (-1i64, 1i64), _ => (-1i64, -1i64) }
+            let (nx, nz) = (x.to_i64() + dx, z.to_i64() + dz)
+            if nx < 0i64 || nz < 0i64 || nx >= cols.to_i64() || nz >= realm.rules.DEEP.to_i64() { continue }
+            let there = plan.cell(room, nx.to_u64(), nz.to_u64())
+            if !free[there] || came[there] != many { continue }
+            if k >= 4u64 && (!free[plan.cell(room, nx.to_u64(), z)] || !free[plan.cell(room, x, nz.to_u64())]) { continue }
+            came[there] = here
+            next.push(there)
+        }
+    }
+    if came[to] == many { return [a, b] }
+    let back: Vec<(f32, f32)> = [b]
+    let here = came[to]
+    while here != from { back.push(middle_of(plan, room, here)); here = came[here] }
+    back.push(a)
+    let all: Vec<(f32, f32)> = [back[back.len() - 1u64 - i] for i in 0..back.len()]
+    // As the crow flies wherever nothing is between.
+    let out: Vec<(f32, f32)> = [a]
+    let i = 0u64
+    while i + 1u64 < all.len() {
+        let j = all.len() - 1u64
+        while j > i + 1u64 && !straight(plan, room, free, all[i], all[j]) { j -= 1u64 }
+        out.push(all[j])
+        i = j
+    }
+    out
+}
+
+priv fn length_of(points: Vec<(f32, f32)>) -> f32 {
+    let long = 0.0f32
+    for i in 1..points.len() { let (dx, dz) = (points[i].0 - points[i - 1u64].0, points[i].1 - points[i - 1u64].1); long += std.f32.sqrt(dx * dx + dz * dz) }
+    long
+}
+
+/// Works out the walks between somebody's stops.
+pub fn Dweller.at_home(move d: Dweller, plan: realm.rules.Layout) -> Dweller {
+    d.laps = []
+    d.round_ = 0.0
+    let n = d.stays.len()
+    for i in 0..n {
+        let (a, b) = (d.stays[i], d.stays[(i + 1u64) % n])
+        d.round_ += a.secs.to_f64()
+        let laps: Vec<Lap> = []
+        if n > 1u64 {
+            let rooms = plan.passing(a.room, b.room)
+            for k in 0..rooms.len() {
+                let from = if k == 0u64 { (a.x, a.z) } else { middle_of(plan, rooms[k], plan.doorway(rooms[k], rooms[k - 1u64])) }
+                let to = if k + 1u64 == rooms.len() { (b.x, b.z) } else { middle_of(plan, rooms[k], plan.doorway(rooms[k], rooms[k + 1u64])) }
+                let points = walk_round(plan, rooms[k], from, to)
+                let long = length_of(points)
+                d.round_ += (long / d.pace).to_f64()
+                laps.push(Lap { room: rooms[k], points, long })
+            }
+        }
+        d.laps.push(laps)
+    }
+    d
+}
+
+priv fn Lap.along(l: Lap, far: f32) -> (f32, f32) {
+    let left = std.num.clamp<f32>(far, 0.0, l.long)
+    for i in 1..l.points.len() {
+        let (a, b) = (l.points[i - 1u64], l.points[i])
+        let long = std.f32.sqrt((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1))
+        if left <= long && long > 0.0001 { return (a.0 + (b.0 - a.0) * left / long, a.1 + (b.1 - a.1) * left / long) }
+        left -= long
+    }
+    l.points[l.points.len() - 1u64]
+}
+
+/// Which way they walk `far` along it: corners are taken in a curve.
+priv fn Lap.heads(l: Lap, far: f32) -> f32 {
+    let (a, b) = (l.along(far - 0.045), l.along(far + 0.045))
+    if a.0 == b.0 && a.1 == b.1 { return 0.0 }
+    faces_to(b.0 - a.0, b.1 - a.1)
+}
+
+/// Seconds in which somebody turns to what they do, and to where they go.
+priv const TURNING: f32 = 0.42
+
+priv fn turning(from: f32, to: f32, since: f32) -> f32 {
+    let t = std.num.clamp<f32>(since / TURNING, 0.0, 1.0)
+    from + (near_turn(from, to) - from) * t * t * (3.0 - 2.0 * t)
+}
+
+/// Where somebody is at a moment of the house's time.
+pub fn Dweller.at(d: Dweller, time: f64) -> Seen {
+    let n = d.stays.len()
+    // Those the rules have posted are at their posts when a house is opened, the others anywhere on their rounds.
+    let begins = if d.who is .Nobody | .Servant { (d.seed * 7919u64 % 1000u64).to_f64() * 0.001 * d.round_ } else { 0.0f64 }
+    let own = std.num.max<f64>(time, 0.0) + begins
+    let t = if d.round_ > 0.0 { (own - d.round_ * std.f64.floor(own / d.round_)).to_f32() } else { 0.0f32 }
+    for i in 0..n {
+        let s = d.stays[i]
+        let before = d.stays[(i + n - 1u64) % n]
+        if t < s.secs || n == 1u64 {
+            let way = faces_to(s.dx, s.dz)
+            if n > 1u64 {
+                let come = d.laps[(i + n - 1u64) % n]
+                if come.len() > 0u64 && come[come.len() - 1u64].long > 0.05 { let last = come[come.len() - 1u64]; way = turning(last.heads(last.long), way, t) }
+            }
+            let since = if n == 1u64 { 9.0f32 } else { t }
+            return Seen { room: s.room, x: s.x, z: s.z, lift: s.lift, way, does: .Some(s.does), bears: before.bears, far: 0.0, since, secs: s.secs, was: .None, was_bears: before.bears, changed: n > 1u64, dark: 0.0 }
+        }
+        t -= s.secs
+        for k in 0..d.laps[i].len() {
+            let lap = d.laps[i][k]
+            let takes = lap.long / d.pace
+            if t < takes {
+                let far = t * d.pace
+                let (x, z) = lap.along(far)
+                let way = lap.heads(far)
+                if k == 0u64 { way = turning(faces_to(s.dx, s.dz), way, t) }
+                let dark = 0.0f32
+                if k > 0u64 { dark = std.num.max<f32>(dark, 1.0 - t / 0.45) }
+                if k + 1u64 < d.laps[i].len() { dark = std.num.max<f32>(dark, 1.0 - (takes - t) / 0.45) }
+                return Seen { room: lap.room, x, z, lift: 0.0, way, does: .None, bears: s.bears, far, since: t, secs: takes, was: .Some(s.does), was_bears: s.bears, changed: k == 0u64, dark }
+            }
+            t -= takes
+        }
+    }
+    let s = d.stays[0u64]
+    Seen { room: s.room, x: s.x, z: s.z, lift: s.lift, way: faces_to(s.dx, s.dz), does: .Some(s.does), bears: s.bears, far: 0.0, since: 9.0, secs: s.secs, was: .None, was_bears: s.bears, changed: false, dark: 0.0 }
+}
+
+/// The number of `folk.wgsl` for what somebody of the house does; standing, those with a broom keep it.
+priv fn told_by(does: Option<Doing>, bears: u8) -> u8 {
+    let .Some(what) = does else { return bears }
+    match what {
+        .Stands | .Watches | .Talks | .Throne => 72u8, .Warms => 65u8, .Sits => 62u8, .Sleeps => 68u8, .Stirs => 60u8, .Works => 64u8, .Hammers => 14u8, .Sweeps => 61u8
+        .Drinks => 66u8, .Bows => 67u8
+    }
+}
+
+/// The act of a king or one built like him; on their feet they walk.
+priv fn act_by(does: Option<Doing>) -> f32 {
+    let .Some(what) = does else { return realm.scene.STALKS }
+    match what {
+        .Throne => realm.scene.THRONES, .Sleeps => realm.scene.SLEEPS, .Warms => realm.scene.WARMS, .Talks => realm.scene.TALKS, .Bows => realm.scene.BOWS, .Works | .Hammers => realm.scene.WORKS, .Stirs => realm.scene.STIRS, .Sits => realm.scene.SITS
+        _ => realm.scene.WATCHES
+    }
+}
+
+/// Points of the picture one round of a villager's steps takes them, and of a king's.
+priv const FOLK_TALL: f32 = 62.0
+priv fn folk_round(told: u8, size: f32) -> f32 { FOLK_TALL * size * (if told == 1u8 || told == 2u8 { 0.717 } else { 0.85 }) }
+priv const KINGLY: f32 = 38.0
+
+/// The same as `Dweller.at` for the shaders: where they are now and `ahead` seconds on.
+pub fn Dweller.guest(d: Dweller, plan: realm.rules.Layout, time: f64, ahead: f32, still: bool, tint: ui.Color, lit: Vec<f32>) -> (u64, life.Guest) {
+    let (a, b) = (d.at(time), d.at(time + ahead.to_f64()))
+    let ((ax, ay), (bx, by)) = (on_floor(a.x, a.z), on_floor(b.x, b.z))
+    let (cx, cy) = room_at(plan, a.room)
+    let same = a.room == b.room
+    let told = if still && a.does is .None { 72u8 } else { told_by(a.does, a.bears) }
+    let long = folk_round(told, d.size)
+    let walks = a.does is .None && !still
+    let bow = a.does == .Some(.Bows)
+    let dark = 1.0 - (1.0 - a.dark) * lit[a.room]
+    let out = life.Guest {
+        told, phase: if walks { a.far * ROOMY / long } else if bow { a.since / a.secs } else { 0.0 }, rate: if walks { d.pace * ROOMY / long } else if bow { 1.0 / a.secs } else { 0.0 }
+        x: cx + ax, y: cy + ay, lift: a.lift, to_x: if same { cx + bx } else { cx + ax }, to_y: if same { cy + by } else { cy + ay }, secs: ahead
+        way: 0.25 - a.way / 6.2831853, to_way: 0.25 - near_turn(a.way, if same { b.way } else { a.way }) / 6.2831853
+        size: FOLK_TALL / realm.scene.HEIGHT * d.size, seed: (d.seed * 48271u64 % 65521u64).to_u16(), tint, dim: dark
+    }
+    if a.changed && !still {
+        out.gone = a.since
+        out.was = if a.does is .Some(_) { a.was_bears + 1u8 } else { told_by(a.was, a.was_bears) + 1u8 }
+        out.was_phase = 0.12
+    }
+    (a.room, out)
+}
+
+pub fn Dweller.figure(d: Dweller, plan: realm.rules.Layout, time: f64, ahead: f32, still: bool, tint: ui.Color) -> Option<(u64, life.Figure)> {
+    let .Some(c) = cast_of(d.who) else { return .None }
+    let (a, b) = (d.at(time), d.at(time + ahead.to_f64()))
+    let ((ax, ay), (bx, by)) = (on_floor(a.x, a.z), on_floor(b.x, b.z))
+    let (cx, cy) = room_at(plan, a.room)
+    let same = a.room == b.room
+    let shape = model_of(c)
+    let walks = a.does is .None && !still
+    let act = acts_from(c) + (if still && a.does is .None { realm.scene.WATCHES } else { act_by(a.does) })
+    let bow = a.does == .Some(.Bows)
+    let was = if !a.changed || still { act } else if a.does is .Some(_) { acts_from(c) + realm.scene.STALKS } else { acts_from(c) + act_by(a.was) }
+    let shade = 1.0 - a.dark
+    .Some((a.room, life.Figure {
+        shape, x: cx + ax, y: cy + ay, lift: a.lift, to_x: if same { cx + bx } else { cx + ax }, to_y: if same { cy + by } else { cy + ay }, to_lift: a.lift, secs: ahead
+        size: model_size(shape), way: a.way, to_way: near_turn(a.way, if same { b.way } else { a.way }), act, phase: if walks { a.far * ROOMY / KINGLY } else if bow { a.since / a.secs } else { 0.0 }
+        rate: if walks { d.pace * ROOMY / KINGLY } else if bow { 1.0 / a.secs } else { 0.0 }, go: if walks { 0.22 } else { 0.0 }
+        was_act: was, was_phase: 0.12, was_go: if a.does is .Some(_) { 0.22 } else { 0.0 }, gone: if a.changed && !still { a.since / life.PASSING } else { 3.0 }
+        seed: (d.seed * 37u64 % 100u64).to_f32() / 100.0, tint: ui.Color { r: tint.r * shade, g: tint.g * shade, b: tint.b * shade, a: tint.a }
+    }))
+}
+
+// ---- Who lives in a house, and what their day is ----
+
+pub fn stay(room: u64, x: f32, z: f32, to: (f32, f32), does: Doing, secs: f32, bears: u8 = 71u8, lift: f32 = 0.0) -> Stay { Stay { room, x, z, dx: to.0, dz: to.1, does, secs, bears, lift } }
+/// The four ways to look: at the back wall, to the viewer, to the left wall, to the right.
+priv const TO_BACK: (f32, f32) = (0.0, -1.0)
+priv const TO_FRONT: (f32, f32) = (0.0, 1.0)
+priv const TO_LEFT: (f32, f32) = (-1.0, 0.0)
+priv const TO_RIGHT: (f32, f32) = (1.0, 0.0)
+
+/// Free spots about one, so far away at most: where a guard goes a few steps and a king strolls.
+priv fn strolls(plan: realm.rules.Layout, room: u64, x: f32, z: f32, seed: u64, most: f32, many: u64) -> Vec<(f32, f32)> {
+    let good: Vec<(f32, f32)> = []
+    for place in 0..plan.wide(room) * realm.rules.DEEP {
+        if plan.ground(room, place) != .Free { continue }
+        let (px, pz) = middle_of(plan, room, place)
+        let far = std.f32.sqrt((px - x) * (px - x) + (pz - z) * (pz - z))
+        if far > most || far < 0.16 || walk_round(plan, room, (x, z), (px, pz)).len() > 3u64 { continue }
+        good.push((px, pz))
+    }
+    let out: Vec<(f32, f32)> = []
+    for k in 0..many { if good.len() > 0u64 { out.push(good[(seed * 31u64 + k * 5u64 + k * good.len() / many) % good.len()]) } }
+    out
+}
+
+/// What the rooms of a house offer to somebody at leisure: a fire to stand at and a window to look out of.
+priv fn comforts(plan: realm.rules.Layout, room: u64) -> Vec<Stay> {
+    let out: Vec<Stay> = match room_look(plan, room) {
+        1u64 => [stay(room, 0.28, -0.36, TO_BACK, .Warms, 13.0), stay(room, -0.28, -0.44, TO_BACK, .Watches, 9.0)]
+        2u64 => [stay(room, -0.86, -0.08, TO_LEFT, .Warms, 11.0)]
+        5u64 => [stay(room, -0.50, 0.29, TO_LEFT, .Warms, 14.0), stay(room, 0.0, -0.36, TO_BACK, .Watches, 12.0), stay(room, 0.42, 0.30, TO_RIGHT, .Watches, 7.0)]
+        7u64 => [stay(room, -0.48, -0.1, TO_LEFT, .Warms, 12.0)]
+        4u64 => [stay(room, 0.56, -0.44, TO_BACK, .Watches, 9.0)]
+        _ => []
+    }
+    out
+}
+
+/// The round of the king or of one who looks like him. He keeps to his room.
+pub fn king_day(plan: realm.rules.Layout, room: u64, place: u64, hours: u64, seed: u64) -> Vec<Stay> {
+    let ground = plan.ground(room, place)
+    let look = room_look(plan, room)
+    let out: Vec<Stay> = []
+    if ground == .Bed {
+        if hours == 0u64 {
+            let (x, z) = match look { 5u64 => (-0.40f32, -0.30f32), 8u64 => (-0.30f32, -0.30f32), _ => (-0.38f32, -0.34f32) }
+            return [stay(room, x, z, TO_RIGHT, .Sleeps, 60.0, 71u8, 0.0)]
+        }
+    } else if ground == .Seat {
+        out.push(stay(room, -0.965, 0.0, TO_RIGHT, .Throne, 58.0))
+    } else {
+        let (x, z) = middle_of(plan, room, place)
+        out.push(stay(room, x, z, if x > 0.2 { TO_LEFT } else { TO_FRONT }, .Watches, 17.0))
+        for (px, pz) in strolls(plan, room, x, z, seed, 0.7, 2u64) { out.push(stay(room, px, pz, if px > 0.0 { TO_LEFT } else { TO_FRONT }, if seed % 2u64 == 0u64 { .Watches } else { .Talks }, 7.0)) }
+    }
+    for one in comforts(plan, room) { out.push(one) }
+    if out.len() == 0u64 { let (x, z) = middle_of(plan, room, place); out.push(stay(room, x, z + 0.3, TO_FRONT, .Watches, 20.0)) }
+    out
+}
+
+/// Those whom the rules know: where they are posted is where they are most of the time.
+pub fn posted(plan: realm.rules.Layout, who: realm.rules.Who, room: u64, place: u64, x: f32, z: f32, seed: u64, hours: u64, king: Option<(u64, f32, f32)>) -> Vec<Stay> {
+    if who is .King | .Double { return king_day(plan, room, place, hours, seed) }
+    let look = room_look(plan, room)
+    if who == .Servant {
+        let out: Vec<Stay> = []
+        if look == 2u64 { out.push(stay(room, -0.86, -0.08, TO_LEFT, .Stirs, 13.0)); out.push(stay(room, -0.34, -0.21, TO_FRONT, .Works, 15.0)) }
+        if look == 7u64 { out.push(stay(room, -0.48, -0.1, TO_LEFT, .Stirs, 13.0)) }
+        out.push(stay(room, x, z, TO_FRONT, .Watches, 9.0))
+        if king is .Some((there, kx, kz)) {
+            // To the king, with a bow and a word.
+            let bx = std.num.clamp<f32>(kx + 0.34, -0.9, 0.9)
+            if plan.ground(there, cell_of(plan, there, bx, kz)) == .Free {
+                out.push(stay(there, bx, kz, TO_LEFT, .Bows, 1.9))
+                out.push(stay(there, bx + 0.01, kz, TO_LEFT, .Talks, 6.0))
+                out.push(stay(there, bx + 0.02, kz, TO_LEFT, .Bows, 1.7))
+            }
+        }
+        return out
+    }
+    let facing = if std.f32.abs(x) > 0.55 { if x > 0.0 { TO_LEFT } else { TO_RIGHT } } else { TO_FRONT }
+    let out: Vec<Stay> = [stay(room, x, z, facing, .Watches, 19.0 + (seed % 5u64).to_f32() * 3.0)]
+    for (px, pz) in strolls(plan, room, x, z, seed, 0.42, 1u64) { out.push(stay(room, px, pz, if px > 0.0 { TO_LEFT } else { TO_RIGHT }, if seed % 3u64 == 0u64 { .Talks } else { .Watches }, 6.0)) }
+    out
+}
+
+/// Those who keep a great house, and who eat in it.
+pub fn keepers(plan: realm.rules.Layout, hours: u64) -> Vec<Dweller> {
+    let (hall, kitchen, cellar): (u64, u64, u64) = if plan == .Keep { (1u64, 2u64, 6u64) } else { (0u64, 1u64, 3u64) }
+    let out: Vec<Dweller> = []
+    if hours == 0u64 {
+        // Two who sleep by the fire of the hall, and one who minds it.
+        out.push(Dweller { seed: 4u64, stays: [stay(hall, 0.62, 0.44, TO_LEFT, .Sleeps, 60.0)] })
+        out.push(Dweller { seed: 9u64, stays: [stay(kitchen, 0.30, 0.40, TO_LEFT, .Sleeps, 60.0)] })
+        out.push(Dweller { seed: 12u64, pace: 0.21, stays: [stay(hall, 0.28, -0.36, TO_BACK, .Warms, 24.0), stay(hall, -0.45, 0.40, TO_BACK, .Stands, 8.0), stay(kitchen, -0.86, 0.10, TO_LEFT, .Stirs, 12.0, 1u8)] })
+        return out
+    }
+    out.push(Dweller { seed: 3u64, pace: 0.23, stays: [stay(kitchen, -0.86, -0.08, TO_LEFT, .Stirs, 15.0), stay(kitchen, -0.42, -0.21, TO_FRONT, .Works, 18.0), stay(kitchen, 0.45, -0.24, TO_BACK, .Stands, 4.0, 2u8), stay(kitchen, -0.20, -0.21, TO_FRONT, .Works, 12.0)] })
+    out.push(Dweller { seed: 8u64, pace: 0.27, stays: [stay(kitchen, -0.10, 0.36, TO_BACK, .Stands, 3.5, 63u8), stay(hall, 0.42, 0.44, TO_BACK, .Stands, 3.0), stay(hall, -0.12, 0.44, TO_BACK, .Stands, 4.0, 63u8)] })
+    out.push(Dweller { seed: 14u64, pace: 0.22, stays: [stay(hall, -0.52, 0.34, TO_RIGHT, .Sweeps, 13.0, 73u8), stay(hall, 0.94, 0.20, TO_LEFT, .Sweeps, 12.0, 73u8), stay(kitchen, 0.32, 0.30, TO_LEFT, .Sweeps, 14.0, 73u8)] })
+    out.push(Dweller { seed: 21u64, pace: 0.24, stays: [stay(cellar, -0.30, -0.18, TO_BACK, .Works, 7.0, 2u8), stay(kitchen, 0.62, -0.22, TO_BACK, .Stands, 3.0), stay(kitchen, -0.60, 0.34, TO_LEFT, .Stands, 3.0, 1u8), stay(hall, 0.44, -0.36, TO_BACK, .Warms, 6.0), stay(cellar, 0.45, 0.10, TO_RIGHT, .Works, 6.0)] })
+    let seats: [(f32, f32, u64); 6] = [(0.02, -0.17, 5u64), (0.44, 0.27, 17u64), (0.24, -0.17, 26u64), (0.12, 0.27, 33u64), (0.47, -0.17, 41u64), (-0.10, 0.27, 47u64)]
+    for i in 0..(if hours == 2u64 { 6u64 } else { 2u64 }) {
+        let (x, z, seed) = seats[i]
+        let to = if z < 0.0 { TO_FRONT } else { TO_BACK }
+        let there = if i % 3u64 == 0u64 { stay(hall, -0.42, -0.20, TO_RIGHT, .Drinks, 14.0) } else if i % 3u64 == 1u64 { stay(hall, 0.72, 0.42, TO_LEFT, .Drinks, 12.0) } else { stay(hall, 0.10, -0.38, TO_BACK, .Warms, 11.0) }
+        out.push(Dweller { seed, pace: 0.21, stays: [stay(hall, x, z, to, .Sits, 26.0 + (seed % 7u64).to_f32() * 5.0), there] })
+    }
+    out
+}
+
+/// A family in the one room of its house and the loft over it.
+pub fn family(hours: u64, own: u64) -> Vec<Dweller> {
+    if hours == 0u64 {
+        return [
+            Dweller { seed: own * 5u64 + 1u64, stays: [stay(1u64, -0.17, -0.36, TO_RIGHT, .Sleeps, 60.0, 71u8, 14.5)] },
+            Dweller { seed: own * 5u64 + 2u64, stays: [stay(1u64, -0.17, -0.24, TO_RIGHT, .Sleeps, 60.0, 71u8, 14.5)] },
+            Dweller { seed: own * 5u64 + 4u64, size: 0.66, stays: [stay(1u64, 0.30, 0.34, TO_RIGHT, .Sleeps, 60.0)] },
+        ]
+    }
+    let out: Vec<Dweller> = [
+        Dweller { seed: own * 5u64 + 1u64, stays: [stay(0u64, -0.48, -0.1, TO_LEFT, .Stirs, 16.0), stay(0u64, 0.04, 0.24, TO_BACK, .Works, 14.0), stay(0u64, 0.46, 0.28, TO_LEFT, .Sweeps, 11.0)] },
+        // A child is everywhere.
+        Dweller { seed: own * 5u64 + 4u64, size: 0.66, pace: 0.34, stays: [stay(0u64, 0.55, 0.10, TO_LEFT, .Stands, 2.0), stay(0u64, -0.20, 0.36, TO_BACK, .Stands, 3.0), stay(0u64, 0.10, 0.42, TO_FRONT, .Stands, 1.5), stay(1u64, 0.20, 0.10, TO_LEFT, .Stands, 5.0), stay(0u64, -0.44, 0.12, TO_LEFT, .Warms, 5.0)] },
+    ]
+    if hours == 2u64 {
+        out.push(Dweller { seed: own * 5u64 + 2u64, stays: [stay(0u64, -0.08, -0.2, TO_FRONT, .Sits, 38.0), stay(0u64, -0.36, -0.30, TO_LEFT, .Drinks, 10.0)] })
+        out.push(Dweller { seed: own * 5u64 + 3u64, stays: [stay(0u64, 0.13, -0.2, TO_FRONT, .Sits, 46.0), stay(0u64, 0.40, -0.32, TO_BACK, .Stands, 6.0)] })
+    } else { out.push(Dweller { seed: own * 5u64 + 3u64, pace: 0.17, stays: [stay(0u64, 0.10, -0.2, TO_FRONT, .Sits, 40.0), stay(0u64, -0.48, 0.02, TO_LEFT, .Warms, 16.0)] }) }
+    out
+}
+
+/// Those at work in a house of one room.
+pub fn hands(kind: realm.rules.Kind, hours: u64, own: u64) -> Vec<Dweller> {
+    if hours == 0u64 { return [Dweller { seed: own * 5u64 + 1u64, stays: [stay(0u64, -0.25, -0.34, TO_RIGHT, .Sleeps, 60.0, 71u8, 14.5)] }] }
+    let work: Doing = match kind { .Smithy | .Smelter | .Armoury | .Barracks => .Hammers, _ => .Works }
+    [
+        Dweller { seed: own * 5u64 + 1u64, stays: [stay(0u64, 0.10, -0.20, TO_BACK, work, 22.0), stay(0u64, -0.44, 0.28, TO_LEFT, .Stands, 4.0, 2u8), stay(0u64, 0.50, -0.34, TO_BACK, .Stands, 3.0)] },
+        Dweller { seed: own * 5u64 + 2u64, pace: 0.25, stays: [stay(0u64, 0.50, 0.02, TO_RIGHT, .Stands, 4.0, 2u8), stay(0u64, 0.52, -0.36, TO_BACK, .Stands, 2.5), stay(0u64, 0.20, 0.32, TO_LEFT, .Sweeps, 12.0, 73u8), stay(0u64, -0.20, 0.34, TO_RIGHT, .Sweeps, 9.0, 73u8)] },
+    ]
+}
+
+/// Whose spots these are, for the house to be made anew when somebody has been moved.
+pub fn marked_by(at: Looking, plan: realm.rules.Layout, seen: Vec<realm.rules.RoomView>, hours: u64) -> u64 {
+    let n = at.town * 1000003u64 + at.tx * 7919u64 + at.ty * 104729u64 + hours * 31u64 + plan.rooms().len()
+    for r in seen { for f in r.faces { n = (n * 131u64 + r.room * 17u64 + f.place % 4096u64 * 3u64 + who_number(f.who)) % 1000000000039u64 } }
+    n + 1u64
+}
+priv fn who_number(w: realm.rules.Who) -> u64 { match w { .King => 1u64, .Double => 2u64, .Servant => 3u64, .Guard(u) => 10u64 + arms_number(u), .Nobody => 0u64 } }
+priv fn arms_number(u: realm.rules.Unit) -> u64 { 
+    let n = 0u64
+    for one in realm.rules.warriors() {
+        n += 1u64
+        if one == u { return n }
+    }
+    n
+}
+
+/// What part of the day it is at `minute` of it: 0 when they sleep, 1 when they work, 2 when they eat.
+pub fn hours_of(minute: u64) -> u64 {
+    let hour = minute / 60u64
+    if hour < 5u64 || hour >= 22u64 { 0u64 } else if hour >= 11u64 && hour < 14u64 || hour >= 18u64 { 2u64 } else { 1u64 }
+}

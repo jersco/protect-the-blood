@@ -1,0 +1,140 @@
+/// What grows and lies between the large things: grass, ferns, flowers, worn paths, and the gloomy things of the wilds.
+namespace realm.show
+
+/// How large the sombre things of the wild stand, which are looked at from afar.
+const GLOOM_WILD: f32 = 1.5
+
+/// How large grass, reeds and bushes stand beside what they are painted: to the knee, not to the chest.
+const UNDERWOOD: f32 = 0.70
+
+/// Small tufts of grass that lie on the meadow, in clumps: the count of records they may make and how they look.
+/// At the thickest of a clump, away from every town and wood, a tile of open grass holds about this many.
+priv const TUFTS_EACH: f32 = 0.68
+/// How much thicker they stand near a town or a wood.
+priv const TUFTS_NEAR: f32 = 2.4
+/// Tiles from a town's site, and from a wood, within which grass is near.
+priv const TUFTS_TOWN: u64 = 18u64
+priv const TUFTS_WOOD: i64 = 2i64
+/// Tiles across one clump of tufts, so that they stand in drifts and not an even dusting, and the noise below which a
+/// tile is bare of them and above which it is full.
+priv const TUFTS_CLUMP: f32 = 6.0
+priv const TUFTS_THIN: f32 = 0.02
+priv const TUFTS_THICK: f32 = 0.40
+/// The least share of TUFTS_EACH that stands even between clumps; times fewer on dry ground; most on one tile.
+priv const TUFTS_FLOOR: f32 = 0.15
+priv const TUFTS_DRY: f32 = 0.25
+priv const TUFTS_MOST: u64 = 2u64
+/// Their least and greatest size, and how opaque they are.
+priv const TUFTS_SMALL: f32 = 0.6
+priv const TUFTS_BIG: f32 = 1.1
+priv const TUFTS_ALPHA: f32 = 0.85
+/// Ground trodden by feet: at or above the first value none grow; above the second only so many in a hundred stay.
+priv const TUFTS_PATH: f32 = 0.5
+priv const TUFTS_WORN_EDGE: f32 = 0.06
+priv const TUFTS_ON_WORN: u64 = 20u64
+
+/// Small tufts of meadow grass on one tile, in clumps: thicker near towns and woods, few on dry ground and where feet
+/// have worn it thin, none on built lots, paths or shores. Gives each its own size, from TUFTS_SMALL to TUFTS_BIG.
+fn scatter(mut flats: Vec<life.Sprite>, l: realm.rules.Land, tile: u64, ground: realm.rules.Ground, sight: u64, n: u64, f: Frame, worn: Vec<Worn>) {
+    if ground != .Grass && ground != .Dry { return }
+    let (tx, ty) = (tile % l.size, tile / l.size)
+    let size = l.size.to_i64()
+    // None on a shore: beside water, ford or sand, or at the edge of the land.
+    for (dx, dy) in AROUND {
+        let (a, b) = (tx.to_i64() + dx, ty.to_i64() + dy)
+        if a < 0i64 || b < 0i64 || a >= size || b >= size { return }
+        let there = l.at(a.to_u64(), b.to_u64())
+        if there == .Water || there == .Ford || there == .Sand { return }
+    }
+    let (fx, fy) = (tx.to_f32(), ty.to_f32())
+    // In clumps: where the noise runs high a tile is full of them, and where it runs low few or none.
+    let clump = life.wavy(fx, fy, TUFTS_CLUMP, l.seed + 90u64) + 0.5 * life.wavy(fx, fy, TUFTS_CLUMP * 0.4, l.seed + 91u64)
+    let thick = smooth(TUFTS_THIN, TUFTS_THICK, clump)
+    // Thicker near a town, and near a wood.
+    let town = for s in l.sites {
+        if realm.rules.far_sq(tx, ty, s.tx, s.ty) <= TUFTS_TOWN * TUFTS_TOWN { break true }
+    } else { false }
+    let near = town || by_wood(l, tx, ty)
+    let close = if near { TUFTS_NEAR } else { 1.0 }
+    let dry = if ground == .Dry { TUFTS_DRY } else { 1.0 }
+    let want = TUFTS_EACH * (TUFTS_FLOOR + (1.0 - TUFTS_FLOOR) * thick) * close * dry
+    let whole = want.to_u64()
+    let roll = realm.rules.mix(n, 5u64, 23u64) % 1000u64
+    let many = whole + (if roll < ((want - whole.to_f32()) * 1000.0).to_u64() { 1u64 } else { 0u64 })
+    let count = std.num.min<u64>(many, TUFTS_MOST)
+    let tint = dim(sight)
+    for k in 0..count {
+        let m = realm.rules.mix(n, k + 1u64, 97u64)
+        let ux = fx + (m % 90u64).to_f32() / 100.0 - 0.45
+        let uy = fy + ((m >> 8u64) % 90u64).to_f32() / 100.0 - 0.45
+        // None on a path; on ground feet have worn thin, only a few.
+        let wear = worn_at(worn, ux, uy)
+        if wear >= TUFTS_PATH { continue }
+        if wear > TUFTS_WORN_EDGE && (m >> 20u64) % 100u64 >= TUFTS_ON_WORN { continue }
+        let (x, y) = f.place(ux, uy)
+        let s = TUFTS_SMALL + ((m >> 16u64) % 100u64).to_f32() / 100.0 * (TUFTS_BIG - TUFTS_SMALL)
+        // Darker than the straw it is painted with: a tuft, not a scratch; some lighter, some darker.
+        let shade = 0.56 + ((m >> 24u64) % 16u64).to_f32() / 100.0
+        flats.push(life.Sprite { size: s, cut: tufts_cut(m >> 32u64), x, y, flat: true, tint: ui.Color { r: shade, g: shade, b: shade * 0.74, a: TUFTS_ALPHA * tint.a }, afar: .Goes })
+    }
+}
+
+/// Whether a wood stands within TUFTS_WOOD tiles of this one.
+priv fn by_wood(l: realm.rules.Land, tx: u64, ty: u64) -> bool {
+    let size = l.size.to_i64()
+    for dy in -TUFTS_WOOD..=TUFTS_WOOD {
+        for dx in -TUFTS_WOOD..=TUFTS_WOOD {
+            let (a, b) = (tx.to_i64() + dx, ty.to_i64() + dy)
+            if a >= 0i64 && b >= 0i64 && a < size && b < size && l.at(a.to_u64(), b.to_u64()) == .Wood { return true }
+        }
+    }
+    false
+}
+
+/// How bare the ground is trodden at a place of the tiles, as ground.blood's `Ground.trodden` says for the paint.
+priv fn worn_at(near: Vec<Worn>, x: f32, y: f32) -> f32 {
+    let (x, y) = (x + life.wavy(x, y, 1.7, 51u64) * 0.6, y + life.wavy(x, y, 1.7, 52u64) * 0.6)
+    let most = 0.0f32
+    for w in near {
+        let (dx, dy) = (w.bx - w.ax, w.by - w.ay)
+        let long = dx * dx + dy * dy
+        let t = if long > 0.0 { std.num.clamp<f32>(((x - w.ax) * dx + (y - w.ay) * dy) / long, 0.0, 1.0) } else { 0.0 }
+        let (ex, ey) = (x - w.ax - dx * t, y - w.ay - dy * t)
+        let far = ex * ex + ey * ey
+        if far < w.far * w.far { most = std.num.max<f32>(most, 1.0 - smooth(w.near, w.far, std.f32.sqrt(far))) }
+    }
+    most
+}
+
+/// The pines that climb a mountain, thinner and smaller the higher, in stands with bare rock between.
+fn pines(mut all: Vec<Standing>, l: realm.rules.Land, land: Surface, tx: u64, ty: u64, n: u64, seen: Vec<u8>, f: Frame, winter: f32) {
+    let sight = seen[ty * l.size + tx].to_u64()
+    if sight == 0u64 { return }
+    let (fx, fy) = (tx.to_f32() + ((n >> 8u64) % 90u64).to_f32() / 100.0 - 0.45, ty.to_f32() + ((n >> 16u64) % 90u64).to_f32() / 100.0 - 0.45)
+    let h = land.relief.height(fx, fy)
+    let stand = life.wavy(fx, fy, 6.0, l.seed + 85u64) + 0.5 * life.wavy(fx, fy, 2.4, l.seed + 86u64)
+    let much = 0.62 - (h - 3.0) / 17.0 + stand * 1.5
+    if (n % 100u64).to_f32() / 100.0 > much { return }
+    let (x, y) = f.place(fx, fy)
+    let k = 0.74 + ((n >> 40u64) % 25u64).to_f32() / 100.0
+    // Smaller than in the valley, and smaller the higher: it is far up there.
+    let size = std.num.clamp<f32>(0.62 - (h - 3.0) * 0.016 + ((n >> 48u64) % 20u64).to_f32() / 140.0 - 0.07, 0.28, 0.66)
+    put(mut all, .Air, life.Sprite { cut: tree_cut([1u64, 4u64, 7u64][(n >> 24u64) % 3u64]), x, y, tint: ui.Color { r: (k * 0.25 + 0.14 * winter) * dim(sight).a, g: (k * 0.34 + 0.12 * winter) * dim(sight).a, b: (k * 0.26 + 0.18 * winter) * dim(sight).a, a: 1.0 }, sways: true, size })
+}
+
+/// Where feet have worn the ground bare: round what is built, and along the streets.
+fn paths(w: realm.rules.World, seen: Vec<u8>, size: u64, streets: Vec<Streets>) -> Vec<Worn> {
+    let out: Vec<Worn> = []
+    for one in streets { worn_streets(mut out, one) }
+    for t in w.towns {
+        for b in t.buildings {
+            let lot = b.lot()
+            let (mx, my) = lot.middle()
+            if seen[my * size + mx] == 0u8 { continue }
+            let (x, y) = ((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0)
+            let half = (lot.x1 - lot.x0 + 1u64).to_f32() / 2.0
+            if b.kind != .Farm { out.push(Worn { ax: x, ay: y, bx: x, by: y, near: half * 0.8, far: half + 0.75 }) }
+        }
+    }
+    out
+}

@@ -1,5 +1,5 @@
 // What was kept: recipes in `art/adaptions.json`, and what the game needs of them, which is made from those and never by
-// hand: `assets/solids/kept.*`, `kept.gen.blood`, `scene/outfits.gen.blood`
+// hand: `assets/solids/kept.*`, `show/pieces/kept.gen.blood`, `scene/outfits.gen.blood`
 // and the corners in `assets/folk`, which are those of `art/bodies` with the pieces that were given another shape.
 //
 //   node workshop/forge/store.mjs            makes all of it again, after a model or a stuff was changed in art/
@@ -94,12 +94,12 @@ function blood({ buildings, outfits }) {
     // Those of a kind and an age lie side by side.
     const ages = (r) => +r.of.split('.')[1], name = (r) => KINDS[r.of.split('.')[0]], order = [...buildings].sort((a, b) => name(a).localeCompare(name(b)) || ages(a) - ages(b) || a.id - b.id)
     const arms = [...new Set(order.map(name))].map((k) => { const of = [1, 2, 3].map((age) => { const all = order.filter((r) => name(r) === k && ages(r) === age); return `(${all.length ? order.indexOf(all[0]) : 0}u64, ${all.length}u64)` }); return `        .${k} => match age { 0u64 => ${of[0]}, 1u64 => ${of[1]}, _ => ${of[2]} }\n` })
-    const looks = `${HEAD}namespace realm
+    const looks = `${HEAD}namespace realm.show
 
 /// The shapes that were kept, and how many points taller each is than the one it was made of.
 priv const KEPT: [(str, u16); ${order.length || 1}] = [${order.map((r) => `("kept.${r.id}", ${r.taller}u16)`).join(', ') || '("", 0u16)'}]
 /// Which of them a kind of building has beside its own look at an age (0 to 2): the first, and how many.
-fn kept_of(k: rules.Kind, age: u64) -> (u64, u64) {
+fn kept_of(k: realm.rules.Kind, age: u64) -> (u64, u64) {
     ${arms.length ? `match k {\n${arms.join('')}        _ => (0u64, 0u64)\n    }` : '(0u64, 0u64)'}
 }
 priv const KEPT_MANY: u64 = ${order.length}u64
@@ -115,7 +115,7 @@ ${by.map((l, i) => (l ? `        ${i}u64 => if ${l} else { .None }\n` : '')).joi
     }
 }
 `
-    return [[join(realm, 'kept.gen.blood'), looks], [join(realm, 'scene/outfits.gen.blood'), clothes]]
+    return [[join(realm, 'show/pieces/kept.gen.blood'), looks], [join(realm, 'scene/outfits.gen.blood'), clothes]]
 }
 export function generate(all = kept()) { for (const [file, code] of blood(all)) if (!existsSync(file) || readFileSync(file, 'utf8') !== code) write(file, code) }
 

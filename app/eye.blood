@@ -1,0 +1,99 @@
+/// The eye over the land: where it looks and from which side, how near, and in which light of the day and the year.
+namespace realm
+
+/// How near the eye is to your own town as the game opens, and when it is sent home.
+const NEAR_HOME: f32 = 1.5
+
+/// The eye goes to your hall.
+fn App.go_home(mut s: App, mut cmds: ui.Cmds<Msg>) { s.go_to(s.hall_tile(), NEAR_HOME, mut cmds) }
+
+/// Sends the eye to a tile, `near` times as large; 0 for as far as shows the whole land.
+fn App.go_to(mut s: App, tile: (u64, u64), near: f32, mut cmds: ui.Cmds<Msg>) {
+    s.look = .Some(tile)
+    s.look_near = near
+    s.panel = .Closed
+    s.picked = .None
+    s.looks += 1u64
+    cmds.after(std.time.millis(1400i64), .Looked(s.looks))
+}
+
+/// Asks for the land to be turned so many degrees.
+fn App.face(mut s: App, turn: f32) { s.facing = turn; s.faces += 1u64 }
+
+/// Turns the land as was last asked, the short way round.
+fn App.turned_to(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
+    let kept = v.kept("faced", 2u64)
+    let by = s.spun - kept[1u64]
+    kept[1u64] = s.spun
+    let (first, asked) = (kept[0u64] == 0.0, kept[0u64] != s.faces.to_f32() + 1.0)
+    kept[0u64] = s.faces.to_f32() + 1.0
+    v.keep("faced", move kept)
+    if camera.turn.held || first { return }
+    if by != 0.0 { v.slide_to(camera.turn, camera.turn.to + by, motion.SETTLE); return }
+    if !asked { return }
+    let round = std.f32.floor((camera.turn.to - s.facing) / 360.0 + 0.5) * 360.0
+    v.slide_to(camera.turn, round + s.facing, motion.SETTLE)
+}
+
+/// Where a camera has to go so that the map's point `x`, `y`, `lift` above it, is `off_x`, `off_y` from the middle of the
+/// screen, the land being `scale` times as large and turned `turn` degrees.
+fn camera_for(f: show.Frame, x: f32, y: f32, lift: f32, scale: f32, turn: f32, off_x: f32, off_y: f32) -> (f32, f32) {
+    let (dx, dy) = life.Round.of(turn).back(off_x, off_y + lift * scale)
+    ((f.wide / 2.0 - x) * scale + dx, ((f.high / 2.0 - y) * scale + dy) * life.DEEP)
+}
+
+/// Sends the camera to show what `at` is, a little above the middle where the card is not in the way. A finger on it
+/// keeps it. All its numbers go by one spring, so that what is looked at does not swing about while it comes nearer.
+fn App.aim<Msg>(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, at: show.Sight) {
+    if camera.x.held || camera.y.held || camera.scale.held || camera.turn.held { return }
+    let (wide, high) = (v.width(), v.height())
+    // As close as it may, and no closer than shows it all between the cards over and under the map.
+    let scale = std.num.min<f32>(at.most, std.num.min<f32>((wide - 24.0) / at.wide, high * 0.55 / at.high))
+    let near = std.num.clamp<f32>(scale * 2.0, 0.0, 1.0)
+    let lift = s.map.under.surface.lift_at(s.map.frame, at.x, at.y)
+    let (x, y) = camera_for(s.map.frame, at.x, at.y, lift, scale, camera.turn.to, 0.0, 0.0 - high * 0.08 * near)
+    v.slide_to(camera.scale, scale, motion.DRIFT)
+    v.slide_to(camera.x, x, motion.DRIFT)
+    v.slide_to(camera.y, y, motion.DRIFT)
+}
+
+/// How large the whole land is on a screen of `wide` by `high` points when all of it is seen.
+pub fn whole_scale(f: show.Frame, wide: f32, high: f32) -> f32 { std.num.min<f32>(wide / f.wide, high / f.high) * 0.96 }
+
+/// The hour the map shows.
+pub fn App.hour(s: App) -> u64 { s.dev.hour ?? show.minute(s.play.room.world) }
+
+/// The time of the year the map shows, in thousandths from the first day of spring.
+fn App.year(s: App) -> u64 { s.dev.year ?? (s.play.room.world.now % rules.SEASON) * 1000u64 / rules.SEASON }
+
+/// The light on the map as it is shown: a fight that is watched is shown by day, or one side could not be told from the
+/// other, nor either from the ground.
+fn App.sky(s: App) -> life.Sky {
+    if s.watching is .Some(_) { return show.sky_at(840u64, s.year()) }
+    show.sky_at(s.hour(), s.year())
+}
+
+/// The light at the engine's `now`, and that of a second later, toward which it goes on while nothing is drawn anew: the
+/// world's clock steps, the sun does not. None where time stands still or creeps.
+fn App.skies(s: App, now: f64) -> (life.Sky, Option<life.Sky>) {
+    if s.watching is .Some(_) || s.dev.hour is .Some(_) || s.roam is .Some(_) || s.fray is .Some(_) || s.lit_at <= 0.0 { return (s.sky(), .None) }
+    let speed = s.play.speed().to_f64()
+    let at = (s.play.room.world.now.to_f64() + std.f64.clamp(now - s.lit_at, 0.0, 6.0) * speed) / 60.0 + 600.0
+    (show.sky_between(at, s.year()), .Some(show.sky_between(at + speed / 60.0, s.year())))
+}
+
+fn App.quality(s: App, mut v: ui.View<Msg>, e: vein.Env) -> show.Quality { show.quality_for(s.kept.settings.graphics, e.look.mouse, v.width(), v.height()) }
+
+/// Which way north is; pressed, the land turns back to it.
+fn compass(mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+    v.col("compass", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: e.look.safe.top + 128.0, right: e.look.safe.right + 12.0, bottom: 0.0 } }) { mut v =>
+        let plate = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0E0B0Eu32, 0.72)), radius: 22.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(GILT, 0.45)) })
+        vein.pressable(mut v, e, "north", "Turn the land so that north is up", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), style: plate }, .Face(0.0)) { mut v, _ =>
+            v.col("needle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, gap: 1.0, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.follow(camera.turn, [ui.Stop { at: -36000.0, turn: -36000.0 }, ui.Stop { at: 36000.0, turn: 36000.0 }])
+                v.rect("point", ui.Box { w: .Fixed(2.5), h: .Fixed(10.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xB0282Au32, 1.0)), radius: 1.2, pad: ui.Insets.zero() }) })
+                v.text("n", "N", v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Callout), color: .Some(ink(BONE)) }))
+            }
+        }
+    }
+}

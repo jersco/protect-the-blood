@@ -156,7 +156,7 @@ def shot_of(out, i):
 def table(rooms, names, places, size):
     """What the game knows of the sheet, in Blood."""
     cut = lambda n: 'life.Cut { x: %du16, y: %du16, w: %du16, h: %du16, foot_x: %di16, foot_y: %di16 }' % places[n]
-    out = ['/// Made by art/rooms.py: the rooms inside the houses and those in them, cut from assets/rooms.webp.', 'namespace realm', '',
+    out = ['/// Made by art/rooms.py: the rooms inside the houses and those in them, cut from assets/rooms.webp.', 'namespace realm.show', '',
            '/// A picture of a room to a point of the world the sheet lies in: two pixels.',
            'fn rooms_sheet() -> life.Sheet { life.Sheet { source: "asset:rooms.webp", wide: %du32, high: %du32, px: 0.5f32 } }' % size, '',
            '/// The rooms, in the order of `rules.Room`-pictures: gate, hall, kitchen, stair, guards, chamber, cellar, room, loft, hut.',

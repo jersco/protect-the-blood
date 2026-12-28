@@ -1,0 +1,129 @@
+/// Bridges, passes and ferries: the ways over what cannot be walked, and what is carried over them.
+namespace realm.show
+
+/// How high a bridge is walked on over the water, and how high one sits in a boat.
+pub const DECK: f32 = 7.05
+pub const AFLOAT: f32 = 1.6
+
+/// The shapes `art/spans.py` makes: a bridge's tile, a landing and a boat, each along either axis, and the ring. They
+/// have no room in the sheet; the numbers only tell them apart.
+pub fn span_cut(n: u64) -> life.Cut {
+    if n == 6u64 { return life.Cut { x: 4106u16, y: 3994u16, w: 300u16, h: 190u16, foot_x: 150i16, foot_y: 115i16 } }
+    life.Cut { x: 4100u16 + n.to_u16(), y: 3994u16, w: 170u16, h: 130u16, foot_x: 85i16, foot_y: 88i16 }
+}
+
+/// 0 for a way along the land's first axis, 1 for one along the other.
+pub fn lies(s: realm.rules.Span) -> u64 { if s.y0 == s.y1 { 0u64 } else { 1u64 } }
+
+/// How far one is lifted on each tile of it, from shore to shore.
+pub fn Surface.over(g: Surface, s: realm.rules.Span) -> Vec<f32> {
+    let n = s.long() + 1u64
+    let (a, b) = (g.bare(s.x0.to_f32(), s.y0.to_f32()), g.bare(s.x1.to_f32(), s.y1.to_f32()))
+    let out: Vec<f32> = []
+    for i in 0..=n {
+        let t = i.to_f32() / n.to_f32()
+        if s.kind == .Ferry && i > 0u64 && i < n { out.push(AFLOAT - STEP); continue }
+        // A little higher in the middle, as bridges are.
+        out.push(if s.kind == .Bridge { std.num.max<f32>(a + (b - a) * t, DECK - STEP) + 4.0 * t * (1.0 - t) * std.num.min<f32>(n.to_f32() * 0.5, 4.0) } else { a + (b - a) * t })
+    }
+    out
+}
+
+/// Which of the ways are laid on the surface, in one number.
+pub fn spans_key(w: realm.rules.World) -> u64 {
+    let n = w.spans.len()
+    for t in w.towns { if t.spanning is .Some(s) { n = realm.rules.mix(n, s.x0 * 65536u64 + s.y0, s.x1 * 65536u64 + s.y1) } }
+    n
+}
+
+/// Has everybody who goes over a bridge or a ferry's line go on it and not on the water under it.
+pub fn Surface.span(mut g: Surface, w: realm.rules.World) {
+    let key = spans_key(w)
+    if key == g.spanned { return }
+    g.spanned = key
+    g.relief.undeck()
+    for s in w.spans { g.deck(s) }
+    for t in w.towns { if t.spanning is .Some(s) { g.deck(s) } }
+}
+
+priv fn Surface.deck(mut g: Surface, s: realm.rules.Span) {
+    if s.kind == .Pass { return }
+    let lifts = g.over(s)
+    for i in 1..lifts.len() - 1u64 { let (x, y) = s.tile(i); g.relief.deck(x, y, lifts[i] / STEP + 2.0) }
+}
+
+/// Bridges, landings and rings, as they stand on the map.
+fn crossings(mut all: Vec<Standing>, mut fields: Vec<life.Sprite>, g: Surface, w: realm.rules.World, seen: Vec<u8>, f: Frame) {
+    for s in w.spans { crossing(mut all, g, s, 1000u64, seen, f) }
+    for t in w.towns { if t.spanning is .Some(s) { crossing(mut all, g, s, s.share(w.now), seen, f) } }
+    for r in w.rings {
+        let sight = seen[r.ty * f.size + r.tx].to_u64()
+        if sight == 0u64 { continue }
+        let (x, y) = f.place(r.tx.to_f32(), r.ty.to_f32())
+        // It glimmers while it is awake.
+        if r.awake(w.now) { fields.push(life.Sprite { cut: pool_cut(), x, y, flat: true, tint: ui.Color { r: 0.62, g: 0.95, b: 0.86, a: 0.55 }, glows: true, late: true }) }
+        put(mut all, .Air, life.Sprite { cut: span_cut(6u64), x, y, tint: dim(sight) })
+    }
+}
+
+/// One way over the water, `share` thousandths of it built.
+pub fn crossing(mut all: Vec<Standing>, g: Surface, s: realm.rules.Span, share: u64, seen: Vec<u8>, f: Frame) {
+    if s.kind == .Pass { return }
+    let n = s.long() + 1u64
+    let along = lies(s)
+    for i in 0..=n {
+        if s.kind == .Ferry && i != 1u64 && i + 1u64 != n { continue }
+        if i * 1000u64 > share * n { break }
+        let (tx, ty) = s.tile(i)
+        let sight = seen[ty * f.size + tx].to_u64()
+        if sight == 0u64 { continue }
+        let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+        // `Surface.stood` lifts it as it lifts whoever goes there.
+        if s.kind == .Ferry { put(mut all, .Air, life.Sprite { cut: span_cut(2u64 + along), x, y, lift: 0.0 - AFLOAT, tint: dim(sight) }) }
+        else { put(mut all, .Air, life.Sprite { cut: span_cut(along), x, y, lift: 0.4 - DECK, tint: dim(sight) }) }
+    }
+}
+
+/// Whether a tile lies on a ferry's line, by the world alone.
+pub fn ferried(w: realm.rules.World, tx: u64, ty: u64) -> bool {
+    for s in w.spans {
+        if s.kind != .Ferry { continue }
+        if s.y0 == s.y1 && ty == s.y0 && (tx > s.x0 && tx < s.x1 || tx > s.x1 && tx < s.x0) || s.x0 == s.x1 && tx == s.x0 && (ty > s.y0 && ty < s.y1 || ty > s.y1 && ty < s.y0) { return true }
+    }
+    false
+}
+
+/// Whether a company on the march is on the water, or steps into the boats next.
+pub fn afloat(w: realm.rules.World, g: realm.rules.Group, size: u64) -> bool {
+    if g.next == 0u64 || g.way.len() == 0u64 { return false }
+    let next = g.way[g.way.len() - 1u64]
+    ferried(w, g.tx, g.ty) || ferried(w, next % size, next / size)
+}
+
+/// A boat under every other one of a company that is on the water.
+fn bear_boats(mut world: life.World, mut walkers: Vec<Walker>, w: realm.rules.World, size: u64) {
+    let many = walkers.len()
+    let last: (u64, u64) = (0u64, 0u64)
+    let nth = 0u64
+    for k in 0..many {
+        let .Company(t, id, tail, tiles, behind, led) = walkers[k] else { continue }
+        nth = if (t + 1u64, id) == last { nth + 1u64 } else { 0u64 }
+        last = (t + 1u64, id)
+        let .Some(i) = w.group_at(t, id) else { continue }
+        let g = w.towns[t].groups[i]
+        if nth % 2u64 != 0u64 || !afloat(w, g, size) { continue }
+        let lead = world.walks[k]
+        let next = g.way[g.way.len() - 1u64]
+        let cut = span_cut(if next / size == g.ty { 4u64 } else { 5u64 })
+        let s = lead.sprite
+        let first = world.cuts.len().to_u32()
+        world.cuts.push(cut)
+        let bend = world.bends.len().to_u32()
+        for n in 0..lead.bends {
+            let b = world.bends[(lead.bend + n).to_u64()]
+            world.bends.push(life.Bend { first, back: 0u32, ..b })
+        }
+        world.walks.push(life.Walk { sprite: life.Sprite { cut, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, ..s }, first, steps: 1u32, bend, ..lead })
+        walkers.push(.Company(t, id, tail, tiles, behind, led))
+    }
+}

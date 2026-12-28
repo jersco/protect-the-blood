@@ -1,0 +1,94 @@
+/// Two armies face to face: where the line runs between them, and who stands where in it.
+namespace realm.show
+
+/// Where two lines meet, on the map's tiles, and the way from the defenders to the attackers, a step long.
+@derive(Copy)
+struct Clash { x: f32, y: f32, dx: f32, dy: f32, wall: bool }
+
+/// How many stand side by side in a line of battle.
+pub const FILE_WIDE: u64 = 7u64
+/// How far apart they stand, in tiles.
+priv const ELBOW: f32 = 0.40
+/// And how far one row stands behind another.
+pub const BEHIND: f32 = 0.52
+
+pub fn front_of(w: realm.rules.World, b: realm.rules.Battle) -> Clash {
+    let at = (b.tx.to_f32(), b.ty.to_f32())
+    let t = w.towns[b.defender]
+    let a = w.towns[b.attacker]
+    if b.assault {
+        let (dx, dy) = unit_of(at.0 - t.tx.to_f32(), at.1 - t.ty.to_f32())
+        return Clash { x: at.0, y: at.1, dx, dy, wall: b.wall > 0u64 }
+    }
+    for g in a.groups {
+        if g.battle != b.id || g.tx == b.tx && g.ty == b.ty { continue }
+        let (x, y) = (g.tx.to_f32(), g.ty.to_f32())
+        let (dx, dy) = unit_of(x - at.0, y - at.1)
+        return Clash { x: (x + at.0) / 2.0, y: (y + at.1) / 2.0, dx, dy, wall: false }
+    }
+    let (dx, dy) = unit_of(a.tx.to_f32() - t.tx.to_f32(), a.ty.to_f32() - t.ty.to_f32())
+    Clash { x: at.0, y: at.1, dx, dy, wall: false }
+}
+
+/// How far behind the front the first row of a side stands.
+pub fn Clash.stands(f: Clash, attacks: bool) -> f32 { if attacks { 0.30 } else if f.wall { 2.0 } else { 0.30 } }
+
+/// The place of the `i`th of a side: rows across the way, `back` tiles behind the first.
+pub fn in_line(f: Clash, attacks: bool, i: u64, back: f32, odd: u64) -> (f32, f32) {
+    let (row, col) = (i / FILE_WIDE, i % FILE_WIDE)
+    let way: f32 = if attacks { 1.0 } else { -1.0 }
+    let jitter = ((odd % 9u64).to_f32() - 4.0) * 0.02
+    let along = (col.to_f32() - 3.0 + (if row % 2u64 == 1u64 { 0.5f32 } else { 0.0 })) * ELBOW + jitter
+    let deep = (f.stands(attacks) + back + row.to_f32() * BEHIND + jitter * 0.8) * way
+    (f.x + f.dx * deep - f.dy * along, f.y + f.dy * deep + f.dx * along)
+}
+
+/// How many are drawn of a company: those who fight by hand, and those behind them with bows and staffs.
+priv fn arrayed(t: realm.rules.Troops) -> (u64, u64) {
+    let per = std.num.max<u64>(shown(t.total(), SHOWN), 1u64)
+    let behind = shown(t.bows(), per)
+    for u in realm.rules.sorcerers() { behind += shown(t.of(u), per) }
+    (shown(t.on_foot(), per) + shown(t.mounted(), per), behind)
+}
+
+/// Where the soldiers of a company stand who fight another town's, or tear down a building of it.
+fn battle_ranks(w: realm.rules.World, town: u64, g: realm.rules.Group, f: Frame) -> Option<Ranks> {
+    if g.tears() {
+        let .Raze(t, x, y) = g.goal else { return .None }
+        let .Some(k) = w.building_on(t, x, y) else { return .None }
+        let lot = w.towns[t].buildings[k].lot()
+        let (dx, dy) = unit_of(g.tx.to_f32() - (lot.x0 + lot.x1).to_f32() / 2.0, g.ty.to_f32() - (lot.y0 + lot.y1).to_f32() / 2.0)
+        let at = Clash { x: g.tx.to_f32() - dx * 0.55, y: g.ty.to_f32() - dy * 0.55, dx, dy, wall: false }
+        let (hands, bows) = arrayed(g.troops)
+        let places: Vec<(f32, f32)> = []
+        for i in 0..(hands + bows) { let p = in_line(at, true, i, room_for(g.troops), realm.rules.mix(g.id, i, 3u64)); places.push(f.place(p.0, p.1)) }
+        let r = Ranks { places: move places, dx: 0.0 - dx, dy: 0.0 - dy, fights: true }
+        lead(mut r, at, true, g.troops, realm.rules.Troops {}, f)
+        return .Some(move r)
+    }
+    if g.battle == 0u64 { return .None }
+    let .Some(k) = w.battle_at(g.battle) else { return .None }
+    let front = front_of(w, w.battles[k])
+    let attacks = w.battles[k].attacker == town
+    // Company after company of a side, those with bows behind all the others.
+    let (hands, bows, before, shot) = (0u64, 0u64, 0u64, 0u64)
+    for o in w.towns[town].groups {
+        if o.battle != g.battle { continue }
+        let (h, b) = arrayed(o.troops)
+        if o.id == g.id { before = hands; shot = bows }
+        hands += h
+        bows += b
+    }
+    let (mine, drawn) = arrayed(g.troops)
+    let (came, stood) = w.sides(k)
+    let (own, foe) = if attacks { (came, stood) } else { (stood, came) }
+    let room = room_for(own)
+    let rear = room + ((hands + FILE_WIDE - 1u64) / FILE_WIDE).to_f32() * BEHIND + (if hands > 0u64 { 0.75f32 } else { 0.0 })
+    let places: Vec<(f32, f32)> = []
+    for i in 0..mine { let p = in_line(front, attacks, before + i, room, realm.rules.mix(g.id, i, 3u64)); places.push(f.place(p.0, p.1)) }
+    for i in 0..drawn { let p = in_line(front, attacks, shot + i, rear, realm.rules.mix(g.id, i, 5u64)); places.push(f.place(p.0, p.1)) }
+    let way: f32 = if attacks { -1.0 } else { 1.0 }
+    let r = Ranks { places: move places, dx: front.dx * way, dy: front.dy * way, fights: true, walled: front.wall }
+    lead(mut r, front, attacks, g.troops, foe, f)
+    .Some(move r)
+}

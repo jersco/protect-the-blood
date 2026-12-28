@@ -22,11 +22,11 @@ work=$(cd "$work" && pwd)
 renderer="$work/bloodshot/target/realm_art"
 case "${2:-}" in
     stills) python3 -B "$art/stills.py" "$renderer" "$work/draw" "$work/stills" ;;
-    rooms) python3 -B "$art/rooms.py" "$renderer" "$work/rooms" "$art/../assets/rooms.webp" "$art/../rooms.blood" ;;
+    rooms) python3 -B "$art/rooms.py" "$renderer" "$work/rooms" "$art/../assets/rooms.webp" "$art/../show/house/rooms.blood" ;;
     fighters) python3 -B "$art/fighters.py" "$renderer" "$work/fighters" "$art/../assets/fighters.webp" "$art/../fighters.blood" ;;
     beasts) python3 -B "$art/beasts.py" "$renderer" "$work/beasts" "$art/../assets/beasts.webp" "$art/../beasts.blood" ;;
     *)
-        python3 -B "$art/pack.py" "$renderer" "$work/draw" "$art/../assets/sheet.webp" "$art/../sheet.blood"
+        python3 -B "$art/pack.py" "$renderer" "$work/draw" "$art/../assets/sheet.webp" "$art/../show/pieces/sheet.blood"
         python3 -B "$art/surface.py" "$art/../assets"
         python3 -B "$art/board.py" "$art/../assets/board.png"
         ;;

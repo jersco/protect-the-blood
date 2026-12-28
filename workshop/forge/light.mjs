@@ -1,4 +1,4 @@
-// The light of the hours as `light.blood` has it: its table is read from the source, so that what is changed there is seen here.
+// The light of the hours as `show/land/light.blood` has it: its table is read from the source, so that what is changed there is seen here.
 const part = (a, b, t) => a + (b - a) * t
 const numbers = (s) => [...s.matchAll(/-?\d+\.\d+/g)].map((m) => +m[0])
 

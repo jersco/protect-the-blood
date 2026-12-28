@@ -1,0 +1,153 @@
+/// Blows as they are seen: the sweep of a blade, sparks and blood, and the short stillness after a hard hit.
+namespace realm.show
+
+/// The beats of a fight on the clock.
+pub struct Pulse {
+    /// The wall clock's moment of the last beat, and how many came at once then.
+    pub last: f64 = 0.0
+    pub beats: u64 = 1
+    /// When, on the engine's clock, each of the last beats was.
+    pub at: Vec<f64> = []
+}
+
+/// So many beats are looked back on.
+priv const LOOKS_BACK: u64 = 32u64
+/// How long everything holds still after a blow that fells somebody, after a hard one and after any other.
+priv const FREEZES: [f64; 3] = [0.11, 0.075, 0.025]
+
+/// How many beats the clock has gone on by at `now`: a slow draw loses none, but after a long stop the fight waits.
+pub fn Pulse.due(mut p: Pulse, now: f64) -> u64 {
+    let due = std.f64.floor((now - p.last) / BEAT + 0.2).to_u64()
+    if now < p.last || due == 0u64 { return 0u64 }
+    let many = std.num.min<u64>(due, 4u64)
+    p.last = if due > 4u64 { now } else { p.last + many.to_f64() * BEAT }
+    p.beats = many
+    many
+}
+
+/// The beats are done, at `clock` of the engine's: a hard blow of the one who is played, or at them, is given a moment.
+pub fn Pulse.done(mut p: Pulse, d: realm.rules.Duel, me: u64, clock: f64) {
+    while p.at.len() < LOOKS_BACK { p.at.push(clock - 9.0) }
+    for k in 0..p.beats { if d.beat >= k { p.at[(d.beat - k) % LOOKS_BACK] = clock - k.to_f64() * BEAT } }
+    p.last += match weight(d, me, p.beats) { 3 => FREEZES[0u64], 2 => FREEZES[1u64], 1 => FREEZES[2u64], _ => 0.0 }
+}
+
+/// Milliseconds until the next beat.
+pub fn Pulse.gap(p: Pulse, now: f64) -> i64 { std.num.max<i64>(((p.last + BEAT - now) * 1000.0).to_i64(), 5i64) }
+pub fn Pulse.secs(p: Pulse) -> f32 { 0.05 * p.beats.to_f32() }
+priv fn Pulse.when(p: Pulse, beat: u64) -> f64 { if p.at.len() == LOOKS_BACK { p.at[beat % LOOKS_BACK] } else { 0.0 } }
+
+/// Whether a blow that just fell matters to one who is played: it hit them, or it hit somebody of the other side.
+priv fn concerns(h: realm.rules.Hit, me: u64) -> bool { h.much > 0i64 && h.blow != .Healed && (h.who == me || (h.who == 0u64) != (me == 0u64)) }
+
+/// How hard the hardest blow of the last beats was: 3 felled somebody, 2 was a hard one, 1 any, 0 none.
+pub fn weight(d: realm.rules.Duel, me: u64, beats: u64) -> u64 {
+    let most = 0u64
+    for h in d.hits {
+        if h.beat + beats <= d.beat || !concerns(h, me) { continue }
+        most = std.num.max<u64>(most, if h.fells { 3u64 } else if h.blow == .Plain { 1u64 } else { 2u64 })
+    }
+    most
+}
+
+/// The jolt of the blows of the last beats, in points of the screen a second, to the right and down.
+pub fn jolt(d: realm.rules.Duel, me: u64, beats: u64) -> (f32, f32) {
+    let much: f32 = match weight(d, me, beats) { 3 => 420.0, 2 => 320.0, 1 => 110.0, _ => 0.0 }
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    for h in d.hits { if h.beat + beats > d.beat && concerns(h, me) { let w = way_of(h.dx, h.dz); x += std.f32.sin(w); y += std.f32.cos(w) } }
+    for m in d.slams { if m.lands <= d.beat && m.lands + beats > d.beat { return (120.0, 560.0) } }
+    let far = std.num.max<f32>(std.f32.sqrt(x * x + y * y), 1.0)
+    (x / far * much, y / far * much)
+}
+
+/// Seconds from the beginning of a blow until the shader has come to `phase` of it (`through`).
+pub fn until(phase: f32, before: f32, after: f32) -> f32 { 0.05 * (if phase < 0.4 { before * phase / 0.4 } else { before + after * (phase - 0.4) / 0.6 }) }
+
+/// All that flies about a fight now. `metre` is how many points of the picture one of theirs is; `at` says where somebody
+/// stands and how high, if they are seen, and `spot` the same of a place of the floor somebody is on.
+pub fn strokes(d: realm.rules.Duel, p: Pulse, metre: f32, at: |u64| -> Option<(f32, f32, f32)>, spot: |i64, i64| -> (f32, f32, f32)) -> Vec<life.Flare> {
+    let out: Vec<life.Flare> = []
+    for i in 0..d.all.len() {
+        let b = d.all[i]
+        if !(b.act is .Swing(_) | .Smash(_)) || b.who is .Guard(.Archer | .Crossbowman) { continue }
+        let .Some((x, y, lift)) = at(i) else { continue }
+        let way = way_of(b.fx, b.fz)
+        let (ax, ay) = (std.f32.sin(way) * metre, std.f32.cos(way) * metre * 0.5)
+        let front = 1.5707963 - way
+        let side: f32 = if ax < 0.0 { -1.0 } else { 1.0 }
+        let began = p.when(b.since)
+        let (before, after) = (b.windup().to_f32(), std.num.max<f32>(b.until.saturating_sub(b.since).to_f32() - b.windup().to_f32(), 1.0))
+        let great = b.act is .Smash(_)
+        // From one share of the blow to another, `ahead` of them, `up` and `reach` wide in metres.
+        let edge = Edge { x, y, lift, ax, ay, metre, began, before, after, seed: (b.since % 97u64).to_f32() * 0.13 }
+        match b.who {
+            .Assassin => match b.chain {
+                0 => out.push(edge.goes(CRIMSON, 0.70, 1.05, 1.55, 0.18, 0.50).sweep(front - 1.5, 2.7, 0.55, 0.22 * side))
+                1 => {
+                    out.push(edge.goes(CRIMSON, 0.70, 1.05, 1.55, 0.10, 0.45).sweep(front + 1.5, -2.9, 0.60, -0.35))
+                    out.push(edge.goes(CRIMSON, 0.70, 1.05, 1.45, 0.20, 0.52).sweep(front - 1.5, 2.9, 0.60, 0.35))
+                }
+                _ => out.push(edge.goes(if great { BLAZE } else { CRIMSON }, 0.25, 0.75, if great { 2.4 } else { 2.0 }, 0.20, 0.72).sweep(front - 1.2, -6.2831853, 0.50, 0.0))
+            }
+            .King | .Double => match b.chain {
+                0 => out.push(edge.goes(STEEL, 0.20, 1.05, 1.80, 0.20, 0.50).sweep(front + 1.7, -2.9, 0.66, -0.30 * side))
+                1 => out.push(edge.goes(STEEL, 0.20, 1.00, 1.85, 0.14, 0.48).sweep(front - 1.7, 3.3, 0.50, 0.12 * side))
+                _ => {
+                    out.push(edge.goes(if great { BLAZE } else { STEEL }, 0.35, 1.05, 1.95, 0.24, 0.46).sweep(-1.5707963 - 0.5 * side, 2.5 * side, 0.92, 0.0))
+                    let (sx, sy) = (x + ax * 1.35, y + ay * 1.35)
+                    out.push(life.Flare { glare: .Shock, x: sx, y: sy, lift, size: metre * (if great { 3.2 } else { 2.0 }), from: began + until(0.40, before, after).to_f64(), secs: 0.75, seed: edge.seed, tint: if great { BLAZE } else { EMBERS } })
+                }
+            }
+            // Claws, and what soldiers and outlaws have in their hands: short and dull.
+            .Beast(.Wolf) => for k in 0..2u64 { out.push(edge.goes(CLAW, 0.75, 0.95 + 0.22 * k.to_f32(), 0.85, 0.28, 0.52).sweep(front - 1.3 * side, 2.4 * side, 0.75, 0.35 * side)) }
+            .Beast(.Troll) => out.push(edge.goes(DULL, 0.40, 1.10, 2.10, 0.24, 0.50).sweep(front - 1.6, 3.0, 0.55, 0.15))
+            _ => out.push(edge.goes(DULL, 0.40, 1.05, 1.35, 0.26, 0.48).sweep(front - 1.4 * side, 2.6 * side, 0.60, 0.30 * side))
+        }
+    }
+    // Where a club has come down.
+    for m in d.slams {
+        if m.lands > d.beat { continue }
+        let (x, y, lift) = spot(m.x, m.z)
+        out.push(life.Flare { glare: .Shock, x, y, lift, size: metre * 3.6, from: p.when(m.lands), secs: 0.8, seed: (m.lands % 89u64).to_f32() * 0.17, tint: EMBERS })
+    }
+    for h in d.hits {
+        let .Some((x, y, lift)) = at(h.who) else { continue }
+        let from = p.when(h.beat)
+        let seed = ((h.beat * 13u64 + h.who * 7u64) % 89u64).to_f32() / 89.0
+        let up = lift + metre * 1.15
+        let w = way_of(h.dx, h.dz)
+        let (dx, dy) = (std.f32.sin(w) * metre, std.f32.cos(w) * metre * 0.5)
+        match h.blow {
+            .Healed => {}
+            .Blocked => out.push(sparks(x - dx * 0.45, y - dy * 0.45, up, metre * 0.34, from, seed, STEEL))
+            .Opening => out.push(sparks(x, y, up, metre * 0.22, from, seed, EMBERS))
+            _ => {
+                // The dead have no blood to give.
+                let dry = d.all[h.who].who == .Beast(.Dead)
+                let wide: f32 = if h.fells { 2.6 } else if h.blow == .Plain { 1.35 } else { 2.0 }
+                out.push(life.Flare { tint: if dry { DUST } else { GORE }, ..gush(x, y, up, dx, dy, metre * wide, from, 0.0, seed) })
+                if h.blow != .Plain || h.fells { out.push(sparks(x - dx * 0.3, y - dy * 0.3, up, metre * 0.20, from, seed, if h.fells { BLAZE } else { EMBERS })) }
+            }
+        }
+    }
+    out
+}
+
+priv const EMBERS: ui.Color = ui.Color { r: 1.0, g: 0.62, b: 0.26, a: 1.0 }
+priv const CLAW: ui.Color = ui.Color { r: 0.34, g: 0.27, b: 0.20, a: 1.0 }
+priv const DULL: ui.Color = ui.Color { r: 0.20, g: 0.19, b: 0.18, a: 1.0 }
+priv const DUST: ui.Color = ui.Color { r: 0.34, g: 0.32, b: 0.24, a: 1.0 }
+
+/// A blow that is being struck: from where, which way, and when it began.
+priv struct Edge { x: f32, y: f32, lift: f32, ax: f32, ay: f32, metre: f32, began: f64, before: f32, after: f32, seed: f32 }
+
+pub fn Edge.goes(e: Edge, tint: ui.Color, ahead: f32, up: f32, reach: f32, from: f32, to: f32) -> life.Flare {
+    let (t, end) = (until(from, e.before, e.after), until(to, e.before, e.after))
+    // The edge is there for the first 0.55 of a sweep, and then its light goes.
+    life.Flare { glare: .Sweep, x: e.x + e.ax * ahead, y: e.y + e.ay * ahead, lift: e.lift + e.metre * up, size: e.metre * reach, from: e.began + t.to_f64(), secs: std.num.max<f32>(end - t, 0.05) / 0.55, seed: e.seed, tint }
+}
+
+/// Light that bursts where steel meets steel.
+priv fn sparks(x: f32, y: f32, lift: f32, size: f32, from: f64, seed: f32, tint: ui.Color) -> life.Flare {
+    life.Flare { glare: .Bolt, x, y, lift, to_x: x, to_y: y, to_lift: lift, size, from, secs: 0.01, seed, tint }
+}

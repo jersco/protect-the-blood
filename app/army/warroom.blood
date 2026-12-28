@@ -1,0 +1,271 @@
+/// What a neighbour can be sent, the fights there have been, and the one being watched.
+namespace realm
+
+/// What is being offered in trade: a resource by its number and how much of it, for another.
+@derive(Copy)
+pub struct Deal { pub give: u64 = 0, pub some: u64 = 100, pub want: u64 = 2, pub ask: u64 = 50 }
+
+priv fn res_at(i: u64) -> rules.Res { rules.resources()[std.num.min<u64>(i, rules.resources().len() - 1u64)] }
+
+/// How long the road to a town takes, in real time. Only what `look_up` has found is read here: a road is looked for over
+/// the whole land, and this is called for every one of them each time the sheet is drawn.
+priv fn App.road_words(s: App, to: rules.Place, troops: rules.Troops) -> str {
+    let w = s.play.room.world
+    let known = if troops.total() > 0u64 { w.march_known(s.play.land, w.me, to, troops) } else { w.way_known(s.play.land, w.me, to) }
+    match known {
+        .None => "Looking for the road"
+        .Some(.None) => "No way there"
+        .Some(.Some(n)) => "${wait_words((if troops.total() > 0u64 { n } else { n * rules.CART_PACE / rules.PACE }) / s.play.speed())} each way"
+    }
+}
+
+/// Looks up what the sheets show, ahead of them: the roads to the place that is visited at once, the others one with each
+/// step of the clock, and where each kind of building would go while the sheet of buildings is up.
+fn App.look_up(mut s: App, step: bool) {
+    let me = s.play.room.world.me
+    if s.panel is .Visit(to) && !s.play.room.world.knows(s.play.land, me, to, rules.DAY) { s.play.room.world.learn(mut s.play.land, me, to) }
+    if s.panel == .Build { s.find_lots() }
+    if !step { return }
+    for t in 0..s.play.room.world.towns.len() {
+        if t == me { continue }
+        if s.play.room.world.knows(s.play.land, me, .Town(t), rules.DAY) { continue }
+        s.play.room.world.learn(mut s.play.land, me, .Town(t))
+        return
+    }
+}
+
+/// Where each kind of building is best put, and what the town was like when that was found.
+pub struct Lots { mark: u64 = 0, at: Vec<(rules.Kind, (u64, u64))> = [] }
+
+priv fn App.find_lots(mut s: App) {
+    let me = s.play.room.world.me
+    let town = s.play.room.world.towns[me]
+    let mark = rules.mix(s.play.room.world.seed, town.buildings.len() * 64u64 + town.level, town.pieces.len() + 1u64)
+    for b in town.buildings { mark = rules.mix(mark, b.tx, b.ty) }
+    if s.lots.mark == mark { return }
+    let at: Vec<(rules.Kind, (u64, u64))> = []
+    for kind in [rules.Kind.LumberCamp, .Farm, .Orchard, .Piggery, .Bakery, .Granary, .Quarry, .Smelter, .Storehouse, .House, .Market, .Barracks, .Armoury, .Smithy, .Stable, .Sanctum, .Tower] {
+        at.push((kind, s.play.room.world.best_plot(s.play.land, me, kind) ?? (0u64, 0u64)))
+    }
+    s.lots = Lots { mark, at }
+}
+
+fn goal_of(at: rules.Place) -> rules.Goal { match at { .Town(t) => .Town(t), .Shrine(k) => .Shrine(k) } }
+
+priv fn App.army_part(s: App, mut v: ui.View<Msg>, e: vein.Env, to: rules.Place) {
+    let town = s.play.room.world.towns[s.play.room.world.me]
+    let footer = if to is .Shrine(_) { "Soldiers there still eat from your stores." } else { "What their storehouse keeps safe stays with them." }
+    vein.section(mut v, e, "send", "Send soldiers", footer) { mut v =>
+        let any = false
+        for u in rules.soldiery() {
+            let have = town.garrison().of(u)
+            if have == 0u64 { continue }
+            any = true
+            let chosen = s.muster.of(u)
+            let words = "${unit_name(u)}: $chosen of $have"
+            vein.stepper(mut v, e, unit_name(u), words, chosen.to_i64(), { n => .Muster(u, n) }, vein.StepSpec { min: 0i64, max: have.to_i64(), name: unit_name(u) })
+        }
+        if !any {
+            vein.row(mut v, e, "none", vein.Row { title: "No soldiers at home", caption: "Train them at a barracks." })
+            return
+        }
+        let no = s.play.room.world.refusal(s.play.land, s.play.room.world.me, .Send(.Home, s.muster, goal_of(to)))
+        let title = if to is .Shrine(k) {
+            let holder = s.play.room.world.shrines[k].holder
+            if holder is .Some(h) { if h == s.play.room.world.me { "Send them to the guard" } else { "Storm ${s.place_name(to)}" } } else { "Take ${s.place_name(to)}" }
+        } else { "March on ${s.place_name(to)}" }
+        vein.row(mut v, e, "march", vein.Row {
+            title
+            caption: if no is .Some(why) { why_not(why) } else { s.road_words(to, s.muster) }
+            picture: .Image(picture_of("spearman"))
+            tap: if no is .None { .Some(.March(to)) } else { .None }
+        })
+    }
+}
+
+priv fn App.trade_part(s: App, mut v: ui.View<Msg>, e: vein.Env, to: u64) {
+    let town = s.play.room.world.towns[s.play.room.world.me]
+    let d = s.deal
+    let (give, want) = (res_at(d.give), res_at(d.want))
+    vein.section(mut v, e, "trade", "Trade", "They take it if what you bring is worth a tenth more to them, and they can spare the rest.") { mut v =>
+        if town.iron_shown(s.play.room.world.now) {
+            vein.picker(mut v, e, "give", ["Wood", "Food", "Stone", "Gold", "Iron"], d.give, { i => .Give(i) })
+        } else {
+            vein.picker(mut v, e, "give", ["Wood", "Food", "Stone", "Gold"], d.give, { i => .Give(i) })
+        }
+        let have = town.has(give, s.play.room.world.now)
+        vein.stepper(mut v, e, "some", "Bring ${d.some} ${res_name(give)}", d.some.to_i64(), { n => .GiveSome(n) }, vein.StepSpec { min: 0i64, max: std.num.max<u64>(have, d.some).to_i64(), by: 50i64, name: "Bring" })
+        if town.iron_shown(s.play.room.world.now) {
+            vein.picker(mut v, e, "want", ["Wood", "Food", "Stone", "Gold", "Iron"], d.want, { i => .Want(i) })
+        } else {
+            vein.picker(mut v, e, "want", ["Wood", "Food", "Stone", "Gold"], d.want, { i => .Want(i) })
+        }
+        vein.stepper(mut v, e, "ask", "For ${d.ask} ${res_name(want)}", d.ask.to_i64(), { n => .AskSome(n) }, vein.StepSpec { min: 0i64, max: 2000i64, by: 50i64, name: "For" })
+        let load = rules.goods(give, d.some)
+        let no = s.play.room.world.refusal(s.play.land, s.play.room.world.me, .Trade(to, load, rules.goods(want, d.ask)))
+        let carts = rules.carts_for(load)
+        vein.row(mut v, e, "cart", vein.Row {
+            title: if carts == 1u64 { "Send a cart" } else { "Send $carts carts" }
+            caption: if no is .Some(why) { why_not(why) } else { s.road_words(.Town(to), rules.Troops {}) }
+            picture: .Image(picture_of("cart"))
+            tap: if no is .None { .Some(.Trade(to)) } else { .None }
+        })
+    }
+}
+
+/// A neighbour or a shrine: what stands there, and what can be sent.
+pub fn App.town_sheet(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let at: rules.Place = if s.panel is .Visit(p) { p } else { .Town(if s.play.room.world.me == 0u64 { 1u64 } else { 0u64 }) }
+    let (title, subtitle) = match at {
+        .Town(t) => {
+            let town = s.play.room.world.towns[t]
+            (town.name.clone(), "${wall_name(town.guarded())}, ${soldiers_words(town.garrison().total())} at home")
+        }
+        .Shrine(k) => (rules.shrine_name(k), s.holding_words(k))
+    }
+    let bar = vein.SheetBar { title, subtitle, detent: .Both }
+    vein.sheet(mut v, e, "town", s.panel is .Visit(_), bar, { t => .Sheet(t) }) { mut v =>
+        s.army_part(mut v, e, at)
+        match at {
+            .Town(t) => s.trade_part(mut v, e, t)
+            .Shrine(k) => if s.play.room.world.shrines[k].holder is .Some(h) && h == s.play.room.world.me {
+                vein.section(mut v, e, "back", "", "") { mut v =>
+                    vein.row(mut v, e, "recall", vein.Row { title: "Bring the guard home", caption: "The shrine is then free to take.", tap: .Some(.Recall(k)) })
+                }
+            }
+        }
+    }
+}
+
+/// The neighbours and the fights there have been, in the sheet of the realm.
+pub fn App.neighbours(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = s.play.room.world
+    vein.section(mut v, e, "towns", "", "") { mut v =>
+        let row = 3u64
+        let others: Vec<u64> = [t for t in 0..w.towns.len() if t != w.me]
+        v.col("arms", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(8.0) }) { mut v =>
+            for from in 0u64..((others.len() + row - 1u64) / row) {
+                v.row("line$from", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    for k in (from * row)..((from + 1u64) * row) {
+                        if k >= others.len() { v.spacer("none$k", .Fill, .Fixed(1.0)); continue }
+                        s.town_key(mut v, e, others[k])
+                    }
+                }
+            }
+        }
+    }
+    s.shrine_part(mut v, e)
+    s.tales_part(mut v, e)
+    let mine: Vec<u64> = []
+    for i in 0..w.reports.len() {
+        let k = w.reports.len() - 1u64 - i
+        if w.reports[k].attacker == w.me || w.reports[k].defender == w.me { mine.push(k) }
+    }
+    if mine.len() == 0u64 { return }
+    vein.section(mut v, e, "fights", "Battles", "") { mut v =>
+        for k in mine {
+            let r = w.reports[k]
+            vein.row(mut v, e, "fight${r.id}", vein.Row { title: s.fight_title(r), caption: "${wait_words(w.now.saturating_sub(r.at) / s.play.speed())} ago", tap: .Some(.Watch(r.id)) })
+        }
+    }
+}
+
+/// A town of another king: its arms with the first letter of its name, and how far it is.
+priv fn App.town_key(s: App, mut v: ui.View<Msg>, e: vein.Env, t: u64) {
+    let w = s.play.room.world
+    let name = w.towns[t].name.clone()
+    let dead = !w.crowned(t)
+    let far = match w.march_known(s.play.land, w.me, .Town(t), rules.Troops { spearmen: 1u64 }) {
+        .None => "…"
+        .Some(.None) => "No way"
+        .Some(.Some(n)) => wait_words(n / s.play.speed())
+    }
+    key_press(mut v, e, "town$t", "$name, ${if dead { "its king is dead" } else { "$far each way" }}", ui.Box { w: .Fill, h: .Fixed(112.0) }, .Visit(.Town(t)), KeyLook { index: 1u64 }) { mut v =>
+        v.col("town", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+            v.stack("arms", ui.Box { w: .Fixed(42.0), h: .Fixed(50.0), align: .Center, justify: .Center }) { mut v =>
+                v.painted(ui.Painted { painter: CREST, index: rgb_of(show.colour(t)).to_u64() | (if dead { 1u64 << 24u64 } else { 0u64 }) })
+                v.col("letter", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 5.0 } }) { mut v =>
+                    v.text("first", "${name[0u64..1u64]}", v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Title2), color: .Some(ink(if dead { FADED } else if light_of(show.colour(t)) > 0.45 { DEEP } else { 0xfff4dcu32 })) }))
+                }
+            }
+            vein.span(mut v, e, "name", name.clone(), .Subheadline, if dead { .Secondary } else { .Primary }, 0.7)
+            vein.span(mut v, e, "far", if dead { "Fallen" } else { far }, .Caption, .Secondary, 0.75)
+        }
+    }
+}
+
+/// A colour as a painter is given it, and how light it looks.
+priv fn rgb_of(c: ui.Color) -> u32 { byte_of(c.r) << 16u32 | byte_of(c.g) << 8u32 | byte_of(c.b) }
+priv fn byte_of(x: f32) -> u32 { (std.num.clamp<f32>(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+priv fn light_of(c: ui.Color) -> f32 { c.r * 0.21 + c.g * 0.72 + c.b * 0.07 }
+
+priv fn App.fight_title(s: App, r: rules.Report) -> str {
+    let mine = r.attacker == s.play.room.world.me
+    let them = s.play.room.world.towns[if mine { r.defender } else { r.attacker }].name.clone()
+    if r.shrine is .Some(k) {
+        let at = s.place_name(.Shrine(k))
+        return if mine { "You stormed $at" } else { "$them stormed $at" }
+    }
+    if mine { "You attacked $them" } else { "$them attacked you" }
+}
+
+/// The newest fight of yours not yet looked at or put aside.
+pub fn App.unread(s: App) -> Option<u64> {
+    let found: Option<u64> = .None
+    for r in s.play.room.world.reports {
+        // It goes by itself after a while: the war sheet keeps it.
+        if r.id > s.kept.place.read && r.at + 3u64 * TOLD_FOR * s.play.speed() >= s.play.room.world.now && (r.attacker == s.play.room.world.me || r.defender == s.play.room.world.me) { found = .Some(r.id) }
+    }
+    found
+}
+
+pub fn App.news_card(s: App, mut v: ui.View<Msg>, e: vein.Env, id: u64) {
+    let .Some(k) = show.report_at(s.play.room.world, id) else { return }
+    let r = s.play.room.world.reports[k]
+    let ago = wait_words(s.play.room.world.now.saturating_sub(r.at) / s.play.speed())
+    tell_line(mut v, e, Telling { key: "news", picture: "spearman", words: s.fight_title(r), detail: "$ago ago", go: .Some(.Watch(id)), act: "Watch", acts: .Watch(id), hide: .Read(id) })
+}
+
+/// Under the fight as it is watched: where it stands, and at the end what came of it.
+pub fn App.watch_card(s: App, mut v: ui.View<Msg>, e: vein.Env, watch: show.Watch) {
+    let .Some(k) = show.report_at(s.play.room.world, watch.report) else { return }
+    let r = s.play.room.world.reports[k]
+    let played = std.num.min<u64>(watch.round, r.rounds.len())
+    let wall = if played == 0u64 { r.wall } else { r.rounds[played - 1u64].wall }
+    // Said once the eye has seen it, not as it happens.
+    let over = watch.round >= show.verdict(r)
+    let mine = r.attacker == s.play.room.world.me
+    let them = s.play.room.world.towns[if mine { r.defender } else { r.attacker }].name.clone()
+    let (title, detail) = if over {
+        let title = if mine { if r.won { "You broke through" } else { "$them held" } }
+            else { if r.won { "$them broke through" } else { "You held" } }
+        let lost_att = 0u64
+        let lost_def = 0u64
+        for round in r.rounds {
+            lost_att += round.attackers_lost.total()
+            lost_def += round.defenders_lost.total()
+        }
+        let (yours, theirs) = if mine { (lost_att, lost_def) } else { (lost_def, lost_att) }
+        let took = if r.taken.total() == 0u64 { "" } else if mine { " You took ${goods_words(r.taken)}." } else { " They took ${goods_words(r.taken)}." }
+        (title, "You lost ${soldiers_words(yours)}, $them ${soldiers_words(theirs)}.$took")
+    } else {
+        let now = if watch.round == 0u64 { "They march in." } else if r.wall == 0u64 { "They fight." }
+            else if wall == 0u64 { "The gate is down." } else { "The wall holds." }
+        (s.fight_title(r), "$now")
+    }
+    slab(mut v, e, "watching", title, detail) { mut v =>
+        // How the fight stands: a bar a side, as long as what of it is still up beside the larger army.
+        let left = show.standing_after(r, watch.round)
+        let most = std.num.max<u64>(std.num.max<u64>(r.attackers.total(), r.defenders.total()), 1u64).to_f32()
+        for (key, town, up) in [("attackers", r.attacker, left.0), ("defenders", r.defender, left.1)] {
+            let bar = v.style(ui.Style { bg: .Some(show.colour(town)), radius: 3.0 })
+            v.row(key, ui.Box { w: .Fill, h: .Fixed(6.0) }) { mut v =>
+                v.rect("up", ui.Box { w: .Fixed(260.0 * up.to_f32() / most), h: .Fixed(6.0), style: bar })
+            }
+        }
+        let keys: Vec<Key> = []
+        if over { keys.push(Key { key: "again", words: "Watch again", said: "Watch again", tap: .Watch(watch.report) }) }
+        keys.push(Key { key: "done", words: "Done", said: "Done", tap: .Done, strong: true })
+        key_row(mut v, e, "do", keys)
+    }
+}

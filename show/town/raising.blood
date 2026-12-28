@@ -1,0 +1,186 @@
+/// A building going up, coming down or being moved, and a tree that is felled: what moves, for how long, and the dust of it.
+namespace realm.show
+
+/// A building of yours that comes together: from the stage `from` to the stage `to`, both one more than `stage_of` has
+/// them, 0 for bare ground.
+@derive(Copy)
+pub struct Raising {
+    pub town: u64 = 0
+    pub at: (u64, u64)
+    pub kind: realm.rules.Kind
+    pub from: u64
+    pub to: u64
+    /// Seconds before it begins; the wall clock then, and which it is of all there have been.
+    pub late: f32
+    pub since: f64
+    pub run: u64
+    /// It is taken down: what was there flies apart, and nothing comes up in its place.
+    pub raze: bool = false
+    /// A finished building that gives under a finger (or as it is put down moved), and stands still again.
+    pub give: bool = false
+    /// The number its look goes by.
+    pub look: Option<u64> = .None
+}
+
+/// A building or thing as it was before a change of the world, by its lowest tile and how far it had got.
+@derive(Copy)
+pub struct Snapshot { pub kind: realm.rules.Kind, pub tx: u64, pub ty: u64, pub stage: u64, pub look: u64 = 0 }
+
+/// A tree on its way down, as it stood on the map, and to which side it falls.
+@derive(Copy)
+pub struct Fallen { pub sprite: life.Sprite, pub tile: u64, pub right: bool = false, pub late: f32 = 0.0, pub since: f64 = 0.0, pub run: u64 = 0 }
+
+/// Seconds a piece falls, a shape gives, pops or shakes, and a cloud of dust hangs.
+priv const COMES_DOWN: f32 = 0.14
+priv const GIVE_SECS: f32 = 0.52
+priv const POP_SECS: f32 = 0.52
+priv const APART_SECS: f32 = 0.40
+priv const DOWN_SECS: f32 = 0.22
+pub const SHAKE_SECS: f32 = 0.25
+pub const LEAF_SECS: f32 = 0.30
+priv const HANGS: f32 = 0.24
+pub const TOPPLES: f32 = 2.1
+
+/// Whether it is a finished house coming up in place of its scaffold.
+pub fn Raising.finish(r: Raising) -> bool { !r.raze && !r.give && r.to == 4u64 }
+
+/// Seconds from the first piece to the last: for a wall coming together, how far the pieces are staggered.
+priv fn Raising.spread(r: Raising) -> f32 {
+    if r.give { return GIVE_SECS }
+    if r.raze { return APART_SECS }
+    if r.finish() { return POP_SECS }
+    let (cells, _) = r.kind.cells()
+    0.06 + 0.007 * cells.to_f32()
+}
+
+pub fn Raising.secs(r: Raising) -> f32 {
+    if r.give { return r.late + GIVE_SECS + 0.03 }
+    if r.raze { return r.late + std.num.max<f32>(APART_SECS, HANGS + 0.04) + 0.03 }
+    if r.finish() { return r.late + POP_SECS + 0.03 }
+    let land = r.spread() + COMES_DOWN
+    r.late + std.num.max<f32>(land + GIVE_SECS, land + HANGS) + 0.02
+}
+
+/// The piece of the picture `c` that lies in the box from `x0`, `y0` to `x1`, `y1`, in pixels from its foot.
+priv fn part_of(c: life.Cut, x0: i64, y0: i64, x1: i64, y1: i64) -> Option<life.Cut> {
+    let (fx, fy) = (c.foot_x.to_i64(), c.foot_y.to_i64())
+    let (left, top) = (std.num.max<i64>(x0 + fx, 0i64), std.num.max<i64>(y0 + fy, 0i64))
+    let (right, bottom) = (std.num.min<i64>(x1 + fx, c.w.to_i64()), std.num.min<i64>(y1 + fy, c.h.to_i64()))
+    if left >= right || top >= bottom { return .None }
+    .Some(life.Cut {
+        x: c.x + left.to_u64().to_u16(), y: c.y + top.to_u64().to_u16(), w: (right - left).to_u64().to_u16(), h: (bottom - top).to_u64().to_u16()
+        foot_x: (fx - left).to_i16(), foot_y: (fy - top).to_i16()
+    })
+}
+
+pub fn whole_walk(mut w: life.World, sprite: life.Sprite, secs: f32, gone: f32) -> life.Walk {
+    w.cuts.push(sprite.cut)
+    life.Walk { sprite, to_x: sprite.x, to_y: sprite.y, secs, done: gone / secs, first: (w.cuts.len() - 1u64).to_u32(), steps: 1u32 }
+}
+
+/// Dust that goes out from `x`, `y` after `late` seconds.
+pub fn puff(mut w: life.World, x: f32, y: f32, dx: f32, dy: f32, late: f32, gone: f32, large: f32, tint: ui.Color) {
+    let secs = late + HANGS
+    let walk = whole_walk(mut w, life.Sprite { cut: dust_cut(), x, y, tint, size: 0.3 * large, dusty: true }, secs, gone)
+    w.walks.push(life.Walk { to_x: x + dx, to_y: y + dy, wait: std.num.max<f32>(late / secs, 0.001), fade: 0.12, swell: 3.0, ..walk })
+}
+
+/// A ring of dust about a lot, beginning at `late` on the door's clock.
+priv fn dust_ring(mut w: life.World, lot: realm.rules.Lot, x: f32, y: f32, late: f32, gone: f32, seed: u64, alpha: f32) {
+    let across = (lot.x1 - lot.x0 + lot.y1 - lot.y0 + 2u64).to_f32() * 12.0
+    let many = 3u64 + (lot.x1 - lot.x0) * 2u64
+    for k in 0..=many * 2u64 {
+        let t = k.to_f32() / many.to_f32() - 1.0
+        let some = (realm.rules.mix(k, seed, 53u64) % 256u64).to_f32() / 256.0
+        let (px, py) = (t * across * 0.8, (1.0 - std.f32.abs(t)) * across * 0.42)
+        puff(mut w, x + px, y + py + 2.0, t * 14.0 + (some - 0.5) * 12.0, 1.0 - 9.0 * some, late, gone, 0.8 + 0.5 * some, ui.Color { r: 1.0, g: 1.0, b: 1.0, a: alpha })
+    }
+}
+
+pub fn Raising.stones(r: Raising, mut w: life.World, f: Frame, level: u64, gone: f32, now: f32, shapes: life.Shapes) {
+    let lot = r.kind.lot(r.at.0, r.at.1)
+    let (x, y) = lot_foot(f, lot)
+    let n = r.look ?? realm.rules.mix(lot.x0, lot.y0, 5u64)
+    let begun = std.num.max<f32>(now - gone + r.late, 0.01)
+    let spread = r.spread()
+    // A tap (or being put down moved): the finished building gives once where it stands.
+    if r.give {
+        let look = pieces(realm.rules.Building { kind: r.kind, tx: r.at.0, ty: r.at.1, ready: 0u64 }, level, n, 3u64)
+        if shapes.of(look.cut) is .Some(_) {
+            w.sprites.push(life.Sprite { cut: look.cut, x, y, begun, answers: .Gives })
+            if look.own is .Some(own) { w.sprites.push(life.Sprite { cut: own, x, y, tint: colour(r.town) }) }
+        }
+        return
+    }
+    // What is taken down: the finished building does not stand any more, so draw it apart.
+    if r.raze {
+        let old = pieces(realm.rules.Building { kind: r.kind, tx: r.at.0, ty: r.at.1, ready: 0u64 }, level, n, 3u64)
+        if shapes.of(old.cut) is .Some(_) {
+            w.sprites.push(life.Sprite { cut: old.cut, x, y, begun, spread: APART_SECS, moves: .Apart })
+            if old.own is .Some(own) { w.sprites.push(life.Sprite { cut: own, x, y, tint: colour(r.town) }) }
+        }
+        dust_ring(mut w, lot, x, y, r.late + 0.02, gone, r.run, 0.6)
+        return
+    }
+    let look = pieces(realm.rules.Building { kind: r.kind, tx: r.at.0, ty: r.at.1, ready: if r.to == 4u64 { 0u64 } else { 1u64 } }, level, n, r.to - 1u64)
+    let old = pieces(realm.rules.Building { kind: r.kind, tx: r.at.0, ty: r.at.1, ready: 1u64 }, level, n, std.num.max<u64>(r.from, 1u64) - 1u64).cut
+    let solid = shapes.of(look.cut) is .Some(_)
+    let finish = r.finish()
+    // What stood there until now goes into the ground while the new comes down, or only when it is covered.
+    if r.from > 0u64 && solid {
+        if shapes.of(old) is .Some(_) {
+            w.sprites.push(life.Sprite { cut: old, x, y, begun: begun + (if finish { 0.02 } else { 0.0 }), spread: DOWN_SECS, moves: .Down })
+        }
+    } else if r.from > 0u64 {
+        let secs = r.late + DOWN_SECS
+        let walk = whole_walk(mut w, life.Sprite { cut: old, x, y, ahead: -0.6 }, secs, gone)
+        w.walks.push(life.Walk { fade: (secs - 0.3) / secs, ..walk })
+    }
+    let flat = r.kind == .Farm && r.to == 4u64
+    if solid {
+        if finish {
+            w.sprites.push(life.Sprite { cut: look.cut, x, y, begun, answers: .Pops })
+        } else {
+            w.sprites.push(life.Sprite { cut: look.cut, x, y, begun, spread, moves: .Together })
+        }
+        if look.own is .Some(own) { w.sprites.push(life.Sprite { cut: own, x, y, tint: colour(r.town) }) }
+    }
+    let c = look.cut
+    // Stones about a man's height, larger ones for what is larger.
+    let side = std.num.max<i64>(16i64, std.num.max<i64>(c.w.to_i64(), c.h.to_i64()) / 11i64)
+    let high = side * 3i64 / 4i64
+    let (left, top) = (0i64 - c.foot_x.to_i64(), 0i64 - c.foot_y.to_i64())
+    let rows = (c.h.to_i64() + high - 1i64) / high
+    let cols = (c.w.to_i64() + side - 1i64) / side + 1i64
+    for up in 0i64..(if solid { 0i64 } else { rows }) {
+        let row = rows - 1i64 - up
+        // As masons lay them: each course half a stone on.
+        let shift = if row % 2i64 == 0i64 { 0i64 } else { side / 2i64 }
+        for col in 0i64..cols {
+            let (x0, y0) = (left + col * side - shift, top + row * high)
+            let m = realm.rules.mix(row.to_u64() * 64u64 + col.to_u64(), r.run, 37u64)
+            let some = (m % 256u64).to_f32() / 256.0
+            let late = r.late + spread * (0.8 * up.to_f32() / rows.to_f32() + 0.2 * some)
+            let secs = late + COMES_DOWN
+            let from = if r.to == 1u64 || flat { 22.0 + 16.0 * some } else { 46.0 + 40.0 * some }
+            let spin = (((m >> 8u64) % 256u64).to_f32() / 256.0 - 0.5) * (if flat { 0.05 } else { 0.22 })
+            let ours = colour(r.town)
+            for (picture, tint, over) in [(look.cut, WHITE, 0.0f32), (look.own ?? life.nothing(), ours, 1.5f32)] {
+                if picture.w == 0u16 { continue }
+                if part_of(picture, x0, y0, x0 + side, y0 + high) is .Some(stone) {
+                    // As far to the front as the whole of it would lie.
+                    let ahead = onto(c) - onto(stone) + over
+                    let walk = whole_walk(mut w, life.Sprite { cut: stone, x, y, ahead, tint }, secs, gone)
+                    w.walks.push(life.Walk { wait: std.num.max<f32>(late / secs, 0.001), drop: from, spin, ..walk })
+                }
+            }
+        }
+    }
+    if finish {
+        // The scaffold has gone and the house is up: a soft breath under it.
+        dust_ring(mut w, lot, x, y, r.late + POP_SECS * 0.2, gone, r.run, 0.40)
+        return
+    }
+    // The dust ring goes out at the very moment the last piece lands.
+    dust_ring(mut w, lot, x, y, r.late + spread + COMES_DOWN, gone, r.run, 0.62)
+}

@@ -1,0 +1,265 @@
+/// Everything that is pressed: one way a key answers a finger (`key_press`), and the rows, tiles and cards made of it.
+namespace realm
+
+/// How one key is drawn and how it moves: the painter, its style index (1 ordinary, 2 strong, as before), whether it is
+/// disabled or refused, whether a shield's panel is open, and how far it sinks when pressed. Every key press in the
+/// realm goes through `key_press`, so all of them share one motion.
+struct KeyLook {
+    painter: u32 = KEY
+    index: u64 = 0u64
+    off: bool = false
+    refused: bool = false
+    open: bool = false
+    sink: f32 = KEY_SINK
+}
+
+/// One key, pressed and painted by the same rules as all the others. `body` draws what stands on its plate. A finger
+/// or mouse down sinks it on a spring; letting go springs it back with a little overshoot. A touch leaves a warm glow
+/// where it fell, a mouse brightens the rim and runs one glint along it, a strong key throws its diamonds and sparks on
+/// release, and a disabled or refused key shakes its head instead of being used. Under Reduce Motion it is still, with
+/// only the state shown. Between draws the painter reads the motion by the clock, so the app is not drawn anew each
+/// frame.
+fn key_press(mut v: ui.View<Msg>, e: vein.Env, key: str, said: str, b: ui.Box, move tap: Msg, look: KeyLook, body: |mut ui.View<Msg>| -> ()) {
+    let off = look.off || e.is_disabled()
+    let refused = look.refused || off
+    let face = v.style(e.tuned(.Button).unseen())
+    let fade = v.style(ui.Style { opacity: if off { e.theme.state.disabled } else { 1.0 }, pad: ui.Insets.zero() })
+    v.stack(key, ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
+        let id = v.scope_id().child("press")
+        let held = e.held == id
+        let hovered = !off && v.is_hovered(id)
+        let now = (v.now() % 1000.0).to_f32()
+        // Kept: 0 code, 1 press base, 2 open base, 3 when code changed, 4 hover base, 5 touch base, 6 touch x, 7 touch y,
+        // 8 spark base, 9 shaking, 10 shake phase.
+        let kept = v.kept("key", 11u64)
+        let last = kept[0u64].to_u64()
+        let first = last == 0u64
+        let was_down = (last & KSTATE_PRESSED) != 0u64
+        let was_hover = (last & KSTATE_HOVERED) != 0u64
+        let was_open = (last & KSTATE_OPEN) != 0u64
+        let flags = (if held { KSTATE_PRESSED } else { 0u64 }) | (if hovered { KSTATE_HOVERED } else { 0u64 })
+            | (if refused { KSTATE_REFUSED } else { 0u64 }) | (if look.open { KSTATE_OPEN } else { 0u64 })
+        let code = (look.index & 0xFFu64) | flags | KSTATE_MANAGED
+        let changed = first || code != last
+        let dt = if first { 0.0 } else if changed { key_since(now, kept[3u64]) } else { 0.0 }
+        let press_base = kept[1u64]
+        let open_base = kept[2u64]
+        let changed_at = kept[3u64]
+        let hover_base = kept[4u64]
+        let touch_base = kept[5u64]
+        let touch_x = kept[6u64]
+        let touch_y = kept[7u64]
+        let spark_base = kept[8u64]
+        let shaking = kept[9u64] > 0.5
+        let shake_phase = kept[10u64]
+        if first {
+            press_base = 0.0
+            open_base = 0.0
+            hover_base = if hovered { 0.0 } else { KEY_HOVER_SECS }
+            touch_base = 0.0
+            touch_x = -100.0
+            touch_y = 0.0
+            spark_base = 1.0
+            shaking = false
+            shake_phase = 0.0
+            changed_at = now
+            if held {
+                touch_x = e.touch_x
+                touch_y = e.touch_y
+            }
+        } else if changed {
+            press_base = key_press_at(was_down, press_base, dt)
+            open_base = key_open_at(was_open, open_base, dt)
+            if was_hover {
+                hover_base = kept[4u64] + dt
+                if !hovered { hover_base = KEY_HOVER_SECS - std.num.min<f32>(hover_base, KEY_HOVER_SECS) }
+            } else if hovered {
+                hover_base = 0.0
+            } else {
+                hover_base = kept[4u64] + dt
+            }
+            if touch_x > -50.0 { touch_base = kept[5u64] + dt }
+            if held && !was_down {
+                touch_base = 0.0
+                touch_x = e.touch_x
+                touch_y = e.touch_y
+            }
+            let strong = look.painter == KEY && (look.index & 0xFFu64) == 2u64
+            if strong {
+                if held { spark_base = 1.0 }
+                else if was_down { spark_base = 0.0 }
+                else if spark_base < KEY_SPARK_SECS { spark_base = spark_base + dt }
+            } else { spark_base = 1.0 }
+            changed_at = now
+        }
+        if refused && held && !was_down && !v.snaps() {
+            shaking = true
+            let period = KEY_SHAKE_SECS * 2.0 / KEY_SHAKE_SWINGS
+            let turns = v.now().to_f32() / period
+            let frac = turns - std.f32.floor(turns)
+            shake_phase = if frac > 0.0 { 1.0 - frac } else { 0.0 }
+            let _ = vein.waited(mut v, "key_shake", false, KEY_SHAKE_SECS)
+        }
+        if shaking {
+            if v.snaps() || vein.waited(mut v, "key_shake", true, KEY_SHAKE_SECS) { shaking = false }
+        }
+        if !shaking { let _ = vein.waited(mut v, "key_shake", false, KEY_SHAKE_SECS) }
+        kept[0u64] = code.to_f32()
+        kept[1u64] = press_base
+        kept[2u64] = open_base
+        kept[3u64] = changed_at
+        kept[4u64] = hover_base
+        kept[5u64] = touch_base
+        kept[6u64] = touch_x
+        kept[7u64] = touch_y
+        kept[8u64] = spark_base
+        kept[9u64] = if shaking { 1.0 } else { 0.0 }
+        kept[10u64] = shake_phase
+        v.keep("key", move kept)
+        if off {
+            // Still a press target, so a disabled key can shake its head; it sends nothing that does anything.
+            let _ = move tap
+            v.button_box("press", said, .Fill, .Fill, face, Msg.Spin(0.0))
+        } else {
+            v.button_box("press", said, .Fill, .Fill, face, move tap)
+        }
+        let down = v.live("down", if held { 1.0 } else { 0.0 }, vein.spring(KEY_SPRING_SECS, KEY_SPRING_BOUNCE))
+        let open = v.live("open", if look.open { 1.0 } else { 0.0 }, vein.spring(SHIELD_SPRING_SECS, SHIELD_SPRING_BOUNCE))
+        let period = KEY_SHAKE_SECS * 2.0 / KEY_SHAKE_SWINGS
+        let shake = v.wave("key_wave", period, shake_phase)
+        v.follow(open, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: 0.0 - SHIELD_RAISE }])
+        v.stack("shaken", ui.Box.fill()) { mut v =>
+            if shaking {
+                v.follow(shake, [ui.Stop { at: 0.0 - 1.0, x: 0.0 - KEY_SHAKE_POINTS }, ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: KEY_SHAKE_POINTS }])
+            }
+            v.stack("raised", ui.Box.fill()) { mut v =>
+                v.col("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v =>
+                    v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: look.sink }])
+                    let on = if look.painter == SHIELD { open_base }
+                        else if look.painter == KEY && (look.index & 0xFFu64) == 2u64 { spark_base }
+                        else { 0.0 }
+                    v.painted(ui.Painted {
+                        painter: look.painter, index: code, moving: 60u32, hovered, disabled: off
+                        touch_x, touch_y, press: press_base, on, radius: hover_base, night: touch_base
+                    })
+                    body(mut v)
+                }
+            }
+        }
+    }
+}
+
+/// How high every key of a card stands: the same with words alone, with a picture, or with a price.
+const KEY_H: f32 = 44.0
+
+/// One key of a card's row of keys: its words, what a screen reader says, what it does, and what picture or price
+/// stands beside its words.
+struct Key {
+    key: str
+    words: str
+    said: str
+    tap: Msg
+    strong: bool = false
+    off: bool = false
+    /// It will be turned down: it shakes its head when pressed.
+    refused: bool = false
+    /// Its words stand in red, as a count that is full.
+    bad: bool = false
+    picture: str = ""
+    price: u64 = 0
+    /// A round key whose picture is all of it, as the kinds built last.
+    orb: bool = false
+    /// As wide as its share of the row; otherwise as wide as its words.
+    grow: bool = true
+    min_w: f32 = 0.0
+    side: f32 = 26.0
+}
+
+/// One key of a row: all are `KEY_H` high, their words and pictures on one middle line, whether they have a price or
+/// picture or not.
+fn card_key(mut v: ui.View<Msg>, e: vein.Env, k: Key) {
+    let Key { key, words, said, tap, strong, off, refused, bad, picture, price, orb, grow, min_w, side } = k
+    let label = if said != "" { said } else { words.clone() }
+    let box = if orb {
+        ui.Box { w: .Fixed(KEY_H), h: .Fixed(KEY_H) }
+    } else {
+        ui.Box { w: if grow { .Fill } else { .Hug }, min_w: if min_w > 0.0 { min_w } else if grow { 0.0 } else { KEY_H }, h: .Fixed(KEY_H) }
+    }
+    let ink: vein.Ink = if off { .Tertiary } else if bad { .Red } else { .Primary }
+    key_press(mut v, e, key, label, box, tap.clone(), KeyLook { painter: if orb { ORB } else { KEY }, index: if orb { 0u64 } else if strong { 2u64 } else { 1u64 }, off, refused }) { mut v =>
+        v.row("key", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            if orb {
+                icon(mut v, "picture", picture, 24.0)
+            } else {
+                if picture != "" { icon(mut v, "picture", picture, side) }
+                if words != "" { vein.span(mut v, e, "words", words, .Headline, ink, 0.75) }
+                if price > 0u64 {
+                    icon(mut v, "price_pic", "gold", 20.0)
+                    vein.span(mut v, e, "price", "${price}", .Subheadline, ink)
+                }
+            }
+        }
+    }
+}
+
+/// The row every card's keys stand in: all the same height on one line, however many there are and whatever each has.
+@inline
+fn key_row(mut v: ui.View<Msg>, e: vein.Env, key: str, keys: Vec<Key>, wide: bool = true) {
+    // More than three do not fit beside each other on a phone: two rows of them, and not one over the other.
+    if keys.len() > 3u64 {
+        let half = (keys.len() + 1u64) / 2u64
+        v.col(key, ui.Box { w: if wide { .Fill } else { .Hug }, gap: e.space(.Near) }) { mut v =>
+            v.row("first", ui.Box { w: if wide { .Fill } else { .Hug }, align: .Center, gap: e.space(.Near) }) { mut v => for i in 0..half { card_key(mut v, e, keys[i]) } }
+            v.row("second", ui.Box { w: if wide { .Fill } else { .Hug }, align: .Center, gap: e.space(.Near) }) { mut v => for i in half..keys.len() { card_key(mut v, e, keys[i]) } }
+        }
+        return
+    }
+    v.row(key, ui.Box { w: if wide { .Fill } else { .Hug }, align: .Center, gap: e.space(.Near), stacks: wide }) { mut v =>
+        for k in keys { card_key(mut v, e, k) }
+    }
+}
+
+/// Keys as tiles beside each other, the picture over the words: what a card over the map has, so that the map stays seen.
+fn tile_row(mut v: ui.View<Msg>, e: vein.Env, key: str, keys: Vec<Key>) {
+    v.row(key, ui.Box { w: .Fill, align: .Center, gap: 5.0 }) { mut v =>
+        for k in keys {
+            key_press(mut v, e, k.key, k.said, ui.Box { w: .Fill, h: .Fixed(56.0) }, k.tap.clone(), KeyLook { index: if k.strong { 2u64 } else { 1u64 }, off: false, refused: false }) { mut v =>
+                v.col("tile", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 0.0 }) { mut v =>
+                    icon(mut v, "picture", k.picture, 27.0)
+                    vein.span(mut v, e, "words", k.words, .Caption, if k.bad { .Red } else { .Primary }, 0.7)
+                }
+            }
+        }
+    }
+}
+
+/// Low keys with a picture and a number beside it, as many rows of them as there have to be.
+fn count_rows(mut v: ui.View<Msg>, e: vein.Env, key: str, keys: Vec<Key>) {
+    let rows = (keys.len() + 6u64) / 7u64
+    let each = (keys.len() + rows - 1u64) / std.num.max<u64>(rows, 1u64)
+    v.col(key, ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+        for r in 0..rows {
+            v.row("row$r", ui.Box { w: .Fill, align: .Center, gap: 5.0 }) { mut v =>
+                for i in (r * each)..std.num.min<u64>((r + 1u64) * each, keys.len()) {
+                    let k = keys[i]
+                    key_press(mut v, e, k.key, k.said, ui.Box { w: .Fill, h: .Fixed(38.0) }, k.tap.clone(), KeyLook { index: if k.strong { 2u64 } else { 1u64 }, off: false, refused: false }) { mut v =>
+                        v.row("tile", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 1.0 }) { mut v =>
+                            if k.key != "all" { icon(mut v, "picture", k.picture, 24.0) }
+                            vein.span(mut v, e, "words", k.words, if k.key == "all" { .Caption } else { .Subheadline }, .Primary, 0.7)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A square key with one sign on it.
+fn small_key(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, said: str, move tap: Msg, strong: bool, off: bool, no: Option<rules.Refused> = .None) {
+    let send: Msg = match no { .Some(why) => .Refuse(why), .None => tap }
+    key_press(mut v, e, key, said, ui.Box { w: .Fixed(46.0), h: .Fixed(46.0) }, move send, KeyLook { index: if strong { 2u64 } else { 1u64 }, off: off && no is .None, refused: no is .Some(_) }) { mut v =>
+        v.row("key", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            vein.span(mut v, e, "words", words, .Title2, .Primary)
+        }
+    }
+}

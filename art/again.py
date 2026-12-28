@@ -16,7 +16,7 @@ import pack
 import roster
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SHEET, TABLE = HERE + '/../assets/sheet.webp', HERE + '/../sheet.blood'
+SHEET, TABLE = HERE + '/../assets/sheet.webp', HERE + '/../show/pieces/sheet.blood'
 CUT = re.compile(r'Cut \{ x: (\d+)u16, y: (\d+)u16, w: (\d+)u16, h: (\d+)u16, foot_x: (-?\d+)i16, foot_y: (-?\d+)i16 \}')
 
 

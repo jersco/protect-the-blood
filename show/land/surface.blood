@@ -1,0 +1,150 @@
+/// The land as one surface: what the rules say by tiles, read at any place between them (`life.Relief`, `life.Kinds` and
+/// `life.Field`), and what only this game asks of it. `Surface.new` keeps it once for a land; everything finer is worked
+/// out where it is looked at (ground.blood).
+namespace realm.show
+
+/// How far the tables are kept past the land, in tiles.
+priv const PAD: u64 = 12u64
+/// How far one step of height lifts the ground, in the points of the world.
+pub const STEP: f32 = 7.125f32
+
+/// A tile's ground, as the tables keep it.
+const IN_WATER: u8 = 0u8
+const IN_SAND: u8 = 1u8
+const IN_WOOD: u8 = 2u8
+const IN_HILLS: u8 = 3u8
+const IN_GRASS: u8 = 4u8
+const IN_DRY: u8 = 5u8
+const IN_ROCK: u8 = 6u8
+
+pub struct Surface {
+    /// Tiles along a side of the land.
+    pub size: u64 = 0
+    pub kinds: life.Kinds = life.Kinds {}
+    /// How high it lies, with the mountains, what the light needs of that, and how far it is to the water.
+    pub relief: life.Relief = life.Relief {}
+    /// The farthest from land of any water within two tiles: small on a river, where no waves break.
+    pub swell: life.Field = life.Field {}
+    /// What the ground's look wanders by, once for each tile: how far dry ground is moved, across and down; how much of a
+    /// meadow has turned; and how light or dark it is.
+    pub loose_x: life.Field = life.Field {}
+    pub loose_y: life.Field = life.Field {}
+    pub meadow: life.Field = life.Field {}
+    pub tone: life.Field = life.Field {}
+    /// Which bridges and ferries lie on the relief as decks (`spans_key`).
+    pub spanned: u64 = 0
+}
+
+pub fn code(g: realm.rules.Ground) -> u8 {
+    match g { .Water => IN_WATER, .Ford => IN_WATER, .Sand => IN_SAND, .Wood => IN_WOOD, .Hills => IN_HILLS, .Grass => IN_GRASS, .Dry => IN_DRY, .Rock => IN_ROCK }
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = std.num.clamp<f32>((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Each number become the largest of it and those beside it.
+priv fn widest(d: Vec<f32>, wide: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(d.len())
+    for at in 0..d.len() {
+        let l = if at % wide == 0u64 { d[at] } else { d[at - 1u64] }
+        let r = if at % wide == wide - 1u64 { d[at] } else { d[at + 1u64] }
+        let u = if at < wide { d[at] } else { d[at - wide] }
+        let below = if at + wide >= d.len() { d[at] } else { d[at + wide] }
+        out.push(std.num.max<f32>(d[at], std.num.max<f32>(std.num.max<f32>(l, r), std.num.max<f32>(u, below))))
+    }
+    out
+}
+
+/// What the surface keeps of `l`.
+pub fn Surface.new(l: realm.rules.Land) -> Surface { Surface.read(l.size, { tx, ty => (l.at(tx, ty), l.height(tx, ty)) }) }
+
+/// What the surface keeps of a land of `size` tiles a side, `at` saying each tile's ground and height.
+pub fn Surface.read(size: u64, at: |u64, u64| -> (realm.rules.Ground, u64)) -> Surface {
+    let wide = size + 2u64 * PAD
+    let n = wide * wide
+    let kinds: Vec<u8> = Vec.with_capacity<u8>(n)
+    let high: Vec<f32> = Vec.with_capacity<f32>(size * size)
+    for j in 0..wide {
+        for i in 0..wide {
+            if i < PAD || j < PAD || i >= PAD + size || j >= PAD + size { kinds.push(IN_WATER); continue }
+            let (ground, up) = at(i - PAD, j - PAD)
+            kinds.push(code(ground))
+            high.push(up.to_f32())
+        }
+    }
+    let relief = life.Relief.of(size, { tx, ty =>
+        let kind = kinds[(ty + PAD) * wide + tx + PAD]
+        life.Tile { high: high[ty * size + tx], water: kind == IN_WATER, rock: kind == IN_ROCK }
+    }, rock(wide))
+    let (loose_x, loose_y): (Vec<f32>, Vec<f32>) = (Vec.with_capacity<f32>(n), Vec.with_capacity<f32>(n))
+    let (meadow, tone): (Vec<f32>, Vec<f32>) = (Vec.with_capacity<f32>(n), Vec.with_capacity<f32>(n))
+    for j in 0..wide {
+        for i in 0..wide {
+            let (x, y) = (i.to_f32() - PAD.to_f32(), j.to_f32() - PAD.to_f32())
+            loose_x.push(life.wavy(x, y, 7.0, 31u64) * 3.2 + life.wavy(x, y, 2.6, 32u64) * 1.2)
+            loose_y.push(life.wavy(x, y, 7.0, 33u64) * 3.2 + life.wavy(x, y, 2.6, 34u64) * 1.2)
+            meadow.push(smooth(0.1, 0.36, life.wavy(x, y, 11.0, 41u64) + life.wavy(x, y, 3.7, 42u64) * 0.5) * 0.7)
+            tone.push(life.wavy(x, y, 9.0, 43u64) + life.wavy(x, y, 3.0, 44u64) * 0.4)
+        }
+    }
+    let swell = widest(widest(relief.shore.of, wide), wide)
+    let corner = 0i64 - PAD.to_i64()
+    Surface {
+        size, relief, kinds: life.Kinds { x: corner, y: corner, wide, of: move kinds }, swell: field(move swell, wide)
+        loose_x: field(move loose_x, wide), loose_y: field(move loose_y, wide), meadow: field(move meadow, wide), tone: field(move tone, wide)
+    }
+}
+
+/// A number for each tile and the sea round them.
+pub fn field(move of: Vec<f32>, wide: u64) -> life.Field { life.Field { x: 0.0 - PAD.to_f32(), y: 0.0 - PAD.to_f32(), wide, of: move of } }
+
+/// How far what is at tile `tx`, `ty`, or between tiles, is lifted.
+pub fn Surface.lift(s: Surface, tx: f32, ty: f32) -> f32 { life.Tiles {}.lift(s.relief.stands(tx, ty)) }
+
+/// The same without what has been built over the water.
+pub fn Surface.bare(s: Surface, tx: f32, ty: f32) -> f32 { life.Tiles {}.lift(s.relief.height(tx, ty)) }
+
+/// How far what is at `x`, `y` of the world laid flat, as `Frame.place` has it, is lifted.
+pub fn Surface.lift_at(s: Surface, f: Frame, x: f32, y: f32) -> f32 { s.relief.lift(f.tiles(), x, y) }
+
+/// `p` stood on the surface at its own place.
+pub fn Surface.stood(s: Surface, f: Frame, p: life.Sprite) -> life.Sprite { s.relief.stood(f.tiles(), p) }
+
+/// Whether water lies at `x`, `y` of the world laid flat.
+priv fn Surface.wet_at(s: Surface, f: Frame, x: f32, y: f32) -> bool {
+    let (tx, ty) = f.tiles().at(x, y)
+    let (wx, wy) = life.warped(tx, ty)
+    s.kinds.at(wx, wy) == IN_WATER
+}
+
+/// The shadow `p` as it falls where there is water: it ends soon after the
+/// shore, and is faint.
+fn Surface.ashore(s: Surface, f: Frame, p: life.Sprite) -> life.Sprite {
+    // Shadows fall to the right and away from the eye.
+    let long = (p.cut.w.to_i64() - p.cut.foot_x.to_i64()).to_f32() * SHEET_PX
+    // Most stand so far from any water that none need be looked for.
+    let (tx, ty) = f.tiles().at(p.x, p.y)
+    if s.relief.inland.straight(tx, ty) > long / 22.0 + 3.0 { return p }
+    let along = 8.0f32
+    while along < long {
+        if s.wet_at(f, p.x + along, p.y - along * 0.4) {
+            let w = std.num.min<f32>(p.cut.foot_x.to_f32() + (along + 8.0) / SHEET_PX, p.cut.w.to_f32()).to_u64().to_u16()
+            let a = p.tint.a * (if along < 24.0 { 0.16 } else { 0.28 })
+            return life.Sprite { cut: life.Cut { w, ..p.cut }, tint: ui.Color { a, ..p.tint }, ..p }
+        }
+        along += 8.0
+    }
+    p
+}
+
+/// The tile whose ground is seen at the place `x`, `y` of the world laid flat, the ground being turned `turn` degrees, if
+/// there is one.
+pub fn Surface.tile(s: Surface, f: Frame, x: f32, y: f32, turn: f32) -> Option<(u64, u64)> {
+    let (px, py) = s.relief.under(f.tiles(), x, y, turn)
+    f.tile(px, py)
+}
+
+/// The tile a finger tapped.
+pub fn Surface.tapped(s: Surface, f: Frame, tap: life.Tap) -> Option<(u64, u64)> { s.tile(f, tap.x, tap.y, tap.turn) }

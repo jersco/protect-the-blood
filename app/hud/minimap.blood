@@ -1,0 +1,430 @@
+/// A small map of the land in the corner of a wide window: the part of it that is known, the towns, the companies on
+/// the march, and where the eye is looking. A click or a drag moves the eye there.
+namespace realm
+
+priv const MINI_W: f32 = 200.0
+priv const MINI_H: f32 = 112.0
+priv const MINI_AREA_W: f32 = 192.0
+priv const MINI_AREA_H: f32 = 96.0
+/// Cells across each side of the square of land the small map fits.
+priv const MINI_CELLS: u64 = 64u64
+/// Tiles seen around the edge of what is known, and the least side the fit shows.
+priv const MINI_MARGIN: u64 = 12u64
+priv const MINI_LEAST: u64 = 80u64
+/// The painter leaves 4 points round a key, so a 36 point box draws a 28 point key.
+priv const MINI_FOLD: f32 = 36.0
+
+/// What the small map fits: a square of the land in tiles, from its middle and its side.
+@derive(Copy)
+priv struct MiniFit { cx: f32, cy: f32, span: f32 }
+
+priv const MINI_UNKNOWN: u32 = 0x2C2622u32
+priv const MINI_GRASS: u32 = 0x5C7A3Au32
+priv const MINI_FOREST: u32 = 0x2C4C2Cu32
+priv const MINI_WATER: u32 = 0x305C78u32
+priv const MINI_SHORE: u32 = 0x5C8498u32
+priv const MINI_FORD: u32 = 0x789AA8u32
+priv const MINI_MOUNTAIN: u32 = 0x807870u32
+priv const MINI_HILLS: u32 = 0x747648u32
+priv const MINI_SAND: u32 = 0xBAA068u32
+priv const MINI_GOLD: u32 = 0xF2C230u32
+priv const MINI_STONE: u32 = 0xD8DADEu32
+priv const MINI_DRY: u32 = 0x967848u32
+
+/// A small ring sent out from where the small map was clicked.
+priv const MINI_RING: motion.Token = motion.Token { enter: motion.Spring { duration: 0.35, bounce: 0.0 }, exit: motion.Spring { duration: 0.35, bounce: 0.0 } }
+
+/// The square of the land the small map shows: all that is known, with room round it, at least 80 tiles and no more
+/// than the whole land. It changes only when what is known changes.
+priv fn mini_fit(s: App) -> MiniFit {
+    let n = s.play.land.size
+    let x0 = n
+    let x1 = 0u64
+    let y0 = n
+    let y1 = 0u64
+    let found = false
+    for ty in 0..n {
+        for tx in 0..n {
+            if s.map.seen[ty * n + tx] == 0u8 { continue }
+            if !found || tx < x0 { x0 = tx }
+            if !found || tx > x1 { x1 = tx }
+            if !found || ty < y0 { y0 = ty }
+            if !found || ty > y1 { y1 = ty }
+            found = true
+        }
+    }
+    let total = n.to_f32()
+    if !found {
+        let span = std.num.min<f32>(total, MINI_LEAST.to_f32())
+        return MiniFit { cx: total * 0.5, cy: total * 0.5, span }
+    }
+    let across = std.num.max<u64>(x1 - x0 + 1u64, y1 - y0 + 1u64)
+    let side = std.num.max<u64>(across + 2u64 * MINI_MARGIN, MINI_LEAST)
+    let span = std.num.min<u64>(side, n).to_f32()
+    let half = span * 0.5
+    MiniFit {
+        cx: std.num.clamp<f32>((x0 + x1 + 1u64).to_f32() * 0.5, half, total - half)
+        cy: std.num.clamp<f32>((y0 + y1 + 1u64).to_f32() * 0.5, half, total - half)
+        span
+    }
+}
+
+/// The same, kept by what it was made from: it changes only when the land or what is known of it does.
+priv fn App.mini_fit_kept(s: App, mut v: ui.View<Msg>) -> MiniFit {
+    let kept = v.kept("mini_fit", 5u64)
+    let key = rules.mix(rules.mix(s.play.land.seed, s.map.sight, s.play.land.size), 7u64, 11u64)
+    let lo = (key & 0xFFFFFFFFu64).to_u32()
+    let hi = (key >> 32u64).to_u32()
+    let fit = if kept[2u64] > 0.0 && f32.to_bits(kept[3u64]) == lo && f32.to_bits(kept[4u64]) == hi {
+        MiniFit { cx: kept[0u64], cy: kept[1u64], span: kept[2u64] }
+    } else { mini_fit(s) }
+    kept[0u64] = fit.cx; kept[1u64] = fit.cy; kept[2u64] = fit.span
+    kept[3u64] = std.f32.from_bits(lo); kept[4u64] = std.f32.from_bits(hi)
+    v.keep("mini_fit", move kept)
+    fit
+}
+
+priv fn mini_wet(l: rules.Land, tx: u64, ty: u64) -> bool {
+    let g = l.at(tx, ty)
+    g == .Water || g == .Ford
+}
+
+/// The colour of a seen tile on the small map, from the same ground and trees the land has.
+priv fn mini_land_rgb(s: App, tx: u64, ty: u64) -> u32 {
+    let l = s.play.land
+    let g = l.at(tx, ty)
+    if g == .Rock || l.height(tx, ty) >= rules.CRAG { return MINI_MOUNTAIN }
+    if g == .Water || g == .Ford {
+        if g == .Ford { return MINI_FORD }
+        let n = l.size
+        let shore = (tx > 0u64 && !mini_wet(l, tx - 1u64, ty)) || (tx + 1u64 < n && !mini_wet(l, tx + 1u64, ty))
+            || (ty > 0u64 && !mini_wet(l, tx, ty - 1u64)) || (ty + 1u64 < n && !mini_wet(l, tx, ty + 1u64))
+        return if shore { MINI_SHORE } else { MINI_WATER }
+    }
+    if g == .Wood { return MINI_FOREST }
+    if l.item_at(tx, ty) is .Some(i) && l.items[i].what == .Tree { return MINI_FOREST }
+    match g {
+        .Hills => MINI_HILLS
+        .Sand => MINI_SAND
+        .Dry => MINI_DRY
+        _ => MINI_GRASS
+    }
+}
+
+/// Where the middle of tile `tx`, `ty` is on the area of the small map.
+priv fn mini_xy(fit: MiniFit, tx: f32, ty: f32) -> (f32, f32) {
+    let left = fit.cx - fit.span * 0.5
+    let top = fit.cy - fit.span * 0.5
+    let u = ((tx + 0.5 - left) / fit.span) * MINI_CELLS.to_f32()
+    let v = ((ty + 0.5 - top) / fit.span) * MINI_CELLS.to_f32()
+    (MINI_AREA_W * 0.5 + (u - v) * 1.5, (u + v) * 0.75)
+}
+
+/// Where a point of the land's map frame is on the area of the small map.
+priv fn mini_at(f: show.Frame, fit: MiniFit, wx: f32, wy: f32) -> (f32, f32) {
+    let sx = (wx + f.left) / 24.0
+    let sy = (wy + f.top) / 12.0
+    let ex = (sx + sy + 1.0) * 0.5
+    let ey = (sy - sx + 1.0) * 0.5
+    let left = fit.cx - fit.span * 0.5
+    let top = fit.cy - fit.span * 0.5
+    let u = (ex - left) / fit.span * MINI_CELLS.to_f32()
+    let v = (ey - top) / fit.span * MINI_CELLS.to_f32()
+    (MINI_AREA_W * 0.5 + (u - v) * 1.5, (u + v) * 0.75)
+}
+
+/// The point of the land's map frame under a point of the small map's area, with the same fit.
+priv fn mini_unmap(f: show.Frame, fit: MiniFit, x: f32, y: f32) -> (f32, f32) {
+    let dx = (x - MINI_AREA_W * 0.5) / 3.0
+    let u = std.num.clamp<f32>(dx + y * 2.0 / 3.0, 0.0, MINI_CELLS.to_f32())
+    let v = std.num.clamp<f32>(y * 2.0 / 3.0 - dx, 0.0, MINI_CELLS.to_f32())
+    let left = fit.cx - fit.span * 0.5
+    let top = fit.cy - fit.span * 0.5
+    let ex = left + (u / MINI_CELLS.to_f32()) * fit.span
+    let ey = top + (v / MINI_CELLS.to_f32()) * fit.span
+    ((ex - ey) * 24.0 - f.left, (ex + ey - 1.0) * 12.0 - f.top)
+}
+
+/// A number for everything the land of the small map depends on: the land, what is seen, and the fit.
+priv fn mini_land_stamp(s: App, fit: MiniFit) -> u64 {
+    let n = rules.mix(s.play.land.seed, s.map.sight, s.play.land.size)
+    let c = f32.to_bits(fit.cx).to_u64() << 32u64 | f32.to_bits(fit.cy).to_u64()
+    rules.mix(n, c, f32.to_bits(fit.span).to_u64())
+}
+
+/// The 64 by 64 cells of the fit as records for the door: 8 bytes each, x and y, a spare word that is 1 where the
+/// cell is unknown, and its colour.
+priv fn mini_cells(s: App, fit: MiniFit) -> Vec<u8> {
+    let n = s.play.land.size
+    let last = (n - 1u64).to_f32()
+    let left = fit.cx - fit.span * 0.5
+    let top = fit.cy - fit.span * 0.5
+    let step = fit.span / MINI_CELLS.to_f32()
+    let cells = MINI_CELLS * MINI_CELLS
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(cells * 8u64)
+    // Gold and stone are smaller than a cell: each colours the one it lies in.
+    let ore: Vec<u32> = Vec.filled<u32>(cells, 0u32)
+    for it in s.play.land.items {
+        if it.what != .Gold && it.what != .Stone { continue }
+        let (i, j) = ((it.tx.to_f32() + 0.5 - left) / step, (it.ty.to_f32() + 0.5 - top) / step)
+        if i < 0.0 || j < 0.0 || i >= MINI_CELLS.to_f32() || j >= MINI_CELLS.to_f32() || s.map.seen[it.ty * n + it.tx] == 0u8 { continue }
+        ore[j.to_u64() * MINI_CELLS + i.to_u64()] = if it.what == .Gold { MINI_GOLD } else { MINI_STONE }
+    }
+    for j in 0..MINI_CELLS {
+        let ty = std.num.clamp<u64>(std.f32.floor(top + (j.to_f32() + 0.5) * step).to_u64(), 0u64, n - 1u64)
+        for i in 0..MINI_CELLS {
+            let tx = std.num.clamp<u64>(std.f32.floor(left + (i.to_f32() + 0.5) * step).to_u64(), 0u64, n - 1u64)
+            let seen = s.map.seen[ty * n + tx] > 0u8
+            let lode = ore[j * MINI_CELLS + i]
+            let rgb = if !seen { MINI_UNKNOWN } else if lode > 0u32 { lode } else { mini_land_rgb(s, tx, ty) }
+            bytes.push(i.to_u8())
+            bytes.push(j.to_u8())
+            bytes.push_u16_le(if seen { 0u16 } else { 1u16 })
+            bytes.push(((rgb >> 16u32) & 255u32).to_u8())
+            bytes.push(((rgb >> 8u32) & 255u32).to_u8())
+            bytes.push((rgb & 255u32).to_u8())
+            bytes.push(255u8)
+        }
+    }
+    bytes
+}
+
+priv fn mini_dot(mut g: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color) {
+    g.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 0.01, y), ui.canvas.StrokeStyle { width: r * 2.0, ink, caps: ui.CAP_ROUND })
+}
+
+/// Whether a town is known on the map: yours always, another where any of its buildings or its heart is seen.
+fn mini_town_shown(s: App, i: u64, t: rules.Town) -> bool {
+    if i == s.play.room.world.me { return true }
+    let l = s.play.land
+    if s.map.seen[t.ty * l.size + t.tx] > 0u8 { return true }
+    for b in t.buildings {
+        let (mx, my) = b.lot().middle()
+        if s.map.seen[my * l.size + mx] > 0u8 { return true }
+    }
+    false
+}
+
+/// A number for everything the dots depend on.
+priv fn App.mini_dots_stamp(s: App, fit: MiniFit) -> u64 {
+    let w = s.play.room.world
+    let c = f32.to_bits(fit.cx).to_u64() << 32u64 | f32.to_bits(fit.cy).to_u64()
+    let n = rules.mix(rules.mix(s.play.land.seed, s.map.sight, s.play.land.size), c, f32.to_bits(fit.span).to_u64())
+    for t in 0..w.towns.len() {
+        for g in w.towns[t].groups {
+            let moving = if g.next > 0u64 { 1u64 } else { 0u64 }
+            n = rules.mix(n, g.id * 2u64 + moving, g.tx * 65536u64 + g.ty)
+        }
+    }
+    for q in w.lairs { n = rules.mix(n, q.slain, if q.lives(w.now) { 1u64 } else { 2u64 }) }
+    n
+}
+
+/// What lives on the land in sight: a red dot, larger for a troll.
+priv fn mini_wilds(s: App, fit: MiniFit, mut g: ui.canvas.Ctx) {
+    let n = s.play.land.size
+    for q in s.play.room.world.lairs {
+        if !q.lives(s.play.room.world.now) || s.map.seen[q.ty * n + q.tx] < 2u8 { continue }
+        let (x, y) = mini_xy(fit, q.tx.to_f32(), q.ty.to_f32())
+        let r: f32 = if q.beast == .Troll { 2.1 } else { 1.4 }
+        mini_dot(mut g, x, y, r + 0.7, ui.Color { r: 0.07, g: 0.05, b: 0.04, a: 0.95 })
+        mini_dot(mut g, x, y, r, ui.Color { r: 0.84, g: 0.17, b: 0.14, a: 1.0 })
+    }
+}
+
+/// The towns and the marching companies on the small map.
+priv fn mini_dots(s: App, fit: MiniFit, mut g: ui.canvas.Ctx) {
+    let w = s.play.room.world
+    let l = s.play.land
+    let f = s.map.frame
+    let dark = ui.Color { r: 0.07, g: 0.05, b: 0.04, a: 0.95 }
+    let me = w.me
+    mini_wilds(s, fit, mut g)
+    for i in 0..w.towns.len() {
+        if i == me { continue }
+        let t = w.towns[i]
+        if !mini_town_shown(s, i, t) { continue }
+        let (x, y) = mini_xy(fit, t.tx.to_f32(), t.ty.to_f32())
+        mini_dot(mut g, x, y, 4.0, dark)
+        mini_dot(mut g, x, y, 3.0, show.colour(i))
+    }
+    if w.towns.len() > 0u64 {
+        let t = w.towns[me]
+        let (x, y) = mini_xy(fit, t.tx.to_f32(), t.ty.to_f32())
+        mini_dot(mut g, x, y, 4.6, dark)
+        mini_dot(mut g, x, y, 3.5, ui.Color { r: 0.94, g: 0.79, b: 0.46, a: 1.0 })
+        for gr in t.groups {
+            if gr.next == 0u64 { continue }
+            let (gx, gy) = mini_xy(fit, gr.tx.to_f32(), gr.ty.to_f32())
+            mini_dot(mut g, gx, gy, 1.5, ui.Color { r: 0.98, g: 0.96, b: 0.90, a: 1.0 })
+        }
+    }
+    let foe = ui.Color { r: 0.92, g: 0.25, b: 0.20, a: 1.0 }
+    for i in 0..w.towns.len() {
+        if i == me { continue }
+        for gr in w.towns[i].groups {
+            if gr.next == 0u64 { continue }
+            if s.map.seen[gr.ty * l.size + gr.tx] == 0u8 { continue }
+            let (x, y) = mini_xy(fit, gr.tx.to_f32(), gr.ty.to_f32())
+            mini_dot(mut g, x, y, 1.5, foe)
+        }
+    }
+}
+
+/// What the hand does on the small map: a drag moves the eye at once, a click sends a ring and glides the eye there,
+/// and a right click sends the chosen soldiers.
+priv fn App.mini_hand(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, fit: MiniFit) -> Option<(f32, f32)> {
+    let f = s.map.frame
+    let sc = std.num.max<f32>(camera.scale.x, 0.01)
+    if v.pan(.Any) is .Some(ev) && (ev.kind is .Start || ev.kind is .Move) {
+        let (wx, wy) = mini_unmap(f, fit, ev.x - ev.rect.x, ev.y - ev.rect.y)
+        let lift = s.map.under.surface.lift_at(f, wx, wy)
+        let (cx, cy) = camera_for(f, wx, wy, lift, sc, camera.turn.x, 0.0, 0.0)
+        v.slide_set(camera.x, cx)
+        v.slide_set(camera.y, cy)
+    }
+    if v.tap(.All) is .Some(t) {
+        let (x, y) = (t.x - t.rect.x, t.y - t.rect.y)
+        let (wx, wy) = mini_unmap(f, fit, x, y)
+        if t.button == .Right {
+            v.answer(.Troops(.Order(wx, wy, camera.turn.x)))
+        } else {
+            let lift = s.map.under.surface.lift_at(f, wx, wy)
+            let (cx, cy) = camera_for(f, wx, wy, lift, sc, camera.turn.x, 0.0, 0.0)
+            v.slide_to(camera.x, cx, motion.DRIFT)
+            v.slide_to(camera.y, cy, motion.DRIFT)
+            return .Some((x, y))
+        }
+    }
+    .None
+}
+
+/// The ring a click sends out from where it fell, and the place itself kept for the next draws.
+priv fn mini_ring(mut v: ui.View<Msg>, clicked: Option<(f32, f32)>) {
+    let at = v.kept("mini_ring_at", 3u64)
+    if clicked is .Some(p) {
+        at[0] += 1.0
+        at[1] = p.0
+        at[2] = p.1
+    }
+    let (count, cx, cy) = (at[0], at[1], at[2])
+    v.keep("mini_ring_at", move at)
+    if count <= 0.0 { return }
+    let live = v.live("ring${count.to_u64()}", 1.0, MINI_RING, 0.0)
+    let st = v.style(ui.Style { border_w: 1.5, border: .Some(ui.Color { r: 0.93, g: 0.85, b: 0.63, a: 0.95 }), radius: 4.0, pad: ui.Insets.zero() })
+    v.stack("ring_spot", ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), align: .Start, justify: .Start }) { mut v =>
+        v.place(cx, cy)
+        v.col("ring", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: st }) { mut v =>
+            v.place(-4.0, -4.0)
+            v.follow(live, [ui.Stop { at: 0.0, opacity: 1.0 }, ui.Stop { at: 1.0, wider: 18.0, taller: 18.0, opacity: 0.0, radius: .Some(18.0) }])
+        }
+    }
+}
+
+/// The outline of the piece of land in view, following the eye's slides, turns and zoom without another draw.
+priv fn App.mini_view(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, fit: MiniFit) {
+    let f = s.map.frame
+    let span = std.num.max<f32>(fit.span, 1.0)
+    let sc = std.num.max<f32>(camera.scale.x, 0.01)
+    let (wide, high) = (v.width(), v.height())
+    if !(wide > 0.0 && high > 0.0) { return }
+    // The visible piece in map points: at least 14 by 8, and growing or shrinking as one with the zoom.
+    let rawW = wide * 4.0 / span
+    let rawH = high * 4.0 / span
+    let minF = std.num.max<f32>(14.0 / rawW, 8.0 / rawH)
+    let least = whole_scale(f, wide, high)
+    let lo = std.num.max<f32>(0.01, std.num.min<f32>(least, sc))
+    let hi = std.num.max<f32>(9.0, sc)
+    let mid = if sc > lo + 0.01 && sc < hi - 0.01 { sc } else { (lo + hi) * 0.5 }
+    let f0 = std.num.max<f32>(1.0 / sc, minF)
+    let (w0, h0) = (rawW * f0, rawH * f0)
+    let dw_lo = rawW * std.num.max<f32>(1.0 / lo, minF) - w0
+    let dh_lo = rawH * std.num.max<f32>(1.0 / lo, minF) - h0
+    let dw_mid = rawW * std.num.max<f32>(1.0 / mid, minF) - w0
+    let dh_mid = rawH * std.num.max<f32>(1.0 / mid, minF) - h0
+    let dw_hi = rawW * std.num.max<f32>(1.0 / hi, minF) - w0
+    let dh_hi = rawH * std.num.max<f32>(1.0 / hi, minF) - h0
+    let (mx0, my0) = mini_at(f, fit, f.wide * 0.5, f.high * 0.5)
+    let ox = mx0 - MINI_AREA_W * 0.5
+    let oy = my0 - MINI_AREA_H * 0.5
+    let kx = 4.0 / (span * sc)
+    let ky = kx / life.DEEP
+    let dark = v.style(ui.Style { border_w: 3.0, border: .Some(ui.Color.from_rgb(0x100C0Au32, 0.95)), pad: ui.Insets.zero() })
+    let gold = v.style(ui.Style { border_w: 1.5, border: .Some(ui.Color.from_rgb(0xEAD49Au32, 1.0)), pad: ui.Insets.zero() })
+    v.col("view_x", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.follow(camera.x, [ui.Stop { at: -100000.0, x: ox + kx * 100000.0 }, ui.Stop { at: 100000.0, x: ox - kx * 100000.0 }])
+        v.col("view_y", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.follow(camera.y, [ui.Stop { at: -100000.0, y: oy + ky * 100000.0 }, ui.Stop { at: 100000.0, y: oy - ky * 100000.0 }])
+            v.stack("view_turn", ui.Box { w: .Fixed(w0), h: .Fixed(h0), align: .Center, justify: .Center }) { mut v =>
+                v.follow(camera.turn, [ui.Stop { at: -36000.0, turn: 36000.0 }, ui.Stop { at: 36000.0, turn: -36000.0 }])
+                v.col("view_dark", ui.Box { w: .Fixed(w0 + 2.0), h: .Fixed(h0 + 2.0), style: dark }) { mut v =>
+                    v.place(-1.0, -1.0)
+                    v.follow(camera.scale, [
+                        ui.Stop { at: lo, wider: dw_lo, taller: dh_lo }
+                        ui.Stop { at: mid, wider: dw_mid, taller: dh_mid }
+                        ui.Stop { at: hi, wider: dw_hi, taller: dh_hi }
+                    ])
+                }
+                v.col("view_gold", ui.Box { w: .Fixed(w0), h: .Fixed(h0), style: gold }) { mut v =>
+                    v.follow(camera.scale, [
+                        ui.Stop { at: lo, wider: dw_lo, taller: dh_lo }
+                        ui.Stop { at: mid, wider: dw_mid, taller: dh_mid }
+                        ui.Stop { at: hi, wider: dw_hi, taller: dh_hi }
+                    ])
+                }
+            }
+        }
+    }
+}
+
+/// The folded small map: a round key to open it, and a small round key inside the panel's corner to fold it.
+priv fn mini_fold_key(mut v: ui.View<Msg>, e: vein.Env, folded: bool) {
+    vein.pressable(mut v, e, if folded { "unfold_map" } else { "fold_map" }, if folded { "Show the map" } else { "Hide the map" }, ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }, .MapFold) { mut v, down =>
+        v.col("at", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.stack("plate", ui.Box { w: .Fixed(MINI_FOLD), h: .Fixed(MINI_FOLD), align: .Center, justify: .Center }) { mut v =>
+                v.painted(ui.Painted { painter: ORB, press: down })
+                v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "sign", if folded { "⌃" } else { "⌄" }, .Title3, if folded { .Primary } else { .Secondary }) }
+            }
+        }
+    }
+}
+
+fn App.minimap(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+    if v.width() < 900.0 { return }
+    let safe = e.look.safe
+    let pad = ui.Insets { left: safe.left + 8.0, top: 0.0, right: 0.0, bottom: safe.bottom + 8.0 }
+    if s.kept.settings.map_hidden {
+        v.col("mini_folded", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End, pad }) { mut v => mini_fold_key(mut v, e, true) }
+        return
+    }
+    let fit = s.mini_fit_kept(mut v)
+    let panel_style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x100D11u32, 1.0)) })
+    v.col("mini", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End, pad }) { mut v =>
+        v.stack("mini_panel", ui.Box { w: .Fixed(MINI_W), h: .Fixed(MINI_H), style: panel_style }) { mut v =>
+            v.painted(ui.Painted { painter: SLAB, index: 1u64 })
+            v.stack("area", ui.Box { w: .Fixed(MINI_AREA_W), h: .Fixed(MINI_AREA_H), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.place(4.0, 8.0)
+                let clicked = s.mini_hand(mut v, camera, fit)
+                let land_stamp = mini_land_stamp(s, fit)
+                if v.begin_memo("mini_land_door", land_stamp) is .Some(group) {
+                    let bytes = mini_cells(s, fit)
+                    let records = v.held(ui.Kept.of(bytes.view_of()))
+                    let draw = ui.Draw { shader: realm.scene.minimap_shader(), records, corners: 6u32 }
+                    let _ = v.door("mini_land", ui.Box.fill(), ui.Door { draws: [move draw], taps: false })
+                    v.end_memo(move group)
+                }
+                let dot_stamp = s.mini_dots_stamp(fit)
+                if v.begin_memo("mini_dots", dot_stamp) is .Some(group) {
+                    v.canvas_static("dots", ui.Size { w: MINI_AREA_W, h: MINI_AREA_H }) { mut g => mini_dots(s, fit, mut g) }
+                    v.end_memo(move group)
+                }
+                mini_ring(mut v, clicked)
+                s.mini_view(mut v, camera, fit)
+            }
+            v.stack("fold_at", ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), align: .Start, justify: .Start }) { mut v =>
+                v.place(154.0, 0.0)
+                mini_fold_key(mut v, e, false)
+            }
+        }
+    }
+}

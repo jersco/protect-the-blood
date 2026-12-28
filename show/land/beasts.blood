@@ -1,0 +1,119 @@
+/// Who lives on the open land besides people. Herds are food: `realm.rules.Wild.Game` is a tile of the land, and here it is
+/// what stands on it, deer and boar by the woods, cattle on the meadows, sheep in the hills. The rest is there for its own
+/// sake: hares and foxes in the grass, crows over the woods and the places of the dead, gulls along the shore. The rules
+/// know nothing of those.
+namespace realm.show
+
+/// What the herd of a tile is.
+@derive(Copy, Eq)
+enum Herd { Deer, Boar, Cattle, Sheep }
+
+pub fn herd_of(l: realm.rules.Land, tile: u64) -> Herd {
+    let (tx, ty) = (tile % l.size, tile / l.size)
+    let (trees, hills) = (0u64, 0u64)
+    for dy in 0..7u64 {
+        for dx in 0..7u64 {
+            let (x, y) = (tx + dx, ty + dy)
+            if x < 3u64 || y < 3u64 || x >= l.size + 3u64 || y >= l.size + 3u64 { continue }
+            match l.at(x - 3u64, y - 3u64) { .Wood => trees += 1u64, .Hills | .Rock => hills += 1u64, _ => {} }
+        }
+    }
+    let n = realm.rules.mix(tx, ty, l.seed + 301u64) % 3u64
+    if hills >= 5u64 { .Sheep } else if trees >= 6u64 { if n == 0u64 { .Boar } else { .Deer } } else if n == 0u64 { .Deer } else if n == 1u64 { .Sheep } else { .Cattle }
+}
+
+/// What they are called.
+pub fn Herd.name(h: Herd) -> str { match h { .Deer => "Deer", .Boar => "Wild boar", .Cattle => "Wild cattle", .Sheep => "Wild sheep" } }
+
+pub fn share(n: u64, by: u64) -> f32 { ((n >> by) % 997u64).to_f32() / 997.0 }
+
+/// Someone of the kind at a place in the world, with its ground under it.
+priv fn at_home(land: Surface, f: Frame, x: f32, y: f32, kind: realm.scene.Creature, roams: f32, herd: f32, seed: f32) -> realm.scene.Beast {
+    let lift = land.lift_at(f, x, y)
+    let (l, r, u, d) = (land.lift_at(f, x - 28.0, y), land.lift_at(f, x + 28.0, y), land.lift_at(f, x, y - 14.0), land.lift_at(f, x, y + 14.0))
+    // Where the ground is not even it stays close, or it would walk on air.
+    let bent = std.f32.abs(l + r - 2.0 * lift) + std.f32.abs(u + d - 2.0 * lift)
+    let far = roams / (1.0 + bent * 0.35)
+    let (tx, ty) = ((x + f.left) / 24.0, (y + f.top) / 12.0)
+    realm.scene.Beast { kind, x, y, lift, rise_x: (r - l) / 56.0, rise_y: (d - u) / 28.0, roams: far, herd, seed, dark: land.relief.dark((tx + ty) / 2.0, (ty - tx) / 2.0) }
+}
+
+priv fn a_herd(mut out: Vec<realm.scene.Beast>, l: realm.rules.Land, land: Surface, f: Frame, tile: u64, sight: u64) {
+    let (tx, ty) = (tile % l.size, tile / l.size)
+    let n = realm.rules.mix(tx, ty, l.seed + 302u64)
+    let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+    let herd = herd_of(l, tile)
+    let many = match herd { .Boar => 3u64, .Sheep => 5u64 + n % 3u64, _ => 4u64 + n % 2u64 }
+    for k in 0..many {
+        let m = realm.rules.mix(n, k + 1u64, 303u64)
+        let kind: realm.scene.Creature = match herd { .Deer => if k == 0u64 { .Stag } else { .Hind }, .Boar => .Boar, .Cattle => if k == 0u64 { .Bull } else { .Cow }, .Sheep => .Sheep }
+        // Round about the middle, each with room to itself.
+        let a = (k.to_f32() + 0.6 * share(m, 0u64)) / many.to_f32() * 6.2831853
+        let wide: f32 = match herd { .Cattle => 27.0, .Deer => 21.0, _ => 16.0 }
+        let r = wide * (0.7 + 0.5 * share(m, 10u64))
+        let one = at_home(land, f, x, y, kind, 46.0, share(n, 20u64), share(m, 20u64))
+        one.off_x = std.f32.cos(a) * r
+        one.off_y = std.f32.sin(a) * r * 0.5
+        let shade = 0.86 + 0.28 * share(m, 30u64)
+        one.tint = ui.Color { r: shade, g: shade, b: shade, a: dim(sight).a }
+        out.push(one)
+    }
+}
+
+priv fn a_flock(mut out: Vec<realm.scene.Beast>, land: Surface, f: Frame, tx: u64, ty: u64, n: u64, kind: realm.scene.Creature, many: u64, wide: f32, high: f32) {
+    let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+    for k in 0..many {
+        let m = realm.rules.mix(n, k + 1u64, 304u64)
+        let one = at_home(land, f, x, y, kind, wide, share(n, 20u64), share(m, 20u64))
+        one.roams = wide * (0.72 + 0.5 * share(m, 0u64))
+        one.off_x = (share(m, 8u64) - 0.5) * wide * 0.5
+        one.off_y = (share(m, 16u64) - 0.5) * wide * 0.25
+        one.high = high * (0.75 + 0.5 * share(m, 30u64))
+        out.push(one)
+    }
+}
+
+/// Everyone who lives on the known land of the `k`th square, whose tiles are `tiles`.
+fn wildlife(l: realm.rules.Land, land: Surface, w: realm.rules.World, seen: Vec<u8>, f: Frame, tiles: Vec<u32>, square: Vec<u8>, k: u64) -> Vec<realm.scene.Beast> {
+    let out: Vec<realm.scene.Beast> = []
+    for q in w.lairs {
+        let tile = q.ty * l.size + q.tx
+        if seen[tile] > 0u8 && square[tile].to_u64() == k { a_flock(mut out, land, f, q.tx, q.ty, realm.rules.mix(q.tx, q.ty, 305u64), .Crow, 4u64, 70.0, 62.0) }
+    }
+    for own in tiles {
+        let tile = own.to_u64()
+        let (tx, ty) = (tile % l.size, tile / l.size)
+        if seen[tile] == 0u8 { continue }
+        let patch = w.patch_at(tile)
+        let item: Option<realm.rules.Wild> = if l.item_at(tx, ty) is .Some(i) { .Some(l.items[i].what) } else { .None }
+        if patch is .Some(p) { if p.what == .Game && p.stage == .Stands { a_herd(mut out, l, land, f, tile, seen[tile].to_u64()) } }
+        else if item == .Some(.Game) { a_herd(mut out, l, land, f, tile, seen[tile].to_u64()) }
+        if tx == 0u64 || ty == 0u64 || tx + 1u64 >= l.size || ty + 1u64 >= l.size { continue }
+        let n = realm.rules.mix(tx, ty, l.seed + 306u64)
+        let odd = n % 1000u64
+        if odd >= 24u64 { continue }
+        let ground = l.at(tx, ty)
+        if ground == .Sand {
+            let wet = for (dx, dy) in [(0u64, 1u64), (2u64, 1u64), (1u64, 0u64), (1u64, 2u64)] { if l.at(tx + dx - 1u64, ty + dy - 1u64) == .Water { break true } } else { false }
+            if wet && odd < 12u64 { a_flock(mut out, land, f, tx, ty, n, .Gull, 2u64 + n % 3u64, 105.0, 58.0) }
+            continue
+        }
+        if ground == .Wood { if odd < 1u64 { a_flock(mut out, land, f, tx, ty, n, .Crow, 3u64 + n % 4u64, 90.0, 78.0) }; continue }
+        if ground != .Grass && ground != .Dry || odd >= 10u64 { continue }
+        if item is .Some(_) || patch is .Some(_) { continue }
+        let near = for t in w.towns { if realm.rules.far_sq(tx, ty, t.tx, t.ty) <= 144u64 { break true } } else { false }
+        if near { continue }
+        let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+        let m = realm.rules.mix(n, 1u64, 307u64)
+        if odd < 1u64 { out.push(at_home(land, f, x, y, .Fox, 95.0, share(m, 0u64), share(m, 20u64))) }
+        else {
+            for k in 0..(1u64 + m % 2u64) {
+                let one = at_home(land, f, x, y, .Hare, 52.0, share(m, k * 9u64), share(m, 20u64 + k * 7u64))
+                let shade = 0.84 + 0.3 * share(m, 30u64)
+                one.tint = ui.Color { r: shade, g: shade, b: shade, a: 1.0 }
+                out.push(one)
+            }
+        }
+    }
+    out
+}

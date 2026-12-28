@@ -61,7 +61,7 @@ const shaderFiles = () => readdirSync(scene).filter((f) => f.endsWith('.wgsl')).
 function knobs() {
     return {
         shaders: shaderFiles().flatMap(ofShader),
-        tables: readdirSync(realm).filter((f) => f.endsWith('.blood')).flatMap(ofBlood),
+        tables: ['app', 'show'].flatMap((d) => readdirSync(join(realm, d), { recursive: true }).map((f) => join(d, f))).filter((f) => f.endsWith('.blood')).flatMap(ofBlood),
     }
 }
 /** Writes numbers into the source: `{ file, line, nth, was, value }` each. One that is no longer as it was is refused. */

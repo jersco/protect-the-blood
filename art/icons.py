@@ -1,7 +1,7 @@
 """The small pictures of the panels: goods and houses cut out of the map's own sheet and graded to stand on black iron,
 and emblems of cast brass drawn here for people, weapons and the buttons along the foot.
 
-    python3 icons.py .. [NAME ...]        # all, or only these; reads ../sheet.blood and ../assets/sheet.webp, writes ../assets/pictures
+    python3 icons.py .. [NAME ...]        # all, or only these; reads ../show/pieces/sheet.blood and ../assets/sheet.webp, writes ../assets/pictures
 """
 import math
 import os
@@ -14,7 +14,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 ROOT = sys.argv[1]
 OUT = os.path.join(ROOT, 'assets', 'pictures')
 NUM = r'x: (\d+)u16, y: (\d+)u16, w: (\d+)u16, h: (\d+)u16, foot_x: (-?\d+)i16, foot_y: (-?\d+)i16'
-src = open(os.path.join(ROOT, 'sheet.blood')).read()
+src = open(os.path.join(ROOT, 'show/pieces/sheet.blood')).read()
 sheet = Image.open(os.path.join(ROOT, 'assets', 'sheet.webp')).convert('RGBA')
 BLUE = (0.10, 0.26, 0.55)
 

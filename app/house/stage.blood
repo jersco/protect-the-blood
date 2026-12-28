@@ -1,0 +1,216 @@
+/// How the inside of a house is shown: its rooms on a dark stage of their own, one of them near and lit, the others about
+/// it in the dark. A door, a swipe or a tap on another room leads there. The land waits behind as it was left.
+namespace realm
+
+/// So much dark lies about a house's picture, in its points, so that any room of it can be in the middle.
+const ABOUT: f32 = 700.0
+
+/// How light a room is that is not looked at.
+priv const ASIDE: f32 = 0.40
+
+/// Seconds a room takes to come up, and how long after the one before it.
+priv const COMES_UP: f32 = 0.42
+priv const AFTER: f32 = 0.07
+
+/// Seconds until the stage is gone, once it is left.
+const STAGE_GOES: i64 = 340i64
+
+/// The dark behind the rooms, a little warm in the middle.
+priv fn backdrop(mut v: ui.View<Msg>) {
+    let (w, h) = (v.width(), v.height())
+    v.canvas_static("dark", ui.Size { w, h }) { mut g =>
+        let edge = ui.Color.from_rgb(0x050406u32, 1.0)
+        let warm = ui.Color.from_rgb(0x1D1411u32, 1.0)
+        g.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(w, 0.0), ui.canvas.Pt.new(0.0, h), edge, 0u32)
+        g.tri_solid(ui.canvas.Pt.new(w, 0.0), ui.canvas.Pt.new(w, h), ui.canvas.Pt.new(0.0, h), edge, 0u32)
+        let mid = ui.canvas.Pt.new(w * 0.5, h * 0.42)
+        for i in 0..40u64 {
+            let (a, b) = (i.to_f32() * 0.15707963, (i + 1u64).to_f32() * 0.15707963)
+            g.tri(mid, ui.canvas.Pt.new(w * (0.5 + 0.75 * std.f32.cos(a)), h * (0.42 + 0.44 * std.f32.sin(a)))
+                ui.canvas.Pt.new(w * (0.5 + 0.75 * std.f32.cos(b)), h * (0.42 + 0.44 * std.f32.sin(b))), warm, edge, edge, 0u32)
+        }
+    }
+}
+
+/// Keeps the room looked at in the middle of what the card leaves free, and goes to the one a swipe has brought nearer.
+priv fn App.aim_room(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, at: show.Looking, plan: rules.Layout, room: u64) {
+    let kept = v.kept("aimed", 5u64)
+    let held = camera.x.held || camera.y.held || camera.scale.held
+    // The camera only knows where a swipe will take it a draw or two after the finger is off.
+    let was = kept[0u64] == 1.0
+    kept[0u64] = if held { 3.0 } else { std.num.max<f32>(kept[0u64] - 1.0, 0.0) }
+    if held || kept[0u64] > 0.0 { v.keep_drawing(); v.keep("aimed", move kept); return }
+    let (wide, high) = show.plan_size(plan)
+    let (left, top, right, bottom) = show.room_box(plan, room)
+    let (first, last) = (e.look.safe.top + 10.0, v.height() - e.look.safe.bottom - 14.0 - s.inside_card_height(at))
+    let scale = std.num.clamp<f32>(std.num.min<f32>((v.width() - 16.0) / (right - left), (last - first) / (bottom - top + 40.0)), 0.3, 1.9)
+    let off = (first + last - v.height()) * 0.5
+    // Where the middle of the free place is on the picture now.
+    let near = std.num.max<f32>(camera.scale.to, 0.01)
+    let (x, y) = (wide / 2.0 - camera.x.to / near, high / 2.0 - (camera.y.to / life.DEEP - off) / near)
+    if was && s.inside is .Some(_) {
+        if near < scale * 0.62 { v.keep("aimed", move kept); v.answer(.Inside(.Leave)); return }
+        let (best, least) = (room, std.f32.MAX)
+        for other in s.known_rooms(at) {
+            let (a, b, c, d) = show.room_box(plan, other)
+            let (dx, dy) = ((a + c) * 0.5 - x, (b + d) * 0.5 - y)
+            // The one looked at gives way sooner than it would by distance alone: a short swipe is enough.
+            let far = (dx * dx + dy * dy) * (if other == room { 1.9 } else { 1.0 })
+            if far < least { least = far; best = other }
+        }
+        if best != room { v.keep("aimed", move kept); v.answer(.Inside(.Room(best))); return }
+    }
+    let asked = room.to_f32() + 1.0
+    // Whoever has come nearer than all of the room looks about in it.
+    let nearer = was && near > scale * 1.12
+    if !nearer && (was || kept[1u64] != asked || kept[2u64] != scale || kept[3u64] != off) {
+        let token = if kept[1u64] == 0.0 { motion.SNAP } else { motion.SETTLE }
+        v.slide_to(camera.scale, scale, token)
+        v.slide_to(camera.x, (wide * 0.5 - (left + right) * 0.5) * scale, token)
+        v.slide_to(camera.y, ((high * 0.5 - (top + bottom) * 0.5) * scale + off) * life.DEEP, token)
+    }
+    kept[1u64] = asked; kept[2u64] = scale; kept[3u64] = off
+    v.keep("aimed", move kept)
+}
+
+/// The ways out of the room looked at: a plate over each door with where it leads.
+priv fn App.door_plates(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, at: show.Looking, plan: rules.Layout, room: u64) {
+    let known = s.known_rooms(at)
+    for (a, b) in plan.doors() {
+        let other = if a == room { b } else if b == room { a } else { continue }
+        if !known.contains(other) { continue }
+        let (dx, dy) = show.spot_point(plan, room, plan.doorway(room, other))
+        // Over a door in a wall that stands; on the foot of a wall that was taken away to look in.
+        let (x, y) = if show.middle_of(plan, room, plan.doorway(room, other)).1 > 0.2 { let (ax, ay) = show.on_floor(0.0, 0.30); (dx + ax, dy + ay) } else { (dx, dy - 58.0) }
+        let name = show.room_label(plan, other)
+        v.col("door${room}to$other", ui.Box { w: .Fixed(120.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+            v.pin(camera, x + ABOUT, (y + ABOUT) * life.DEEP, 40.0, 0.5, 0.5)
+            let there = v.live("there", 1.0, motion.SETTLE, 0.0)
+            v.follow(there, [ui.Stop { at: 0.0, opacity: 0.0, scale: 0.8 }, ui.Stop { at: 1.0 }])
+            vein.pressable(mut v, e, "way", "To the ${name.lower()}", ui.Box { w: .Hug, h: .Fixed(44.0), align: .Center, justify: .Center }, .Inside(.Room(other))) { mut v, _ =>
+                v.row("plate", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: 5.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+                    style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DEEP, 0.86)), radius: 6.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(GILT, 0.55)) }) }) { mut v =>
+                    v.text("name", "$name  ›", v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Callout), color: .Some(ink(GILT)) }))
+                }
+            }
+        }
+    }
+}
+
+/// The rooms, their fires and who is in them, as they are `since` seconds after the house was opened.
+fn App.rooms(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, at: show.Looking, plan: rules.Layout, room: u64, since: f32, calm: bool) {
+    let (wide, high) = show.plan_size(plan)
+    let (w, h) = (wide + ABOUT * 2.0, high + ABOUT * 2.0)
+    let known = s.known_rooms(at)
+    let mine = at.town == s.play.room.world.me
+    let walls = life.World { wide: w, high: h }
+    let flames: Vec<life.Flame> = []
+    // How lit each room is, how far it has come up, and how much of it is there.
+    let shown: Vec<(f32, f32)> = []
+    let (fx, fy) = show.room_at(plan, room)
+    for k in 0..plan.rooms().len() {
+        let lit = v.live("lit$k", if k == room { 1.0 } else { ASIDE }, motion.SETTLE)
+        if std.f32.abs(lit.x - lit.to) > 0.004 { v.keep_drawing() }
+        let (x, y) = show.room_at(plan, k)
+        let turn = if k == room { 0.0f32 } else { 1.0 + std.f32.sqrt((x - fx) * (x - fx) + (y - fy) * (y - fy)) / 260.0 }
+        let t = if calm { 1.0f32 } else { std.num.clamp<f32>((since - AFTER * turn) / COMES_UP, 0.0, 1.0) }
+        let there = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+        let rise = (1.0 - there) * 34.0
+        shown.push((lit.x * there, rise))
+        let look = show.room_look(plan, k)
+        // A memory is paler and colder than what is there; the unknown is a shape in the dark.
+        let (r, g, b) = if !known.contains(k) { (0.045f32, 0.045f32, 0.06f32) } else if mine { (1.0f32, 1.0f32, 1.0f32) } else { (0.66f32, 0.72f32, 0.86f32) }
+        let own = if known.contains(k) { lit.x } else { 1.0 }
+        walls.sprites.push(life.Sprite { cut: show.room_cut(look), x: x + ABOUT, y: y + ABOUT + rise, tint: ui.Color { r: r * own, g: g * own, b: b * own, a: there } })
+        if !known.contains(k) || !mine { continue }
+        for (dx, dy, tall, broad) in show.hearths(look) {
+            flames.push(life.Flame { x: x + dx + ABOUT, y: y + dy + ABOUT + rise, high: tall * (0.7 + 0.3 * there), broad, seed: (k * 7u64 + look).to_f32() * 0.31, smoke: 0.0, strong: there * (0.5 + 0.5 * lit.x) })
+        }
+    }
+    if life.sprites(mut v, "walls", ui.Box.fill(), show.rooms_sheet(), walls, camera, life.Sky {}, life.Lamps {}, true) is .Some(t) && s.inside is .Some(_) { v.answer(.Inside(.Tap(t))) }
+    if flames.len() > 0u64 { life.fires(mut v, "fires", ui.Box.fill(), flames, w, h, camera, life.Sky { sky: [0.0, 0.0, 0.0, 1.0] }, true) }
+    let now = v.now()
+    let house = s.plan_of(at, now)
+    let marks = life.World { wide: w, high: h }
+    for one in house.marks.sprites { marks.sprites.push(life.Sprite { x: one.x + ABOUT, y: one.y + ABOUT, ..one }) }
+    if marks.sprites.len() > 0u64 { let _ = life.sprites(mut v, "marks", ui.Box.fill(), show.rooms_sheet(), marks, camera, life.Sky {}, life.Lamps {}, true, false) }
+    // What people walk behind, and the light of the fires on them.
+    let fronts: Vec<life.Front> = []
+    let lamps: Vec<life.Lamp> = []
+    for k in 0..walls.sprites.len() {
+        if !known.contains(k) { continue }
+        let one = walls.sprites[k]
+        let look = show.room_look(plan, k)
+        fronts.push(life.Front { cut: one.cut, x: one.x, y: one.y, tint: one.tint, blocks: show.furnishing(look) })
+        for (dx, dy, tall, broad) in show.hearths(look) { lamps.push(life.Lamp { x: one.x + dx + 14.0, y: one.y + dy + 22.0, reach: 60.0 + tall * 4.2, strong: 0.20 + 0.16 * broad }) }
+    }
+    let people: Vec<life.Figure> = []
+    let guests: Vec<life.Guest> = []
+    for (k, one) in house.figures { s.shows(mut people, k, one, shown) }
+    if mine {
+        let time = s.home.time(now)
+        let still = s.home.stopped is .Some(_)
+        // Half as bright a picture has a quarter of the light.
+        let lit: Vec<f32> = [a * a for (a, _) in shown]
+        for d in s.home.all {
+            if s.arriving is .Some(a) && d.who == .King && a.who == .King { continue }
+            if d.figure(plan, time, LOOKS, still, show.WHITE) is .Some((k, one)) { s.shows(mut people, k, one, shown); continue }
+            let (k, one) = d.guest(plan, time, LOOKS, still, show.looks(at.town, 11u64).coat, lit)
+            if shown[k].0 < 0.02 { continue }
+            one.x += ABOUT; one.to_x += ABOUT; one.y += ABOUT + shown[k].1; one.to_y += ABOUT + shown[k].1
+            guests.push(one)
+        }
+    }
+    if s.arriving is .Some(a) { people.push(walker(a, std.num.max<f32>((now - a.since).to_f32(), 0.0), 1.0, ABOUT)) }
+    if people.len() + guests.len() > 0u64 {
+        life.party(mut v, "people", ui.Box.fill(), s.shapes, people, scene.walkers(), guests, show.rooms_sheet(), fronts, w, h, camera, show.candle(), show.indoors(), life.Lamps { all: lamps, night: 1.0 }, { piles, who, scale => scene.put_person(mut piles, who, scale) })
+    }
+}
+
+/// How far ahead a picture of a house says where everybody goes, in seconds: a little beyond the next.
+priv const LOOKS: f32 = 0.26
+
+/// One of the models, as lit as their room is and as high as it has come.
+priv fn App.shows(s: App, mut people: Vec<life.Figure>, room: u64, one: life.Figure, shown: Vec<(f32, f32)>) {
+    let (lit, rise) = shown[room]
+    if lit < 0.02 || s.walks_in(one) { return }
+    let lit = lit * lit
+    people.push(life.Figure { x: one.x + ABOUT, y: one.y + ABOUT + rise, to_x: one.to_x + ABOUT, to_y: one.to_y + ABOUT + rise, tint: ui.Color { r: one.tint.r * lit, g: one.tint.g * lit, b: one.tint.b * lit, a: 1.0 }, ..one })
+}
+
+/// Whether this is the one who is just walking in, and so is not yet where they will stand.
+priv fn App.walks_in(s: App, one: life.Figure) -> bool {
+    let .Some(a) = s.arriving else { return false }
+    let (dx, dy) = (one.x - a.next.0, one.y - a.next.1)
+    one.shape == show.model_of(if a.who == .King { .King } else { .Assassin }) && dx * dx + dy * dy < 16.0
+}
+
+/// A house that is looked into, or has just been left; or a hero on the last steps to its door, who are still on the land.
+fn App.inside_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+    if s.arriving is .Some(a) && a.phase == 0u64 {
+        let elapsed = std.num.max<f32>((v.now() - a.since).to_f32(), 0.0)
+        life.figures(mut v, "walker", ui.Box.fill(), s.shapes, [walker(a, elapsed, a.size, 0.0)], s.map.frame.wide, s.map.frame.high, camera, show.candle(), true)
+        return
+    }
+    let .Some(at) = (if s.inside is .Some(_) { s.inside } else { s.left }) else { return }
+    let plan = s.rooms_of(at).0
+    let room = s.room_seen(at)
+    v.stack("stage${s.openings}", ui.Box.fill()) { mut v =>
+        let there = v.live("there", if s.inside is .Some(_) { 1.0 } else { 0.0 }, motion.SETTLE, 0.0)
+        v.follow(there, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 0.75, opacity: 1.0 }, ui.Stop { at: 1.0 }])
+        backdrop(mut v)
+        v.stack("house", ui.Box.fill()) { mut v =>
+            let (wide, high) = show.plan_size(plan)
+            let (x, y) = show.room_at(plan, room)
+            let own = v.zoom_by_fingers(3.2, false, 0.2, wide + ABOUT * 2.0, (high + ABOUT * 2.0) * life.DEEP, .Some((x + ABOUT, (y + ABOUT) * life.DEEP)), .Box, false, .Some(60.0))
+            s.aim_room(mut v, e, own, at, plan, room)
+            let kept = v.kept("over", 1u64)
+            let since = if kept[0u64] > 0.0 || e.look.calm { 9.0f32 } else { v.since("opened") }
+            if since > 1.2 { kept[0u64] = 1.0 }
+            v.keep("over", move kept)
+            if s.arriving is .Some(_) { v.keep_drawing() }
+            s.rooms(mut v, own, at, plan, room, since, e.look.calm)
+            if s.inside is .Some(_) && s.arriving is .None && since > 0.35 { s.door_plates(mut v, e, own, at, plan, room) }
+        }
+    }
+}

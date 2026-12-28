@@ -1,0 +1,119 @@
+/// Those who stand before your gate and wait for an answer: they come up the road when they are announced, wait turned to
+/// the town, and go again the way they came.
+namespace realm.show
+
+/// Seconds they are seen going away.
+pub const GOES_FOR: u64 = 14u64
+/// By when at the latest all have come who were announced.
+pub const COMES_FOR: u64 = 20u64
+/// The four ways out of a town, those first that look at the eye.
+priv const SIDES: [(i64, i64); 4] = [(0i64, 1i64), (1i64, 0i64), (0i64, -1i64), (-1i64, 0i64)]
+/// So many tiles off they come into sight.
+priv const FROM: u64 = 9u64
+
+/// The tile so many steps out of the hall one way, if it can be walked on.
+pub fn out_there(l: realm.rules.Land, t: realm.rules.Town, way: (i64, i64), steps: u64) -> Option<(u64, u64)> {
+    let (x, y) = (t.tx.to_i64() + way.0 * steps.to_i64(), t.ty.to_i64() + way.1 * steps.to_i64())
+    if x < 1i64 || y < 1i64 || x + 1i64 >= l.size.to_i64() || y + 1i64 >= l.size.to_i64() || !l.walkable(x.to_u64(), y.to_u64()) { return .None }
+    .Some((x.to_u64(), y.to_u64()))
+}
+
+/// The open ground before a gate of `t`, two tiles beyond the wall, which way out of the town is there, and how far the
+/// ground goes on that way. Before the gates that look at the eye they are seen best, and of these before the one with the
+/// longer road.
+pub fn before_gate(l: realm.rules.Land, t: realm.rules.Town) -> Option<((u64, u64), (i64, i64), u64)> {
+    let best: Option<((u64, u64), (i64, i64), u64)> = .None
+    let longest = 0u64
+    for way in SIDES {
+        let .Some(at) = out_there(l, t, way, t.ring() + 2u64) else { continue }
+        let road = 1u64
+        while road < FROM && out_there(l, t, way, t.ring() + 2u64 + road) is .Some(_) { road += 1u64 }
+        // The far gates only when nobody can stand before the near ones.
+        if (way.0 < 0i64 || way.1 < 0i64) && longest > 0u64 { break }
+        if road > longest { longest = road; best = .Some((at, way, road - 1u64)) }
+    }
+    best
+}
+
+/// Who they are: how each stands there, and whose colours they wear, or nobody's.
+priv fn troupe(wish: realm.rules.Wish) -> Vec<(Pose, Option<u64>)> {
+    let out: Vec<(Pose, Option<u64>)> = []
+    match wish {
+        .Tribute(from) => { out.push((RIDE, .Some(from))); for _ in 0..4u64 { out.push((SPEAR, .Some(from))) } }
+        .Trader(_, _) => { out.push((PUSH, .None)); out.push((SACK, .None)); out.push((IDLE, .None)) }
+        .Swords(unit, many) => { for _ in 0..std.num.min<u64>(many, 9u64) { out.push((standing_pose(unit), .None)) } }
+        .Wanderers(many) | .Bitten(many) => { for k in 0..std.num.min<u64>(many, 10u64) { out.push((if k % 4u64 == 1u64 { SACK } else { IDLE }, .None)) } }
+        .Hunter => out.push((BOW, .None))
+        .Monk => out.push((MENDER, .None))
+        .Feast => {}
+    }
+    out
+}
+
+/// Puts all of them on the map who wait now, or were sent on just now.
+fn visitors(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.Land, t: Around, mut ways: Ways, w: realm.rules.World, speed: u64) {
+    let town = w.towns[w.me]
+    for c in town.callers { a_troupe(mut world, mut people, l, t, mut ways, town, c.wish, c.id, w.now.saturating_sub(c.at) / speed, false) }
+    for n in w.news {
+        if n.town != w.me || n.at + GOES_FOR * speed <= w.now { continue }
+        let wish: realm.rules.Wish = match n.what { .Parted(x) => x, .Agreed(x) => x, _ => continue }
+        // Who stays goes in with everybody else.
+        if n.what is .Agreed(_) && wish is .Wanderers(_) | .Bitten(_) | .Swords(_, _) { continue }
+        a_troupe(mut world, mut people, l, t, mut ways, town, wish, n.at, (w.now - n.at) / speed, true)
+    }
+}
+
+/// One of these companies: `gone` seconds after they were announced, or after they left.
+priv fn a_troupe(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.Land, t: Around, mut ways: Ways, town: realm.rules.Town, wish: realm.rules.Wish, id: u64, gone: u64, leaves: bool) {
+    let .Some((at, out, road)) = before_gate(l, town) else { return }
+    let all = troupe(wish)
+    let (dx, dy) = (out.0.to_f32(), out.1.to_f32())
+    // Where they come from: as far out as the ground goes on.
+    let far = out_there(l, town, out, town.ring() + 2u64 + road) ?? at
+    for k in 0..all.len() {
+        let (pose, owner) = all[k]
+        let n = realm.rules.mix(id, k, 71u64)
+        let look = looks(owner ?? 0u64, n)
+        if owner is .None { look.coat = drab(n) }
+        // The first of them before the others, who stand in rows of four behind.
+        let (row, col) = if k == 0u64 { (0.0f32, 0.0f32) } else { (((k - 1u64) / 4u64 + 1u64).to_f32(), ((k - 1u64) % 4u64).to_f32() - (std.num.min<u64>(all.len() - 1u64 - (k - 1u64) / 4u64 * 4u64, 4u64) - 1u64).to_f32() * 0.5) }
+        let stray = (((n >> 8u64) % 20u64).to_f32() - 10.0) * 0.012
+        let (along, deep) = (col * 0.55 + stray, row * 0.62 + stray)
+        let stands = t.frame.place(at.0.to_f32() + dx * deep - dy * along, at.1.to_f32() + dy * deep + dx * along)
+        let begins = t.frame.place(far.0.to_f32() - dy * along, far.1.to_f32() + dx * along)
+        let inward = facing(0i64 - out.0, 0i64 - out.1)
+        // The ragged ones walk as people do, soldiers as soldiers.
+        let gait = if pose == IDLE || pose == SACK { WALK } else { pose }
+        let (from, to) = if leaves { (stands, begins) } else { (begins, stands) }
+        let on_the_way = far != at && (leaves || gone < COMES_FOR) && go_over(mut world, l, t, mut ways, from, (to.0, to.1, inward, pose), look, n, 0.0, gone.to_f32(), gait) is .Some(_)
+        if !on_the_way {
+            if leaves { continue }
+            let first = run(pose, inward)
+            let body = life.Sprite { cut: at_ease(world.cuts[first.to_u64()]), x: stands.0, y: stands.1, tint: look.coat, seed: look.seed }
+            world.walks.push(life.Walk { sprite: body, to_x: stands.0, to_y: stands.1, secs: 1.0, done: 1.0, first, steps: pose.steps.to_u32(), beat: 0.10 })
+        }
+        people.push(if leaves { .Other } else { .Caller(id) })
+    }
+}
+
+/// What people of no town have on: what the road left of it.
+priv fn drab(n: u64) -> ui.Color {
+    match (n >> 14u64) % 4u64 {
+        0u64 => ui.Color.srgb(74u8, 66u8, 58u8, 1.0)
+        1u64 => ui.Color.srgb(92u8, 78u8, 60u8, 1.0)
+        2u64 => ui.Color.srgb(58u8, 60u8, 64u8, 1.0)
+        _ => ui.Color.srgb(84u8, 60u8, 52u8, 1.0)
+    }
+}
+
+/// The banner of the ruler whose herald waits, planted beside him once he is there.
+fn herald_banner(mut all: Vec<Standing>, l: realm.rules.Land, w: realm.rules.World, f: Frame, speed: u64) {
+    let town = w.towns[w.me]
+    for c in town.callers {
+        let .Tribute(from) = c.wish else { continue }
+        let .Some((at, out, _)) = before_gate(l, town) else { continue }
+        if w.now.saturating_sub(c.at) < COMES_FOR * speed { continue }
+        let (x, y) = f.place(at.0.to_f32() - out.1.to_f32() * 0.7, at.1.to_f32() + out.0.to_f32() * 0.7)
+        plant(mut all, .Air, from, realm.rules.Troops { spearmen: 4u64 }, x, y, 2u64, 0.0, 0.8)
+    }
+}

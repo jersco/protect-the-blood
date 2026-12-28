@@ -61,7 +61,7 @@ def building(t, b):
 
 def table(places, wide, high):
     t = Table(places)
-    t.lines = ['/// Written by art/pack.py: where each picture is in assets/sheet.webp.', 'namespace realm', '',
+    t.lines = ['/// Written by art/pack.py: where each picture is in assets/sheet.webp.', 'namespace realm.show', '',
                'pub const SHEET_WIDE: u32 = %du32' % wide, 'pub const SHEET_HIGH: u32 = %du32' % high, '',
                '/// Points of the world to a pixel of the sheet.', 'pub const SHEET_PX: f32 = %.8ff32' % (48.0 / flat.TILE)]
     t.run('tree_cut', ['tree.%d' % i for i in range(10)])

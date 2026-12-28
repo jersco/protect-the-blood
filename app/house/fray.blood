@@ -1,0 +1,506 @@
+/// The fight in a house, played by hand from close by: as the assassin who has got in, or as the king they came for. The
+/// world outside waits. `rules.Duel` says what happens, twenty times a second; here it is drawn and steered.
+namespace realm
+
+pub enum FrayMsg {
+    /// A fight in your own house, to try it: as whoever breaks in, or as the king.
+    Practise(rules.Part)
+    Begin
+    /// As the house's own assassin.
+    Guard
+    /// It is fought without you.
+    StandBack
+    /// The next beat of the fight this number stands for.
+    Beat(u64)
+    Tap(life.Tap)
+    /// A finger that stays down leads you: to this point of the picture. Then it is lifted.
+    Pull(f32, f32), Loose
+    Leap, Softly, Out
+    Use(rules.Skill)
+    /// Once more, for practice; or back to the land.
+    Again, Done
+}
+
+pub struct Fray {
+    pub bout: rules.Bout
+    pub practice: bool = false
+    /// It has begun.
+    pub on: bool = false
+    run: u64
+    pulse: show.Pulse = show.Pulse {}
+    /// Where everybody was before it, on the picture; and how those who are models move.
+    was: Vec<(f32, f32)> = []
+    gaits: Vec<life.Gait> = []
+    /// Where a finger leads, from where you are.
+    pull: Option<(f32, f32)> = .None
+    /// What has come of it is told to the realm.
+    told: bool = false
+    /// The room they came in by.
+    from: u64 = 0
+    /// Beats since it was over.
+    after: u64 = 0
+}
+/// What lies flat is drawn from the top of the picture down: a ring is counted this much lower, to lie on its room.
+const OVER: f32 = 900.0
+
+/// Whether you are the house's own assassin.
+fn Fray.warden(f: Fray) -> bool { !f.bout.assassin && f.bout.duel.warden() == .Some(f.me()) }
+
+fn Fray.me(f: Fray) -> u64 { if f.bout.duel.hands.len() > 0u64 { f.bout.duel.hands[0u64] } else { 0u64 } }
+
+fn Fray.point(f: Fray, i: u64) -> (f32, f32) {
+    let b = f.bout.duel.all[i]
+    // Whoever lies in bed or sits lies where the bed is.
+    if b.act == .Sleep && show.rest_spot(show.room_look(f.bout.plan, b.floor)) is .Some((x, y, _)) {
+        let (cx, cy) = show.room_at(f.bout.plan, b.floor)
+        return (show.EDGE + cx + x, show.EDGE + cy + y)
+    }
+    show.stage_point(f.bout.plan, b.floor, b.x, b.z)
+}
+
+/// Where the door is drawn by which your fighter comes nearer to a floor.
+pub fn Fray.door_to(f: Fray, floor: u64) -> Option<(f32, f32)> {
+    let me = f.me()
+    if f.bout.duel.door_to(me, floor) is .Some((x, z)) { .Some(show.stage_point(f.bout.plan, f.bout.duel.all[me].floor, x, z)) } else { .None }
+}
+
+/// The world has come to a fight you have a hand in.
+/// Through a door, and at once into it.
+fn App.go_in(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.call_to_arms()
+    if s.fray is .Some(f) && !f.on { s.on_fray(.Begin, mut cmds) }
+}
+
+fn App.call_to_arms(mut s: App) {
+    if s.fray is .Some(_) || s.hidden || s.play.with_friends() { return }
+    let .Some(bout) = s.play.room.world.bout(s.play.room.world.me) else { return }
+    s.frays += 1u64
+    s.fray = .Some(Fray { bout, run: s.frays })
+    s.panel = .Closed
+    s.picked = .None
+    s.chosen = []
+    s.placing = .None
+    s.fencing = .None
+    s.watching = .None
+    s.dirty = true
+}
+
+pub fn App.on_fray(mut s: App, what: FrayMsg, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Practise(part) => {
+            if s.fray is .Some(_) { return }
+            s.frays += 1u64
+            let .Some(bout) = s.play.room.world.drill(s.play.room.world.me, part, s.play.room.world.now + s.frays) else { return }
+            s.fray = .Some(Fray { bout, practice: true, run: s.frays })
+        }
+        .StandBack => {
+            if s.fray is .Some(f) && !f.practice { let _ = s.give(.Court(.StandBack)) }
+            s.fray = .None
+        }
+        .Again => if s.fray is .Some(f) {
+            let part: rules.Part = if f.bout.assassin { .Assassin } else if f.warden() { .Warden } else { .King }
+            s.fray = .None
+            s.on_fray(.Practise(part), mut cmds)
+        }
+        .Done => {
+            let loud = if s.fray is .Some(f) { !f.practice && f.bout.assassin && f.bout.duel.outcome().alarm } else { false }
+            let left = if s.fray is .Some(f) && !f.practice && f.bout.assassin { f.bout.duel.all[0u64].life } else { 0i64 }
+            s.fray = .None
+            if left > 0i64 && s.roam is .Some(_) {
+                let .Some(r) = std.mem.replace(mut s.roam, .None) else { return }
+                r.walk.duel.all[0u64].life = left
+                s.roam = .Some(move r)
+            }
+            // The noise is out in the street before you are.
+            if loud && s.roam is .Some(_) {
+                let .Some(r) = std.mem.replace(mut s.roam, .None) else { return }
+                r.walk.roused()
+                s.roam = .Some(move r)
+            }
+        }
+        .Tap(tap) => s.touch_fray(tap.x, tap.y)
+        _ => {
+            let .Some(f) = std.mem.replace(mut s.fray, .None) else { return }
+            f.hear(what, s.beat, mut cmds)
+            if f.bout.duel.over is .Some(_) && !f.told {
+                f.told = true
+                if !f.practice { let _ = s.give(.Court(.Fought(f.bout.duel.outcome()))) }
+            }
+            s.fray = .Some(move f)
+        }
+    }
+}
+
+/// A finger on the picture of a fight.
+fn App.touch_fray(mut s: App, x: f32, y: f32) {
+    let .Some(f) = std.mem.replace(mut s.fray, .None) else { return }
+    f.pull = .None
+    f.touched(x, y)
+    s.fray = .Some(move f)
+}
+
+priv fn Fray.hear(mut f: Fray, what: FrayMsg, clock: f64, mut cmds: ui.Cmds<Msg>) {
+    let me = f.me()
+    match what {
+        .Begin | .Guard => if !f.on {
+            if what is .Guard { f.bout.guards() }
+            f.on = true
+            f.from = f.bout.duel.all[0u64].floor
+            f.pulse.last = cmds.now()
+            cmds.after(std.time.millis(50i64), .Fray(.Beat(f.run)))
+        }
+        .Beat(run) => if run == f.run { f.beat_on(clock, mut cmds) }
+        .Pull(x, y) => { let (mx, my) = f.point(me); f.pull = .Some((x - mx, y - my)) }
+        .Loose => f.pull = .None
+        .Softly => { let on = !f.bout.duel.all[me].sneaks; f.bout.duel.tell(me, .Sneak(on)) }
+        .Use(k) => f.bout.duel.tell(me, .Use(k))
+        .Out => f.bout.duel.tell(me, .Leave)
+        .Leap => {
+            let b = f.bout.duel.all[me].clone()
+            // Where the finger leads; back from whoever is being fought; else ahead.
+            let (dx, dz) = if f.pull is .Some((px, py)) { ((px + py * 2.0).to_i64(), (py * 2.0 - px).to_i64()) }
+                else if b.intent is .At(_) { (0i64 - b.fx, 0i64 - b.fz) } else { (b.fx, b.fz) }
+            f.bout.duel.tell(me, .Dodge(b.x + dx, b.z + dz))
+        }
+        _ => {}
+    }
+}
+
+/// As many beats as the clock has gone on by.
+priv fn Fray.beat_on(mut f: Fray, clock: f64, mut cmds: ui.Cmds<Msg>) {
+    let now = cmds.now()
+    let many = f.pulse.due(now)
+    if many > 0u64 {
+        f.was = [f.point(i) for i in 0..f.bout.duel.all.len()]
+        let floors = [b.floor for b in f.bout.duel.all]
+        for _ in 0..many {
+            f.lead()
+            f.bout.duel.step()
+        }
+        if f.bout.duel.over is .Some(_) { f.after += many }
+        // Nobody is seen flying from floor to floor.
+        for i in 0..floors.len() { if floors[i] != f.bout.duel.all[i].floor { f.was[i] = f.point(i) } }
+        f.pace(f.pulse.secs())
+        f.pulse.done(f.bout.duel, f.me(), clock)
+    }
+    // The fallen fall to the ground before it stands still.
+    let still = f.after >= 26u64
+    if still { f.was = [f.point(i) for i in 0..f.bout.duel.all.len()] }
+    else { cmds.after(std.time.millis(f.pulse.gap(now)), .Fray(.Beat(f.run))) }
+}
+
+priv fn Fray.pace(mut f: Fray, secs: f32) {
+    let now = [f.point(i) for i in 0..f.bout.duel.all.len()]
+    show.step_all(mut f.gaits, f.bout.duel, f.was, now, 1.0, secs)
+}
+
+/// After a finger that stays down.
+priv fn Fray.lead(mut f: Fray) {
+    let .Some((px, py)) = f.pull else { return }
+    let me = f.me()
+    let (mx, my) = f.point(me)
+    let floor = f.bout.duel.all[me].floor
+    if show.stage_floor(f.bout.plan, mx + px, my + py, floor) is .Some((to, x, z)) { f.go(to, x, z) }
+}
+
+/// To a point; at a door, through it.
+priv fn Fray.go(mut f: Fray, floor: u64, x: i64, z: i64) {
+    let me = f.me()
+    let b = f.bout.duel.all[me].clone()
+    if floor == b.floor {
+        for g in f.bout.duel.floors[floor].gaps {
+            let .Some(to) = g.to else { continue }
+            if rules.far(g.x, g.z, x, z) > 140i64 { continue }
+            // Already on the way through it.
+            if b.intent is .To(bound, _, _) && bound == to { return }
+            // Whoever has just come out of it stays.
+            if rules.far(g.x, g.z, b.x, b.z) <= 60i64 { continue }
+            for back in f.bout.duel.floors[to].gaps { if back.to == .Some(floor) { f.bout.duel.tell(me, .Go(to, back.x, back.z)); return } }
+        }
+    }
+    f.bout.duel.tell(me, .Go(floor, x, z))
+}
+
+/// A finger that taps: at somebody, to strike them; anywhere else, to go there.
+priv fn Fray.touched(mut f: Fray, x: f32, y: f32) {
+    let me = f.me()
+    let near: Option<u64> = .None
+    let least: f32 = 34.0
+    for i in 0..f.bout.duel.all.len() {
+        // The two sides are the assassin and everybody else.
+        if (i == 0u64) == (me == 0u64) || !f.bout.duel.standing(i) || !f.bout.duel.shows(me == 0u64, i) { continue }
+        let (px, py) = f.point(i)
+        let off = std.f32.sqrt((x - px) * (x - px) + (y - py + 28.0) * (y - py + 28.0) * 0.6)
+        if off < least { least = off; near = .Some(i) }
+    }
+    if near is .Some(foe) { f.bout.duel.tell(me, .Strike(foe)); return }
+    if show.stage_floor(f.bout.plan, x, y, f.bout.duel.all[me].floor) is .Some((floor, tx, tz)) { f.go(floor, tx, tz) }
+}
+
+const GREY: ui.Color = ui.Color { r: 0.60, g: 0.62, b: 0.72, a: 1.0 }
+
+/// The rooms, those you are not in darker.
+fn Fray.house(f: Fray) -> life.World {
+    let plan = f.bout.plan
+    let (wide, high) = show.plan_size(plan)
+    let world = life.World { wide: wide + show.EDGE * 2.0, high: high + show.EDGE * 2.0 }
+    let here = f.bout.duel.all[f.me()].floor
+    let assassin = f.bout.assassin
+    // From the top floor down, as they lie over one another.
+    let order: Vec<u64> = [r for r in 0..plan.rooms().len()]
+    for i in 1..order.len() {
+        let k = i
+        while k > 0u64 && show.room_at(plan, order[k]).1 < show.room_at(plan, order[k - 1u64]).1 {
+            let one = order[k]
+            order[k] = order[k - 1u64]
+            order[k - 1u64] = one
+            k -= 1u64
+        }
+    }
+    for room in order {
+        let tint = if room == here { show.WHITE } else if assassin { ui.Color { r: 0.13, g: 0.14, b: 0.20, a: 1.0 } } else { ui.Color { r: 0.42, g: 0.43, b: 0.52, a: 1.0 } }
+        let (x, y) = show.room_at(plan, room)
+        world.sprites.push(life.Sprite { cut: show.room_cut(show.room_look(plan, room)), x: show.EDGE + x, y: show.EDGE + y, flat: true, tint })
+        // The king asleep is one of the bed's pictures.
+        for i in 1..f.bout.duel.all.len() {
+            let b = f.bout.duel.all[i]
+            if b.act == .Sleep && b.floor == room && (!assassin || room == here) && show.rest_spot(show.room_look(plan, room)) is .Some((_, _, n)) {
+                let (px, py) = f.point(i)
+                world.sprites.push(life.Sprite { cut: show.who_cut(n), x: px, y: py })
+            }
+        }
+    }
+    // The doors of the floor you are on glow, the ways out of the house paler.
+    let d = f.bout.duel
+    let breath = d.beat % 40u64
+    let glow = 0.26 + 0.012 * (if breath < 20u64 { breath } else { 40u64 - breath }).to_f32()
+    for g in d.floors[here].gaps {
+        if g.to is .None && !assassin { continue }
+        let (px, py) = show.stage_point(plan, here, g.x, g.z)
+        let tint = if g.to is .Some(_) { ui.Color { r: 1.0, g: 0.66, b: 0.26, a: glow } } else { ui.Color { r: 0.50, g: 0.66, b: 1.0, a: glow } }
+        world.sprites.push(life.Sprite { cut: show.ring_cut(), x: px, y: py + OVER, lift: OVER, flat: true, glows: true, tint })
+    }
+    // Where you are bound.
+    if d.standing(f.me()) && d.over is .None && d.all[f.me()].intent is .To(floor, x, z) {
+        let (px, py) = show.stage_point(plan, floor, x, z)
+        world.sprites.push(life.Sprite { cut: show.ring_cut(), x: px, y: py + OVER, lift: OVER, flat: true, glows: true, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 } })
+    }
+    world
+}
+
+/// Everybody, on their way from where they were at the last beat to where they are now: those behind the models, the
+/// models, and those before them with what is over everybody.
+priv fn Fray.people(f: Fray) -> (life.World, Vec<life.Figure>, life.World) {
+    let d = f.bout.duel
+    let world = f.bare()
+    let front = f.bare()
+    let figures: Vec<life.Figure> = []
+    let secs = f.pulse.secs()
+    let me = f.me()
+    for i in 0..d.all.len() {
+        let b = d.all[i]
+        if !d.shows(f.bout.assassin, i) { continue }
+        let (x, y) = f.point(i)
+        let (from_x, from_y) = if i < f.was.len() { f.was[i] } else { (x, y) }
+        let (way, over) = show.looks_to(b.fx, b.fz)
+        if b.act == .Fallen { world.sprites.push(life.Sprite { cut: show.blood_cut(), x, y, flat: true }) }
+        if f.bout.assassin && i > 0u64 && b.act == .Stand && b.wary < rules.SURE && d.standing(i) {
+            // What they look over, redder the surer they are.
+            let sure = b.wary.to_f32() / 100.0
+            world.sprites.push(life.Sprite { cut: show.turned(show.CONES[way], over), x, y, flat: true, glows: true, tint: ui.Color { r: 1.0, g: 0.90 - 0.6 * sure, b: 0.62 - 0.5 * sure, a: 0.75 } })
+        }
+        if b.act != .Sleep {
+            let hit = b.hurt > 0u64 && d.beat < b.hurt + 4u64
+            let faint: f32 = if b.veiled > d.beat { 0.25 } else if b.act == .Dodge { 0.6 } else { 1.0 }
+            let shape = show.model_of(b.who)
+            let g = if i < f.gaits.len() { f.gaits[i] } else { let g = life.Gait {}; show.step(mut g, b, d.beat, 0.0, secs); g }
+            let tint = if hit { ui.Color { r: 1.7, g: 0.6, b: 0.5, a: faint } } else if i == 0u64 || shape > 0u32 && b.who != .Guard(.Rider) { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: faint } } else { ui.Color { r: 0.66, g: 0.86, b: 1.0, a: faint } }
+            figures.push(g.figure(shape, show.model_size(shape), (from_x, from_y, 0.0), (x, y, 0.0), i.to_f32() * 0.37, tint))
+        }
+        if b.act == .Fallen { continue }
+        if b.act == .Brace { front.sprites.push(life.Sprite { cut: show.turned(show.ARCS[way], over), x, y: y + 1.0, lift: 30.0, glows: true, tint: ui.Color { r: 0.62, g: 0.76, b: 1.0, a: 0.8 } }) }
+        // How much life is left, over whoever has lost some, and over yours always.
+        if b.life < b.most || i == me {
+            let lift: f32 = if b.act == .Sleep { 40.0 } else { 66.0 }
+            let n = std.num.min<u64>((b.life * 12i64 / b.most).to_u64(), 11u64)
+            let color = if i == me { ui.Color { r: 0.55, g: 0.80, b: 0.36, a: 1.0 } } else if (i == 0u64) == (me == 0u64) { ui.Color { r: 0.86, g: 0.72, b: 0.36, a: 1.0 } } else { ui.Color { r: 0.80, g: 0.16, b: 0.14, a: 1.0 } }
+            walk_to(mut front, life.Sprite { cut: show.bar_cut(), x: from_x, y: from_y + 0.4, lift, glows: true }, x, y + 0.4, secs)
+            walk_to(mut front, life.Sprite { cut: show.LIVES[n], x: from_x, y: from_y + 0.6, lift: lift + 1.0, glows: true, tint: color }, x, y + 0.6, secs)
+        }
+        if i > 0u64 && f.bout.assassin && b.act != .Sleep && b.wary >= 40i64 && (b.wary < rules.SURE || d.sees(i)) {
+            let tint = if b.wary >= rules.SURE { ui.Color { r: 1.0, g: 0.26, b: 0.18, a: 1.0 } } else { ui.Color { r: 1.0, g: 0.80, b: 0.30, a: 1.0 } }
+            walk_to(mut front, life.Sprite { cut: show.seen_cut(), x: from_x, y: from_y + 0.8, lift: 76.0, glows: true, tint }, x, y + 0.8, secs)
+        }
+    }
+    for shot in d.shots {
+        if f.bout.assassin && shot.floor != d.all[0u64].floor { continue }
+        let (x, y) = show.stage_point(f.bout.plan, shot.floor, shot.x, shot.z)
+        let (px, py) = show.stage_point(f.bout.plan, shot.floor, shot.x - shot.dx, shot.z - shot.dz)
+        let (way, over) = show.looks_to(shot.dx, shot.dz)
+        walk_to(mut front, life.Sprite { cut: show.turned(show.ARROWS[way], over), x: px, y: py, lift: 34.0 }, x, y, 0.05)
+    }
+    (world, figures, front)
+}
+
+/// What their blows leave in the air, of those who are seen.
+priv fn Fray.flying(f: Fray) -> Vec<life.Flare> {
+    let here = f.bout.duel.all[f.me()].floor
+    show.strokes(f.bout.duel, f.pulse, show.model_size(0u32), { i => if f.bout.duel.shows(f.bout.assassin, i) { let (x, y) = f.point(i); .Some((x, y, 0.0)) } else { .None } }, { x, z => let (px, py) = show.stage_point(f.bout.plan, here, x, z); (px, py, 0.0) })
+}
+
+/// A room by candles, for what shines in it.
+priv const DIM: life.Sky = life.Sky { sky: [0.2, 0.2, 0.3, 0.45], how: [99.0, 0.0, 0.0, 1.0] }
+
+priv fn Fray.bare(f: Fray) -> life.World {
+    let (wide, high) = show.plan_size(f.bout.plan)
+    life.World { wide: wide + show.EDGE * 2.0, high: high + show.EDGE * 2.0 }
+}
+
+/// The boards across the doors that are barred, shaken by whoever is at them.
+priv fn Fray.signs(f: Fray) -> life.World {
+    let d = f.bout.duel
+    let out = f.bare()
+    let here = d.all[f.me()].floor
+    for g in d.floors[here].gaps {
+        let .Some(to) = g.to else { continue }
+        let .Some(k) = d.barred(here, to) else { continue }
+        let (x, y) = show.stage_point(f.bout.plan, here, g.x, g.z)
+        let bar = d.bars[k]
+        let struck = bar.struck > 0u64 && d.beat < bar.struck + 6u64
+        let off: f32 = if !struck { 0.0 } else if d.beat % 2u64 == 0u64 { 2.0 } else { -2.0 }
+        // Redder the less it still withstands.
+        let left = std.num.clamp<f32>(bar.left.to_f32() / 56.0, 0.0, 1.0)
+        out.sprites.push(life.Sprite { cut: show.beam_cut(), x: x + off, y, lift: 30.0, glows: true, tint: ui.Color { r: 1.0, g: 0.45 + 0.55 * left, b: 0.4 + 0.6 * left, a: 1.0 } })
+    }
+    out
+}
+
+/// The numbers over whoever has been hit where you can see it.
+priv fn Fray.hits(f: Fray) -> life.World {
+    let d = f.bout.duel
+    let out = f.bare()
+    for i in 0..d.all.len() {
+        if !d.shows(f.bout.assassin, i) { continue }
+        let (x, y) = f.point(i)
+        hits_over(mut out, d, i, f.me(), x, y, 58.0, 1.0)
+    }
+    out
+}
+
+/// Puts a sprite into the world that goes to `x`, `y` in `secs`.
+priv fn walk_to(mut w: life.World, sprite: life.Sprite, x: f32, y: f32, secs: f32) {
+    if sprite.x == x && sprite.y == y { w.sprites.push(sprite); return }
+    w.cuts.push(sprite.cut)
+    w.walks.push(life.Walk { sprite, to_x: x, to_y: y, to_lift: sprite.lift, secs, first: (w.cuts.len() - 1u64).to_u32(), steps: 1u32 })
+}
+
+fn App.fray_screen(s: App, mut v: ui.View<Msg>, f: Fray) {
+    let dark = v.style(ui.Style { bg: .Some(ink(0x070509u32)) })
+    v.stack("fray", ui.Box { w: .Fill, h: .Fill, style: dark }) { mut v =>
+        v.stack("stage${f.run}", ui.Box.fill()) { mut v =>
+            let house = f.house()
+            let (wide, high) = (house.wide, house.high)
+            let (x, y) = f.point(f.me())
+            let camera = v.zoom_by_fingers(3.0, false, 0.6, wide, high, .Some((x, y)), .Box)
+            jolted(mut v, camera, f.bout.duel, f.me(), f.pulse.beats)
+            follow(mut v, camera, wide, high, x, y - 20.0, std.num.max<f32>(1.25, std.num.min<f32>(std.num.min<f32>(v.width() / 270.0, v.height() / 330.0), 2.2)))
+            let _ = life.sprites(mut v, "house", ui.Box.fill(), show.rooms_sheet(), house, camera)
+            v.stack("hand", ui.Box.fill()) { mut v =>
+                if f.on && f.bout.duel.over is .None {
+                    v.key(.Space, ui.Mods {}, .Fray(.Leap))
+                    skill_keys(mut v, f.bout.duel, f.me(), { k => .Fray(.Use(k)) })
+                    v.key(.Char { ch: 99u32 }, ui.Mods {}, .Fray(.Softly))
+                    if v.pan(.Any) is .Some(ev) {
+                        if ev.kind is .Start | .Move {
+                            let k = camera.scale.x
+                            v.answer(.Fray(.Pull(wide / 2.0 + (ev.x - ev.rect.x - ev.rect.w / 2.0 - camera.x.x) / k, high / 2.0 + (ev.y - ev.rect.y - ev.rect.h / 2.0 - camera.y.x) / k)))
+                        } else { v.answer(.Fray(.Loose)) }
+                    }
+                }
+                let signs = f.signs()
+                if signs.sprites.len() > 0u64 { let _ = life.sprites(mut v, "signs", ui.Box.fill(), hits_at(1.9), signs, camera) }
+                let hits = f.hits()
+                let (behind, figures, before) = f.people()
+                let _ = life.sprites(mut v, "people", ui.Box.fill(), show.marks_sheet(), behind, camera)
+                life.figures(mut v, "models", ui.Box.fill(), s.shapes, figures, wide, high, camera, show.candle())
+                let flying = f.flying()
+                if flying.len() > 0u64 { life.flares(mut v, "flying", ui.Box.fill(), flying, wide, high, camera, DIM) }
+                if life.sprites(mut v, "nearer", ui.Box.fill(), show.marks_sheet(), before, camera) is .Some(t) && f.on { v.answer(.Fray(.Tap(t))) }
+                if hits.sprites.len() > 0u64 && life.sprites(mut v, "hits", ui.Box.fill(), show.hits_sheet(), hits, camera) is .Some(t) && f.on { v.answer(.Fray(.Tap(t))) }
+            }
+        }
+    }
+}
+
+/// Keeps the camera on somebody, close enough to fight by.
+fn follow<Msg>(mut v: ui.View<Msg>, camera: ui.Zoom, wide: f32, high: f32, x: f32, y: f32, near: f32) {
+    let (w, h) = (v.width(), v.height())
+    if !camera.scale.held { v.slide_to(camera.scale, near, motion.DRIFT) }
+    let k = camera.scale.x
+    let far_x = std.num.max<f32>(k * wide - w, 0.0) / 2.0
+    let far_y = std.num.max<f32>(k * high - h, 0.0) / 2.0
+    v.slide_to(camera.x, std.num.max<f32>(0.0 - far_x, std.num.min<f32>((wide / 2.0 - x) * k, far_x)), motion.REFLOW)
+    v.slide_to(camera.y, std.num.max<f32>(0.0 - far_y, std.num.min<f32>((high / 2.0 - y) * k, far_y)), motion.REFLOW)
+}
+
+/// What a fight is about before it, what can be done in it, and what came of it.
+fn App.fray_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fray) {
+    let them = s.play.room.world.towns[f.bout.town].name.clone()
+    let out_there = if s.roam is .Some(_) { true } else { false }
+    if !f.on {
+        let (title, detail) = if f.practice {
+            if f.bout.assassin { ("Break into your own house", "Get to the king unseen and strike him down. A blow from behind counts three times.") } else if f.warden() { ("Another assassin breaks in", "They are after your king. Find them first: a blow at their back, or out of the dark, counts twice.") } else { ("Somebody breaks into your house", "They are after you. Find them, or call your guard and stand together.") }
+        } else if f.bout.assassin { ("Your assassin is in the house", "The king of $them should be ${room_name(f.bout.plan, f.bout.spot.room)}. Whoever fights for you, it is you.") }
+            else { ("Somebody is in your house", "They have come for your king. ${if f.bout.duel.warden() is .Some(_) { "Your own assassin is at home, and quick enough to meet them." } else { "Take up your sword, or trust in your guard." }}") }
+        slab(mut v, e, "call", title, detail) { mut v =>
+            vein.text(mut v, e, "how", "Tap to walk, or hold and lead. Tap somebody to strike.", .Caption, .Secondary)
+            let keys: Vec<Key> = []
+            if f.practice { keys.push(Key { key: "back", words: "Not now", said: "Not now", tap: .Fray(.Done) }) }
+            else {
+                let words = if f.bout.assassin { "Let them do it alone" } else { "Leave it to the guard" }
+                keys.push(Key { key: "back", words, said: "", tap: .Fray(.StandBack) })
+            }
+            if !f.practice && !f.bout.assassin && f.bout.duel.warden() is .Some(_) { keys.push(Key { key: "guard", words: "Send your assassin", said: "Send your assassin", tap: .Fray(.Guard) }) }
+            keys.push(Key { key: "begin", words: if f.bout.assassin { "Go in" } else if f.warden() { "After them" } else { "Draw your sword" }, said: if f.bout.assassin { "Go in" } else if f.warden() { "After them" } else { "Draw your sword" }, tap: .Fray(.Begin), strong: true })
+            key_row(mut v, e, "do", keys)
+        }
+        return
+    }
+    if f.bout.duel.over is .Some(end) {
+        let hurt = f.bout.duel.outcome().wounded
+        let (title, detail) = match end {
+            .Killed => if f.practice { ("The king is dead", "Here it was practice. Think about where your guards stand.") } else if f.bout.assassin { ("The king of $them is dead", "You struck him down yourself. What was in his treasury is yours.") } else if f.practice { ("Your king is dead", "Here it was practice.") } else { ("Your king is dead", "Your town stands. Swear to another king, or stay a free company.") }
+            .Caught => if f.bout.assassin { ("Your assassin is down", if f.practice { "The house held." } else { "They may say who sent them, or lie. A new one takes ${wait_words(s.play.room.world.raising(s.play.room.world.me) / s.play.speed())} to train." }) } else { ("The assassin is down", "Your king lives.") }
+            .Away => if f.bout.assassin { ("Away into the night", if hurt { "He lives, and is badly hurt." } else { "He lives." }) } else { ("They got away", if hurt { "You live, and are badly hurt." } else { "You live. They may come back." }) }
+        }
+        slab(mut v, e, "after", title, detail) { mut v =>
+            let keys: Vec<Key> = []
+            if f.practice { keys.push(Key { key: "again", words: "Once more", said: "Once more", tap: .Fray(.Again) }) }
+            let done = if out_there && end != .Caught { "Out into the street" } else { "Back to the land" }
+            keys.push(Key { key: "done", words: done, said: "", tap: .Fray(.Done), strong: true })
+            key_row(mut v, e, "do", keys)
+        }
+        return
+    }
+    let me = f.bout.duel.all[f.me()].clone()
+    let d = f.bout.duel
+    let where = room_name(f.bout.plan, me.floor)
+    // What is most worth knowing at this moment.
+    let hunted = false
+    for i in 0..d.all.len() { if (i == 0u64) != (f.me() == 0u64) && d.standing(i) && (if f.bout.assassin { d.all[i].wary >= rules.SURE } else { true }) { hunted = true } }
+    let line = if hunted && me.came > 0u64 && d.beat < me.came + 4u64 * rules.BEATS && d.last_foe_gone(f.me()) {
+        if d.may_use(f.me(), .Bar) { "Bar the door, or wait beside it: whoever comes through is struck twice as hard." } else { "Wait beside the door: whoever comes through is struck twice as hard." }
+    } else if me.great { "Your next blow is a heavy one." }
+        else if f.bout.assassin { if me.floor == f.bout.spot.room { "You are $where, where the king should be." } else { "You are $where. The king should be ${room_name(f.bout.plan, f.bout.spot.room)}." } }
+        else if d.beat < 5u64 * rules.BEATS { "Look for them ${room_name(f.bout.plan, f.from)} first. You are $where." }
+        else { "You are $where. The glowing doors lead on." }
+    slab(mut v, e, "acts", "", line) { mut v =>
+        skill_bar(mut v, e, d, f.me(), { k => .Fray(.Use(k)) }, .Fray(.Leap))
+        if f.bout.assassin {
+            key_row(mut v, e, "steps", [
+                Key { key: "softly", words: if me.sneaks { "Run" } else { "Sneak" }, said: if me.sneaks { "Run" } else { "Sneak" }, tap: .Fray(.Softly) },
+                Key { key: "out", words: "Get out", said: "Get out", tap: .Fray(.Out) },
+            ])
+        }
+    }
+}

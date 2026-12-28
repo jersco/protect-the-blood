@@ -1,0 +1,114 @@
+/// Who is hidden: soldiers and foes behind a house, a wall or a tree show through it as an outline, and villagers do while
+/// they are chosen, so that nobody is lost from sight in a full town.
+namespace realm
+
+/// The outlines of all who are hidden now, on ground turned `turn` degrees. `foes` are the lights under those of the night.
+fn App.veils(s: App, mut out: life.World, foes: life.World, turn: f32) {
+    let r = life.Round.of(turn)
+    let view = s.map.under.view
+    let all: Vec<show.Veil> = []
+    let clock = s.beat + 0.4
+    let me = s.play.room.world.me
+    for k in 0..s.map.walkers.len() {
+        let light = match s.map.walkers[k] {
+            .Company(t, _, _, _, _, _) => if t == me { show.OWN_VEIL } else { show.FOE_VEIL }
+            .Villager(p) => if s.workers.contains(p.who) { show.OWN_VEIL } else { continue }
+            .Builder(b) => if s.workers.contains(b.who) { show.OWN_VEIL } else { continue }
+            _ => continue
+        }
+        // A banner is none.
+        if s.map.world.walks[k].sprite.ahead >= show.ALOFT { continue }
+        let now = life.walker(s.map.world.walks[k], s.map.world, clock - s.map.at, clock)
+        if !show.veil_near(view, now.x, now.y) { continue }
+        all.push(show.Veil { x: now.x, y: now.y, lift: now.lift, tall: show.veil_tall(now), light, walk: .Some(k) })
+    }
+    let last: (f32, f32) = (-1.0, -1.0)
+    for i in s.map.stays.grown..s.map.stands.len() {
+        let .Company(t, id) = s.map.stands[i] else { continue }
+        let p = s.map.world.sprites[s.map.ground + i]
+        // Those who stand about the hall are at home there, and shown only when they are chosen.
+        if (p.x, p.y) == last || p.ahead >= show.ALOFT || t == me && !s.chosen.contains(id) && s.at_home(id) { continue }
+        last = (p.x, p.y)
+        if !show.veil_near(view, p.x, p.y) { continue }
+        all.push(show.Veil { x: p.x, y: p.y, lift: p.lift, tall: show.veil_tall(p), light: if t == me { show.OWN_VEIL } else { show.FOE_VEIL } })
+    }
+    for p in foes.sprites { if show.veil_near(view, p.x, p.y) { all.push(show.Veil { x: p.x, y: p.y, lift: p.lift, tall: show.VEIL_TALL, light: show.FOE_VEIL }) } }
+    for w in foes.walks { if show.veil_near(view, w.sprite.x, w.sprite.y) { all.push(show.Veil { x: w.sprite.x, y: w.sprite.y, lift: w.sprite.lift, tall: show.VEIL_TALL, light: show.FOE_VEIL, to: .Some(w) }) } }
+    if all.len() == 0u64 { return }
+    let screens = s.screens(all, r)
+    let many = 0u64
+    // Before a fight everything opens: whoever is in it is seen.
+    let open = s.fight_spots()
+    for one in all {
+        if many >= show.VEILS { return }
+        if for f in open { let (dx, dy) = (one.x - f.x, (one.y - f.y) * 2.0); if dx * dx + dy * dy < f.wide * f.wide * 2.6 { break true } } else { false } { continue }
+        let (sx, sy) = r.on(one.x, one.y)
+        // Their middle is what must be hidden.
+        let mid = sy - one.lift - one.tall * 0.5
+        let hidden = false
+        for w in screens { 
+            let aside = std.f32.abs(sx - w.x)
+            if w.foot > sy + 1.0 && aside < w.half && mid > w.foot - w.high * (1.0 - 0.5 * aside / w.half) && mid < w.foot - w.under - aside * w.slant { hidden = true; break }
+        }
+        if !hidden { continue }
+        many += 1u64
+        let mark = life.mark(.Veiled, MARK_PX, one.x, one.y, one.lift, one.tall, one.light)
+        if one.walk is .Some(k) {
+            let walk = s.map.world.walks[k]
+            let bend = out.bends.len().to_u32()
+            for b in walk.bend..(walk.bend + walk.bends) { out.bends.push(life.Bend { first: 1u32, back: 1u32, ..s.map.world.bends[b.to_u64()] }) }
+            let there: Option<u32> = if walk.back is .Some(_) { .Some(1u32) } else { .None }
+            out.walks.push(life.Walk { sprite: life.Sprite { x: walk.sprite.x, y: walk.sprite.y, lift: walk.sprite.lift, ..mark }, first: 1u32, steps: 1u32, back: there, bend, ..walk })
+        } else if one.to is .Some(w) { out.walks.push(life.Walk { sprite: mark, first: 1u32, steps: 1u32, ..w }) }
+        else { out.sprites.push(mark) }
+    }
+}
+
+/// Whether a company of yours stands about its hall.
+priv fn App.at_home(s: App, id: u64) -> bool {
+    let town = s.play.room.world.towns[s.play.room.world.me]
+    for g in town.groups { if g.id == id { return town.holds(g) && g.next == 0u64 } }
+    false
+}
+
+/// What could hide one of `all`: houses, walls, shrines and trees near them. A tree hides as wide as its crown is full.
+priv fn App.screens(s: App, all: Vec<show.Veil>, r: life.Round) -> Vec<show.Screen> {
+    let (x0, x1, y0, y1) = (std.f32.MAX, 0.0f32 - std.f32.MAX, std.f32.MAX, 0.0f32 - std.f32.MAX)
+    for one in all {
+        let (x, y) = r.on(one.x, one.y)
+        x0 = std.num.min<f32>(x0, x); x1 = std.num.max<f32>(x1, x); y0 = std.num.min<f32>(y0, y); y1 = std.num.max<f32>(y1, y)
+    }
+    let out: Vec<show.Screen> = []
+    let w = s.map.world
+    // The squares of land about the veils are all that can hold a tree to hide them.
+    let mask = 0u64
+    let (sw, sh) = (std.num.max<f32>(w.wide, 1.0) / 8.0, std.num.max<f32>(w.high, 1.0) / 8.0)
+    for one in all {
+        let gx0 = std.num.clamp<f32>(std.f32.floor((one.x - 420.0) / sw), 0.0, 7.0).to_u64()
+        let gx1 = std.num.clamp<f32>(std.f32.floor((one.x + 420.0) / sw), 0.0, 7.0).to_u64()
+        let gy0 = std.num.clamp<f32>(std.f32.floor((one.y - 420.0) / sh), 0.0, 7.0).to_u64()
+        let gy1 = std.num.clamp<f32>(std.f32.floor((one.y + 420.0) / sh), 0.0, 7.0).to_u64()
+        for gy in gy0..=gy1 { for gx in gx0..=gx1 { mask = mask | (1u64 << (gy * 8u64 + gx)) } }
+    }
+    // Houses, walls and shrines, which stand among the land's standing sprites.
+    for i in s.map.stays.grown..s.map.stands.len() {
+        // How much of its picture is full, how much is open under it, and how steeply its foot rises to the sides.
+        let (full, open, slant): (f32, f32, f32) = match s.map.stands[i] {
+            .Building(_, _) => (0.92, 0.0, 0.5), .Wall(_) => (0.95, 0.0, 0.3), .Shrine(_) => (0.6, 0.0, 0.3), _ => continue
+        }
+        let p = w.sprites[s.map.ground + i]
+        if show.veil_screen(p, r, x0, x1, y0, y1, full, open, slant) is .Some(one) { out.push(one) }
+    }
+    if s.map.packed.plots.len() >= 64u64 {
+        for k in 0..64u64 {
+            if (mask & (1u64 << k)) == 0u64 { continue }
+            let from = s.map.packed.plots[k].from.to_u64()
+            let many = s.map.packed.plots[k].many.to_u64()
+            for i in from..from + many {
+                if i >= s.map.stands.len() || i >= w.sprites.len() || !(s.map.stands[i] is .Wild(_)) { continue }
+                if show.veil_screen(w.sprites[i], r, x0, x1, y0, y1, 0.62, 0.30, 0.0) is .Some(one) { out.push(one) }
+            }
+        }
+    }
+    out
+}

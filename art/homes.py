@@ -146,7 +146,7 @@ def house(age, variant=0):
     return m
 
 
-# How high the lookout of a tower stands, by age: `DECKS` in map.blood says the same.
+# How high the lookout of a tower stands, by age: `DECKS` in show/town/buildings.blood says the same.
 DECKS = (1.74, 1.96, 2.22)
 
 

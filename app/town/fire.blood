@@ -1,0 +1,139 @@
+/// The fire before the hall, where everybody is who has nothing to do, and what is said of those who come there.
+namespace realm
+
+/// What burns on the map from above and on a walk: your king's fire, those of others that somebody of yours has seen, the
+/// camps', and houses that are hurt.
+fn App.flames(s: App) -> Vec<life.Flame> {
+    let f = s.map.frame
+    let ground = s.map.under.surface
+    let out: Vec<life.Flame> = []
+    for t in s.play.room.world.towns {
+        let (fx, fy) = t.fire()
+        if s.map.seen[fy * f.size + fx] == 0u8 { continue }
+        let (x, y) = f.place(fx.to_f32(), fy.to_f32())
+        out.push(life.Flame { x, y: y + 1.0, lift: ground.lift_at(f, x, y) + 3.0, high: 23.0, seed: t.tx.to_f32() * 0.37, broad: 1.15, smoke: 0.4 })
+    }
+    for (x, y, k) in s.fire_places() { out.push(life.Flame { x, y: y + 1.0, lift: ground.lift_at(f, x, y) + 1.0, high: 15.0, seed: k.to_f32() * 0.71 + 0.3, smoke: 0.3 }) }
+    s.camp_fires(mut out)
+    s.houses_burn(mut out)
+    out
+}
+
+/// Whether a tap fell on your fire, and on nothing that stands before it.
+fn App.fire_tapped(s: App, tap: life.Tap) -> bool {
+    if tap.sprite is .Some(i) && i >= s.map.ground && i - s.map.ground < s.map.stands.len() && !(s.map.stands[i - s.map.ground] is .Air) { return false }
+    let (fx, fy) = s.play.room.world.towns[s.play.room.world.me].fire()
+    s.map.under.surface.tapped(s.map.frame, tap) is .Some((tx, ty)) && rules.steps_apart(tx, ty, fx, fy) <= 1u64
+}
+
+/// What is said of the fire: who comes, or why nobody does.
+fn App.coming_words(s: App) -> str {
+    let t = s.play.room.world.towns[s.play.room.world.me]
+    match t.keeps_away() {
+        .Some(.Unhappy) => "People are leaving: they want more to eat."
+        .Some(.NoBeds) => "Every bed is taken. Build a house and more will come."
+        .Some(.Crowd) => "${rules.AT_FIRE} wait here. Give them work and more will come."
+        .None => match t.comes_at() {
+            .Some(at) => "The next comes in ${wait_words(at.saturating_sub(s.play.room.world.now) / s.play.speed())}."
+            .None => ""
+        }
+    }
+}
+
+/// What the tax brings, an hour or a minute, and how it moves how glad the people are.
+fn tax_line_words(t: rules.Town, at: u64, speed: u64) -> str {
+    let per_hour = t.tithe() * rules.HOUR.to_i64() / rules.PART.to_i64()
+    let (n, unit) = if speed == 1u64 { (per_hour, "an hour") } else { (per_hour * speed.to_i64() / 60i64, "a minute") }
+    let gold = if n > 0i64 { "+$n gold $unit" } else if n < 0i64 { "$n gold $unit" } else { "No gold $unit" }
+    let m = t.tax_moves(at)
+    let people = if t.tax == .Alms && m == 0i64 { "alms they cannot pay please nobody" }
+        else if m >= 4i64 { "people much gladder" }
+        else if m > 0i64 { "people a little gladder" }
+        else if m <= 0i64 - 8i64 { "people far sadder" }
+        else if m <= 0i64 - 4i64 { "people much sadder" }
+        else if m <= 0i64 - 2i64 { "people sadder" }
+        else if m < 0i64 { "people a little sadder" }
+        else { "people neither gladder nor sadder" }
+    "$gold, $people"
+}
+
+/// What the soldiers are paid.
+priv fn pay_words(t: rules.Town, speed: u64) -> str {
+    let paid = if speed == 1u64 { "${t.wages()} gold an hour" } else { "${t.wages() * speed / 60u64} gold a minute" }
+    "Your soldiers' pay: $paid. The first ${rules.SERVE} serve for nothing."
+}
+
+/// The six steps of the tax, the chosen one lit, and what it does in words.
+fn App.tax_part(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = s.play.room.world
+    let t = w.towns[w.me]
+    let all = rules.taxes()
+    v.col("tax", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        v.row("taxes", ui.Box { w: .Fill, align: .Center, gap: 3.0 }) { mut v =>
+            for i in 0..all.len() {
+                let x = all[i]
+                let on = x == t.tax
+                key_press(mut v, e, "tax$i", "Tax: ${tax_name(x)}", ui.Box { w: .Fill, h: .Fixed(44.0) }, .Tax(x), KeyLook { index: if on { 2u64 } else { 1u64 }, off: false, refused: false }) { mut v =>
+                    v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        vein.span(mut v, e, "words", tax_name(x), .Caption, if on { .Primary } else { .Secondary }, 0.65)
+                    }
+                }
+            }
+        }
+        vein.text(mut v, e, "tax_says", tax_line_words(t, w.now, s.play.speed()), .Caption, .Secondary)
+        if t.wages() > 0u64 { vein.text(mut v, e, "pay_says", pay_words(t, s.play.speed()), .Caption, if t.pay_ends(w.now, 10u64) { .Red } else { .Secondary }) }
+    }
+}
+
+/// Why the people are as glad as they are: food, kinds of food, and the tax.
+fn mood_why(t: rules.Town, at: u64) -> str {
+    let food = if t.starves(at) { "The store is empty: they go hungry.".clone() } else {
+        match t.rations {
+            .None => "No food makes them very sad.".clone()
+            .Half => "Half rations make them sadder.".clone()
+            .Normal => "Normal rations keep them steady.".clone()
+            .Extra => "Extra rations make them gladder.".clone()
+            .Double => "Double rations make them much gladder.".clone()
+        }
+    }
+    let kinds = t.kinds_eaten(at)
+    let kinds_words = if kinds == 0u64 { "No kinds of food yet: each new kind would please them." }
+        else if kinds == 1u64 { "1 kind of food: more kinds would please them more." }
+        else { "$kinds kinds of food please them more." }
+    let m = t.tax_moves(at)
+    let tax = if t.tax == .Alms && m == 0i64 { "Alms they cannot pay please nobody." }
+        else if m >= 4i64 { "The tax makes them much gladder." }
+        else if m > 0i64 { "The tax makes them a little gladder." }
+        else if m <= 0i64 - 8i64 { "The tax makes them far sadder." }
+        else if m <= 0i64 - 4i64 { "The tax makes them much sadder." }
+        else if m <= 0i64 - 2i64 { "The tax makes them sadder." }
+        else if m < 0i64 { "The tax makes them a little sadder." }
+        else { "The tax neither gladdens nor saddens them." }
+    "$food $kinds_words $tax"
+}
+
+/// How glad they are, what makes them so, and what they get to eat.
+fn App.mood_part(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = s.play.room.world
+    let t = w.towns[w.me]
+    let moves = t.mood_moves(w.now)
+    vein.section(mut v, e, "mood", "Food and popularity", "") { mut v =>
+        v.col("mood", ui.Box { w: .Fill, gap: e.space(.Near), pad: ui.Insets { left: e.space(.Group), top: e.space(.Near), right: e.space(.Group), bottom: e.space(.Near) } }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                icon(mut v, "who", "villager", 34.0)
+                v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.row("said", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                        vein.span(mut v, e, "n", "Popularity ${t.mood}", .Headline, if t.mood < rules.CONTENT { .Red } else { .Primary }, 0.75)
+                        vein.span(mut v, e, "moves", if moves > 0i64 { "+$moves" } else if moves < 0i64 { "$moves" } else { "steady" }, .Subheadline, if moves < 0i64 { .Red } else { .Tint }, 0.75)
+                    }
+                    vein.text(mut v, e, "coming", s.coming_words(), .Caption, .Secondary)
+                }
+            }
+            let at = 0u64
+            for i in 0..5u64 { if rules.all_rations()[i] == t.rations { at = i } }
+            vein.picker(mut v, e, "rations", ["None", "Half", "Normal", "Extra", "Double"], at, { i => .Feed(rules.all_rations()[i]) })
+            s.tax_part(mut v, e)
+            vein.text(mut v, e, "why", mood_why(t, w.now), .Caption, .Secondary)
+        }
+    }
+}

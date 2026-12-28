@@ -1,0 +1,98 @@
+/// Sorcery: whom a spell is meant for, its light, and the dead who stand again.
+namespace realm.show
+
+/// Seconds a spell takes, and how much of that is gone when it is let go: scene/folk.part.wgsl has both, so that hands and
+/// light go together.
+pub const SPELL: f32 = 2.4
+pub const LETS_GO: f32 = 0.42
+/// Light in sight at once.
+pub const MOST: u64 = 48u64
+/// Points over the ground of a tile.
+priv const A_TILE: f32 = 34.0
+
+/// The light of each craft.
+pub fn craft_light(u: realm.rules.Unit) -> ui.Color {
+    match u {
+        .Mender => ui.Color { r: 1.0, g: 0.74, b: 0.30, a: 1.0 }
+        .Pyromancer => ui.Color { r: 1.0, g: 0.30, b: 0.05, a: 1.0 }
+        .Warder => ui.Color { r: 0.22, g: 0.50, b: 1.0, a: 1.0 }
+        _ => ui.Color { r: 0.24, g: 1.0, b: 0.34, a: 1.0 }
+    }
+}
+
+/// From each of a company's places to the foe before it, `gap` tiles before its first row: over the ground, in points.
+/// `dx`, `dy` is the way they look, in tiles.
+fn aims(places: Vec<(f32, f32)>, dx: f32, dy: f32, gap: f32, f: Frame) -> Vec<(f32, f32)> {
+    let (o, to) = (f.place(0.0, 0.0), f.place(dx, dy))
+    let (ax, ay) = (to.0 - o.0, to.1 - o.1)
+    let long = std.num.max<f32>(std.f32.sqrt(ax * ax + 4.0 * ay * ay), 0.001)
+    let (ux, uy) = (ax / long, ay / long)
+    let first = 0.0f32
+    for k in 0..places.len() {
+        let at = places[k].0 * ux + 4.0 * places[k].1 * uy
+        if k == 0u64 || at > first { first = at }
+    }
+    [{ let far = first - (p.0 * ux + 4.0 * p.1 * uy) + gap * A_TILE; (ux * far, uy * far) } for p in places]
+}
+
+/// How high the crown of a sorcerers' tower is.
+pub const TOWER_TOP: f32 = 118.0
+
+/// One of the fallen who fights again: whose, where, which way they look in tiles, and which they are.
+pub struct Raised { pub town: u64, pub x: f32, pub y: f32, pub dx: f32, pub dy: f32, pub odd: u64 }
+
+/// How many of them are drawn on one side of a fight.
+priv const DEAD_SHOWN: u64 = 14u64
+
+/// They come at the foe from both sides of those who live, `at` being where the sides meet and `dx`, `dy` the way from the
+/// foe to their own.
+priv fn close_in(mut out: Vec<Raised>, town: u64, many: u64, at: (f32, f32), dx: f32, dy: f32, gap: f32, seed: u64) {
+    for i in 0..std.num.min<u64>(many, DEAD_SHOWN) {
+        let odd = realm.rules.mix(seed, i, 83u64)
+        let side: f32 = if i % 2u64 == 0u64 { 1.0 } else { -1.0 }
+        let along = side * (1.35 + (i / 2u64 % 3u64).to_f32() * 0.34 + (odd % 7u64).to_f32() * 0.02)
+        let deep = gap - 0.25 + (i / 6u64).to_f32() * 0.40 - (i / 2u64 % 3u64).to_f32() * 0.16 + (odd % 5u64).to_f32() * 0.03
+        out.push(Raised { town, x: at.0 + dx * deep - dy * along, y: at.1 + dy * deep + dx * along, dx: 0.0 - dx, dy: 0.0 - dy, odd })
+    }
+}
+
+/// All who were raised and still fight, in every fight there is.
+pub fn raised_in(w: realm.rules.World) -> Vec<Raised> {
+    let out: Vec<Raised> = []
+    for k in 0..w.hordes.len() {
+        let h = w.hordes[k]
+        if h.fighting == 0u64 { continue }
+        let many = 0u64
+        let from: Option<(u64, u64)> = .None
+        for g in w.towns[h.town].groups { if g.troops.gravecallers > 0u64 && w.stands_to(k, g) { many += g.troops.risen(h.felled + h.came.saturating_sub(h.many)); from = .Some((g.tx, g.ty)) } }
+        let .Some(g) = from else { continue }
+        let t = w.towns[h.town]
+        let to = if h.mood == .Den || t.steps(h.tx, h.ty) > t.ring() + 2u64 { if g == (h.tx, h.ty) { (h.tx + 1u64, h.ty + 1u64) } else { g } } else { (t.tx, t.ty) }
+        let (dx, dy) = unit_of(to.0.to_f32() - h.tx.to_f32(), to.1.to_f32() - h.ty.to_f32())
+        close_in(mut out, h.town, std.num.min<u64>(many, h.felled + h.came.saturating_sub(h.many)), (h.tx.to_f32(), h.ty.to_f32()), dx, dy, 0.8, h.id)
+    }
+    for k in 0..w.battles.len() {
+        let b = w.battles[k]
+        let (att, def) = w.sides(k)
+        if att.gravecallers + def.gravecallers == 0u64 { continue }
+        let front = front_of(w, b)
+        close_in(mut out, b.attacker, att.risen(b.fallen()), (front.x, front.y), front.dx, front.dy, 0.35, b.id)
+        close_in(mut out, b.defender, def.risen(b.fallen()), (front.x, front.y), 0.0 - front.dx, 0.0 - front.dy, 0.35, b.id + 7u64)
+    }
+    out
+}
+
+/// Puts them on the map.
+fn stand_again(mut world: life.World, mut walkers: Vec<Walker>, w: realm.rules.World, seen: Vec<u8>, f: Frame) {
+    for r in raised_in(w) {
+        let (tx, ty) = (std.num.max<f32>(r.x, 0.0).to_u64(), std.num.max<f32>(r.y, 0.0).to_u64())
+        if tx >= f.size || ty >= f.size || seen[ty * f.size + tx] == 0u8 { continue }
+        let look = looks(r.town, r.odd)
+        let (x, y) = f.place(r.x, r.y)
+        let dir = facing((r.dx * 1000.0).to_i64(), (r.dy * 1000.0).to_i64())
+        let first = run(CLAWS, dir)
+        let body = life.Sprite { cut: at_ease(world.cuts[first.to_u64()]), x, y, tint: look.coat, seed: look.seed }
+        world.walks.push(life.Walk { sprite: body, to_x: x, to_y: y, secs: 7200.0, done: (r.odd % 97u64).to_f32() / 5000.0, first, steps: CLAWS.steps.to_u32(), beat: 0.2 })
+        walkers.push(.Other)
+    }
+}

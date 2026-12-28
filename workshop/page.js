@@ -75,7 +75,7 @@ function apply(name, value) {
         const memory = new Float32Array(view.memory.buffer)
         for (const at of places.get(k.table) ?? []) memory[at + known.tables.find((t) => t.name === k.table).where[k.at]] = value
         // The land is worked out once, so it has to be told.
-        if (k.file === 'relief.blood') { clearTimeout(again); again = setTimeout(() => go('again'), 120) }
+        if (k.file === 'show/land/relief.blood') { clearTimeout(again); again = setTimeout(() => go('again'), 120) }
     }
 }
 /** A shader whose marked numbers can be moved while it runs: each `const` becomes a uniform. */

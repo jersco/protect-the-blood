@@ -1,0 +1,184 @@
+/// The screen: the map, and over it the stores, what is under way, and the sheets to build and to put people to work.
+namespace realm
+
+/// Where a `kind` asked for now would go: about the tile chosen, or else the best open ground.
+fn App.spot_for(s: App, kind: rules.Kind) -> (u64, u64) {
+    if s.plot is .Some((tx, ty)) { return kind.around(tx, ty) }
+    for (k, at) in s.lots.at { if k == kind { return at } }
+    (0u64, 0u64)
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    // One look by day and by night, whatever the phone is set to.
+    let system = s.system
+    system.look.dark = true
+    let e = system.env(look())
+    // Once, so that the clock is wound.
+    if !s.ticking && s.system.now > 0.0 { v.answer(.Start) }
+    let (light, next) = s.skies(v.now())
+    // Told by the address what to do, for those who make the game.
+    if v.came() is .Some(path) { v.take_there(asked_by(path)) }
+    v.stands_at("/", "Protect the Blood")
+    v.stack("root", ui.Box.fill()) { mut v =>
+        s.feel_begun(mut v)
+        // Past the edge of the land and its clouds is the sea.
+        let ground = show.SEA
+        let day = show.daylight(if s.watching is .Some(_) { show.NOON } else { s.hour() })
+        let mist = v.style(ui.Style { bg: .Some(ui.Color { r: ground.r * day.r, g: ground.g * day.g, b: ground.b * day.b, a: 1.0 }) })
+        v.stack("map", ui.Box { w: .Fill, h: .Fill, style: mist }) { mut v =>
+            if s.roam is .Some(r) { s.roam_screen(mut v, e, r, light); return }
+            // It opens on home. The whole land has a camera of its own: it is measured from elsewhere.
+            // A fight that is watched has its own too, sent after the march and in to the gate.
+            let seed = s.play.room.world.seed
+            let key = if s.watching is .Some(watch) { "replay${watch.report}" } else { "land$seed" }
+            v.stack(key, ui.Box.fill()) { mut v =>
+                let town = s.play.room.world.towns[s.play.room.world.me]
+                let home: Option<(f32, f32)> = if s.watching is .Some(_) { .None } else { .Some(s.map.frame.place(town.tx.to_f32(), town.ty.to_f32())) }
+                // The whole land is a diamond: the eye keeps to it.
+                // From a bird that sees all of it down to a face.
+                let least = whole_scale(s.map.frame, v.width(), v.height())
+                // A second tap on a company or a villager chooses its kind or work, not the zoom.
+                let camera = scene.eye(mut v, 9.0, least, s.map.frame.wide, s.map.frame.high, home, s.chosen.len() == 0u64 && s.workers.len() == 0u64
+                    ui.MouseHand { command_drags: true, edges: !s.kept.settings.still_edges && s.panel == .Closed, right_drags: true })
+                let dark = std.num.clamp<f32>((show.lamps(if s.watching is .Some(_) { show.NOON } else { s.hour() }) - 0.375) / 0.625, 0.0, 1.0)
+                let across = v.live("across", 0.0, motion.SETTLE)
+                let down = v.live("down", 0.0, motion.SETTLE)
+                let free = s.placing is .None && s.fencing is .None && s.watching is .None
+                if free { s.troops_hand(mut v, camera, across, down) }
+                if free || s.lifting { s.hold_move(mut v, camera, across, down) }
+                s.turned_to(mut v, camera)
+                // It opens near enough to know one villager from another.
+                let opened = v.kept("opened", 1u64)
+                if opened[0u64] < 2.0 {
+                    // Not in the first picture: the camera is only put on its place in that.
+                    opened[0u64] += 1.0
+                    if opened[0u64] == 2.0 && home is .Some((x, y)) && s.look is .None {
+                        let (cx, cy) = camera_for(s.map.frame, x, y, s.map.under.surface.lift_at(s.map.frame, x, y), NEAR_HOME, camera.turn.to, 0.0, 0.0)
+                        v.slide_to(camera.scale, NEAR_HOME, motion.DRIFT)
+                        v.slide_to(camera.x, cx, motion.DRIFT)
+                        v.slide_to(camera.y, cy, motion.DRIFT)
+                    }
+                }
+                v.keep("opened", move opened)
+                if s.watching is .Some(watch) {
+                    if show.sight(s.play.room.world, watch, s.map.frame) is .Some(at) { s.aim(mut v, camera, at) }
+                } else if s.arriving is .Some(a) && a.phase == 0u64 { s.aim_arrive(mut v, camera, a)
+                } else if s.look is .Some((tx, ty)) {
+                    let (px, py) = s.map.frame.place(tx.to_f32(), ty.to_f32())
+                    s.aim(mut v, camera, show.Sight { x: px, y: py, wide: 1.0, high: 1.0, most: if s.look_near > 0.0 { s.look_near } else { least } })
+                }
+                if free && s.inside is .None && s.arriving is .None { s.over_card(mut v, camera) }
+                let q = s.quality(mut v, e)
+                s.land_from_above(mut v, camera, light, next, dark, free, e.look.calm, q)
+                if s.watching is .None { life.clouds(mut v, "clouds", ui.Box.fill(), "asset:clouds.webp", s.map.sky, s.map.frame.wide, s.map.frame.high, camera, light, life.Drift { much: if q.drift { 1.0 } else { 0.0 } }, 1024u32, next) }
+                if free { s.names(mut v, e, camera); s.site_pins(mut v, e, camera) }
+                if s.watching is .None && s.placing is .Some(p) {
+                    let carried = s.fetching || s.holds(mut v, e, camera, p)
+                    s.keep_in_sight(mut v, camera, p, carried || s.lifting)
+                }
+                if s.fencing is .Some(f) { s.pegs(mut v, e, camera, f) }
+                if s.watching is .None { s.float_words(mut v, e, camera) }
+                s.frame_box(mut v, camera, across, down)
+                if free && s.inside is .None && s.fray is .None { s.reins(mut v, e, camera) }
+                if s.inside is .None && s.fray is .None && s.watching is .None {
+                    // Under the keys and the corner map, not over them.
+                    gloom(mut v, true)
+                    s.rail(mut v, e, camera)
+                    s.minimap(mut v, e, camera)
+                    s.tray(mut v, e, camera)
+                }
+                if s.fray is .None && s.watching is .None { s.inside_screen(mut v, e, camera) }
+            }
+        }
+        if s.fray is .Some(f) { s.fray_screen(mut v, f) }
+        // Out on a walk there is no panel at the top.
+        if s.roam is .Some(_) || s.inside is .Some(_) || s.fray is .Some(_) || s.watching is .Some(_) { gloom(mut v, s.roam is .None || s.fray is .Some(_)) }
+        let safe = e.look.safe
+        v.col("over", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: safe.left + 10.0, top: safe.top + 6.0, right: safe.right + 10.0, bottom: safe.bottom + 8.0 } }) { mut v =>
+            // As wide as a phone at most, so that on a desktop the controls stay together.
+            v.col("column", ui.Box { w: .Fill, max_w: 480.0, h: .Fill, gap: 8.0 }) { mut v =>
+                if s.fray is .Some(f) {
+                    v.spacer("rest", .Fill, .Fill)
+                    s.fray_card(mut v, e, f)
+                } else if s.roam is .Some(r) {
+                    v.spacer("rest", .Fill, .Fill)
+                    if r.adrift && r.walk.duel.over is .None { vein.button(mut v, e, "back", if r.walk.who == .King { "Back to your king" } else { "Back to your assassin" }, .Roam(.Adrift(false)), vein.ButtonSpec { style: .Prominent }) }
+                    s.roam_card(mut v, e, r)
+                } else if s.watching is .Some(watch) {
+                    v.spacer("rest", .Fill, .Fill)
+                    s.watch_card(mut v, e, watch)
+                } else if s.inside is .Some(at) {
+                    v.spacer("rest", .Fill, .Fill)
+                    s.inside_card(mut v, e, at)
+                } else {
+                    s.quick_keys(mut v)
+                    s.strip(mut v, e)
+                    s.notice_slot(mut v, e)
+                    v.spacer("rest", .Fill, .Fill)
+                    if s.mouse && s.placing is .None && s.fencing is .None && s.group_count() > 0u64 { s.group_chips(mut v, e) }
+                    if s.panel == .Build || s.fetching { return }
+                    s.foot(mut v, e)
+                }
+            }
+        }
+    }
+    s.people_sheet(mut v, e)
+    s.realm_sheet(mut v, e)
+    s.dev_sheet(mut v, e)
+    s.town_sheet(mut v, e)
+    s.court_sheet(mut v, e)
+    s.controls_sheet(mut v, e)
+    s.ask_alert(mut v, e)
+}
+
+/// The land with all that is on it, and what the hand does there. All of it is one door, so that it turns as one.
+priv fn App.land_from_above(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, light: life.Sky, next: Option<life.Sky>, dark: f32, free: bool, calm: bool, q: show.Quality) {
+    let map = s.map.world
+    let (people, faint): (life.World, Vec<(u64, f32)>) = if s.placing is .None && (calm || s.raising.len() + s.felled.len() + s.pokes.len() == 0u64) {
+        (life.World { wide: map.wide, high: map.high, walks: map.walks.clone(), cuts: map.cuts.clone(), bends: map.bends.clone() }, [])
+    } else { s.stepped_back(mut v, calm) }
+    if !calm { s.poke_faint(mut faint) }
+    let layers: Vec<life.Layer> = [life.Layer { sheet: show.sheet(), world: people, at: s.map.at }]
+    let (rings, glows) = s.horde_glows(dark)
+    if free {
+        let marks = s.marks(mut v)
+        s.veils(mut marks, rings, camera.turn.x)
+        if marks.sprites.len() + marks.walks.len() > 0u64 { layers.push(life.Layer { sheet: life.Sheet { px: 0.17, ..show.rooms_sheet() }, world: marks, sheer: true, at: s.map.at }) }
+        let tracks = s.ranger_tracks()
+        if tracks.sprites.len() > 0u64 { layers.push(life.Layer { sheet: life.Sheet { px: 0.17, ..show.rooms_sheet() }, world: tracks, sheer: true, at: s.map.at }) }
+    }
+    let boats = s.hero_boats()
+    if boats.sprites.len() + boats.walks.len() > 0u64 { layers.push(life.Layer { sheet: show.sheet(), world: boats }) }
+    if rings.sprites.len() + rings.walks.len() > 0u64 {
+        layers.push(life.Layer { sheet: show.sheet(), world: glows, lit: false, sheer: true, at: s.beat })
+        layers.push(life.Layer { sheet: life.Sheet { px: 0.17, ..show.rooms_sheet() }, world: rings, lit: false, sheer: true, at: s.beat })
+    }
+    let arrows = s.arrow_volleys()
+    if arrows.sprites.len() + arrows.walks.len() > 0u64 { layers.push(life.Layer { sheet: show.sheet(), world: arrows, sheer: true, at: s.beat }) }
+    let bars = s.horde_bars()
+    if bars.sprites.len() > 0u64 { layers.push(life.Layer { sheet: show.small(show.marks_sheet()), world: bars }) }
+    let harm = s.harm_bars()
+    if harm.sprites.len() > 0u64 { layers.push(life.Layer { sheet: show.small(show.marks_sheet()), world: harm, sheer: true }) }
+    let models: Vec<life.Figure> = []
+    if s.watching is .None {
+        if s.placing is .None && s.fencing is .None { for one in s.prowlers() { models.push(one) }; for one in s.wanderers() { models.push(one) } }
+        for one in s.wanderer() { models.push(one) }
+        for one in s.champions(mut v) { models.push(one) }
+    }
+    v.stack("hand", ui.Box.fill()) { mut v =>
+        if s.placing is .Some(p) { s.board(mut v, camera, p, calm, mut layers) }
+        else if s.fencing is .Some(f) { s.masonry(mut v, camera, f, mut layers) }
+        else if s.crossing is .Some(c) { s.cross_layers(mut v, c, mut layers) }
+        // The ground is made where it is looked at.
+        let from = if s.look is .Some(_) { 0u32 } else { s.map.under.land.from() }
+        let seen = life.land_with(mut v, "land", ui.Box.fill(), s.map.under.land.mesh, show.sheet(), map, s.map.packed, camera
+            life.Show { layers, figures: models, flames: s.flames(), flares: s.flares(), light, next, lamps: s.fight_lamps(s.map.lamps(dark), dark), faint, spots: s.fight_spots(), chosen: s.map_glow(), rate: 60u32, holds: true, from, coarse: s.map.under.land.coarse(camera.scale.x), ahead: s.opened < OPENS, ..q.show() }
+            s.shapes, scene.put_person)
+        if seen.view is .Some(view) && s.map.lacks(view) { v.answer(.Viewed(view)) }
+        if seen.tap is .Some(tap) {
+            if s.placing is .Some(p) { s.board_tapped(mut v, p, tap) }
+            else if s.fencing is .Some(_) { if s.map.under.surface.tapped(s.map.frame, tap) is .Some((tx, ty)) { v.answer(.Masonry(.Point(tx, ty))) } }
+            else { v.answer(.Tapped(tap)) }
+        }
+    }
+}

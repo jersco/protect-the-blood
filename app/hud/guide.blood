@@ -1,0 +1,170 @@
+/// The next sensible step for a new player, a line over the foot bar that says it and does it, and the sheet of
+/// controls: what fingers and a mouse do, and the keys.
+namespace realm
+
+/// The steps the guide can give, in the order they are tried.
+@derive(Copy, Eq)
+pub enum GuideStep { Camp, Mood, Share, NoPlace, Food, Pay, Room, Quarry, Barracks, Soldiers, Wall, Hall }
+
+/// One step of the guide: what it says, its picture, and what the line does.
+struct Guide { kind: GuideStep, picture: str, words: str, tap: Msg }
+
+/// Whether a building of this kind has been begun, standing or not.
+priv fn building_begun(t: rules.Town, kind: rules.Kind) -> bool {
+    for b in t.buildings { if b.kind == kind { return true } }
+    false
+}
+
+/// Whether a building of this kind is being put up.
+priv fn building_coming(t: rules.Town, kind: rules.Kind) -> bool {
+    for b in t.buildings { if b.kind == kind && b.ready > 0u64 { return true } }
+    false
+}
+
+/// Whether a soldier is in training.
+priv fn soldier_coming(t: rules.Town) -> bool {
+    for q in t.queue { if q.unit.soldier() { return true } }
+    false
+}
+
+/// Whether the guide may stand: not while something is placed, a card or a sheet is open, in a fight, on a walk or
+/// indoors.
+fn App.guide_visible(s: App) -> bool {
+    if s.panel != .Closed || s.placing is .Some(_) || s.fencing is .Some(_) { return false }
+    if s.fray is .Some(_) || s.roam is .Some(_) || s.inside is .Some(_) || s.watching is .Some(_) { return false }
+    if s.hand is .Some(_) || s.sending is .Some(_) || s.crossing is .Some(_) || s.picked is .Some(_) || s.stamped.len() > 0u64 { return false }
+    if s.chosen.len() > 0u64 || s.workers.len() > 0u64 || s.dev.brush is .Some(_) { return false }
+    if s.at_blows() || s.play.room.world.over() && !s.shut || s.has_news() || s.unread() is .Some(_) { return false }
+    true
+}
+
+/// Whether your town fights somebody somewhere: then nothing else is asked of you.
+fn App.at_blows(s: App) -> bool {
+    let w = s.play.room.world
+    for h in w.hordes { if h.town == w.me && h.fighting > 0u64 { return true } }
+    for b in w.battles { if b.attacker == w.me || b.defender == w.me { return true } }
+    false
+}
+
+/// Every step that is true now, in order.
+priv fn App.guide_steps(s: App) -> Vec<Guide> {
+    let w = s.play.room.world
+    let me = w.me
+    let t = w.towns[me]
+    let all: Vec<Guide> = []
+    if t.campless() { all.push(Guide { kind: .Camp, picture: "camp", words: "Build a lumber camp", tap: .Board(.Take(.LumberCamp)) }) }
+    if t.mood < rules.CONTENT { all.push(Guide { kind: .Mood, picture: "villager", words: "People are leaving: feed them better", tap: .Open(.People) }) }
+    // What is in the store lasts less than five hours.
+    if t.rate(.Food) < 0i64 && t.parts(.Food, w.now) < (0i64 - t.rate(.Food)).to_u64() * 5u64 * rules.HOUR && !building_coming(t, .Farm) {
+        all.push(Guide { kind: .Food, picture: "farm", words: "Food is running out", tap: .Board(.Take(.Farm)) })
+    }
+    if t.pay_ends(w.now, 5u64) { all.push(Guide { kind: .Pay, picture: "gold", words: "Gold for your soldiers' pay runs out", tap: .Open(.People) }) }
+    let idle = t.idle()
+    let free = false
+    for r in rules.resources() { if t.places_free(r) > 0u64 { free = true } }
+    if idle > 0u64 && free {
+        let words = if idle == 1u64 { "1 waits at the fire for work" } else { "$idle wait at the fire for work" }
+        all.push(Guide { kind: .Share, picture: "villager", words, tap: .ShareOut })
+    } else if idle > 0u64 && !free {
+        all.push(Guide { kind: .NoPlace, picture: "farm", words: "No places left for work: build a farm or a camp", tap: .OpenAt(.Build, 0u64) })
+    }
+    if t.people() >= t.room() && !building_coming(t, .House) {
+        all.push(Guide { kind: .Room, picture: "house", words: "Every bed is taken: build a house", tap: .Board(.Take(.House)) })
+    }
+    if !building_begun(t, .Barracks) { all.push(Guide { kind: .Barracks, picture: "barracks", words: "Beasts come at night: build a barracks", tap: .Board(.Take(.Barracks)) }) }
+    if t.standing(.Barracks) > 0u64 && t.armed() == 0u64 && !soldier_coming(t) {
+        all.push(Guide { kind: .Soldiers, picture: "spearman", words: "Train soldiers before dark", tap: .Open(.People) })
+    }
+    if !building_begun(t, .Quarry) { all.push(Guide { kind: .Quarry, picture: "quarry", words: "Build a quarry", tap: .Board(.Take(.Quarry)) }) }
+    if t.wall == 0u64 && t.walling == 0u64 && t.pieces.len() == 0u64 {
+        all.push(Guide { kind: .Wall, picture: "wall", words: "Build a wall", tap: .Masonry(.Open) })
+    }
+    if t.level < rules.TOP_LEVEL && t.raising == 0u64 && w.refusal(s.play.land, me, .Upgrade) is .None {
+        all.push(Guide { kind: .Hall, picture: "hall", words: "Raise the hall", tap: .Upgrade })
+    }
+    all
+}
+
+/// The first step that is true, unless advice was put away: then there is none of it for a day of the world.
+fn App.guide_now(s: App) -> Option<Guide> {
+    if s.play.room.world.now < s.kept.place.hush { return .None }
+    for g in s.guide_steps() {
+        return .Some(Guide { kind: g.kind, picture: g.picture.clone(), words: g.words.clone(), tap: g.tap.clone() })
+    }
+    .None
+}
+
+/// Where a building meant by the step stands, for the glow that the map already gives what is chosen.
+fn App.guide_glow(s: App) -> Option<(f32, f32)> {
+    if !s.guide_visible() { return .None }
+    let .Some(g) = s.guide_now() else { return .None }
+    let kind: rules.Kind = match g.kind {
+        .Soldiers => .Barracks
+        .Hall => .Hall
+        _ => return .None
+    }
+    for b in s.play.room.world.towns[s.play.room.world.me].buildings {
+        if b.kind == kind && b.ready == 0u64 {
+            let lot = b.lot()
+            let f = s.map.frame
+            return .Some(f.place((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0))
+        }
+    }
+    .None
+}
+
+/// Where the map should glow: what is chosen, or else the building the guide means.
+fn App.map_glow(s: App) -> Option<(f32, f32)> {
+    if s.chosen_point() is .Some(at) { return .Some(at) }
+    s.guide_glow()
+}
+
+/// The line of one step of the guide: its picture, what it says, and the cross that hides it.
+priv fn guide_line(mut v: ui.View<Msg>, e: vein.Env, g: Guide) {
+    tell_line(mut v, e, Telling { key: "guide", picture: g.picture.clone(), words: g.words.clone(), go: .Some(g.tap.clone()), hide: .Hush })
+}
+
+/// One line of the controls sheet: what the hand does, and what it does.
+priv fn control_row(mut v: ui.View<Msg>, e: vein.Env, key: str, sign: str, words: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(42.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        v.row("keys", ui.Box { w: .Fixed(88.0), h: .Fixed(30.0), align: .Center, justify: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x221d22u32, 1.0)), border_w: 1.0, border: .Some(ui.Color.from_rgb(BRASS, 0.55)), radius: 5.0 }) }) { mut v =>
+            vein.span(mut v, e, "sign", sign, .Caption, .Primary, 0.75)
+        }
+        v.col("words", ui.Box { w: .Fill }) { mut v => vein.span(mut v, e, "said", words, .Subheadline, .Primary, 0.75) }
+    }
+}
+
+/// The sheet of controls: two short lists, for fingers and for mouse and keys.
+fn App.controls_sheet(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let bar = vein.SheetBar { title: "Controls", subtitle: "Fingers, mouse and keys", detent: .Both }
+    vein.sheet(mut v, e, "controls", s.panel == .Controls, bar, { t => .Sheet(t) }) { mut v =>
+        if s.panel != .Controls { return }
+        vein.section(mut v, e, "fingers", "Fingers", "") { mut v =>
+            control_row(mut v, e, "drag", "Drag", "Move the land")
+            control_row(mut v, e, "pinch", "Pinch", "Zoom in and out")
+            control_row(mut v, e, "turn", "Two fingers", "Turn the land")
+            control_row(mut v, e, "tap", "Tap", "Choose")
+            control_row(mut v, e, "hold", "Hold", "Pick up a building, drag, let go")
+        }
+        vein.section(mut v, e, "mouse", "Mouse and keys", "") { mut v =>
+            control_row(mut v, e, "drag", "Drag", if s.kept.settings.drags { "Move the land" } else { "Choose all in the box" })
+            control_row(mut v, e, "many", "Shift drag / click", if s.kept.settings.drags { "Choose many" } else { "Add to the chosen" })
+            control_row(mut v, e, "right", "Right drag", "Move the land")
+            control_row(mut v, e, "always", "Cmd / Ctrl drag", "Move the land")
+            if !s.kept.settings.still_edges { control_row(mut v, e, "edge", "Near an edge", "Move the land, faster at the edge") }
+            control_row(mut v, e, "wasd", "W A S D", "Move the land, faster with Shift")
+            control_row(mut v, e, "zoom", "Wheel or pinch", "Zoom in and out")
+            control_row(mut v, e, "middle", "Middle drag", "Turn the land")
+            control_row(mut v, e, "send", "Click", "Send the chosen there")
+            control_row(mut v, e, "qe", "Q E", "Turn the land")
+            control_row(mut v, e, "build", "B", "Build: click one, drag a row")
+            control_row(mut v, e, "groups", "1–9", "Choose a saved group, twice to look")
+            control_row(mut v, e, "save", "Cmd / Ctrl 1–9", "Save the chosen as a group")
+            control_row(mut v, e, "twice", "Double click/tap", "All of that kind or work in view")
+            control_row(mut v, e, "idlekey", ". or F1", "Next idle villager")
+            control_row(mut v, e, "homekey", "H", "Back to your hall")
+            control_row(mut v, e, "spacekey", "Space", "Last notice with a place")
+            control_row(mut v, e, "back", "Esc", "Let go, or go back")
+        }
+    }
+}

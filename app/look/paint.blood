@@ -1,0 +1,693 @@
+/// How keys, plates, shields and lines are painted: dark iron, worn brass and one drop of blood. One painter for each shape,
+/// by its number, and what moves on it under a finger.
+namespace realm
+
+const IRON: u32 = 0x17141au32
+const DEEP: u32 = 0x0c0a0du32
+const BONE: u32 = 0xe6dcc6u32
+const FADED: u32 = 0xa99c86u32
+const BRASS: u32 = 0x7d6640u32
+const GILT: u32 = 0xd2b67cu32
+const BLOOD: u32 = 0x8f1d1du32
+
+// What `paint` draws, by number: a button, a panel over the map, a sheet, the mark at a sheet's top, a shield along the
+// foot, the beam the shields hang on, and the lines beside the words under the stores.
+const KEY: u32 = 1u32
+const SLAB: u32 = 2u32
+priv const VAULT: u32 = 3u32
+priv const STUD: u32 = 4u32
+priv const SHIELD: u32 = 5u32
+priv const BEAM: u32 = 6u32
+priv const RULE: u32 = 7u32
+
+/// And the ring over a site: how much of it is full, in thousandths, twice, and one more when nobody is there.
+const RING: u32 = 8u32
+
+/// A round key over the land, and the peg at the end of a line that is pulled.
+const ORB: u32 = 9u32
+const PEG: u32 = 10u32
+
+/// The ring of a finished work bursting outwards, and the gold glint that goes with it.
+const RINGBURST: u32 = 11u32
+const GLINT: u32 = 12u32
+
+/// The arms of a town: a shield in its colour (`index`), cracked from the 25th bit on when its king is dead.
+const CREST: u32 = 13u32
+
+// The numbers a key's paint-time motion uses, in seconds and points. A press is a spring of 0.20 s with a small
+// bounce, and letting go springs back on the same spring. Hover brightens in 0.10 s and its glint runs once in 0.35 s;
+// a touch glow spreads and fades in 0.25 s. A strong key's release throws its diamonds out and back and drops seven
+// sparks over 0.35 s, and a refused key shakes three points for three swings in 0.22 s. An open shield stands three
+// points higher on a spring of 0.20 s.
+const KEY_SINK: f32 = 1.5
+const SHIELD_SINK: f32 = 2.0
+const SLAB_SINK: f32 = 1.0
+const KEY_SPRING_SECS: f32 = 0.20
+const KEY_SPRING_BOUNCE: f32 = 0.40
+const KEY_MOVE_SECS: f32 = 0.24
+const KEY_HOVER_SECS: f32 = 0.10
+const KEY_GLINT_SECS: f32 = 0.35
+const KEY_TOUCH_SECS: f32 = 0.25
+const KEY_SPARK_SECS: f32 = 0.35
+const KEY_SPARKS: u64 = 7u64
+const KEY_SHAKE_POINTS: f32 = 3.0
+const KEY_SHAKE_SECS: f32 = 0.22
+const KEY_SHAKE_SWINGS: f32 = 3.0
+const SHIELD_RAISE: f32 = 3.0
+const SHIELD_SPRING_SECS: f32 = 0.20
+const SHIELD_SPRING_BOUNCE: f32 = 0.30
+const SHIELD_MOVE_SECS: f32 = 0.24
+const TOUCH_GLOW_COLOR: u32 = 0xffc978u32
+const SPARK_COLOR: u32 = 0xffe3a0u32
+const GLINT_COLOR: u32 = 0xfff0c0u32
+
+// What a key painted as a moving box is doing, high above the style in `Painted.index`. The low byte is the style the
+// painter has always used (1 plain, 2 strong for KEY, and so on).
+const KSTATE_PRESSED: u64 = 0x100u64
+const KSTATE_HOVERED: u64 = 0x200u64
+const KSTATE_REFUSED: u64 = 0x400u64
+const KSTATE_OPEN: u64 = 0x800u64
+const KSTATE_MANAGED: u64 = 0x1000u64
+
+/// The middle of three numbers: for colors and fades that mix between states.
+priv fn key_clamp(x: f32) -> f32 { std.num.clamp<f32>(x, 0.0, 1.0) }
+
+priv fn rgb_mix(a: u32, b: u32, t: f32) -> u32 {
+    let k = key_clamp(t)
+    let r = (((a >> 16u32) & 0xFFu32).to_f32() * (1.0 - k) + ((b >> 16u32) & 0xFFu32).to_f32() * k).to_u32()
+    let g = (((a >> 8u32) & 0xFFu32).to_f32() * (1.0 - k) + ((b >> 8u32) & 0xFFu32).to_f32() * k).to_u32()
+    let bl = ((a & 0xFFu32).to_f32() * (1.0 - k) + (b & 0xFFu32).to_f32() * k).to_u32()
+    (r << 16u32) | (g << 8u32) | bl
+}
+
+priv fn key_since(now: f32, then: f32) -> f32 { if now >= then { now - then } else { now + 1000.0 - then } }
+priv fn key_ease_out(x: f32) -> f32 { let k = key_clamp(x); 1.0 - (1.0 - k) * (1.0 - k) }
+
+priv fn key_press_at(down: bool, base: f32, t: f32) -> f32 {
+    if t >= KEY_MOVE_SECS { return if down { 1.0 } else { 0.0 } }
+    if !(t > 0.0) { return key_clamp(base) }
+    let spring = motion.Spring { duration: KEY_SPRING_SECS, bounce: KEY_SPRING_BOUNCE }
+    let target = if down { 1.0 } else { 0.0 }
+    key_clamp(motion.sample(spring, base, 0.0, target, t).x)
+}
+
+priv fn key_open_at(open: bool, base: f32, t: f32) -> f32 {
+    if t >= SHIELD_MOVE_SECS { return if open { 1.0 } else { 0.0 } }
+    if !(t > 0.0) { return key_clamp(base) }
+    let spring = motion.Spring { duration: SHIELD_SPRING_SECS, bounce: SHIELD_SPRING_BOUNCE }
+    let target = if open { 1.0 } else { 0.0 }
+    key_clamp(motion.sample(spring, base, 0.0, target, t).x)
+}
+
+/// What the painter of a key reads from its `Painted`: the state and the elapsed times for its motion.
+struct KeyMotion {
+    style: u64
+    managed: bool
+    press: f32
+    hovered: bool
+    hover_bright: f32
+    hover_age: f32
+    touch_x: f32
+    touch_y: f32
+    touch_age: f32
+    open_glow: f32
+    spark_age: f32
+    active: bool
+}
+
+priv fn key_motion(p: ui.Painted) -> KeyMotion {
+    let managed = (p.index & KSTATE_MANAGED) != 0u64
+    let style = if managed { p.index & 0xFFu64 } else { p.index }
+    if !managed {
+        return KeyMotion {
+            style, managed: false, press: key_clamp(p.press), hovered: p.hovered
+            hover_bright: if p.hovered { 1.0 } else { 0.0 }, hover_age: 100.0
+            touch_x: -100.0, touch_y: 0.0, touch_age: 100.0, open_glow: 0.0, spark_age: 100.0, active: false
+        }
+    }
+    let calm = p.t == 0.0 && p.since >= 1000.0
+    let cur_p = (p.index & KSTATE_PRESSED) != 0u64
+    let cur_h = (p.index & KSTATE_HOVERED) != 0u64
+    let cur_o = (p.index & KSTATE_OPEN) != 0u64
+    let refused = (p.index & KSTATE_REFUSED) != 0u64
+    let press = if calm { if cur_p { 1.0 } else { 0.0 } } else { key_press_at(cur_p, p.press, p.since) }
+    let hover_age = if calm || !cur_h { 100.0 } else { p.radius + p.since }
+    let hover_bright = if calm {
+        if cur_h { 1.0 } else { 0.0 }
+    } else if cur_h {
+        key_clamp((p.radius + p.since) / KEY_HOVER_SECS)
+    } else {
+        key_clamp(1.0 - (p.radius + p.since) / KEY_HOVER_SECS)
+    }
+    let touched = p.touch_x > -50.0
+    let touch_age = if calm || !touched { 100.0 } else { p.night + p.since }
+    let open_glow = if calm {
+        if cur_o { 1.0 } else { 0.0 }
+    } else if p.painter == SHIELD {
+        key_open_at(cur_o, p.on, p.since)
+    } else { 0.0 }
+    let spark_age = if calm || p.disabled || refused || style != 2u64 || p.painter != KEY || cur_p {
+        100.0
+    } else if p.on < KEY_SPARK_SECS {
+        p.on + p.since
+    } else { 100.0 }
+    let press_live = !calm && p.since < KEY_MOVE_SECS && (if cur_p { p.press < 0.9999 } else { p.press > 0.0001 })
+    let hover_live = !calm && (if cur_h { hover_age < KEY_GLINT_SECS } else { p.radius + p.since < KEY_HOVER_SECS })
+    let touch_live = !calm && touched && touch_age < KEY_TOUCH_SECS
+    let open_live = !calm && p.painter == SHIELD && p.since < SHIELD_MOVE_SECS && (if cur_o { p.on < 0.9999 } else { p.on > 0.0001 })
+    let spark_live = !calm && spark_age < KEY_SPARK_SECS
+    KeyMotion {
+        style, managed: true, press, hovered: cur_h, hover_bright, hover_age, touch_x: p.touch_x, touch_y: p.touch_y
+        touch_age, open_glow, spark_age, active: press_live || hover_live || touch_live || open_live || spark_live
+    }
+}
+
+/// The warm glow that spreads from where a finger fell, 0.25 s, clipped to the cut-corner plate.
+priv fn plate_glow(mut g: ui.canvas.Ctx, w: f32, h: f32, c: f32, m: KeyMotion) {
+    if m.touch_age < 0.0 || m.touch_age >= KEY_TOUCH_SECS { return }
+    let u = key_clamp(m.touch_age / KEY_TOUCH_SECS)
+    let radius = std.num.max<f32>(std.num.max<f32>(w, h) * 0.8, 16.0) * (0.18 + 0.82 * key_ease_out(u))
+    let fade = 1.0 - u
+    let tx = m.touch_x
+    let ty = m.touch_y
+    let y0 = std.num.max<f32>(std.f32.floor(std.num.max<f32>(0.0, ty - radius) / 2.0) * 2.0, 0.0)
+    let y1 = std.num.min<f32>(h, ty + radius)
+    let yy = y0
+    while yy < y1 {
+        let hh = std.num.min<f32>(2.0, h - yy)
+        let mid = yy + hh * 0.5
+        let inset = if mid < c { c - mid } else if mid > h - c { c - (h - mid) } else { 0.0 }
+        let dy = mid - ty
+        let inside = radius * radius - dy * dy
+        if inside > 0.0 {
+            let half = std.f32.sqrt(inside)
+            let left = std.num.max<f32>(tx - half, inset)
+            let right = std.num.min<f32>(tx + half, w - inset)
+            if right > left {
+                let fall = key_clamp(1.0 - std.f32.abs(dy) / radius)
+                across(mut g, left, yy, right - left, hh, ui.Color.from_rgb(TOUCH_GLOW_COLOR, fade * fade * 0.64 * (0.35 + 0.65 * fall)))
+            }
+        }
+        yy += 2.0
+    }
+}
+
+/// The same glow clipped to a disc, such as an orb.
+priv fn disc_glow(mut g: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, m: KeyMotion) {
+    if m.touch_age < 0.0 || m.touch_age >= KEY_TOUCH_SECS { return }
+    let u = key_clamp(m.touch_age / KEY_TOUCH_SECS)
+    let radius = r * (1.25 * (0.18 + 0.82 * key_ease_out(u)))
+    let fade = 1.0 - u
+    let tx = m.touch_x
+    let ty = m.touch_y
+    let y0 = std.num.max<f32>(std.f32.floor(std.num.max<f32>(0.0, std.num.max<f32>(cy - r, ty - radius)) / 2.0) * 2.0, 0.0)
+    let y1 = std.num.min<f32>(cy + r, ty + radius)
+    let yy = y0
+    while yy < y1 {
+        let hh = std.num.min<f32>(2.0, cy + r - yy)
+        let mid = yy + hh * 0.5
+        let dy = mid - cy
+        let shape = r * r - dy * dy
+        let gy = mid - ty
+        let halo = radius * radius - gy * gy
+        if shape > 0.0 && halo > 0.0 {
+            let sh = std.f32.sqrt(shape)
+            let gh = std.f32.sqrt(halo)
+            let left = std.num.max<f32>(cx - sh, tx - gh)
+            let right = std.num.min<f32>(cx + sh, tx + gh)
+            if right > left {
+                let fall = key_clamp(1.0 - std.f32.abs(gy) / radius)
+                across(mut g, left, yy, right - left, hh, ui.Color.from_rgb(TOUCH_GLOW_COLOR, fade * fade * 0.64 * (0.35 + 0.65 * fall)))
+            }
+        }
+        yy += 2.0
+    }
+}
+
+/// The same glow clipped to a shield.
+priv fn shield_glow(mut g: ui.canvas.Ctx, w: f32, h: f32, m: KeyMotion) {
+    if m.touch_age < 0.0 || m.touch_age >= KEY_TOUCH_SECS { return }
+    let u = key_clamp(m.touch_age / KEY_TOUCH_SECS)
+    let radius = std.num.max<f32>(w, h) * 0.85 * (0.18 + 0.82 * key_ease_out(u))
+    let fade = 1.0 - u
+    let tx = m.touch_x
+    let ty = m.touch_y
+    let cx = w * 0.5
+    let y0 = std.num.max<f32>(std.f32.floor(std.num.max<f32>(0.0, ty - radius) / 2.0) * 2.0, 0.0)
+    let y1 = std.num.min<f32>(h, ty + radius)
+    let yy = y0
+    while yy < y1 {
+        let hh = std.num.min<f32>(2.0, h - yy)
+        let mid = yy + hh * 0.5
+        let t = key_clamp(mid / h)
+        let half = cx * shield_half(t)
+        let dy = mid - ty
+        let inside = radius * radius - dy * dy
+        if half > 0.0 && inside > 0.0 {
+            let gh = std.f32.sqrt(inside)
+            let left = std.num.max<f32>(cx - half, tx - gh)
+            let right = std.num.min<f32>(cx + half, tx + gh)
+            if right > left {
+                let fall = key_clamp(1.0 - std.f32.abs(dy) / radius)
+                across(mut g, left, yy, right - left, hh, ui.Color.from_rgb(TOUCH_GLOW_COLOR, fade * fade * 0.64 * (0.35 + 0.65 * fall)))
+            }
+        }
+        yy += 2.0
+    }
+}
+
+/// A narrow bright glint that runs along a polyline once: `t` from 0 to 1.
+priv fn poly_glint(mut g: ui.canvas.Ctx, pts: [(f32, f32); 24], n: u64, t: f32) {
+    if t < 0.0 || t > 1.0 || n < 2u64 { return }
+    let total = 0.0f32
+    for i in 1..n {
+        let (ax, ay) = pts[i - 1u64]
+        let (bx, by) = pts[i]
+        let dx = bx - ax
+        let dy = by - ay
+        total = total + std.f32.sqrt(dx * dx + dy * dy)
+    }
+    if !(total > 0.0) { return }
+    let at = t * total
+    let reach = 8.0f32
+    let style = ui.canvas.StrokeStyle { width: 1.8, ink: ui.Color.from_rgb(GLINT_COLOR, std.f32.sin(t * 3.1415927) * 0.92), caps: ui.CAP_ROUND }
+    let walked = 0.0f32
+    for i in 1..n {
+        let (ax, ay) = pts[i - 1u64]
+        let (bx, by) = pts[i]
+        let dx = bx - ax
+        let dy = by - ay
+        let len = std.f32.sqrt(dx * dx + dy * dy)
+        if len <= 0.0 { continue }
+        let a = std.num.max<f32>(at - reach, walked)
+        let b = std.num.min<f32>(at + reach, walked + len)
+        if b > a {
+            let f0 = (a - walked) / len
+            let f1 = (b - walked) / len
+            g.line(ui.canvas.Pt.new(ax + dx * f0, ay + dy * f0), ui.canvas.Pt.new(ax + dx * f1, ay + dy * f1), style)
+        }
+        walked = walked + len
+    }
+}
+
+priv fn plate_glint(mut g: ui.canvas.Ctx, w: f32, h: f32, c: f32, at: f32, m: KeyMotion) {
+    if !m.managed || !m.hovered || m.hover_age >= KEY_GLINT_SECS { return }
+    let k = std.num.max<f32>(c - at * 0.586, 0.0)
+    let (l, t, r, b) = (at, at, w - at, h - at)
+    let pts: [(f32, f32); 24] = [(0.0f32, 0.0f32); 24]
+    pts[0u64] = (l + k, t); pts[1u64] = (r - k, t); pts[2u64] = (r, t + k); pts[3u64] = (r, b - k)
+    pts[4u64] = (r - k, b); pts[5u64] = (l + k, b); pts[6u64] = (l, b - k); pts[7u64] = (l, t + k)
+    pts[8u64] = (l + k, t)
+    poly_glint(mut g, pts, 9u64, key_clamp(m.hover_age / KEY_GLINT_SECS))
+}
+
+priv fn disc_glint(mut g: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, m: KeyMotion) {
+    if !m.managed || !m.hovered || m.hover_age >= KEY_GLINT_SECS { return }
+    let t = key_clamp(m.hover_age / KEY_GLINT_SECS)
+    let a = 0.0 - 1.5707963f32 + t * 6.2831853f32
+    let style = ui.canvas.StrokeStyle { width: 1.8, ink: ui.Color.from_rgb(GLINT_COLOR, std.f32.sin(t * 3.1415927) * 0.92), caps: ui.CAP_ROUND }
+    g.arc(ui.canvas.Pt.new(cx, cy), r, a - 0.34, a + 0.34, style)
+}
+
+priv fn shield_glint(mut g: ui.canvas.Ctx, w: f32, h: f32, m: KeyMotion) {
+    if !m.managed || !m.hovered || m.hover_age >= KEY_GLINT_SECS { return }
+    let at = 1.6f32
+    let high = h - at * 2.2
+    let cx = w * 0.5
+    let half = w * 0.5 - at
+    let pts: [(f32, f32); 24] = [(0.0f32, 0.0f32); 24]
+    let n = 0u64
+    pts[n] = (at, at); n += 1u64
+    pts[n] = (w - at, at); n += 1u64
+    pts[n] = (w - at, at + high * 0.5); n += 1u64
+    for i in 1..=8u64 {
+        let t = 0.5 + i.to_f32() / 16.0
+        pts[n] = (cx + half * shield_half(t), at + high * t); n += 1u64
+    }
+    for i in 1..=9u64 {
+        let t = 1.0 - i.to_f32() / 18.0
+        pts[n] = (cx - half * shield_half(t), at + high * t); n += 1u64
+    }
+    pts[n] = (at, at); n += 1u64
+    poly_glint(mut g, pts, n, key_clamp(m.hover_age / KEY_GLINT_SECS))
+}
+
+/// Tiny gold sparks leaving the rim and falling, after a strong key is let go.
+priv fn key_sparks(mut g: ui.canvas.Ctx, w: f32, m: KeyMotion) {
+    if m.spark_age < 0.0 || m.spark_age >= KEY_SPARK_SECS { return }
+    let t = m.spark_age
+    let u = key_clamp(t / KEY_SPARK_SECS)
+    let fade = (1.0 - u) * (1.0 - u)
+    let span = (KEY_SPARKS - 1u64).to_f32()
+    for i in 0..KEY_SPARKS {
+        let fi = i.to_f32()
+        let sx = w * (0.10 + 0.80 * fi / span)
+        let vx = (fi - span * 0.5) * 10.0
+        let vy = 0.0 - 12.0 - (i % 3u64).to_f32() * 6.0
+        let x = sx + vx * t
+        let y = 1.5 + vy * t + 140.0 * t * t
+        let r = 0.55 + 1.15 * (1.0 - u)
+        g.circle(ui.canvas.Pt.new(x, y), r, ui.Color.from_rgb(SPARK_COLOR, fade))
+    }
+}
+
+/// A key that is at rest asks for no more frames until something changes.
+priv fn key_rest(mut g: ui.canvas.Ctx, m: KeyMotion) {
+    if m.managed && !m.active { g.rest() }
+}
+
+priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+priv fn between(a: u32, b: u32, t: f32) -> ui.Color { ui.Color.over_srgb(ink(a), ink(b), t) }
+
+/// A bar across, from its left top corner.
+priv fn across(mut g: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    if w <= 0.0 || h <= 0.0 { return }
+    g.line(ui.canvas.Pt.new(x, y + h * 0.5), ui.canvas.Pt.new(x + w, y + h * 0.5), ui.canvas.StrokeStyle { width: h, ink })
+}
+
+/// A square stood on its corner.
+priv fn diamond(mut g: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color) {
+    g.line(ui.canvas.Pt.new(x - r * 0.5, y - r * 0.5), ui.canvas.Pt.new(x + r * 0.5, y + r * 0.5), ui.canvas.StrokeStyle { width: r * 1.4142, ink })
+}
+
+priv fn disc(mut g: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color) {
+    g.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 0.01, y), ui.canvas.StrokeStyle { width: r * 2.0, ink, caps: ui.CAP_ROUND })
+}
+
+/// A stone in its setting.
+priv fn stone(mut g: ui.canvas.Ctx, x: f32, y: f32, r: f32) {
+    diamond(mut g, x, y, r + 1.4, ink(0x070506u32))
+    diamond(mut g, x, y, r, ink(GILT))
+    diamond(mut g, x, y, r - 1.6, ink(0x5c1012u32))
+    diamond(mut g, x - (r - 1.6) * 0.25, y - (r - 1.6) * 0.25, (r - 1.6) * 0.5, ink(0xb5302au32))
+}
+
+/// A line that fades from `x0` to `x1`.
+priv fn fading(mut g: ui.canvas.Ctx, x0: f32, x1: f32, y: f32, rgb: u32) {
+    let n = 8u64
+    for i in 0..n {
+        let (a, b) = (i.to_f32() / n.to_f32(), (i + 1u64).to_f32() / n.to_f32())
+        g.line(ui.canvas.Pt.new(x0 + (x1 - x0) * a, y), ui.canvas.Pt.new(x0 + (x1 - x0) * b, y), ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(rgb, 1.0 - a) })
+    }
+}
+
+/// The line round a plate whose corners are cut by `c`, `at` in from its edge.
+priv fn rim(mut g: ui.canvas.Ctx, w: f32, h: f32, c: f32, at: f32, width: f32, ink: ui.Color) {
+    // The cut stays as wide as it is seen to be: a line farther in has shorter corners.
+    let k = std.num.max<f32>(c - at * 0.586, 0.0)
+    let (l, t, r, b) = (at, at, w - at, h - at)
+    let round = [(l + k, t), (r - k, t), (r, t + k), (r, b - k), (r - k, b), (l + k, b), (l, b - k), (l, t + k)]
+    for i in 0..8u64 {
+        let (p, q) = (round[i], round[(i + 1u64) % 8u64])
+        g.line(ui.canvas.Pt.new(p.0, p.1), ui.canvas.Pt.new(q.0, q.1), ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND })
+    }
+}
+
+/// A plate with its corners cut by `c`, from the colour `top` to `foot`. A painter's box draws strokes and no triangles,
+/// so it is laid in bars: a cut corner is steps of a point, which the line round it covers.
+priv fn plate(mut g: ui.canvas.Ctx, w: f32, h: f32, c: f32, top: u32, foot: u32) {
+    let steps = std.f32.ceil(c).to_u64()
+    let each = if steps == 0u64 { 0.0f32 } else { c / steps.to_f32() }
+    for i in 0..steps {
+        let inset = c - (i.to_f32() + 0.5) * each
+        across(mut g, inset, i.to_f32() * each, w - inset * 2.0, each + 1.0, between(top, foot, i.to_f32() * each / h))
+    }
+    let bands = 10u64
+    let tall = (h - c * 2.0) / bands.to_f32()
+    for i in 0..bands {
+        let y = c + i.to_f32() * tall
+        // Each reaches down under the next, so that no seam shows between them.
+        across(mut g, 0.0, y, w, h - c - y, between(top, foot, y / h))
+    }
+    for i in 0..steps {
+        let inset = (i.to_f32() + 0.5) * each
+        let y = h - c + i.to_f32() * each
+        across(mut g, inset, y - 1.0, w - inset * 2.0, each + 1.0, between(top, foot, y / h))
+    }
+}
+
+/// How wide half a shield is, as a share of its half, `t` of the way down.
+priv fn shield_half(t: f32) -> f32 {
+    if t < 0.5 { return 1.0 }
+    let u = (t - 0.5) / 0.5
+    1.0 - u * u * (0.55 + 0.45 * u)
+}
+
+priv fn shield(mut g: ui.canvas.Ctx, w: f32, h: f32, m: KeyMotion, disabled: bool) {
+    let red = m.style == 1u64
+    let (base_top, base_foot) = if disabled { (0x1b171bu32, 0x0e0c0fu32) } else if red { (0x7d1b1au32, 0x360a0cu32) } else { (0x2b252au32, 0x100d10u32) }
+    let p = m.press
+    let glow = m.open_glow
+    let top0 = rgb_mix(base_top, base_foot, p * 0.78)
+    let foot0 = rgb_mix(base_foot, rgb_mix(base_top, 0xffffffu32, 0.10), p * 0.42)
+    let top = rgb_mix(top0, 0xd2b67cu32, glow * 0.30)
+    let foot = rgb_mix(foot0, 0xffe3a0u32, glow * 0.24)
+    let rows = std.num.max<u64>((h / 1.5).to_u64(), 1u64)
+    let row_h = h / rows.to_f32()
+    for i in 0..rows {
+        let t = (i.to_f32() + 0.5) / rows.to_f32()
+        let half = w * 0.5 * shield_half(t)
+        let shade = between(top, foot, std.num.min<f32>(t + p * 0.35, 1.0))
+        let wash = ui.Color.over_srgb(shade, ink(0xffe3a0u32), glow * 0.20)
+        across(mut g, w * 0.5 - half, i.to_f32() * row_h - 0.5, half * 2.0, row_h + 0.5, wash)
+    }
+    // The shadow at the point closes as the shield sinks.
+    let shadow_h = std.num.max<f32>(h * 0.18 * (1.0 - 0.7 * p), 1.5)
+    let y_sh = h - shadow_h
+    for i in 0..3u64 {
+        let y = y_sh + shadow_h * i.to_f32() / 3.0
+        let t = key_clamp((y + 1.0) / h)
+        let half = w * 0.5 * shield_half(t)
+        let part = (h - y) / 3.0 + 0.5
+        across(mut g, w * 0.5 - half, y, half * 2.0, part, ui.Color.from_rgb(0x050304u32, 0.20 * (1.0 - 0.75 * p)))
+    }
+    let rim_tone = if disabled { 0x3b332au32 } else {
+        let base = if red { GILT } else { 0x94794bu32 }
+        let hover = rgb_mix(base, 0xfff0c0u32, m.hover_bright)
+        rgb_mix(hover, 0xfff0c0u32, glow * 0.55)
+    }
+    for (at, width, tone) in [(0.0f32, 3.0f32, if disabled { 0x050304u32 } else { 0x060405u32 }), (1.6, 1.4, rim_tone), (5.0, 0.8, if disabled { 0x332c24u32 } else { 0x54442bu32 })] {
+        let (cx, half, high) = (w * 0.5, w * 0.5 - at, h - at * 2.2)
+        let n = 13u64
+        for side in [0.0f32 - 1.0, 1.0f32] {
+            let last = ui.canvas.Pt.new(cx + side * half, at)
+            for i in 1..n + 1u64 {
+                // Straight for the upper half, then in short steps round to the point.
+                let t = 0.5 + (i.to_f32() - 1.0) / (n.to_f32() - 1.0) * 0.5
+                let next = ui.canvas.Pt.new(cx + side * half * shield_half(t), at + high * t)
+                g.line(last, next, ui.canvas.StrokeStyle { width, ink: ink(tone), caps: ui.CAP_ROUND })
+                last = next
+            }
+        }
+        g.line(ui.canvas.Pt.new(at, at), ui.canvas.Pt.new(w - at, at), ui.canvas.StrokeStyle { width, ink: ink(tone), caps: ui.CAP_ROUND })
+    }
+}
+
+/// Draws what the theme and the panels ask for by number.
+fn painted(mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    let (w, h) = (p.w, p.h)
+    if w <= 0.0 || h <= 0.0 { return true }
+    if p.painter == KEY {
+        let m = key_motion(p)
+        // A plain button is words alone.
+        if m.style == 0u64 { return true }
+        let strong = m.style == 2u64 && !p.disabled
+        let (base_top, base_foot) = if p.disabled { (0x181519u32, 0x131014u32) } else if strong { (0x962220u32, 0x540f11u32) } else { (0x332b30u32, 0x1b161au32) }
+        let dim = m.press
+        let top = rgb_mix(base_top, base_foot, dim * 0.78)
+        let foot = rgb_mix(base_foot, rgb_mix(base_top, 0xffffffu32, 0.12), dim * 0.50)
+        plate(mut g, w, h, 6.0, top, foot)
+        // The shadow closes and the light moves from the top edge to the foot as the plate sinks.
+        let shadow_h = 3.2 * (1.0 - 0.62 * dim)
+        across(mut g, 5.0, h - shadow_h - 1.0, w - 10.0, shadow_h, ui.Color.from_rgb(0x050304u32, 0.42 * (1.0 - 0.65 * dim)))
+        across(mut g, 7.0, 1.8, w - 14.0, 1.1, ui.Color.from_rgb(0xffffffu32, (0.10 + 0.08 * (1.0 - dim)) * (if p.disabled { 0.4 } else { 1.0 })))
+        across(mut g, 8.0, h - 2.7, w - 16.0, 1.0, ui.Color.from_rgb(GILT, 0.05 + 0.20 * dim))
+        let hv = if p.disabled { 0.0 } else { m.hover_bright }
+        if hv > 0.0 { across(mut g, 6.0, 2.0, w - 12.0, h - 4.0, ui.Color.from_rgb(GILT, 0.10 * hv)) }
+        rim(mut g, w, h, 6.0, 0.0, 2.0, ink(0x060405u32))
+        let rim_c = if p.disabled { 0x3b332au32 } else if strong { rgb_mix(0xc7a768u32, 0xfff0c0u32, hv) } else { rgb_mix(BRASS, 0xe8c680u32, hv) }
+        rim(mut g, w, h, 6.0, 1.6, 1.2, ink(rim_c))
+        if !p.disabled { plate_glint(mut g, w, h, 6.0, 1.6, m) }
+        if strong {
+            let u = key_clamp(m.spark_age / KEY_SPARK_SECS)
+            let jump = if m.spark_age < KEY_SPARK_SECS { 6.0 * std.f32.sin(3.1415927 * u) } else { 0.0 }
+            let shine = if m.spark_age < KEY_SPARK_SECS { rgb_mix(GILT, 0xfff5d0u32, std.f32.sin(3.1415927 * u)) } else { GILT }
+            diamond(mut g, 7.0 - jump, h * 0.5, 2.6, ink(shine))
+            diamond(mut g, w - 7.0 + jump, h * 0.5, 2.6, ink(shine))
+        }
+        if !p.disabled {
+            plate_glow(mut g, w, h, 6.0, m)
+            key_sparks(mut g, w, m)
+        }
+        key_rest(mut g, m)
+        return true
+    }
+    if p.painter == SLAB {
+        let m = key_motion(p)
+        let dim = m.press
+        let top = rgb_mix(0x211c21u32, 0x100d11u32, dim * 0.78)
+        let foot = rgb_mix(0x100d11u32, rgb_mix(0x211c21u32, 0xffffffu32, 0.10), dim * 0.42)
+        plate(mut g, w, h, 9.0, top, foot)
+        let shadow_h = 3.4 * (1.0 - 0.60 * dim)
+        across(mut g, 8.0, h - shadow_h - 1.0, w - 16.0, shadow_h, ui.Color.from_rgb(0x050304u32, 0.40 * (1.0 - 0.65 * dim)))
+        across(mut g, 10.0, 2.2, w - 20.0, 1.2, ui.Color.from_rgb(0xffffffu32, 0.045 + 0.06 * (1.0 - dim)))
+        across(mut g, 11.0, h - 3.2, w - 22.0, 1.0, ui.Color.from_rgb(GILT, 0.03 + 0.13 * dim))
+        rim(mut g, w, h, 9.0, 0.0, 2.6, ink(0x050304u32))
+        rim(mut g, w, h, 9.0, 1.9, 1.3, ink(rgb_mix(BRASS, GILT, m.hover_bright)))
+        rim(mut g, w, h, 9.0, 5.0, 0.8, ink(0x42362au32))
+        // The one over the map has a stone at its head; one of many has none.
+        if m.style == 0u64 {
+            fading(mut g, w * 0.5 - 8.0, w * 0.5 - 70.0, 1.9, GILT)
+            fading(mut g, w * 0.5 + 8.0, w * 0.5 + 70.0, 1.9, GILT)
+            stone(mut g, w * 0.5, 1.9, 6.5)
+        }
+        plate_glint(mut g, w, h, 9.0, 1.9, m)
+        if !p.disabled { plate_glow(mut g, w, h, 9.0, m) }
+        key_rest(mut g, m)
+        return true
+    }
+    if p.painter == VAULT {
+        plate(mut g, w, h, 14.0, 0x120f13u32, 0x120f13u32)
+        rim(mut g, w, h, 14.0, 0.6, 1.6, ink(0x957a4cu32))
+        rim(mut g, w, h, 14.0, 3.8, 0.8, ink(0x4a3c2au32))
+        return true
+    }
+    if p.painter == STUD {
+        fading(mut g, w * 0.5 - 12.0, w * 0.5 - 96.0, h * 0.5, GILT)
+        fading(mut g, w * 0.5 + 12.0, w * 0.5 + 96.0, h * 0.5, GILT)
+        stone(mut g, w * 0.5, h * 0.5, 7.0)
+        return true
+    }
+    if p.painter == SHIELD {
+        let m = key_motion(p)
+        shield(mut g, w, h, m, p.disabled)
+        if !p.disabled {
+            shield_glow(mut g, w, h, m)
+            shield_glint(mut g, w, h, m)
+        }
+        key_rest(mut g, m)
+        return true
+    }
+    if p.painter == BEAM {
+        across(mut g, 0.0, 0.0, w, h, ink(0x070506u32))
+        across(mut g, 1.0, 1.0, w - 2.0, h - 2.0, ink(0x1d181cu32))
+        across(mut g, 1.0, 1.0, w - 2.0, 1.0, ink(BRASS))
+        across(mut g, 1.0, h - 2.0, w - 2.0, 1.0, ink(0x4a3c2au32))
+        for x in [0.0f32, w] { diamond(mut g, x, h * 0.5, h * 0.9, ink(0x070506u32)); diamond(mut g, x, h * 0.5, h * 0.9 - 1.6, ink(BRASS)); diamond(mut g, x, h * 0.5, h * 0.9 - 3.6, ink(0x1d181cu32)) }
+        return true
+    }
+    if p.painter == RING {
+        // The share runs on by the clock between draws (`p.since` since its index was set), and one builder more rings
+        // the ring in a short jolt. A ring that stands still long enough rests until its index is another.
+        let nobody = (p.index & 1u64) == 1u64
+        let share0 = ((p.index >> 1u64) & 1023u64).to_f32()
+        let rate = ((p.index >> 15u64) & 4294967295u64).to_f32() / 1000.0
+        // While the clock is held still, as in power save, `since` is very long and nothing runs on: the arc stands at
+        // the share the last draw gave it.
+        let since = if p.t > 0.0 { p.since } else { 0.0 }
+        let full = std.num.min<f32>(share0 + rate * since, 1000.0)
+        let hands = (p.index >> 11u64) & 15u64
+        let had = (p.was >> 11u64) & 15u64
+        let jolt = if hands > had && since > 0.0 && since < JOLT { std.f32.sin(3.1415927 * since / JOLT) } else { 0.0 }
+        if (rate <= 0.0 || full >= 1000.0) && since > JOLT { g.rest() }
+        let (cx, cy) = (w * 0.5, h * 0.5)
+        let r = (std.num.min<f32>(w, h) * 0.5 - 2.5) * (1.0 + 0.16 * jolt)
+        g.line(ui.canvas.Pt.new(cx, cy), ui.canvas.Pt.new(cx + 0.01, cy), ui.canvas.StrokeStyle { width: r * 2.0 + 4.0, ink: ui.Color.from_rgb(DEEP, 0.9), caps: ui.CAP_ROUND })
+        let around = 60u64
+        let each = 1000.0 / around.to_f32()
+        for i in 0..around {
+            let (a, b) = (i.to_f32() / around.to_f32() * 6.2831853, (i + 1u64).to_f32() / around.to_f32() * 6.2831853)
+            // How much of this piece is full: the leading one is so much of its length, so the arc runs without steps.
+            let part = std.num.clamp<f32>((full - i.to_f32() * each) / each, 0.0, 1.0)
+            if part > 0.0 {
+                let e = a + (b - a) * part
+                g.line(ui.canvas.Pt.new(cx + std.f32.sin(a) * r, cy - std.f32.cos(a) * r), ui.canvas.Pt.new(cx + std.f32.sin(e) * r, cy - std.f32.cos(e) * r), ui.canvas.StrokeStyle { width: 3.6 + 0.8 * jolt, ink: ink(GILT), caps: ui.CAP_ROUND })
+            }
+            if part < 1.0 {
+                let s0 = a + (b - a) * part
+                g.line(ui.canvas.Pt.new(cx + std.f32.sin(s0) * r, cy - std.f32.cos(s0) * r), ui.canvas.Pt.new(cx + std.f32.sin(b) * r, cy - std.f32.cos(b) * r), ui.canvas.StrokeStyle { width: 1.6, ink: ink(if nobody { BLOOD } else { 0x4a3c2au32 }), caps: ui.CAP_ROUND })
+            }
+        }
+        return true
+    }
+    if p.painter == RINGBURST {
+        // The ring of a work just done, on its way out: two rings of gold, the inner one brighter.
+        let (cx, cy) = (w * 0.5, h * 0.5)
+        let r = std.num.min<f32>(w, h) * 0.5 - 5.0
+        let at = ui.canvas.Pt.new(cx, cy)
+        g.arc(at, r, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 5.2, ink: ui.Color.from_rgb(0x050304u32, 0.5), caps: ui.CAP_ROUND })
+        g.arc(at, r, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 3.0, ink: ink(GILT), caps: ui.CAP_ROUND })
+        g.arc(at, r - 7.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.4, ink: ui.Color.from_rgb(0xffe6a8u32, 0.9), caps: ui.CAP_ROUND })
+        return true
+    }
+    if p.painter == CREST {
+        let dead = (p.index >> 24u64) & 1u64 == 1u64
+        let own = if dead { rgb_mix((p.index & 0xFFFFFFu64).to_u32(), 0x1a171au32, 0.72) } else { (p.index & 0xFFFFFFu64).to_u32() }
+        // Its edge of brass, a dark line, and the field: lighter at the head, the sinister half in shade.
+        for (inset, top, foot) in [(0.0f32, 0x050304u32, 0x050304u32), (1.2f32, if dead { 0x4a3c2au32 } else { GILT }, if dead { 0x2c241au32 } else { BRASS }), (2.8f32, 0x0c090bu32, 0x0c090bu32), (3.8f32, rgb_mix(own, 0xffffffu32, 0.16), rgb_mix(own, 0x000000u32, 0.34))] {
+            let (sw, sh) = (w - 2.0 * inset, h - 2.0 * inset)
+            let y = 0.0f32
+            while y < sh {
+                let one = std.num.min<f32>(1.0, sh - y)
+                let t = key_clamp(y / sh)
+                let half = sw * 0.5 * shield_half(t)
+                across(mut g, w * 0.5 - half, inset + y, 2.0 * half, one + 0.3, ink(rgb_mix(top, foot, t)))
+                if inset > 3.0 { across(mut g, w * 0.5, inset + y, half, one + 0.3, ui.Color.from_rgb(0x000000u32, 0.20)) }
+                y += 1.0
+            }
+        }
+        if dead {
+            for (x0, y0, x1, y1) in [(0.62f32, 0.05f32, 0.44f32, 0.34f32), (0.44f32, 0.34f32, 0.58f32, 0.52f32), (0.58f32, 0.52f32, 0.46f32, 0.90f32)] {
+                g.line(ui.canvas.Pt.new(w * x0, h * y0), ui.canvas.Pt.new(w * x1, h * y1), ui.canvas.StrokeStyle { width: 2.2, ink: ink(0x050304u32), caps: ui.CAP_ROUND })
+            }
+        }
+        return true
+    }
+    if p.painter == GLINT {
+        // A four-pointed glint of gold, pale at its heart.
+        let (cx, cy, a) = (w * 0.5, h * 0.5, std.num.min<f32>(w, h) * 0.5 - 1.5)
+        diamond(mut g, cx, cy, a * 1.4 + 2.4, ui.Color.from_rgb(0x050304u32, 0.5))
+        diamond(mut g, cx, cy, a * 1.4, ink(GILT))
+        diamond(mut g, cx, cy, a * 0.8, ink(0xfff0bcu32))
+        disc(mut g, cx, cy, a * 0.26, ink(0xfffcf0u32))
+        return true
+    }
+    if p.painter == ORB || p.painter == PEG {
+        let m = key_motion(p)
+        let (cx, cy) = (w * 0.5, h * 0.5)
+        let r = std.num.min<f32>(w, h) * 0.5 - (if p.painter == PEG { 15.0 } else { 4.0 })
+        let press = m.press
+        let hover = m.hover_bright
+        let disc_size = std.num.max<f32>(r, 0.0)
+        let sh_off = 1.5 * (1.0 - 0.75 * press)
+        let sh_alpha = 0.55 * (1.0 - 0.65 * press)
+        disc(mut g, cx, cy + sh_off, disc_size + 2.0, ui.Color.from_rgb(0x050304u32, sh_alpha))
+        let rim_c = rgb_mix(BRASS, GILT, std.num.max<f32>(hover, press * 0.85))
+        disc(mut g, cx, cy, disc_size, ink(rim_c))
+        disc(mut g, cx, cy, std.num.max<f32>(disc_size - 1.6, 0.0), ink(0x0a080bu32))
+        let inner_base = if p.painter == PEG { GILT } else if m.style == 1u64 { 0x7d1b1au32 } else { 0x2b252au32 }
+        let inner_press = if p.painter == PEG { GILT } else { 0x540f11u32 }
+        let inner = rgb_mix(inner_base, inner_press, if p.painter == PEG { 0.0 } else { press * 0.85 })
+        disc(mut g, cx, cy, std.num.max<f32>(disc_size - 3.0, 0.0), ink(inner))
+        if p.painter == ORB && disc_size > 7.0 && !p.disabled {
+            let hi = 0.10 * (1.0 - press)
+            if hi > 0.0 { g.arc(ui.canvas.Pt.new(cx, cy), disc_size - 5.0, -2.5, -0.7, ui.canvas.StrokeStyle { width: 1.2, ink: ui.Color.from_rgb(0xffffffu32, hi), caps: ui.CAP_ROUND }) }
+            let lo = 0.04 + 0.14 * press
+            g.arc(ui.canvas.Pt.new(cx, cy), disc_size - 4.2, 0.6, 2.4, ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(GILT, lo), caps: ui.CAP_ROUND })
+        }
+        if !p.disabled {
+            disc_glow(mut g, cx, cy, disc_size, m)
+            disc_glint(mut g, cx, cy, std.num.max<f32>(disc_size - 0.8, 0.0), m)
+        }
+        key_rest(mut g, m)
+        return true
+    }
+    if p.painter == RULE {
+        // From the side the words are on, which `index` says, out to the edge.
+        let (near, far) = if p.index == 0u64 { (w, 0.0f32) } else { (0.0f32, w) }
+        fading(mut g, near, far, h * 0.5, 0x9c8050u32)
+        diamond(mut g, near, h * 0.5, 2.4, ink(GILT))
+        return true
+    }
+    false
+}

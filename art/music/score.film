@@ -1,0 +1,198 @@
+/// The players of the game's music: reads the notes `score.mjs` wrote and plays them with bloodshot's own strings,
+/// choir, horns, drums, bells and plucked strings, in one hall, into a WAV. Nothing in it is a recording.
+///
+///     score NOTES OUT.wav
+///
+/// The first line of NOTES is `secs hall_secs hall_db lufs peak`; every other one is a note:
+/// `player start crest end hz level_db pan a b`, times in seconds. What `a` and `b` say is up to the player.
+namespace bloodshot.score
+
+/// The voices that are not in bloodshot's own ensemble are written here, sample by sample.
+priv const SR: f64 = 48000.0
+
+priv fn db(x: f64) -> f64 { std.f64.pow(10.0, x / 20.0) }
+priv fn sides(pan: f64) -> (f64, f64) {
+    let a = (audio.clamp_f64(pan, -1.0, 1.0) + 1.0) * 0.25 * std.f64.PI
+    (std.f64.cos(a), std.f64.sin(a))
+}
+priv fn ns(s: f64) -> u64 { (s * 1.0e9).to_u64() }
+
+struct Note { who: str, start: f64, crest: f64, end: f64, hz: f64, level: f64, pan: f64, a: f64, b: f64 }
+
+priv fn swell(n: Note) -> bloodshot.Swell {
+    bloodshot.Swell { start_s: n.start, crest_s: n.crest, end_s: n.end, hz: n.hz, level_db: n.level.to_f32(), pan: n.pan.to_f32() }
+}
+
+/// A gut string that is plucked: `a` how short it is held (0 rings on), `b` how bright.
+priv fn pluck(mut tr: audio.sfx.Track, n: Note, seed: u64) {
+    let p = audio.PluckVoice.new()
+    p.trigger(n.hz.to_f32(), 1.0, n.pan.to_f32(), n.a.to_f32(), 0.19, n.b.to_f32(), 0.0, seed)
+    let g = db(n.level).to_f32()
+    let first = (n.start * SR).to_u64()
+    let total = tr.samples.len() / 2u64
+    // As long as the string rings.
+    let open = 1.0 - audio.clamp_f64(n.a, 0.0, 1.0)
+    let many = ((0.14 + 4.10 * open * open) * 1.25 * SR).to_u64()
+    for i in 0..many {
+        if first + i >= total { break }
+        let (l, r) = p.step()
+        let k = (first + i) * 2u64
+        tr.samples[k] = tr.samples[k] + l * g
+        tr.samples[k + 1u64] = tr.samples[k + 1u64] + r * g
+    }
+}
+
+/// Pipes: an organ's stops when `b` is 0, a wooden flute with its breath when it is 1. `a` is how many stops are drawn.
+priv fn pipes(mut tr: audio.sfx.Track, n: Note, seed: u64) {
+    let (gl, gr) = sides(n.pan)
+    let g = db(n.level)
+    let first = (n.start * SR).to_u64()
+    let total = tr.samples.len() / 2u64
+    let many = ((n.end - n.start) * SR).to_u64()
+    let flute = n.b > 0.5
+    let ratio: [f64; 7] = [0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0]
+    let organ: [f64; 7] = [0.30, 1.0, 0.62, 0.22, 0.34, 0.12, 0.14]
+    let wood: [f64; 7] = [0.0, 1.0, 0.16, 0.10, 0.03, 0.0, 0.0]
+    let phase: [f64; 7] = [0.0, 0.1, 0.23, 0.41, 0.57, 0.73, 0.88]
+    let rise: f64 = if flute { 0.07 } else { 0.05 }
+    let fall: f64 = if flute { 0.14 } else { 0.18 }
+    let long = many.to_f64() / SR
+    let rng = seed
+    let breath = 0.0f64
+    let low = 0.0f64
+    for i in 0..many {
+        if first + i >= total { break }
+        let t = i.to_f64() / SR
+        let up = audio.clamp_f64(t / rise, 0.0, 1.0)
+        let down = audio.clamp_f64((long - t) / fall, 0.0, 1.0)
+        let env = up * up * (3.0 - 2.0 * up) * down * down * (3.0 - 2.0 * down)
+        // A flute's tone wavers once it stands; an organ's wind only shivers.
+        let shake = if flute { 0.0045 * audio.clamp_f64((t - 0.25) / 0.5, 0.0, 1.0) * std.f64.sin(std.f64.TAU * 4.9 * t) } else { 0.0007 * std.f64.sin(std.f64.TAU * 3.1 * t + n.hz) }
+        let sum = 0.0f64
+        for k in 0..7u64 {
+            let amp = if flute { wood[k] } else if k.to_f64() < n.a + 1.0 { organ[k] } else { 0.0 }
+            let hz = n.hz * ratio[k] * (1.0 + shake)
+            if amp == 0.0 || hz > 9000.0 { continue }
+            phase[k] = phase[k] + hz / SR
+            phase[k] = phase[k] - std.f64.floor(phase[k])
+            sum += amp * std.f64.sin(std.f64.TAU * phase[k])
+        }
+        let noise = audio.rng_bipolar(mut rng).to_f64()
+        breath += 0.16 * (noise - breath)
+        low += 0.03 * (breath - low)
+        let chiff = (breath - low) * (if flute { 0.30 + 0.9 * std.f64.exp(0.0 - t * 22.0) } else { 0.25 * std.f64.exp(0.0 - t * 30.0) })
+        let y = (sum * 0.42 + chiff) * env * g
+        let j = (first + i) * 2u64
+        tr.samples[j] = tr.samples[j] + (y * gl).to_f32()
+        tr.samples[j + 1u64] = tr.samples[j + 1u64] + (y * gr).to_f32()
+    }
+}
+
+/// Breath and hiss that swells and is gone: wind, a riser, a cymbal rubbed. `a` where its band ends, of where it begins.
+priv fn wind(mut tr: audio.sfx.Track, n: Note, seed: u64) {
+    let (gl, gr) = sides(n.pan)
+    let g = db(n.level)
+    let first = (n.start * SR).to_u64()
+    let total = tr.samples.len() / 2u64
+    let many = ((n.end - n.start) * SR).to_u64()
+    let crest = (n.crest - n.start) / (n.end - n.start)
+    let rng = seed
+    let (s1, s2) = (0.0f64, 0.0f64)
+    for i in 0..many {
+        if first + i >= total { break }
+        let u = i.to_f64() / many.to_f64()
+        let env = if u < crest { let x = u / crest; x * x } else { let x = (1.0 - u) / (1.0 - crest); x * x }
+        let hz = n.hz * std.f64.pow(if n.a > 0.0 { n.a } else { 1.0 }, u) * (1.0 + 0.10 * std.f64.sin(u * 23.0 + n.hz))
+        let f = 2.0 * std.f64.sin(std.f64.PI * audio.clamp_f64(hz, 20.0, 9000.0) / SR)
+        let x = audio.rng_bipolar(mut rng).to_f64()
+        let high = x - s1 - 0.55 * s2
+        s2 += f * high
+        s1 += f * s2
+        let y = s2 * env * g
+        let j = (first + i) * 2u64
+        tr.samples[j] = tr.samples[j] + (y * gl).to_f32()
+        tr.samples[j + 1u64] = tr.samples[j + 1u64] + (y * gr).to_f32()
+    }
+}
+
+priv fn vowel(x: f64) -> audio.Vowel {
+    if x < 0.5 { .A } else if x < 1.5 { .E } else if x < 2.5 { .I } else if x < 3.5 { .O } else { .U }
+}
+
+/// What each player is brought up or down by, so that the same number is about as loud from all of them.
+priv fn trim(who: str) -> f64 {
+    if who == "bell" { 13.0 } else if who == "iron" { 30.0 } else if who == "glass" { 19.0 } else if who == "wood" { 27.0 }
+    else if who == "skin" { 13.0 } else if who == "wind" { 13.0 } else if who == "drum" { 0.0 - 4.0 } else { 0.0 }
+}
+
+priv fn play(mut e: bloodshot.Ensemble, given: Note, seed: u64) {
+    let n = Note { who: given.who.clone(), start: given.start, crest: given.crest, end: given.end, hz: given.hz, level: given.level + trim(given.who), pan: given.pan, a: given.a, b: given.b }
+    let s = swell(n)
+    let gain = db(n.level)
+    let pan = n.pan.to_f32()
+    if n.who == "bow" { e.bow(s) }
+    else if n.who == "sing" { e.sing(s, vowel(n.a), vowel(n.b)) }
+    else if n.who == "horn" { e.brass(s, n.a.to_f32(), n.b.to_f32()) }
+    else if n.who == "bronze" { e.bronze(s) }
+    else if n.who == "drum" { e.drum(n.start, n.hz.to_f32(), n.a.to_f32(), n.level.to_f32()) }
+    else if n.who == "pluck" { pluck(mut e.track, n, seed) }
+    else if n.who == "pipe" { pipes(mut e.track, n, seed) }
+    else if n.who == "wind" { wind(mut e.track, n, seed) }
+    else if n.who == "bell" { e.track.strike(ns(n.start), .Bell, n.hz, n.a * 1000.0, n.b, pan, gain) }
+    else if n.who == "iron" { e.track.strike(ns(n.start), .Metal, n.hz, n.a * 1000.0, n.b, pan, gain) }
+    else if n.who == "glass" { e.track.strike(ns(n.start), .Glass, n.hz, n.a * 1000.0, n.b, pan, gain) }
+    else if n.who == "wood" { e.track.strike(ns(n.start), .Wood, n.hz, n.a * 1000.0, n.b, pan, gain) }
+    else if n.who == "skin" { e.track.strike(ns(n.start), .Felt, n.hz, n.a * 1000.0, n.b, pan, gain) }
+    else if n.who == "gong" { e.track.add_bronze_gong(ns(n.start), gain) }
+}
+
+/// Takes `less` of what lies under 110 Hz and adds `more` of what lies over 2.4 kHz.
+priv fn tilt(mut samples: Vec<f32>, less: f64, more: f64) {
+    let (a, b) = (1.0 - std.f64.exp(0.0 - std.f64.TAU * 110.0 / SR), 1.0 - std.f64.exp(0.0 - std.f64.TAU * 2400.0 / SR))
+    let low: [f64; 4] = [0.0; 4]
+    let mid: [f64; 2] = [0.0; 2]
+    for i in 0..samples.len() {
+        let c = i % 2u64
+        let x = samples[i].to_f64()
+        low[c] = low[c] + a * (x - low[c])
+        low[c + 2u64] = low[c + 2u64] + a * (low[c] - low[c + 2u64])
+        mid[c] = mid[c] + b * (x - mid[c])
+        samples[i] = (x - less * low[c + 2u64] + more * (x - mid[c])).to_f32()
+    }
+}
+
+priv fn number(parts: Vec<str>, i: u64) -> f64 { if i < parts.len() { std.num.parse_f64(parts[i]) ?? 0.0 } else { 0.0 } }
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let args = std.os.args()
+        if args.len() < 2u64 { return 2u8 }
+        let text: Option<str> = try std.sys.Fs.read_text(args[args.len() - 2u64])
+        let .Some(text) = text else { return 3u8 }
+        let head: Vec<str> = []
+        let e = bloodshot.Ensemble.new(ns(1.0))
+        let k = 0u64
+        for line in text.lines() {
+            let parts: Vec<str> = [p.clone() for p in line.split(" ")]
+            if head.len() == 0u64 { head = parts; e = bloodshot.Ensemble.new(ns(number(head, 0u64))); continue }
+            if parts.len() < 7u64 { continue }
+            k += 1u64
+            let n = Note { who: parts[0].clone(), start: number(parts, 1u64), crest: number(parts, 2u64), end: number(parts, 3u64), hz: number(parts, 4u64), level: number(parts, 5u64), pan: number(parts, 6u64), a: number(parts, 7u64), b: number(parts, 8u64) }
+            play(mut e, n, k * 7919u64 + 13u64)
+        }
+        let hall = (move e).hall_with_tail(number(head, 1u64).to_f32(), number(head, 2u64).to_f32())
+        // Phones have no low end and little ears: what is under 110 Hz gives way, and what is over 2.4 kHz comes forward.
+        tilt(mut hall.samples, 0.42, 0.75)
+        // For weighing one player against another: as it was played, and quiet enough not to clip.
+        if number(head, 3u64) > 50.0 {
+            for i in 0..hall.samples.len() { hall.samples[i] = audio.clamp_f32(hall.samples[i] * 0.1, -1.0, 1.0) }
+            let raw = (move hall).to_buffer()
+            let done: Option<()> = try bloodshot.write_wav_i16(args[args.len() - 1u64], raw)
+            return if done is .None { 4u8 } else { 0u8 }
+        }
+        let out = (move hall).master_clean(number(head, 3u64).to_f32(), number(head, 4u64).to_f32())
+        let done: Option<()> = try bloodshot.write_wav_i16(args[args.len() - 1u64], out)
+        if done is .None { return 4u8 }
+    }
+    0u8
+}

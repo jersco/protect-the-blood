@@ -37,18 +37,20 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 
 ## Music
 
-| Mood | Track | Author | Licence | Page |
-|---|---|---|---|---|
-| Day | Angevin | Kevin MacLeod | CC-BY 4.0 | https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1200110 |
-| Day | Medieval: The Bard's Tale | RandomMind | CC0 1.0 | https://opengameart.org/content/medieval-the-bards-tale |
-| Night | Ossuary 6 - Air | Kevin MacLeod | CC-BY 4.0 | https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1500048 |
-| Night | Ancient caverns | congusbongus | CC0 1.0 | https://opengameart.org/content/ancient-caverns-horror-ambient-loop |
-| Night | Cathedral in the forest | congusbongus | CC0 1.0 | https://opengameart.org/content/cathedral-in-the-forest-ambient-loop |
-| Battle | Epic March Loop | Eldritch Grim | CC0 1.0 | https://opengameart.org/content/epic-march-loop |
-| Battle | Medieval: Battle | RandomMind | CC0 1.0 | https://opengameart.org/content/medieval-battle |
-| Battle | Five Armies | Kevin MacLeod | CC-BY 4.0 | https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100875 |
+All of it is our own: written as notes in `art/music/songs.mjs` (a piece for each thing the game is about) and
+`art/music/cues.mjs` (the short calls), and played by the strings, choir, horns, drums, bells and lutes of
+[bloodshot](https://github.com/anomalyco/bloodshot), which works every sound out and has no recordings. The one old tune in
+it is the "Dies irae", from the 13th century. `sh art/music/score.sh WORK [NAME …]` plays it into `assets/music` and
+`assets/calls`; `music.blood` says when a piece is played, `calls.blood` when a call is.
 
-The tracks are AAC conversions of the originals, in `assets/music`. The licence texts and credits are in
-`assets/licenses/music.txt`.
+| Played | Pieces |
+|---|---|
+| When the game opens | `realm` |
+| Over your town, by the hour and the season | `day-1` `day-2` `winter` `dusk` `night-1` `night-2` |
+| By the place under the eye | `wild` `foreign` (another king's town) `hall` (inside a house) |
+| When they are on their way to you | `threat` |
+| In fights | `battle-1` `battle-2`, `siege` when your own town is stormed |
+| Led by your own hand | `stalk`, `duel` when somebody goes for you |
+| At the end of a king | `requiem` for yours, `crown` for the last alive |
 
 MIT licence. The typefaces have their own, in `assets/licenses`.

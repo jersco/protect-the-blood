@@ -72,17 +72,20 @@ priv fn day_breaks(at: u64) -> bool { let hour = hour_of(at); hour >= COCKCROW &
 /// Seconds between two rounds of a fight with them, and the most rounds there are.
 pub const BOUT: u64 = 60u64
 const BOUTS: u64 = 280u64
-/// Into how many rounds what soldiers and people deal is spread, and what the beasts do: a soldier and a wolf are at it for a
-/// quarter of a minute.
-const BLOWS: u64 = 26u64
-const BITES: u64 = 34u64
+/// Into how many rounds what soldiers and people deal is spread, and what the beasts do: a soldier and a wolf are at it for
+/// about twenty seconds.
+const BLOWS: u64 = 38u64
+const BITES: u64 = 50u64
 /// The same for what they do to a wall.
 priv const CLAWS: u64 = 80u64
 /// And for what menders take back.
-priv const TENDED: u64 = 3u64
+priv const TENDED: u64 = 4u64
 /// So many of the people get at one of them at once, and at a troll.
 priv const KNOT: u64 = 3u64
 priv const CROWD: u64 = 8u64
+/// In so many rounds those who are among the houses catch one of the people, and others are done with what they came for.
+priv const HUNTS: u64 = 5u64
+priv const LOOTS: u64 = 10u64
 /// How far a lair may be for those in it to come, in tiles as a square is measured.
 const ROAMS: u64 = 80u64
 /// How near soldiers must be to be in it, in the open.
@@ -387,7 +390,9 @@ priv fn World.looks_about(mut w: World, land: Land, k: u64) {
     if w.hordes[k].prey is .Some(_) { if n == 0u64 { w.falls_to(k, false) } else if !w.thinks_again(land, k) { w.stride_on(land, k) }; return }
     if n == 0u64 || there <= HEARTH {
         if w.goes_for_house(land, k) { return }
-        w.ravage(land, k, .None)
+        w.hordes[k].prey = .Some(w.fire_tile(land, town))
+        w.hordes[k].way = []
+        w.falls_to(k, false)
         return
     }
     w.stride_on(land, k)
@@ -441,8 +446,7 @@ priv fn World.gnaw(mut w: World, land: Land, k: u64, at: (u64, u64)) {
     let (most, rounds) = w.hordes[k].beast.wrecks()
     if day_breaks(w.now) { w.slinks_off(land, k); return }
     w.hordes[k].gnawed += 1u64
-    // Those at the fire have nothing to hide behind.
-    if at == w.towns[town].fire() { w.hordes[k].fighting = 0u64; w.ravage(land, k, .None); return }
+    if at == w.towns[town].fire() { w.hunt(land, k); return }
     let gone = true
     let kind = w.hordes[k].fell
     if w.towns[town].finished_at(at.0, at.1) is .Some(i) {
@@ -459,6 +463,20 @@ priv fn World.gnaw(mut w: World, land: Land, k: u64, at: (u64, u64)) {
     w.hordes[k].prey = .None
     if w.hordes[k].razed < most && w.goes_for_house(land, k) { return }
     w.ravage(land, k, kind)
+}
+
+/// A round of theirs at the fire: now and then they catch somebody who has not got away yet, until the doors are shut.
+priv fn World.hunt(mut w: World, land: Land, k: u64) {
+    let (town, beast) = (w.hordes[k].town, w.hordes[k].beast)
+    let long = w.now.saturating_sub(w.hordes[k].fighting) / BOUT
+    if beast.hunts() && !w.shut_in(k) && long % HUNTS == 0u64 && w.lose_villager(land, town) { w.hordes[k].folk += 1u64 }
+    if long >= LOOTS && (!beast.hunts() || w.shut_in(k)) || long >= LOOTS * 3u64 {
+        w.hordes[k].fighting = 0u64
+        w.ravage(land, k, .None)
+        return
+    }
+    w.hordes[k].since = w.now
+    w.hordes[k].next = w.now + BOUT
 }
 
 /// The towers in reach, half of whose arrows find nobody from high up, and the bows of companies near by shoot at them as they come, for so many seconds. Answers whether that was the last of them.
@@ -542,7 +560,7 @@ priv fn World.horde_round(mut w: World, land: Land, k: u64) {
     w.earns(town, foes, arms, gone)
     let blow = w.hordes[k].many * w.hordes[k].deals() * theirs * 10u64
     let clawed = blow / CLAWS
-    blow = blow * reach(w.hordes[k].many) / 100u64 / BITES
+    blow = blow * reach(w.hordes[k].many) / 100u64 * beast.bites() / 100u64 / BITES
     // Beasts in ice bite nobody.
     blow = blow * foes.numbs_of(w.hordes[k].many) / 100u64
     let all = foes.total() + folk
@@ -658,14 +676,15 @@ priv fn Beast.grabs(b: Beast, at: Option<Kind>, r: Res) -> u64 {
 }
 
 /// Nobody stopped them where they came to, `at` a building or among the people. Wolves and the dead take villagers, outlaws
-/// what lies there. Four villagers always get away.
+/// what lies there. Four villagers always get away, and once a few have fallen the rest have shut their doors.
 fn World.ravage(mut w: World, land: Land, k: u64, at: Option<Kind>) {
     let (town, beast, many) = (w.hordes[k].town, w.hordes[k].beast, w.hordes[k].many)
     w.towns[town].settle(w.now)
-    let victims = match beast { .Outlaw => 0u64, .Troll => 1u64, _ => std.num.min<u64>((many + 1u64) / if at is .None { 2u64 } else { 3u64 }, if at is .None { 6u64 } else { 3u64 }) }
+    // Whoever was at work in the house they broke down.
+    let victims = if at is .Some(_) && beast.hunts() && !w.shut_in(k) { 1u64 } else { 0u64 }
     // Those who fell as they stood up to them are dead too.
     let killed = w.hordes[k].folk
-    for _ in 0..victims { if w.lose_villager(land, town) { killed += 1u64 } }
+    for _ in 0..victims { if w.lose_villager(land, town) { killed += 1u64; w.hordes[k].folk += 1u64 } }
     // Whoever saw it is afraid.
     w.towns[town].mood = w.towns[town].mood.saturating_sub(3u64 + 2u64 * killed)
     let loot = Goods {}

@@ -1,0 +1,188 @@
+/// The ghost of what is being placed, the board lit under it, and what is seen through around them.
+namespace realm
+
+/// Seconds what is held takes from one lot to another (as in solids.part.wgsl.txt), how high over the ground it is, and
+/// how long it shakes where it may not go; and the time in which what was put down can be taken back.
+priv const GLIDE: f32 = 0.085f32
+priv const HELD_UP: f32 = 5.0f32
+priv const SHAKE: f32 = 0.30f32
+const TAKE_BACK: i64 = 8000i64
+
+/// What lies on the ground counts as near enough for no hill to cut it: a lot does so much less, so that what is held
+/// over it hides it.
+priv const UNDERFOOT: f32 = -26.0f32
+
+/// The map's sprites with the board on it: what stands before a lot is seen through, and what is coming together does so.
+fn App.stepped_back(s: App, mut v: ui.View<Msg>, calm: bool) -> (life.World, Vec<(u64, f32)>) {
+    let w = s.map.world
+    let lots: Vec<rules.Lot> = if s.hand.placing is .Some(p) { p.lots() } else { [] }
+    // The boxes before the eye, in the world's points, of the ground before each lot.
+    let turn = life.Round.of(if s.map.under.view is .Some(v) { v.turn } else { 0.0 })
+    let before: Vec<ui.Rect> = []
+    for lot in lots {
+        let (left, top, right, bottom) = (std.f32.MAX, std.f32.MAX, 0.0f32 - std.f32.MAX, 0.0f32 - std.f32.MAX)
+        for (cx, cy) in [(lot.x0, lot.y0), (lot.x0, lot.y1), (lot.x1, lot.y0), (lot.x1, lot.y1)] {
+            let (px, py) = s.map.frame.place(cx.to_f32(), cy.to_f32())
+            let (x, y) = turn.on(px, py)
+            left = std.num.min<f32>(left, x); right = std.num.max<f32>(right, x)
+            top = std.num.min<f32>(top, y); bottom = std.num.max<f32>(bottom, y)
+        }
+        before.push(ui.Rect { x: left - 34.0, y: top - 6.0, w: right - left + 68.0, h: bottom - top + 64.0 })
+    }
+    let faint: Vec<(u64, f32)> = []
+    if before.len() > 0u64 || !calm && s.builds.raising.len() > 0u64 {
+        for i in s.map.ground..w.sprites.len() {
+            if !calm && s.map.stands[i - s.map.ground] is .Building(t, k) && s.is_raising(t, k) { faint.push((i, 0.0)); continue }
+            let sp = w.sprites[i]
+            let (sx, sy) = turn.on(sp.x, sp.y)
+            // What will be felled for it, and what is held itself, do not stand there meanwhile.
+            if s.hand.placing is .Some(p) {
+                if s.map.stands[i - s.map.ground] is .Wild(tile) && show.on_lots(lots, tile % s.map.frame.size, tile / s.map.frame.size) { faint.push((i, 0.0)); continue }
+                if p.moving is .Some(k) && s.map.stands[i - s.map.ground] is .Building(t, n) && t == s.world().me && n == k { faint.push((i, 0.0)); continue }
+            }
+            for r in before { if r.contains(sx, sy) { faint.push((i, 0.3)); break } }
+        }
+    }
+    let walks: Vec<life.Walk> = Vec.with_capacity<life.Walk>(w.walks.len())
+    for x in w.walks { walks.push(x) }
+    let cuts: Vec<life.Cut> = Vec.with_capacity<life.Cut>(w.cuts.len())
+    for x in w.cuts { cuts.push(x) }
+    let bends: Vec<life.Bend> = Vec.with_capacity<life.Bend>(w.bends.len())
+    for x in w.bends { bends.push(x) }
+    let out = life.World { wide: w.wide, high: w.high, walks, cuts, bends }
+    if !calm { s.raise_in(mut v, mut out) }
+    if s.hand.placing is .Some(p) { s.hold_in(mut v, mut out, p, lots, calm) }
+    (out, faint)
+}
+
+/// What is held as the graphics chip has it: when it set off for the lot it is over, how far from there, and whether it
+/// shakes since.
+@derive(Copy)
+priv struct InHand { begun: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0, shaking: bool = false }
+
+/// Asked for once in each draw with a board: it remembers where the lots were, so that what is held sets off from where
+/// it is seen, however quickly it is told to go on.
+fn App.held<Msg>(s: App, mut v: ui.View<Msg>, p: Placing, calm: bool) -> InHand {
+    let kept = v.kept("glide", 8u64)
+    // As the door's clock has it.
+    let now = (v.now() % 3600.0).to_f32()
+    let (tx, ty) = (p.from.0.to_f32(), p.from.1.to_f32())
+    let shakes = s.builds.shakes.to_f32()
+    if kept[5u64] == 0.0 {
+        kept[0u64] = tx; kept[1u64] = ty; kept[2u64] = 0.0; kept[3u64] = 0.0; kept[4u64] = now - 1.0; kept[5u64] = 1.0
+        kept[6u64] = shakes; kept[7u64] = now - 1.0
+    } else if kept[0u64] != tx || kept[1u64] != ty {
+        let left = 1.0 - ui.clamp01((now - kept[4u64]) / GLIDE)
+        let rest = left * left * left
+        let (ax, ay) = s.map.frame.place(kept[0u64], kept[1u64])
+        let (bx, by) = s.map.frame.place(tx, ty)
+        kept[2u64] = kept[2u64] * rest + ax - bx; kept[3u64] = kept[3u64] * rest + ay - by; kept[4u64] = now
+        kept[0u64] = tx; kept[1u64] = ty
+    }
+    if kept[6u64] != shakes { kept[6u64] = shakes; kept[7u64] = now }
+    let shaking = !calm && now >= kept[7u64] && now - kept[7u64] < SHAKE
+    let held = if shaking { InHand { begun: kept[7u64], shaking } } else if calm { InHand {} } else { InHand { begun: kept[4u64], x: kept[2u64], y: kept[3u64] } }
+    // The land rests at half the pace; not while something is on its way under the hand.
+    if shaking || !calm && now - kept[4u64] < GLIDE + 0.02 { v.keep_drawing() }
+    v.keep("glide", move kept)
+    held
+}
+
+/// The buildings held, among what stands: whole, the right way round for the eye wherever it is, and red where they may
+/// not go. Each as it will stand there: of the town's age, with the look it is going to have.
+priv fn App.hold_in(s: App, mut v: ui.View<Msg>, mut out: life.World, p: Placing, lots: Vec<rules.Lot>, calm: bool) {
+    let town = s.town()
+    let f = s.map.frame
+    let g = s.held(mut v, p, calm)
+    let refused = s.refusals(p)
+    let good = 0u64
+    for i in 0..lots.len() {
+        let look = if p.moving is .Some(k) && k < town.buildings.len() { town.buildings[k].face() } else { rules.next_look(town.buildings.len() + good) }
+        let fine = refused[i] is .None
+        if fine { good += 1u64 }
+        let show.Pieces { cut, own, shadow, .. } = show.pieces(rules.Building { kind: p.kind, tx: lots[i].x0, ty: lots[i].y0 }, town.finish(p.kind, lots[i].x0, lots[i].y0), look, 3u64)
+        let (x, y) = show.lot_foot(f, lots[i])
+        let one = s.map.under.surface.stood(f, life.Sprite { cut, x, y, lift: HELD_UP, tint: if fine { ui.Color { r: 1.14, g: 1.14, b: 1.10, a: 1.0 } } else { ui.Color { r: 1.5, g: 0.42, b: 0.36, a: 1.0 } }
+            begun: g.begun, answers: if g.shaking { .Shakes } else { .Comes(g.x, g.y) } })
+        out.sprites.push(one)
+        if shadow is .Some(cast) {
+            let under: Vec<life.Sprite> = []
+            show.cast_shadow(mut under, cast, x, y)
+            for one in under { out.sprites.push(s.map.under.surface.stood(f, one)) }
+        }
+        if own is .Some(coat) { out.sprites.push(life.Sprite { cut: coat, x, y, lift: one.lift, tint: if fine { show.colour(s.world().me) } else { ui.Color { r: 0.7, g: 0.12, b: 0.10, a: 1.0 } } }) }
+    }
+}
+
+/// How far from the lots a tile of the board still shows, and how clearly at each step.
+priv const ROUND: u64 = 3u64
+priv const RIMS: [f32; 3] = [0.62, 0.36, 0.14]
+priv const SHUT: [f32; 3] = [0.24, 0.14, 0.06]
+
+priv fn App.board_world(s: App, p: Placing, lots: Vec<rules.Lot>, refused: Vec<Option<rules.Refused>>) -> life.World {
+    let f = s.map.frame
+    let sprites: Vec<life.Sprite> = []
+    let (x0, y0, x1, y1) = (f.size, f.size, 0u64, 0u64)
+    for l in lots {
+        x0 = std.num.min<u64>(x0, l.x0.saturating_sub(ROUND)); y0 = std.num.min<u64>(y0, l.y0.saturating_sub(ROUND))
+        x1 = std.num.max<u64>(x1, l.x1 + ROUND); y1 = std.num.max<u64>(y1, l.y1 + ROUND)
+    }
+    // The town's colour, lighter: the lot is lit.
+    let c = show.colour(s.world().me)
+    let mine = ui.Color { r: c.r + (1.0 - c.r) * 0.35, g: c.g + (1.0 - c.g) * 0.35, b: c.b + (1.0 - c.b) * 0.35, a: 1.0 }
+    for ty in y0..=std.num.min<u64>(y1, f.size - 1u64) {
+        for tx in x0..=std.num.min<u64>(x1, f.size - 1u64) {
+            let far = ROUND + 1u64
+            let at = lots.len()
+            for i in 0..lots.len() {
+                let l = lots[i]
+                let d = std.num.max<u64>(show.off(tx, l.x0, l.x1), show.off(ty, l.y0, l.y1))
+                if d < far { far = d; at = i }
+            }
+            if far > ROUND { continue }
+            let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+            let lot = rules.Lot { x0: tx, y0: ty, x1: tx, y1: ty }
+            let shut = if p.moving is .Some(k) { s.world().blocked_moving(s.play.land, s.world().me, p.kind, lot, k) is .Some(_) }
+                else { s.world().blocked(s.play.land, s.world().me, p.kind, lot) is .Some(_) }
+            let plain = life.Sprite { cut: show.board_cut(show.PLATE.to_u16()), x, y, flat: true, ahead: UNDERFOOT }
+            if far > 0u64 {
+                if shut { sprites.push(life.Sprite { tint: show.faded(show.NO, SHUT[far - 1u64]), ..plain }) }
+                sprites.push(life.Sprite { cut: show.board_cut(show.RIM.to_u16()), tint: show.faded(show.WHITE, RIMS[far - 1u64]), ..plain })
+                continue
+            }
+            // On a lot: the town's colour where it may go; red where this tile will not take it, and all over one
+            // refused for another reason; and a cross, for those who do not tell red.
+            let good = refused[at] is .None
+            let ground = good || !shut && refused[at] is .Some(.NoPlot)
+            let plate = if good { show.faded(mine, 0.78) } else if ground { show.faded(mine, 0.4) } else { show.faded(show.NO, 0.78) }
+            sprites.push(life.Sprite { tint: plate, ..plain })
+            sprites.push(life.Sprite { cut: show.board_cut(show.RIM.to_u16()), tint: show.WHITE, ..plain })
+            if !ground { sprites.push(life.Sprite { cut: show.board_cut(show.CROSS.to_u16()), ..plain }) }
+        }
+    }
+    s.map.under.surface.relief.stand(f.tiles(), life.World { wide: f.wide, high: f.high, sprites })
+}
+
+/// What lies over the map while something is placed, and the hand that places it.
+fn App.board(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, p: Placing, calm: bool, mut layers: Vec<life.Layer>) {
+    v.key(.Escape, ui.Mods {}, .Board(.Leave))
+    v.key(.Enter, ui.Mods {}, .Board(.Build))
+    if v.tap(.All) is .Some(t) && t.button == .Right && !t.mods.cmd && !t.mods.ctrl && !t.mods.opt && !t.mods.shift { v.answer(.Board(.Leave)) }
+    // The arrows go as the eye sees the land.
+    let quarter = std.f32.floor(camera.turn.x / 90.0 + 0.5)
+    let q = (quarter - std.f32.floor(quarter / 4.0) * 4.0).to_u64()
+    let ways: [(i64, i64); 4] = [(-1i64, 1i64), (-1i64, -1i64), (1i64, -1i64), (1i64, 1i64)]
+    let left = ways[q]
+    let up = ways[(q + 1u64) % 4u64]
+    let right = ways[(q + 2u64) % 4u64]
+    let down = ways[(q + 3u64) % 4u64]
+    v.key(.Left, ui.Mods {}, .Board(.Nudge(left.0, left.1)))
+    v.key(.Right, ui.Mods {}, .Board(.Nudge(right.0, right.1)))
+    v.key(.Up, ui.Mods {}, .Board(.Nudge(up.0, up.1)))
+    v.key(.Down, ui.Mods {}, .Board(.Nudge(down.0, down.1)))
+    let lots = p.lots()
+    let refused = s.refusals(p)
+    let board = s.board_world(p, lots, refused)
+    for one in s.waves_now(mut v, show.board_sheet().px) { board.sprites.push(one) }
+    layers.push(life.Layer { sheet: show.board_sheet(), world: move board, lit: false })
+}

@@ -1,0 +1,199 @@
+/// What may stand where: the best lot for a building, and why one will not do.
+namespace realm
+
+/// A camp or a quarry by what it works: the free lot in view with the most trees or ore near it, the nearest to `at`
+/// when equal. None when no lot in view will do.
+priv fn App.take_camp(s: App, kind: rules.Kind, at: (u64, u64), view: Option<life.MeshView>) -> Option<(u64, u64)> {
+    let .Some(v) = view else { return .None }
+    let f = s.map.frame
+    let n = s.play.land.size
+    let town = s.town()
+    let out = town.reach() + rules.OUTLYING
+    let (wide, deep) = kind.cells()
+    let x_lo = town.tx.saturating_sub(out)
+    let x_hi = std.num.min<u64>(town.tx + out - (wide - 1u64), n - wide)
+    let y_lo = town.ty.saturating_sub(out)
+    let y_hi = std.num.min<u64>(town.ty + out - (deep - 1u64), n - deep)
+    // The tiles the eye's box shows, from its corners.
+    let (vx0, vx1, vy0, vy1) = (n, 0u64, n, 0u64)
+    for (wx, wy) in [(v.x, v.y), (v.x + v.wide, v.y), (v.x, v.y + v.high), (v.x + v.wide, v.y + v.high)] {
+        let a = (wx + f.left) / 24.0
+        let b = (wy + f.top) / 12.0
+        let tx = std.num.clamp<f32>(std.f32.floor((a + b) / 2.0), 0.0, (n - 1u64).to_f32()).to_u64()
+        let ty = std.num.clamp<f32>(std.f32.floor((b - a) / 2.0), 0.0, (n - 1u64).to_f32()).to_u64()
+        if tx < vx0 { vx0 = tx }
+        if tx > vx1 { vx1 = tx }
+        if ty < vy0 { vy0 = ty }
+        if ty > vy1 { vy1 = ty }
+    }
+    let x0 = std.num.max<u64>(x_lo, vx0)
+    let x1 = std.num.min<u64>(x_hi, vx1)
+    let y0 = std.num.max<u64>(y_lo, vy0)
+    let y1 = std.num.min<u64>(y_hi, vy1)
+    if x0 > x1 || y0 > y1 { return .None }
+    // What each lot would have about it, summed once over the land it can see.
+    let left = x_lo.saturating_sub(rules.NEAR)
+    let top = y_lo.saturating_sub(rules.NEAR)
+    let right = std.num.min<u64>(n - 1u64, x_hi + rules.NEAR)
+    let bottom = std.num.min<u64>(n - 1u64, y_hi + rules.NEAR)
+    let wd = right - left + 2u64
+    let high = bottom - top + 2u64
+    let sums: Vec<u64> = Vec.filled<u64>(wd * high, 0u64)
+    for y in top..=bottom {
+        for x in left..=right {
+            let here = 0u64
+            if s.world().thing(s.play.land, x, y) is .Some(p) && p.stage == .Stands && p.what.res().workplace() == kind {
+                here = if kind == .LumberCamp { 1u64 } else { p.left }
+            }
+            let i = (y - top + 1u64) * wd + (x - left + 1u64)
+            sums[i] = here + sums[i - wd] + sums[i - 1u64] - sums[i - wd - 1u64]
+        }
+    }
+    let best: Option<(u64, u64)> = .None
+    let best_worth = 0u64
+    let best_off = 0xFFFFFFFFFFFFFFFFu64
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let ix0 = std.num.max<u64>(x.saturating_sub(rules.NEAR), left) - left
+            let ix1 = std.num.min<u64>(x + rules.NEAR, right) - left + 1u64
+            let iy0 = std.num.max<u64>(y.saturating_sub(rules.NEAR), top) - top
+            let iy1 = std.num.min<u64>(y + rules.NEAR, bottom) - top + 1u64
+            let worth = sums[iy1 * wd + ix1] + sums[iy0 * wd + ix0] - sums[iy0 * wd + ix1] - sums[iy1 * wd + ix0]
+            let (dx, dy) = (if x >= at.0 { x - at.0 } else { at.0 - x }, if y >= at.1 { y - at.1 } else { at.1 - y })
+            let off = dx * dx + dy * dy
+            if worth == 0u64 || best is .Some(_) && (worth < best_worth || worth == best_worth && off >= best_off) { continue }
+            // Only where it is seen whole, clear of the keys and of the card below: the land does not move for it.
+            let (fx, fy) = show.lot_foot(f, kind.lot(x, y))
+            if fx < v.x + v.wide * 0.2 || fx > v.x + v.wide * 0.8 || fy < v.y + v.high * 0.24 || fy > v.y + v.high * 0.68 { continue }
+            if s.world().plot(s.play.land, s.world().me, kind, x, y) { best = .Some((x, y)); best_worth = worth; best_off = off }
+        }
+    }
+    best
+}
+
+/// The same for a point of the world `wx`, `wy` and a box of it shown: the free lot nearest there, at most 12 tiles
+/// off, and only what is far from both falls back on the best plot of the town.
+fn App.take_plot_at(s: App, kind: rules.Kind, wx: f32, wy: f32, view: Option<life.MeshView>) -> (u64, u64) {
+    let f = s.map.frame
+    let town = s.town()
+    let at = show.lot_about(f, kind, wx, wy).0 ?? kind.around(town.tx, town.ty)
+    if kind.outlying() { if s.take_camp(kind, at, view) is .Some(one) { return one } }
+    for r in 0..=12u64 {
+        let best: Option<(u64, u64)> = .None
+        let near = 0xFFFFFFFFFFFFFFFFu64
+        for dy in 0i64 - r.to_i64()..=r.to_i64() {
+            for dx in 0i64 - r.to_i64()..=r.to_i64() {
+                let ax = if dx < 0i64 { 0i64 - dx } else { dx }
+                let ay = if dy < 0i64 { 0i64 - dy } else { dy }
+                if std.num.max<i64>(ax, ay) != r.to_i64() { continue }
+                let (x, y) = (at.0.to_i64() + dx, at.1.to_i64() + dy)
+                if x < 0i64 || y < 0i64 { continue }
+                let (cx, cy) = (x.to_u64(), y.to_u64())
+                let d = (dx * dx + dy * dy).to_u64()
+                if d < near && s.world().plot(s.play.land, s.world().me, kind, cx, cy) { near = d; best = .Some((cx, cy)) }
+            }
+        }
+        if best is .Some(one) { return one }
+    }
+    s.world().best_plot(s.play.land, s.world().me, kind) ?? kind.around(town.tx, town.ty)
+}
+
+/// Where a building just chosen goes: the free lot nearest where the eye is, or the pointer, at most 12 tiles off; and
+/// only what is far from both falls back on the best plot of the town. A camp or a quarry likes its wood or ore.
+fn App.take_plot(s: App, kind: rules.Kind) -> (u64, u64) {
+    let f = s.map.frame
+    let town = s.town()
+    let view = s.map.under.view
+    let (vx, vy) = if view is .Some(v) { (v.x + v.wide / 2.0, v.y + v.high / 2.0) } else { f.place(town.tx.to_f32(), town.ty.to_f32()) }
+    let (wx, wy) = if s.mouse && s.hand.over is .Some((x, y, _, _)) && (if view is .Some(v) { x >= v.x && x <= v.x + v.wide && y >= v.y && y <= v.y + v.high } else { true }) { (x, y) } else { (vx, vy) }
+    s.take_plot_at(kind, wx, wy, view)
+}
+
+/// Why each of the lots will not do.
+fn App.refusals(s: App, p: Placing) -> Vec<Option<rules.Refused>> {
+    if p.moving is .Some(k) { return [s.world().move_refusal(s.play.land, s.world().me, k, p.from.0, p.from.1)] }
+    s.world().row(s.play.land, s.world().me, p.kind, p.spots())
+}
+
+/// Where one of a kind goes that is pointed at `at`: there, or when something is just in the way on the nearest lot to
+/// `x`, `y` that will do, at most `far` tiles off. What is shown is what is built.
+fn App.eased(s: App, p: Placing, at: (u64, u64), x: f32, y: f32, far: i64) -> (u64, u64) {
+    if s.lot_good(p, at) { return at }
+    let best = at
+    let nearest = std.f32.MAX
+    for dy in 0i64 - far..far + 1i64 {
+        for dx in 0i64 - far..far + 1i64 {
+            let one = show.shifted(s.map.frame.size, at, dx, dy)
+            let (fx, fy) = show.lot_foot(s.map.frame, p.kind.lot(one.0, one.1))
+            let off = (fx - x) * (fx - x) + 4.0 * (fy - y) * (fy - y)
+            if off < nearest && s.lot_good(p, one) { nearest = off; best = one }
+        }
+    }
+    best
+}
+
+fn App.lot_good(s: App, p: Placing, at: (u64, u64)) -> bool {
+    let lot = p.kind.lot(at.0, at.1)
+    if p.moving is .Some(k) { return s.world().blocked_moving(s.play.land, s.world().me, p.kind, lot, k) is .None }
+    s.world().blocked(s.play.land, s.world().me, p.kind, lot) is .None
+}
+
+priv fn blocked_said(s: App, why: rules.Block, lot: rules.Lot) -> str {
+    match why {
+        .Far => "Too far from the hall"
+        .Ground => {
+            for (x, y) in lot.tiles() {
+                if s.world().clears(s.play.land, x, y) { continue }
+                if s.play.land.bears(x, y) { return "There is still ore in the ground" }
+                return match s.play.land.at(x, y) {
+                    .Water => "Water in the way", .Ford => "Water in the way", .Wood => "Trees in the way", .Hills => "Rock in the way"
+                    .Rock => "Rock in the way", .Sand => "Sand will not hold it", .Grass => "Something grows there", .Dry => "Something grows there"
+                }
+            }
+            "The ground will not take it"
+        }
+        .Taken(by) => if by is .Some(k) { "${kind_name(k)} stands there" } else { "A shrine stands there" }
+        .Walled => "Your wall stands there"
+        .Street(by) => if by is .Some(_) { "Too close: leave a way between" } else { "Too close to the shrine" }
+    }
+}
+
+/// Why a lot of `kind` will not do, in words.
+priv fn App.blocked_words(s: App, kind: rules.Kind, at: (u64, u64)) -> str {
+    let lot = kind.lot(at.0, at.1)
+    let .Some(why) = s.world().blocked(s.play.land, s.world().me, kind, lot) else { return "Too close to the one before" }
+    blocked_said(s, why, lot)
+}
+
+/// Why a lot will not take building `k` of yours moved there, in words.
+priv fn App.blocked_moving_words(s: App, kind: rules.Kind, at: (u64, u64), k: u64) -> str {
+    let lot = kind.lot(at.0, at.1)
+    let .Some(why) = s.world().blocked_moving(s.play.land, s.world().me, kind, lot, k) else { return "Too close to the one before" }
+    blocked_said(s, why, lot)
+}
+
+/// How a food lot stands with the granary and the hall, in words, when it stands far from them.
+fn App.store_far_words(s: App, p: Placing) -> str {
+    if p.kind != .Farm && p.kind != .Orchard && p.kind != .Piggery && p.kind != .Bakery { return "" }
+    let hauls = s.town().hauls_from(p.kind.lot(p.to.0, p.to.1))
+    if hauls < 100u64 { "${hauls}%: far from a granary" } else { "" }
+}
+
+/// The word that puts it down, how many of its lots will do, why the first that will not does not, and how a far food lot
+/// stands.
+fn App.placing_says(s: App, p: Placing) -> (str, u64, str, str) {
+    let spots = p.spots()
+    let refused = s.refusals(p)
+    let ready = 0u64
+    let why = ""
+    for i in 0..spots.len() {
+        if refused[i] is .Some(no) {
+            if why == "" {
+                if no == .NoPlot { why = if p.moving is .Some(k) { s.blocked_moving_words(p.kind, spots[i], k) } else { s.blocked_words(p.kind, spots[i]) } }
+                else if no == .NoSlots && p.kind == .Tower { why = "${rules.TOWERS} watchtowers stand already" }
+                else { why = why_not(no) }
+            }
+        } else { ready += 1u64 }
+    }
+    (if p.moving is .Some(_) { "Put here" } else { "Build" }, ready, why, s.store_far_words(p))
+}

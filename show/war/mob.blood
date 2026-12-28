@@ -1,11 +1,17 @@
 /// Townsfolk who take up what lies at hand and stand together against what came by night.
 namespace realm.show
 
-/// A horde the people of a town stand up to, how many of them, and how many have a place by it already.
-struct Melee { h: u64, at: (u64, u64), many: u64, fire: bool, placed: u64 = 0 }
+/// A horde the people of a town stand up to: how many of them, how many there are of the horde, which way the town lies, and
+/// how many have a place by it already.
+struct Melee { h: u64, at: (u64, u64), many: u64, fire: bool, beast: realm.rules.Beast, foes: u64, dx: f32, dy: f32, placed: u64 = 0 }
 
-/// How long whoever joins in takes to be there, in seconds, however far it is.
-const RUNS_THERE: f32 = 4.0
+/// How much faster than at a walk they run to a fight, and away from one.
+const HASTE: f32 = 2.1
+/// So many stand about one of a horde, and about a troll; whoever is over waits behind them.
+priv const KNOT: u64 = 3u64
+priv const CROWD: u64 = 8u64
+/// How near a horde, in tiles, those who do not fight it leave what they are at.
+priv const SCARED: u64 = 6u64
 
 /// Every fight the people of a town are in.
 pub fn melees(w: realm.rules.World, town: u64) -> Vec<Melee> {
@@ -15,7 +21,8 @@ pub fn melees(w: realm.rules.World, town: u64) -> Vec<Melee> {
         if w.hordes[k].town != town { continue }
         let many = w.mob(k)
         let at = (w.hordes[k].tx, w.hordes[k].ty)
-        if many > 0u64 { out.push(Melee { h: k, at, many, fire: t.roused || realm.rules.steps_apart(at.0, at.1, t.fire_x, t.fire_y) <= realm.rules.EARSHOT }) }
+        let (dx, dy) = unit_of(t.tx.to_f32() - at.0.to_f32(), t.ty.to_f32() - at.1.to_f32())
+        if many > 0u64 { out.push(Melee { h: k, at, many, beast: w.hordes[k].beast, foes: std.num.max<u64>(w.hordes[k].many, 1u64), dx, dy, fire: t.roused || realm.rules.steps_apart(at.0, at.1, t.fire_x, t.fire_y) <= realm.rules.EARSHOT }) }
     }
     out
 }
@@ -28,8 +35,8 @@ priv fn house_of(staff: Vec<u64>, j: u64) -> Option<u64> {
 }
 
 /// Where somebody of a town stands in a fight, and which way they look; none when they are not in one. `staff` is who
-/// works in each building at their good, and none for those at the fire.
-fn joins_in(mut all: Vec<Melee>, t: realm.rules.Town, f: Frame, staff: Option<Vec<u64>>, j: u64) -> Option<(f32, f32, u64)> {
+/// works in each building at their good, and none for those at the fire. Last comes the horde it is, by its place.
+fn joins_in(mut all: Vec<Melee>, t: realm.rules.Town, f: Frame, staff: Option<Vec<u64>>, j: u64) -> Option<(f32, f32, u64, u64)> {
     for i in 0..all.len() {
         let m = all[i]
         if m.placed >= m.many { continue }
@@ -40,16 +47,44 @@ fn joins_in(mut all: Vec<Melee>, t: realm.rules.Town, f: Frame, staff: Option<Ve
         if !near { continue }
         let n = m.placed
         all[i].placed += 1u64
-        // All round them, the first of them close by and each ring wider than the last.
-        let (ring, place) = (n / 9u64, n % 9u64)
-        let turn = (place.to_f32() + (if ring % 2u64 == 1u64 { 0.5f32 } else { 0.0 })) / 9.0 * 6.2831853
-        let far = 1.55 + ring.to_f32() * 0.55
-        let (dx, dy) = (std.f32.cos(turn) * far, std.f32.sin(turn) * far)
-        let (x, y) = f.place(m.at.0.to_f32() + dx, m.at.1.to_f32() + dy)
-        return .Some((x, y, facing((0.0 - dx * 100.0).to_i64(), (0.0 - dy * 100.0).to_i64())))
+        let (tx, ty) = m.place_of(n)
+        let (x, y) = f.place(tx, ty)
+        let (mx, my) = m.foe_of(n)
+        return .Some((x, y, facing(((mx - tx) * 100.0).to_i64(), ((my - ty) * 100.0).to_i64()), m.h))
     }
     .None
 }
 
-/// What somebody strikes with.
-fn arms_of(n: u64) -> Pose { match (n >> 12u64) % 3u64 { 0u64 => PICK, _ => CHOP } }
+/// Which of the horde the `n`th of them goes for: each has its own knot.
+priv fn Melee.foe_of(m: Melee, n: u64) -> (f32, f32) { beast_place(m.at, m.foes, n % m.foes, m.dx, m.dy) }
+
+/// Where the `n`th of them stands: in a half ring before the one their knot goes for, and behind that when it is full.
+priv fn Melee.place_of(m: Melee, n: u64) -> (f32, f32) {
+    let (x, y) = m.foe_of(n)
+    let (room, wide, near): (u64, f32, f32) = if m.beast == .Troll { (CROWD, 0.62, 1.35) } else { (KNOT, 0.75, 0.85) }
+    let (row, seat) = (n / m.foes / room, n / m.foes % room)
+    let turn = std.f32.atan2(m.dy, m.dx) + (seat.to_f32() - (room - 1u64).to_f32() / 2.0) * wide + (if row % 2u64 == 1u64 { 0.35f32 } else { 0.0 })
+    let far = near + row.to_f32() * 0.7
+    (x + std.f32.cos(turn) * far, y + std.f32.sin(turn) * far)
+}
+
+/// Whether somebody at a tile who does not fight has to run from what has come.
+fn scared(w: realm.rules.World, town: u64, at: (u64, u64)) -> bool {
+    for k in 0..w.hordes.len() {
+        let h = w.hordes[k]
+        if h.town != town || h.mood != .Comes || h.wall || realm.rules.steps_apart(h.tx, h.ty, at.0, at.1) > SCARED { continue }
+        if h.fighting > 0u64 || !w.dares(k) { return true }
+    }
+    false
+}
+
+/// By this the map is drawn anew when those who come have got nearer to the houses, for people to run from them.
+pub fn scare(w: realm.rules.World, town: u64) -> u64 {
+    let n = 0u64
+    let t = w.towns[town]
+    for h in w.hordes { if h.town == town && h.mood == .Comes && !h.wall && t.steps(h.tx, h.ty) <= t.ring() + SCARED { n = realm.rules.mix(n + h.id, h.tx / 2u64, h.ty / 2u64) } }
+    n
+}
+
+/// What somebody takes up against them: an axe or a fork.
+fn arms_of(n: u64) -> Pose { match (n >> 12u64) % 3u64 { 0u64 => HOE, _ => CHOP } }

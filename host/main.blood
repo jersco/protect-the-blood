@@ -27,40 +27,68 @@ priv fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 10000
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let a = asked(std.os.args())
-        try { serve(a)?; 0u8 } catch {
+        try { provide { std.tasks.PoolTasks } { serve(a)? }; 0u8 } catch {
             std.sys.IoError { kind: _, path } => { say("the server cannot go on: port or file $path"); 1u8 }
             _ => { say("the server cannot go on: a database refused"); 1u8 }
         }
     }
 }
 
-priv fn serve(a: Asked) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError, bsqlite.Error } {
-    let h = open_hall(open_store(a.data)?)?
+priv fn serve(a: Asked) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, bsqlite.Error } {
+    let store = open_store(a.data)?
+    let mended = store.mend()?
+    if mended > 0u64 { say("$mended orders were still in the journal") }
+    let h = open_hall(store.clone())?
     let watch = std.sys.Signals.open([.Term, .Int])?
     defer { std.sys.Signals.close(move watch) ?? () }
     let poll = std.sys.Poll.open()?
     let door = realm.line.open(a.port, a.everywhere, a.root, mut poll)?
     say("listening on port ${a.port}, ${h.count().2} realms asleep")
-    let rest = 0u64
-    loop {
-        let events = door.wait(mut poll, rest)
-        let now = wall()
-        for e in events {
-            match e {
-                .Opened { id, site } => h.opened(id, site)
-                .Said { id, words } => h.said(id, words, now)
-                .Closed { id } => h.closed(id, now)
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0u64)
+    let back: std.sync.Channel<Wrote> = std.sync.Channel.new(0u64)
+    scope {
+        let hand = fork { scribe(store, jobs, back)? }
+        let rest = 0u64
+        loop {
+            let events = door.wait(mut poll, rest)
+            let now = wall()
+            for e in events {
+                match e {
+                    .Opened { id, site } => h.opened(id, site)
+                    .Said { id, words } => h.said(id, words, now)
+                    .Closed { id } => h.closed(id, now)
+                }
             }
+            h.hears(back, now)
+            rest = h.turn(now)
+            for (line, words) in h.out { door.say(mut poll, line, words) }
+            h.out = []
+            h.speaks(jobs)
+            let end: Option<std.sys.Signal> = std.sys.Signals.try_recv(watch) ?? .None
+            if end is .Some(_) { break }
         }
-        rest = h.turn(now)
-        for (line, words) in h.out { door.say(mut poll, line, words) }
-        h.out = []
-        for line in h.lines { say(line) }
-        h.lines = []
-        let end: Option<std.sys.Signal> = std.sys.Signals.try_recv(watch) ?? .None
-        if end is .Some(_) { break }
+        h.close(wall())
+        h.speaks(jobs)
+        std.sync.Channel.close(jobs)
+        if std.tasks.Task.join(move hand) is .Err(_) { say("the scribe gave up") }
+        h.hears(back, wall())
+        h.speaks(jobs)
     }
-    h.close(wall())
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move back)
     std.sys.Poll.close(mut poll) ?? ()
     say("all realms are written down")
+}
+
+/// What the scribe has to say since the last time.
+priv fn Hall.hears(mut h: Hall, back: std.sync.Channel<Wrote>, now: u64) needs { std.sys.Fs } {
+    loop { match back.try_recv() { .Ok(w) => h.wrote(move w, now), .Err(_) => return } }
+}
+
+/// Hands on what is to be written, and says what is to be said.
+priv fn Hall.speaks(mut h: Hall, jobs: std.sync.Channel<Job>) needs { std.sys.Stdio } {
+    let some = std.mem.replace(mut h.jobs, [])
+    for job in move some { let _ = jobs.send(move job) }
+    for line in h.lines { say(line) }
+    h.lines = []
 }

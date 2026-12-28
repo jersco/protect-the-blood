@@ -39,6 +39,37 @@ pub fn World.in_sight(w: World, me: u64, tx: u64, ty: u64) -> bool {
     false
 }
 
+/// What of a world is another for each who looks at it, but for the towns.
+struct Private {
+    news: Vec<News>, parties: Vec<Party>, battles: Vec<Battle>, reports: Vec<Report>, kings: Vec<King>, blades: Vec<Blade>
+    signs: Vec<Sign>, attempts: Vec<Past>, confessions: Vec<Confession>, missions: Vec<Mission>, errands: Vec<Errand>
+    tracks: Vec<Track>, found: Vec<Fire>, hordes: Vec<Horde>, volleys: Vec<Loosed>, rangers: Vec<Ranger>
+}
+
+fn World.private_to(w: World, land: Land, me: u64) -> Private {
+    let host = w.kings[me].host
+    let near = w.stray(me, .Assassin)
+    let size = land.size
+    Private {
+        kings: w.kings_for(me)
+        news: [n for n in w.news if n.town == me]
+        reports: [r.clone() for r in w.reports if r.attacker == me || r.defender == me]
+        battles: [b.clone() for b in w.battles if b.attacker == me || b.defender == me || w.in_sight(me, b.tx, b.ty)]
+        parties: [p.clone() for p in w.parties if p.town == me || p.other is .Town(t) && t == me]
+        hordes: [h.clone() for h in w.hordes if h.town == me || w.in_sight(me, h.tx, h.ty)]
+        rangers: [r.clone() for r in w.rangers if r.town == me || w.in_sight(me, r.tx, r.ty)]
+        volleys: [s.clone() for s in w.volleys if s.town == me || w.in_sight(me, s.to_x, s.to_y)]
+        blades: [b.clone() for b in w.blades if b.owner == me]
+        missions: [m.clone() for m in w.missions if m.owner == me]
+        errands: [e.clone() for e in w.errands if e.town == me]
+        found: [f.clone() for f in w.found if f.by == me]
+        signs: [s.clone() for s in w.signs if s.town == me || s.town == host]
+        confessions: [c.clone() for c in w.confessions if c.town == me]
+        attempts: [p.clone() for p in w.attempts if p.by == me || p.attempt.town == me || p.attempt.town == host]
+        tracks: [t.clone() for t in w.tracks if near is .Some(at) && steps_apart(t.tile % size, t.tile / size, at.tx, at.ty) <= HERO_SEES]
+    }
+}
+
 /// The world as the player of town `me` may know it. Once the realm is over everybody may look at all of it.
 pub fn World.seen_by(w: World, land: Land, me: u64) -> World {
     let v = w.clone()
@@ -47,32 +78,30 @@ pub fn World.seen_by(w: World, land: Land, me: u64) -> World {
     v.rolls = 0u64
     v.dice = 0u64
     if w.done { return v }
-    let host = w.kings[me].host
-    for i in 0..v.towns.len() { if i != me { v.towns[i].veil(w, me, i) } }
-    v.veil_kings(me)
-    v.news.retain({ n => n.town == me })
-    v.reports.retain({ r => r.attacker == me || r.defender == me })
-    v.battles.retain({ b => b.attacker == me || b.defender == me || w.in_sight(me, b.tx, b.ty) })
-    v.parties.retain({ p => p.town == me || p.other is .Town(t) && t == me })
-    v.hordes.retain({ h => h.town == me || w.in_sight(me, h.tx, h.ty) })
-    v.rangers.retain({ r => r.town == me || w.in_sight(me, r.tx, r.ty) })
-    v.volleys.retain({ s => s.town == me || w.in_sight(me, s.to_x, s.to_y) })
-    v.blades.retain({ b => b.owner == me })
-    v.missions.retain({ m => m.owner == me })
-    v.errands.retain({ e => e.town == me })
-    v.found.retain({ f => f.by == me })
-    v.signs.retain({ s => s.town == me || s.town == host })
-    v.confessions.retain({ c => c.town == me })
-    v.attempts.retain({ p => p.by == me || p.attempt.town == me || p.attempt.town == host })
+    for i in 0..v.towns.len() { if i != me { v.towns[i].veil(); v.towns[i].groups = w.groups_for(me, i) } }
+    let p = w.private_to(land, me)
+    v.kings = p.kings
+    v.news = p.news
+    v.reports = p.reports
+    v.battles = p.battles
+    v.parties = p.parties
+    v.hordes = p.hordes
+    v.rangers = p.rangers
+    v.volleys = p.volleys
+    v.blades = p.blades
+    v.missions = p.missions
+    v.errands = p.errands
+    v.found = p.found
+    v.signs = p.signs
+    v.confessions = p.confessions
+    v.attempts = p.attempts
+    v.tracks = p.tracks
     v.deaths = []
-    let near = w.stray(me, .Assassin)
-    let size = land.size
-    v.tracks.retain({ t => near is .Some(at) && steps_apart(t.tile % size, t.tile / size, at.tx, at.ty) <= HERO_SEES })
     v
 }
 
-/// What only its ruler knows of a town is left out: its stores, its plans and who of it is where nobody of `me` looks.
-priv fn Town.veil(mut t: Town, w: World, me: u64, town: u64) {
+/// What only its ruler knows of a town is left out: its stores, its plans and its companies.
+fn Town.veil(mut t: Town) {
     for r in 0..t.stock.len() { t.stock[r] = 0u64 }
     t.queue = []
     t.fare = []
@@ -96,12 +125,22 @@ priv fn Town.veil(mut t: Town, w: World, me: u64, town: u64) {
     t.lost_people = 0u64
     t.lost_buildings = 0u64
     t.lost_soldiers = 0u64
-    t.groups.retain({ g => w.in_sight(me, g.tx, g.ty) || g.battle != 0u64 && w.with_me(me, g.battle) })
-    for g in mut t.groups {
-        g.load = Goods {}
+    t.groups = []
+}
+
+/// The companies of another town that `me` sees.
+fn World.groups_for(w: World, me: u64, town: u64) -> Vec<Group> {
+    let out: Vec<Group> = []
+    for g in w.towns[town].groups {
+        if !(w.in_sight(me, g.tx, g.ty) || g.battle != 0u64 && w.with_me(me, g.battle)) { continue }
         // Where they are bound is theirs to know: only the next step is seen.
-        if g.way.len() > 1u64 { g.way = [g.way[g.way.len() - 1u64]] }
+        let way: Vec<u64> = if g.way.len() > 1u64 { [g.way[g.way.len() - 1u64]] } else { g.way.clone() }
+        let seen = g.clone()
+        seen.load = Goods {}
+        seen.way = way
+        out.push(seen)
     }
+    out
 }
 
 /// The land as town `me` first knew it, in place of the first town.
@@ -116,15 +155,17 @@ priv fn World.with_me(w: World, me: u64, battle: u64) -> bool {
 }
 
 /// Of another's king it is known whether he lives and whom he follows, and no more, unless he is a guest in your hall.
-priv fn World.veil_kings(mut v: World, me: u64) {
-    for i in 0..v.kings.len() {
-        if i == me || v.kings[i].host == me && !v.kings[i].dead { continue }
-        let hall = v.towns[i].buildings[0u64]
-        let k = new_king(i, hall)
-        k.dead = v.kings[i].dead
-        k.forfeit = v.kings[i].forfeit
-        k.liege = v.kings[i].liege
-        k.shut = v.kings[i].shut
-        v.kings[i] = move k
+priv fn World.kings_for(w: World, me: u64) -> Vec<King> {
+    let out: Vec<King> = []
+    for i in 0..w.kings.len() {
+        let was = w.kings[i]
+        if i == me || was.host == me && !was.dead { out.push(was.clone()); continue }
+        let k = new_king(i, w.towns[i].buildings[0u64])
+        k.dead = was.dead
+        k.forfeit = was.forfeit
+        k.liege = was.liege
+        k.shut = was.shut
+        out.push(k)
     }
+    out
 }

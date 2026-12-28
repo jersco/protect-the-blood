@@ -13,18 +13,23 @@ priv struct Figures { rules: u64, seed: u64, me: u64, parties_made: u64, groups_
 /// So many tiles of the changed land go together.
 priv const SHEAF: u64 = 32u64
 
+priv fn World.figures(w: World, me: u64) -> Leaf {
+    let figures = Figures { rules: w.rules, seed: w.seed, me, parties_made: w.parties_made, groups_made: w.groups_made, battles_made: w.battles_made, reports_made: w.reports_made, ends: w.ends, winner: w.winner, done: w.done, turns: w.turns, called: w.called, dawns: w.dawns, hordes_made: w.hordes_made, dusk: w.dusk, patches: w.patches.len() }
+    Leaf { name: "figures", text: std.json.encode(figures) }
+}
+
+priv fn World.sheaf(w: World, from: u64) -> Leaf {
+    let some: Vec<Patch> = [w.patches[k] for k in from..std.num.min<u64>(from + SHEAF, w.patches.len())]
+    Leaf { name: "land ${from}", text: std.json.encode(some) }
+}
+
 /// All parts of a world but its clock.
 pub fn World.leaves(w: World) -> Vec<Leaf> {
     let out: Vec<Leaf> = []
-    let figures = Figures { rules: w.rules, seed: w.seed, me: w.me, parties_made: w.parties_made, groups_made: w.groups_made, battles_made: w.battles_made, reports_made: w.reports_made, ends: w.ends, winner: w.winner, done: w.done, turns: w.turns, called: w.called, dawns: w.dawns, hordes_made: w.hordes_made, dusk: w.dusk, patches: w.patches.len() }
-    out.push(Leaf { name: "figures", text: std.json.encode(figures) })
+    out.push(w.figures(w.me))
     for i in 0..w.towns.len() { out.push(Leaf { name: "town ${i}", text: std.json.encode(w.towns[i]) }) }
     let from = 0u64
-    while from < w.patches.len() {
-        let some: Vec<Patch> = [w.patches[k] for k in from..std.num.min<u64>(from + SHEAF, w.patches.len())]
-        out.push(Leaf { name: "land ${from}", text: std.json.encode(some) })
-        from += SHEAF
-    }
+    while from < w.patches.len() { out.push(w.sheaf(from)); from += SHEAF }
     out.push(Leaf { name: "news", text: std.json.encode(w.news) })
     out.push(Leaf { name: "parties", text: std.json.encode(w.parties) })
     out.push(Leaf { name: "battles", text: std.json.encode(w.battles) })
@@ -49,6 +54,85 @@ pub fn World.leaves(w: World) -> Vec<Leaf> {
     out.push(Leaf { name: "spans", text: std.json.encode(w.spans) })
     out.push(Leaf { name: "rangers", text: std.json.encode(w.rangers) })
     out
+}
+
+/// A leaf with a number for what it says, by which it is told whether it is another than the last one sent.
+pub struct Marked { pub leaf: Leaf, pub mark: u64 }
+
+fn marked(move leaf: Leaf) -> Marked {
+    let mark = std.hash.wyhash(std.bytes.of_str(leaf.text).view_of(), 1u64)
+    Marked { leaf, mark }
+}
+
+/// What of a world is the same for many who look at it, made once for all of them: every town as its ruler knows it and
+/// as others do, and the things everybody may know.
+pub struct Common { own: Vec<Marked>, veiled: Vec<Marked>, open: Vec<Marked> }
+
+pub fn World.common(w: World) -> Common {
+    let c = Common { own: [], veiled: [], open: [] }
+    for i in 0..w.towns.len() {
+        c.own.push(marked(Leaf { name: "town ${i}", text: std.json.encode(w.towns[i]) }))
+        let t = w.towns[i].clone()
+        t.veil()
+        c.veiled.push(marked(Leaf { name: "town ${i}", text: std.json.encode(t) }))
+    }
+    let from = 0u64
+    while from < w.patches.len() { c.open.push(marked(w.sheaf(from))); from += SHEAF }
+    c.open.push(marked(Leaf { name: "feuds", text: std.json.encode(w.feuds) }))
+    c.open.push(marked(Leaf { name: "shrines", text: std.json.encode(w.shrines) }))
+    c.open.push(marked(Leaf { name: "chronicle", text: std.json.encode(w.chronicle) }))
+    c.open.push(marked(Leaf { name: "lairs", text: std.json.encode(w.lairs) }))
+    c.open.push(marked(Leaf { name: "rings", text: std.json.encode(w.rings) }))
+    c.open.push(marked(Leaf { name: "spans", text: std.json.encode(w.spans) }))
+    c
+}
+
+/// Where the companies of a town stand in its text when there are none.
+priv const NO_COMPANY: str = "\"groups\":[]"
+
+/// The parts of the world of town `me`, as `seen_by` has it, that `sent` does not hold yet: they are noted there.
+pub fn World.fresh(w: World, land: Land, me: u64, c: Common, mut sent: std.Map<str, u64>) -> Vec<Leaf> {
+    let out: Vec<Leaf> = []
+    if w.done {
+        for leaf in w.seen_by(land, me).leaves() { offer(mut out, mut sent, marked(leaf.clone())) }
+        return out
+    }
+    offer(mut out, mut sent, marked(w.figures(me)))
+    for i in 0..w.towns.len() {
+        if i == me { offer(mut out, mut sent, c.own[i]); continue }
+        let seen = w.groups_for(me, i)
+        if seen.len() == 0u64 { offer(mut out, mut sent, c.veiled[i]); continue }
+        let parted = try c.veiled[i].leaf.text.split_once(NO_COMPANY)
+        if parted is .Ok(at) {
+            offer(mut out, mut sent, marked(Leaf { name: "town ${i}", text: "${at.before}\"groups\":${std.json.encode(seen)}${at.after}" }))
+        }
+    }
+    for m in c.open { offer(mut out, mut sent, m) }
+    let p = w.private_to(land, me)
+    offer(mut out, mut sent, marked(Leaf { name: "news", text: std.json.encode(p.news) }))
+    offer(mut out, mut sent, marked(Leaf { name: "parties", text: std.json.encode(p.parties) }))
+    offer(mut out, mut sent, marked(Leaf { name: "battles", text: std.json.encode(p.battles) }))
+    offer(mut out, mut sent, marked(Leaf { name: "reports", text: std.json.encode(p.reports) }))
+    offer(mut out, mut sent, marked(Leaf { name: "kings", text: std.json.encode(p.kings) }))
+    offer(mut out, mut sent, marked(Leaf { name: "deaths", text: "[]" }))
+    offer(mut out, mut sent, marked(Leaf { name: "blades", text: std.json.encode(p.blades) }))
+    offer(mut out, mut sent, marked(Leaf { name: "signs", text: std.json.encode(p.signs) }))
+    offer(mut out, mut sent, marked(Leaf { name: "attempts", text: std.json.encode(p.attempts) }))
+    offer(mut out, mut sent, marked(Leaf { name: "confessions", text: std.json.encode(p.confessions) }))
+    offer(mut out, mut sent, marked(Leaf { name: "missions", text: std.json.encode(p.missions) }))
+    offer(mut out, mut sent, marked(Leaf { name: "errands", text: std.json.encode(p.errands) }))
+    offer(mut out, mut sent, marked(Leaf { name: "tracks", text: std.json.encode(p.tracks) }))
+    offer(mut out, mut sent, marked(Leaf { name: "found", text: std.json.encode(p.found) }))
+    offer(mut out, mut sent, marked(Leaf { name: "hordes", text: std.json.encode(p.hordes) }))
+    offer(mut out, mut sent, marked(Leaf { name: "volleys", text: std.json.encode(p.volleys) }))
+    offer(mut out, mut sent, marked(Leaf { name: "rangers", text: std.json.encode(p.rangers) }))
+    out
+}
+
+priv fn offer(mut out: Vec<Leaf>, mut sent: std.Map<str, u64>, m: Marked) {
+    if sent.lookup_str(m.leaf.name) == .Some(m.mark) { return }
+    sent.insert_str_view(m.leaf.name, m.mark)
+    out.push(m.leaf.clone())
 }
 
 /// Puts a part that was sent in its place. False when it is of no use: from another version, or cut short.

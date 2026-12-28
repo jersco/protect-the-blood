@@ -1,0 +1,75 @@
+/// The scribe: writes down what happens, on a thread of its own, so that nobody who plays ever waits for a disk.
+/// Every second the new orders of all matches together go into one journal, with one single flush; every half a minute a
+/// match's own file gets its world and all that led to it, and the journal lets go of that. After a fall of the server
+/// the journal is put into the files before anybody plays again: what is lost is the last second at most.
+namespace realm.host
+
+priv const JOURNAL: str = "
+CREATE TABLE IF NOT EXISTS journal (game INTEGER NOT NULL, number INTEGER NOT NULL, at INTEGER NOT NULL, town INTEGER NOT NULL, deed TEXT NOT NULL, PRIMARY KEY (game, number));
+"
+
+/// What a match hands over to be written into its file: its world, and what was ordered and told since the last time.
+pub struct Page { pub id: u64, pub deeds: Vec<realm.room.Deed>, pub told: Vec<realm.rules.News>, pub room: realm.room.Room }
+
+pub enum Job {
+    /// New orders of any matches, by the match.
+    Orders(Vec<(u64, realm.room.Deed)>)
+    Page(Page)
+}
+
+/// What came of a page: the wall clock of the world on it. One that could not be written comes back.
+pub enum Wrote { Down { id: u64, wall: u64 }, Failed(Page), Unkept }
+
+/// Writes until there is nothing more to come. `back` tells how it went.
+pub fn scribe(store: Store, jobs: std.sync.Channel<Job>, back: std.sync.Channel<Wrote>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = store.open_journal()?
+    defer bsqlite.Database.close(move db)
+    loop {
+        let job: Option<Job> = try jobs.recv()
+        match move job {
+            .None => return
+            .Some(.Orders(some)) => { let ok = try { keep(mut db, some)?; true } catch { _ => false }; if !ok { let _ = back.send(.Unkept) } }
+            .Some(.Page(page)) => {
+                let ok = try { store.write(page)?; true } catch { _ => false }
+                if ok {
+                    // What stays in the journal by mistake is only written twice, under the same number.
+                    let _ = try db.exec_params("DELETE FROM journal WHERE game = ? AND number <= ?", [num(page.id), num(page.room.orders)])
+                    let _ = back.send(.Down { id: page.id, wall: page.room.wall })
+                } else { let _ = back.send(.Failed(move page)) }
+            }
+        }
+    }
+}
+
+priv fn keep(mut db: bsqlite.Database, some: Vec<(u64, realm.room.Deed)>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("BEGIN")?
+    try {
+        for (id, d) in some { let _ = db.exec_params("INSERT OR REPLACE INTO journal (game, number, at, town, deed) VALUES (?, ?, ?, ?, ?)", [num(id), num(d.number), num(d.at), num(d.town), txt(std.json.encode(d))])? }
+        let _ = db.exec("COMMIT")?
+    } catch { e => { let _ = try db.exec("ROLLBACK"); fail e } }
+}
+
+priv fn Store.open_journal(s: Store) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } { bsqlite.Database.open_rw("${s.folder}/journal.db")? }
+
+/// Puts what a fallen server left in the journal into the files of its matches, before anybody plays.
+pub fn Store.mend(s: Store) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = s.open_journal()?
+    defer bsqlite.Database.close(move db)
+    let _ = db.query("PRAGMA journal_mode=WAL")?
+    let _ = db.exec(JOURNAL)?
+    let left = db.query("SELECT game, number, at, town, deed FROM journal ORDER BY game, number")?
+    let i = 0u64
+    while i < left.len() {
+        let id = int_at(left, i, 0u64)
+        let file = bsqlite.Database.open_rw_trusted(s.file(id))?
+        defer bsqlite.Database.close(move file)
+        let _ = file.exec("BEGIN")?
+        while i < left.len() && int_at(left, i, 0u64) == id {
+            let _ = file.exec_params("INSERT OR REPLACE INTO orders (number, at, town, deed) VALUES (?, ?, ?, ?)", [num(int_at(left, i, 1u64)), num(int_at(left, i, 2u64)), num(int_at(left, i, 3u64)), txt(str_at(left, i, 4u64))])?
+            i += 1u64
+        }
+        let _ = file.exec("COMMIT")?
+    }
+    if left.len() > 0u64 { let _ = db.exec("DELETE FROM journal")? }
+    left.len()
+}

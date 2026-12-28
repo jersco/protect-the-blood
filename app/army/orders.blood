@@ -1,0 +1,214 @@
+/// What is told to the companies chosen, and the hand that draws a frame or clicks an order over the map.
+namespace realm
+
+/// What stands under a hand that pulls somebody along, and what they would do there: its foot, the ground's height and how wide it is.
+@derive(Copy, Eq)
+pub struct Aim { x: f32, y: f32, lift: f32, wide: f32, lot: bool, kind: PullKind }
+
+/// What the hand does to the soldiers on the map.
+@derive(Copy)
+pub enum TroopsMsg {
+    /// There is a mouse; and what it is over now.
+    Mouse, Over(Option<(f32, f32, f32, f32)>)
+    /// A frame from its first corner to where the pointer is, in the map's points, turned so many degrees; `more` keeps
+    /// who was chosen before.
+    Frame { kind: ui.DragKind, a: (f32, f32), b: (f32, f32), turn: f32, more: bool }
+    /// A right click on a point of the map, and how far that was turned.
+    Order(f32, f32, f32)
+    /// Those chosen were pulled to a point of the map, turned so far, by a finger or a mouse (`App.reins`).
+    Pulled(f32, f32, f32)
+    /// What those being pulled are over now: where that stands, and what they would do there.
+    Aim(Option<Aim>)
+    /// The banner of a company that was not chosen is taken hold of: it is now. None: the hand let go without a word.
+    Hold(Option<u64>)
+    /// Of those chosen only one kind is told where to go, or all of them.
+    Only(Option<rules.Unit>)
+    /// Where all of them are, to stand there; home; and let be.
+    Stay, Home, LetGo
+    /// Every company there is.
+    All
+    /// Of the one chosen half are told, or a single one; they are a company of their own; and all chosen are one again.
+    Half, One, Split, Join
+}
+
+fn App.on_troops(mut s: App, msg: TroopsMsg) {
+    match msg {
+        .Mouse => s.mouse = true
+        .Over(at) => { s.mouse = true; s.hand.over = at }
+        .Aim(at) => s.hand.aim = at
+        .Frame { kind, a, b, turn, more } => {
+            s.hand.corner = if kind is .Start { .Some(a) } else if kind is .End | .Cancel { .None } else { s.hand.corner }
+            if !(kind is .End) { return }
+            // As the eye has them.
+            let r = life.Round.of(turn)
+            let (a, b) = (r.on(a.0, a.1), r.on(b.0, b.1))
+            // Held still and let go: no frame.
+            if std.f32.abs(a.0 - b.0) < 6.0 && std.f32.abs(a.1 - b.1) < 6.0 { return }
+            let (found, men) = s.framed(a, b, turn)
+            // A frame round nobody leaves those chosen as they are.
+            if found.len() == 0u64 && s.workers_framed(a, b, turn).len() == 0u64 && (s.hand.chosen.len() > 0u64 || s.hand.workers.len() > 0u64) { return }
+            if !more { s.hand.chosen.clear() }
+            for id in found { if !s.hand.chosen.contains(id) { s.hand.chosen.push(id) } }
+            s.hand.only = .None
+            s.hand.refusal = ""
+            s.hand.picked = .None
+            s.hand.few = .None
+            if s.hand.chosen.len() > 0u64 {
+                s.builds.stamped = []
+                s.hand.workers = []
+                // Round some of one company only those are chosen, unless it was all but a few that stood out of it.
+                if s.hand.chosen.len() == 1u64 && found.len() == 1u64 {
+                    let id = s.hand.chosen[0u64]
+                    let all = 0u64
+                    for m in s.map.files.men { if m.town == s.play.room.world.me && m.group == id { all += 1u64 } }
+                    if men.len() * 3u64 < all * 2u64 { s.choose_few(id, men) }
+                }
+                return
+            }
+            // No soldier in it: then it is for the villagers.
+            let hands = s.workers_framed(a, b, turn)
+            if more { for who in s.hand.workers { if !hands.contains(who) { hands.push(who) } } }
+            if hands.len() > 0u64 { s.choose_workers(hands); return }
+            s.hand.workers = []
+            // Nobody but one of your two out on the land.
+            for (who, px, py, lift) in s.stray_places() {
+                let (x, ry) = r.on(px, py)
+                let y = ry - lift
+                if x >= std.num.min<f32>(a.0, b.0) && x <= std.num.max<f32>(a.0, b.0) && y >= std.num.min<f32>(a.1, b.1) && y - 20.0 <= std.num.max<f32>(a.1, b.1) { s.pick_stray(who) }
+            }
+        }
+        .Order(x, y, turn) => {
+            let tap = s.under(x, y, turn)
+            s.mouse = true
+            if s.played.watching is .Some(_) { return }
+            if s.hand.crossing is .Some(_) { s.hand.crossing = .None; s.hand.refusal = ""; return }
+            if s.hand.chosen.len() > 0u64 { if s.goal_at(tap) is .Some(goal) { s.head(goal) } }
+            else if s.hand.workers.len() > 0u64 { if s.duty_at(tap) is .Some(duty) { s.send_workers(duty) } else { let _ = s.place_workers(tap) } }
+            else if s.hand.sending is .Some(who) { s.send_hero(who, tap) }
+            else if s.hand.picked is .Some(p) && p.offer is .Stray(who) { s.send_hero(who, tap); if s.hand.refusal == "" { s.pick_stray(who) } }
+        }
+        .Hold(id) => {
+            s.hand.aim = .None
+            s.hand.hauled = id is .Some(_)
+            let .Some(one) = id else { return }
+            s.hand.chosen = [one]
+            s.hand.few = .None
+            s.hand.only = .None
+            s.hand.refusal = ""
+            s.hand.workers = []
+            s.hand.picked = .None
+            s.hand.store = .None
+            s.builds.stamped = []
+        }
+        .Pulled(x, y, turn) => {
+            s.hand.aim = .None
+            s.hand.hauled = false
+            let tap = s.under(x, y, turn)
+            if s.played.watching is .Some(_) { return }
+            if s.hand.chosen.len() > 0u64 { if s.goal_at(tap) is .Some(goal) { s.head(goal) } }
+            else if s.duty_at(tap) is .Some(duty) { s.send_workers(duty) }
+            else { let _ = s.place_workers(tap) }
+        }
+        .Only(kind) => { s.hand.only = kind; s.hand.few = .None; s.hand.refusal = "" }
+        .Half => { s.halve(false); s.hand.refusal = "" }
+        .One => { s.halve(true); s.hand.refusal = "" }
+        .Split => s.split()
+        .Join => s.gather()
+        .Stay => {
+            for id in s.hand.chosen.clone() {
+                if s.play.room.world.group_at(s.play.room.world.me, id) is .Some(i) { let g = s.play.room.world.towns[s.play.room.world.me].groups[i]; let at = (g.tx, g.ty); let _ = s.tell(id, .Tile(at.0, at.1)) }
+            }
+        }
+        .Home => s.head(.Home)
+        .All => {
+            s.hand.chosen = [g.id for g in s.play.room.world.towns[s.play.room.world.me].groups if g.troops.total() > 0u64]
+            s.hand.only = .None
+            s.hand.refusal = ""
+            s.hand.workers = []
+            s.hand.picked = .None
+            s.hand.store = .None
+            s.builds.stamped = []
+        }
+        .LetGo => { s.hand.chosen.clear(); s.hand.few = .None; s.hand.only = .None; s.hand.refusal = "" }
+    }
+}
+
+/// How far from where they are sent each company of several stands, in tiles, so that none stands on another.
+priv const APART: [(i64, i64); 24] = [(0i64, 0i64), (2i64, 0i64), (0i64, 2i64), (-2i64, 0i64), (0i64, -2i64), (2i64, 2i64), (-2i64, 2i64), (2i64, -2i64), (-2i64, -2i64), (4i64, 0i64), (0i64, 4i64), (-4i64, 0i64),
+    (0i64, -4i64), (4i64, 2i64), (-4i64, 2i64), (4i64, -2i64), (-4i64, -2i64), (2i64, 4i64), (-2i64, 4i64), (2i64, -4i64), (-2i64, -4i64), (4i64, 4i64), (-4i64, 4i64), (4i64, -4i64)]
+
+/// Sends everybody chosen, or those of one kind among them, who then are the ones chosen.
+fn App.head(mut s: App, goal: rules.Goal) {
+    let told: Vec<u64> = []
+    let no = ""
+    let place = 0u64
+    for id in s.hand.chosen.clone() {
+        let to: rules.Goal = if goal is .Tile(tx, ty) {
+            // The next place there that one can stand on.
+            let at = (tx, ty)
+            while place < APART.len() {
+                let (dx, dy) = APART[place]
+                let (x, y) = (tx.to_i64() + dx, ty.to_i64() + dy)
+                place += 1u64
+                if place == 1u64 || x >= 0i64 && y >= 0i64 && s.play.room.world.standable(s.play.land, x.to_u64(), y.to_u64()) { at = (x.to_u64(), y.to_u64()); break }
+            }
+            .Tile(at.0, at.1)
+        } else { goal }
+        match s.tell(id, to) { .Ok(now) => told.push(now), .Err(why) => if why != "" { no = why } }
+    }
+    s.hand.refusal = no
+    if told.len() == 0u64 { return }
+    s.hand.chosen = told
+    s.hand.only = .None
+}
+
+/// Tells one company, or the chosen kind in it, where to go. Gives the number of who goes, or why nobody does.
+priv fn App.tell(mut s: App, id: u64, goal: rules.Goal) -> Result<u64, str> {
+    let me = s.play.room.world.me
+    let .Some(i) = s.play.room.world.group_at(me, id) else { return .Err("") }
+    let all = s.play.room.world.towns[me].groups[i].troops
+    let some = s.few_now()
+    let troops = if some is .Some(few) { few } else if s.hand.only is .Some(u) { rules.Troops {}.with(u, all.of(u)) } else { all }
+    if troops.total() == 0u64 { return .Err("") }
+    if some is .Some(_) { s.fall_out(id) }
+    if s.play.order(.Send(.Group(id), troops, goal)) is .Some(no) { return .Err(why_not(no)) }
+    s.dirty = true
+    .Ok(if troops == all { id } else { s.play.room.world.groups_made })
+}
+
+/// Hears the hand over the map: a frame, and a mouse with its right button. In the box that `camera` moves.
+fn App.troops_hand(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, across: ui.Slide, down: ui.Slide) {
+    if v.hover() is .Some(ev) {
+        let at: Option<(f32, f32, f32, f32)> = .None
+        if ev.kind is .Move {
+            let (x, y) = life.point(camera, ev.rect, ev.x, ev.y)
+            at = s.can_choose(s.under_at(x, y, camera.turn.x, camera.scale.x))
+            // A hand's tremble is no move.
+            v.quiet_within(ui.Rect { x: ev.x - 2.5, y: ev.y - 2.5, w: 5.0, h: 5.0 })
+        }
+        if at != s.hand.over || !s.mouse { v.answer(.Troops(.Over(at))) }
+    }
+    if v.pan(if s.kept.settings.drags { .ShiftFrame } else { .Frame }, .Some(across), .Some(down)) is .Some(p) {
+        // The frame is drawn by the slides: only its beginning and its end are for the app.
+        v.quiet_within(ui.Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 })
+        if p.kind is .Start { v.feel(.Tick) }
+        v.answer(.Troops(.Frame { kind: p.kind, a: life.point(camera, p.rect, p.x - p.dx, p.y - p.dy), b: life.point(camera, p.rect, p.x, p.y), turn: camera.turn.x, more: p.mods.shift }))
+    }
+    if v.tap(.All) is .Some(t) && t.button == .Right {
+        let (x, y) = life.point(camera, t.rect, t.x, t.y)
+        v.answer(.Troops(.Order(x, y, camera.turn.x)))
+    }
+}
+
+/// The frame being drawn: its first corner keeps its place on the land, and the slides are its size on the screen.
+fn App.frame_box(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, across: ui.Slide, down: ui.Slide) {
+    let .Some((x, y)) = s.hand.corner else { return }
+    let edge = v.style(ui.Style { border_w: 1.5, border: .Some(ui.Color.from_rgb(GILT, 0.95)), bg: .Some(ui.Color.from_rgb(GILT, 0.12)), pad: ui.Insets.zero() })
+    v.stack("corner", ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), align: .Start, justify: .Start }) { mut v =>
+        v.pin(camera, x, y * life.DEEP)
+        v.col("frame", ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), style: edge }) { mut v =>
+            v.follow(across, [ui.Stop { at: -4000.0, x: -4000.0, wider: 4000.0 }, ui.Stop { at: 0.0 }, ui.Stop { at: 4000.0, wider: 4000.0 }], 0.0, 0.0)
+            v.follow(down, [ui.Stop { at: -4000.0, y: -4000.0, taller: 4000.0 }, ui.Stop { at: 0.0 }, ui.Stop { at: 4000.0, taller: 4000.0 }], 0.0, 0.0)
+        }
+    }
+}

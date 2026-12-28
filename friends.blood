@@ -5,7 +5,7 @@ namespace realm
 
 /// What this device remembers of it: who you are to the server, where that is, and the realm to go back into.
 @derive(std.Json)
-pub struct Ties { pub key: str = "", pub name: str = "", pub server: str = "", pub invite: str = "" }
+pub struct Ties { pub key: str = "", pub name: str = "", pub server: str = "", pub invite: str = "", pub passed: str = "" }
 
 pub struct Far {
     pub guest: realm.room.Guest = realm.room.Guest {}
@@ -31,6 +31,8 @@ pub struct Far {
     /// Why nothing came of what was asked; whether your town is about to be given up.
     pub why: str = ""
     parting: bool = false
+    /// The pass in the link this page was opened by, until it is known to be good.
+    passing: str = ""
     copied: vein.Copied = vein.Copied {}
 }
 
@@ -39,6 +41,10 @@ pub enum FriendsMsg {
     Begin, Join, Enter(str)
     /// The page was opened by an invitation.
     Came(str)
+    /// The page was opened on another device of yours, by a link with a pass.
+    CameWith(str, str)
+    /// A link for another device of yours is asked for, or copied.
+    Share, CopyShare
     Home, Part(bool), GiveUp, Copy, Look
     /// The line by its number, and what came over it.
     Line(u64, http.Event)
@@ -78,17 +84,27 @@ priv fn Ties.address(t: Ties) -> str {
     "${at}line"
 }
 
-/// The server and the invitation somebody was sent: a link, or the letters alone.
-pub fn invitation(words: str) -> (str, str) {
+/// What a link holds: where the server is, the realm's invitation, and a pass when it is for another device of yours.
+pub struct Link { pub server: str, pub invite: str, pub pass: str }
+
+/// Reads what somebody was sent: a link, or the letters alone.
+pub fn invitation(words: str) -> Link {
     let words = words.trim()
-    if !words.contains("/") && !words.contains(".") { return ("", words.clone()) }
-    let parts = std.text.split(words, "?join=")
-    if parts.len() == 1u64 { return (words.clone(), "") }
-    (parts[0u64].clone(), std.text.split(parts[1u64], "&")[0u64].clone())
+    if !words.contains("/") && !words.contains(".") && !words.contains("=") { return Link { server: "", invite: words.clone(), pass: "" } }
+    let parts = std.text.split(words, "?")
+    let link = Link { server: parts[0u64].clone(), invite: "", pass: "" }
+    if parts.len() > 1u64 {
+        for one in std.text.split(parts[1u64], "&") {
+            if one.starts_with("join=") { link.invite = one[5u64..one.len()].clone() }
+            if one.starts_with("pass=") { link.pass = one[5u64..one.len()].clone() }
+        }
+    }
+    link
 }
 
 /// The game was opened: back into the realm you were in.
-fn App.friends_begin(mut s: App) {
+fn App.friends_begin(mut s: App, wall: f64) {
+    s.far.guest.device = (wall * 1000.0).to_u64() % 1099511627776u64
     s.far.guest.key = s.kept.ties.key.clone()
     s.far.guest.name = s.kept.ties.name.clone()
     if s.kept.ties.invite != "" && s.far.guest.stage == .Off { s.reach(.Enter(s.kept.ties.invite.clone())) }
@@ -145,16 +161,21 @@ fn App.on_friends(mut s: App, move what: FriendsMsg, wall: f64, mut cmds: ui.Cmd
         .Look => if s.kept.ties.key != "" && s.far.guest.stage == .Off && s.kept.ties.address() != "" { s.reach(.Look) }
         .Begin => {
             if s.kept.ties.name.trim() == "" { s.far.why = "Say what the others should call you."; return }
-            let (server, _) = invitation(s.far.code)
+            let server = invitation(s.far.code).server
             if server != "" { s.kept.ties.server = server }
             let name = "${s.kept.ties.name.trim()}'s realm"
             s.reach(.Begin { name, tempo: if s.far.weeks { .Weeks } else { .Evening }, towns: rules.TOWNS })
         }
         .Join => {
+            let link = invitation(s.far.code)
+            if link.pass != "" {
+                if link.server != "" { s.kept.ties.server = link.server }
+                s.on_friends(.CameWith(link.pass, link.invite), wall, mut cmds)
+                return
+            }
             if s.kept.ties.name.trim() == "" { s.far.why = "Say what the others should call you."; return }
-            let (server, invite) = invitation(s.far.code)
-            if server != "" { s.kept.ties.server = server }
-            s.reach(if invite == "" { .Look } else { .Enter(invite) })
+            if link.server != "" { s.kept.ties.server = link.server }
+            s.reach(if link.invite == "" { .Look } else { .Enter(link.invite) })
         }
         .Enter(invite) => s.reach(.Enter(invite))
         .Came(invite) => {
@@ -162,6 +183,17 @@ fn App.on_friends(mut s: App, move what: FriendsMsg, wall: f64, mut cmds: ui.Cmd
             // Whoever has a name goes straight in; the others say it first.
             if s.kept.ties.name.trim() != "" { s.on_friends(.Join, wall, mut cmds) } else { s.panel = .Realm; s.realm_tab = 1u64 }
         }
+        .CameWith(pass, invite) => {
+            // The page is loaded again by the same link: it did its work.
+            if pass == s.kept.ties.passed { return }
+            if s.far.line != 0u64 { http.finish(mut cmds, s.far.line); s.cut(wall) }
+            s.far.again = 0.0
+            s.far.passing = pass.clone()
+            s.reach(.Enter(invite))
+            s.far.guest.pass = pass
+        }
+        .Share => s.far.guest.shares()
+        .CopyShare => { clipboard.copy(mut cmds, s.share_words()); s.far.copied.mark("share") }
         .Home => s.come_home(false, wall, mut cmds)
         .Part(on) => s.far.parting = on
         .GiveUp => s.come_home(true, wall, mut cmds)
@@ -182,7 +214,12 @@ fn App.on_friends(mut s: App, move what: FriendsMsg, wall: f64, mut cmds: ui.Cmd
 priv fn App.hear(mut s: App, words: str, wall: f64, mut cmds: ui.Cmds<Msg>) {
     match s.far.guest.heard(words) {
         .Nothing | .Listed => {}
-        .Known => { s.far.tries = 0u64; s.kept.ties.key = s.far.guest.key.clone(); s.dirty = true }
+        .Known => {
+            s.far.tries = 0u64
+            if s.far.passing != "" && s.far.guest.pass == "" { s.kept.ties.passed = s.far.passing.clone(); s.kept.ties.name = s.far.guest.name.clone(); s.far.passing = "" }
+            s.kept.ties.key = s.far.guest.key.clone()
+            s.dirty = true
+        }
         .Entered { land, from } => { s.far.land = .Some(land); s.far.from = from }
         .World { now, speed, changed } => {
             let fresh = std.mem.replace(mut s.far.land, .None)
@@ -280,6 +317,9 @@ pub fn App.to_keep(s: App) -> str {
 /// What a friend is sent.
 pub fn App.invite_words(s: App) -> str { if s.far.guest.site == "" { s.far.guest.invite.clone() } else { "${s.far.guest.site}?join=${s.far.guest.invite}" } }
 
+/// What another device of yours is opened with.
+pub fn App.share_words(s: App) -> str { "${s.far.guest.site}?pass=${s.far.guest.shared}&join=${s.far.guest.invite}" }
+
 priv fn people_words(names: Vec<str>) -> str {
     let out = ""
     for n in names { out = if out == "" { n.clone() } else { "$out, $n" } }
@@ -329,6 +369,11 @@ priv fn App.friends_inside(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         vein.row(mut v, e, "code", vein.Row { title: "Invitation", value: g.invite.clone() })
     }
     vein.button(mut v, e, "copy", if s.far.copied.at("invite") > 0u64 { "The link is copied: send it to a friend" } else { "Copy the link for a friend" }, .Friends(.Copy), vein.ButtonSpec { style: .Prominent, fill: true })
+    // The same town on a phone and a computer at once.
+    if g.shared == "" { vein.button(mut v, e, "share", "Play on another device too", .Friends(.Share), vein.ButtonSpec { style: .Bordered, fill: true }) } else {
+        vein.button(mut v, e, "share", if s.far.copied.at("share") > 0u64 { "Copied: open it on your other device" } else { "Copy the link for my other device" }, .Friends(.CopyShare), vein.ButtonSpec { style: .Bordered, fill: true })
+        vein.text(mut v, e, "share_note", "It is for you alone: whoever opens it rules your town. It works once, for ten minutes.", .Footnote, .Secondary)
+    }
     vein.section(mut v, e, "here", "Who plays", "") { mut v =>
         for h in g.here {
             vein.row(mut v, e, "at${h.town}", vein.Row { title: if h.town == s.kept.world.me { "${h.name} (you)" } else { h.name.clone() }, caption: s.kept.world.towns[h.town].name.clone(), value: if h.there { "Here" } else { "Away" } })

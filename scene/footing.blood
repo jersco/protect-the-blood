@@ -15,6 +15,9 @@ pub struct Footing {
     known: bool = false
     /// Whether they run, and how far they have gone over to that, 0 to 1.
     runs: bool = false, pub run: f32 = 0.0
+    /// How much they are at their ease, 0 to 1, and not in a fight: then their pose has a say in their heels, and their weight
+    /// stays over their feet.
+    pub ease: f32 = 0.0
 }
 
 /// So fast, in heights a second, that they run; and so slow that they step again.
@@ -32,13 +35,14 @@ priv fn root(x: f32) -> f32 { std.f32.sqrt(std.num.max<f32>(x, 0.0)) }
 priv fn swing(v: f32) -> f32 { std.num.clamp<f32>(0.30 - 0.085 * v, 0.17, 0.30) }
 
 /// A moment of `secs` goes by for somebody at `x`, `y` who looks along `way` and goes at `vx`, `vy`; `p` is how they would
-/// hold themselves there, with their feet where that has them.
-pub fn Footing.goes(mut f: Footing, p: Pose, x: f32, y: f32, way: f32, vx: f32, vy: f32, secs: f32) {
+/// hold themselves there, with their feet where that has them. `by_stride`: that is a stride which goes as far as they do,
+/// so their feet stand still over the ground in it, and they go by it at a walk too.
+pub fn Footing.goes(mut f: Footing, p: Pose, x: f32, y: f32, way: f32, vx: f32, vy: f32, secs: f32, by_stride: bool = false) {
     let (c, s) = (std.f32.cos(way), std.f32.sin(way))
     let v = root(vx * vx + vy * vy)
     let (rx, ry) = (x + c * p.rf.x - s * p.rf.z, y + s * p.rf.x + c * p.rf.z)
     let (lx, ly) = (x + c * p.lf.x - s * p.lf.z, y + s * p.lf.x + c * p.lf.z)
-    f.runs = v > (if f.runs { AT_A_WALK } else { AT_A_RUN })
+    f.runs = by_stride || v > (if f.runs { AT_A_WALK } else { AT_A_RUN })
     f.run = std.num.clamp<f32>(f.run + (if f.runs { secs } else { 0.0 - secs }) / 0.16, 0.0, 1.0)
     let off = std.num.max<f32>(far(f.right, rx, ry), far(f.left, lx, ly))
     if !f.known || off > 0.9 { f.right = Foot { x: rx, y: ry }; f.left = Foot { x: lx, y: ly }; f.known = true; return }
@@ -55,7 +59,7 @@ pub fn Footing.goes(mut f: Footing, p: Pose, x: f32, y: f32, way: f32, vx: f32, 
     f.right.moves(rx + ux * lead, ry + uy * lead, vx, vy, secs)
     f.left.moves(lx + ux * lead, ly + uy * lead, vx, vy, secs)
     let (r, l) = (behind(f.right, rx, ry), behind(f.left, lx, ly))
-    let most = SLACK + lead * 0.92
+    let most = SLACK * (1.0 - 0.4 * f.ease) + lead * 0.92
     let long = swing(v)
     if !f.right.up && r > most && (r >= l || f.left.up) && (!f.left.up || r > most + 0.13) { f.right.lifts(long) }
     if !f.left.up && l > most && (l > r || f.right.up) && (!f.right.up || l > most + 0.13) { f.left.lifts(long) }
@@ -80,22 +84,32 @@ priv fn Foot.high(f: Foot) -> f32 { if f.up { std.f32.sin(std.num.clamp<f32>(f.g
 pub fn Footing.under(f: Footing, p: Pose, x: f32, y: f32, way: f32) -> Pose {
     if !f.known { return p }
     let own = 1.0 - f.run
-    let out = Pose { rf: f.right.seen(p.rf.y, f.run, x, y, way), lf: f.left.seen(p.lf.y, f.run, x, y, way), rheel: mix(0.55 * f.right.high(), p.rheel, f.run), lheel: mix(0.55 * f.left.high(), p.lheel, f.run), ..p }
+    let out = Pose { rf: f.right.seen(p.rf.y, f.run, x, y, way), lf: f.left.seen(p.lf.y, f.run, x, y, way), rheel: mix(0.55 * f.right.high() + f.ease * p.rheel, p.rheel, f.run), lheel: mix(0.55 * f.left.high() + f.ease * p.lheel, p.lheel, f.run), ..p }
     // The heel comes up of a foot that stays behind, and the hips go down between feet that stand apart.
     let (rb, lb) = (std.num.max<f32>(p.hips.x - out.rf.x - 0.09, 0.0) * own, std.num.max<f32>(p.hips.x - out.lf.x - 0.09, 0.0) * own)
     out.rf.y += rb * 0.30
     out.lf.y += lb * 0.30
     out.rheel += rb * 3.0
     out.lheel += lb * 3.0
+    // Nobody stands with their weight beside their feet.
+    let firm = own * f.ease
+    if firm > 0.0 {
+        out.hips.z = mix(p.hips.z, over(p.hips.z, out.rf.z, out.lf.z, 0.0), firm)
+        out.hips.x = mix(p.hips.x, over(p.hips.x, out.rf.x, out.lf.x, 0.045), firm)
+    }
     // A foot that kicks goes where the kick has it.
     let (kr, kl) = (smooth(0.12, 0.22, p.rf.y) * own, smooth(0.12, 0.22, p.lf.y) * own)
     if kr > 0.0 { out.rf = toward(out.rf, p.rf, kr); out.rheel = mix(out.rheel, p.rheel, kr) }
     if kl > 0.0 { out.lf = toward(out.lf, p.lf, kl); out.lheel = mix(out.lheel, p.lheel, kl) }
-    let most = std.num.min<f32>(reach(out.rf, p.hips, 0.042), reach(out.lf, p.hips, -0.042))
+    let most = std.num.min<f32>(reach(out.rf, out.hips, 0.042), reach(out.lf, out.hips, -0.042))
     if out.hips.y > most { out.hips.y = mix(most, out.hips.y, 0.15) }
+    // Whoever walks rises on the leg that bears them till it is all but straight, and sinks between two steps.
+    else { out.hips.y += std.num.min<f32>(most - out.hips.y, 0.024) * f.ease * f.run }
     if own > 0.0 { out.hips.y -= 0.010 * own * std.num.max<f32>(f.right.high(), f.left.high()) }
     out
 }
+/// `at` no farther than `more` past the two feet, whichever of them is where.
+priv fn over(at: f32, a: f32, b: f32, more: f32) -> f32 { std.num.clamp<f32>(at, std.num.min<f32>(a, b) - more, std.num.max<f32>(a, b) + more) }
 /// Where it is seen from a body at `x`, `y` that looks along `way`; `high` is how high the stride has it.
 priv fn Foot.seen(f: Foot, high: f32, run: f32, x: f32, y: f32, way: f32) -> Spot {
     let (c, s) = (std.f32.cos(way), std.f32.sin(way))

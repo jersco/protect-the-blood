@@ -1,0 +1,528 @@
+/// A fight as it is seen: each of those drawn picks somebody of the other side, goes up to them, stands on guard, strikes,
+/// wards off, is hit and staggers, and at last somebody falls. The rules say how many are left on each side and nothing of
+/// who and how; what is told here only has to come out the same: whoever the rules have felled falls by the next blow.
+///
+/// Between two draws of the map all of it goes on by itself, step by step (`Field.goes_on`). Places are tiles.
+namespace realm.show
+
+/// Who somebody in a fight is.
+@derive(Copy, Eq)
+pub enum Who { Soldier(realm.rules.Unit), Beast(realm.rules.Beast), Villager }
+
+/// One who is in a fight, as the map has them: in which, on which side, where they are and where they would stand in it.
+@derive(Copy)
+pub struct Enters {
+    pub key: u64, pub fight: u64, pub side: u64, pub who: Who, pub town: u64, pub group: u64 = 0
+    pub x: f32, pub y: f32, pub post_x: f32, pub post_y: f32
+    /// Which way those of the other side are.
+    pub dx: f32, pub dy: f32
+    /// How high they stand over the ground, and whether they stay at their post: there is a wall between them.
+    pub lift: f32 = 0.0, pub stays: bool = false
+    /// Whether they reach what is before their post, and how far off that is.
+    pub ahead: bool = false, pub gap: f32 = 1.0
+    /// By which number of what they do they are dressed, their dice and colour.
+    pub kind: u32 = 0, pub seed: u16 = 0, pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Drawn by somebody else, who says where they are.
+    pub led: bool = false
+}
+
+@derive(Copy, Eq)
+enum Deed { Ready, At(realm.scene.Move), Strikes, Down(realm.scene.Move) }
+
+@derive(Copy)
+pub struct Fighter {
+    pub is: Enters
+    arms: realm.scene.Arms
+    /// Whom they are after, by their key.
+    foe: u64 = 0, looks_at: f64 = 0.0
+    does: Deed = .Ready, began: f64 = 0.0, struck: bool = false, next: f64 = 0.0
+    /// How they held themselves when they went over to that, and when it was.
+    from: realm.scene.Pose = realm.scene.Pose {}, changed: f64 = -9.0
+    /// Which way they look, in radians over the tiles, and how far through a round of steps they are.
+    way: f32 = 0.0, steps: f32 = 0.0
+    /// To which side they go round whom they fight.
+    round: f32 = 1.0
+    /// Until when who sits on a horse rides on past whom they struck at.
+    passes: f64 = 0.0
+    /// The rules have felled them, and when; and the fight is over for them.
+    doomed: f64 = 0.0, over: f64 = 0.0
+    /// What a beast's shape does, how far through that it is, what it did before and when that changed.
+    act: f32 = 0.0, phase: f32 = 0.0, was_act: f32 = 0.0, was_phase: f32 = 0.0, acted: f64 = -9.0
+}
+
+/// What flies where a blow lands, and which way.
+@derive(Copy, Eq)
+priv enum Splash { Blood, Gush, Sparks, Dust }
+@derive(Copy)
+priv struct Event { x: f32, y: f32, dx: f32, dy: f32, up: f32, what: Splash, at: f64 }
+/// An arrow on its way: from where to where, and whom it is to hit.
+@derive(Copy)
+priv struct Shot { x: f32, y: f32, up: f32, to_x: f32, to_y: f32, to_up: f32, at: f64, secs: f32, whom: u64, told: bool }
+
+/// All who fight somewhere on the map, their bodies in the same order, and what flies about.
+pub struct Field {
+    pub all: Vec<Fighter> = [], pub bodies: Vec<life.Body> = [], pub blocks: Vec<(u64, life.Blocks)> = []
+    /// Which walks of the map are theirs, and so not drawn there.
+    pub walks: Vec<u64> = []
+    events: Vec<Event> = [], arrows: Vec<Shot> = [], at: f64 = 0.0, dice: u64 = 1
+}
+
+/// A person is so tall, in tiles.
+const TALL_TILES: f32 = 0.56
+/// How long somebody the rules have felled may still stand, and how long they lie there.
+priv const WAITS_TO_FALL: f64 = 2.4
+priv const LIES_THERE: f64 = 9.0
+priv const SINKS: f64 = 2.0
+/// Seconds one way of holding oneself takes to become another.
+priv const EASES: f32 = 0.17
+/// As many as this can get at one of a side at once.
+priv const ROUND_ONE: u64 = 3u64
+/// Seconds an arrow stays where it came down.
+const STUCK: f32 = 5.0
+/// For how long those who have won cheer.
+priv const CHEERS: f64 = 2.6
+/// The keys of those who come out of the wilds, and of townsfolk; soldiers have the numbers of `Man.who`.
+pub const WILD_KEYS: u64 = 0x1_0000_0000_0000u64
+pub const FOLK_KEYS: u64 = 0x2_0000_0000_0000u64
+
+/// How far they reach with what they have, from middle to middle, and how wide they are.
+fn Fighter.reach(f: Fighter) -> f32 {
+    match f.is.who {
+        .Beast(.Troll) => 0.95, .Beast(.Wolf) => 0.60, .Beast(_) => 0.52
+        _ => match f.arms { .Spear => 0.66, .Pike => 0.92, .Halberd => 0.70, .Rider => 0.74, .Bow | .Crossbow => 5.2, .Staff => 4.2, _ => 0.52 }
+    }
+}
+priv fn wide_of(e: Enters) -> f32 { match e.who { .Beast(.Troll) => 0.42, .Beast(.Wolf) => 0.29, .Soldier(.Rider | .Knight) => 0.34, .Soldier(.King | .Assassin) => 0.30, _ => 0.215 } }
+fn Fighter.shoots(f: Fighter) -> bool { f.arms == .Bow || f.arms == .Crossbow }
+fn Fighter.casts(f: Fighter) -> bool { f.arms == .Staff }
+fn Fighter.rides(f: Fighter) -> bool { f.arms == .Rider }
+/// Tiles a second when they go at somebody.
+fn Fighter.pace(f: Fighter) -> f32 { match f.is.who { .Beast(.Wolf) => 1.9, .Beast(.Troll) => 0.75, .Beast(.Dead) => 0.62, .Soldier(.Rider | .Knight) => 1.9, .Soldier(.Pikeman) => 0.95, _ => 1.15 } }
+fn Fighter.up(f: Fighter) -> bool { !(f.does is .Down(_)) }
+fn Fighter.seed(f: Fighter) -> f32 { f.is.seed.to_f32() / 65535.0 }
+
+/// How long a blow of theirs takes, and when in it it lands.
+fn Fighter.blow_secs(f: Fighter) -> (f32, f32) {
+    match f.does {
+        .At(m) => (m.secs(), m.lands())
+        .Strikes => match f.is.who { .Beast(.Troll) => (1.7, 0.72), .Beast(.Wolf) => (0.95, 0.40), .Beast(_) => (1.25, 0.52), .Soldier(.Crossbowman) => (4.2, 2.8), .Soldier(.Knight) => (1.7, 0.84), _ => (1.9, 1.0) }
+        _ => (0.0, 0.0)
+    }
+}
+
+pub fn Field.has(s: Field, key: u64) -> Option<u64> {
+    for i in 0..s.all.len() { if s.all[i].is.key == key { return .Some(i) } }
+    .None
+}
+/// Whether somebody is still about here and up: then nobody else draws them.
+pub fn Field.holds(s: Field, key: u64) -> bool { if s.has(key) is .Some(i) { s.all[i].up() } else { false } }
+
+fn Field.throws(mut s: Field) -> u64 { s.dice = s.dice.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64); s.dice >> 33u64 }
+/// From 0 to 1.
+fn Field.chance(mut s: Field) -> f32 { (s.throws() % 10007u64).to_f32() / 10007.0 }
+
+/// The map says anew who fights. Whoever is new comes in from where they were; whoever is no longer there and has not gone
+/// off (`left` has their places to go to) has been felled.
+pub fn Field.meet(mut s: Field, there: Vec<Enters>, left: Vec<(u64, f32, f32)>, move blocks: Vec<(u64, life.Blocks)>, clock: f64) {
+    s.blocks = move blocks
+    let still: Vec<bool> = [false for _ in s.all]
+    for e in there {
+        if s.has(e.key) is .Some(i) {
+            still[i] = true
+            if !s.all[i].up() { continue }
+            s.all[i].is = Enters { x: s.all[i].is.x, y: s.all[i].is.y, ..e }
+            s.all[i].over = 0.0
+            if e.led { s.bodies[i].x = e.x; s.bodies[i].y = e.y }
+            continue
+        }
+        let lot = realm.rules.mix(e.key, 5u64, 11u64)
+        s.bodies.push(life.Body { x: e.x, y: e.y, wide: wide_of(e), firm: e.led })
+        s.all.push(Fighter { is: e, arms: if e.who == .Villager { .Halberd } else if e.who is .Beast(_) { .None } else { realm.scene.arms_of(e.kind, e.seed) }
+            way: std.f32.atan2(e.dy, e.dx), round: if lot % 2u64 == 0u64 { 1.0 } else { -1.0 }, next: clock + 0.3 + (lot % 97u64).to_f64() / 80.0, steps: (lot % 89u64).to_f32() / 89.0 })
+    }
+    for i in 0..still.len() {
+        if still[i] || !s.all[i].up() { continue }
+        let key = s.all[i].is.key
+        let away: Option<(f32, f32)> = for (k, x, y) in left { if k == key { break .Some((x, y)) } } else { .None }
+        if away is .Some((x, y)) {
+            if s.all[i].over == 0.0 { s.all[i].over = clock }
+            s.all[i].is.post_x = x
+            s.all[i].is.post_y = y
+        } else if s.all[i].is.led { s.bodies[i].out = true; s.all[i].does = .Down(.Fallen); s.all[i].began = clock - 60.0 }
+        else if s.all[i].doomed == 0.0 { s.dooms(i, clock) }
+    }
+}
+
+/// Somebody of a company has been felled: whoever of its kind stands closest to a foe, for it is them who would be.
+fn Field.dooms(mut s: Field, i: u64, clock: f64) {
+    let best = i
+    let near = s.foe_off(i)
+    for k in 0..s.all.len() {
+        let o = s.all[k].is
+        if k == i || !s.all[k].up() || s.all[k].doomed > 0.0 || o.led || o.fight != s.all[i].is.fight || o.side != s.all[i].is.side || o.who != s.all[i].is.who || o.group != s.all[i].is.group { continue }
+        let far = s.foe_off(k)
+        if far < near - 0.05 { near = far; best = k }
+    }
+    // They change their numbers, not their places.
+    if best != i { let key = s.all[i].is.key; s.all[i].is.key = s.all[best].is.key; s.all[best].is.key = key }
+    s.all[best].doomed = clock + s.chance().to_f64() * 0.5
+}
+fn Field.foe_off(s: Field, i: u64) -> f32 {
+    if s.has(s.all[i].foe) is .Some(k) && s.all[k].up() { s.off(i, k) } else { 99.0 }
+}
+fn Field.off(s: Field, i: u64, k: u64) -> f32 {
+    let (dx, dy) = (s.bodies[k].x - s.bodies[i].x, s.bodies[k].y - s.bodies[i].y)
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+/// All of it goes on to `clock`.
+pub fn Field.goes_on(mut s: Field, clock: f64) {
+    if s.all.len() == 0u64 { s.at = clock; return }
+    let gone = clock - s.at
+    // After a long time away they are not made to run it all.
+    if gone > 0.5 || gone < 0.0 { s.at = clock - 0.05 }
+    while s.at + 0.012 < clock {
+        let secs = std.f64.min(clock - s.at, 0.034)
+        s.at += secs
+        s.step(s.at, secs.to_f32())
+    }
+    s.events = [e for e in s.events if clock - e.at < 1.0]
+    s.arrows = [a for a in s.arrows if clock - a.at < a.secs.to_f64() + STUCK.to_f64()]
+    // Who has lain there long enough is gone, and so is whoever has come away.
+    let keep: Vec<bool> = [!(f.does is .Down(_)) || clock - f.began < LIES_THERE + SINKS for f in s.all]
+    if keep.contains(false) {
+        s.all = [s.all[k] for k in 0..keep.len() if keep[k]]
+        s.bodies = [s.bodies[k] for k in 0..keep.len() if keep[k]]
+    }
+}
+
+/// Who stays yet: those who fight, those who cheer, and what is still on its way to its pack.
+priv fn Field.keeps(s: Field, clock: f64) -> Vec<bool> {
+    let keep: Vec<bool> = [f.over == 0.0 || !f.up() || clock - f.over < CHEERS && !(f.is.who is .Beast(_)) for f in s.all]
+    for i in 0..keep.len() {
+        if keep[i] || !(s.all[i].is.who is .Beast(_)) { continue }
+        let (dx, dy) = (s.all[i].is.post_x - s.bodies[i].x, s.all[i].is.post_y - s.bodies[i].y)
+        keep[i] = dx * dx + dy * dy > 0.16 && clock - s.all[i].over < 5.0
+    }
+    keep
+}
+/// Whether somebody's fight is over and done with.
+pub fn Field.ends(s: Field, clock: f64) -> bool { s.all.len() > 0u64 && s.keeps(clock).contains(false) }
+/// Lets go of them: the map draws them again, from where they are.
+pub fn Field.let_go(mut s: Field, clock: f64) {
+    let keep = s.keeps(clock)
+    s.all = [s.all[k] for k in 0..keep.len() if keep[k]]
+    s.bodies = [s.bodies[k] for k in 0..keep.len() if keep[k]]
+}
+
+/// Goes over to something else, out of how they hold themselves now.
+fn Field.turns_to(mut s: Field, i: u64, to: Deed, clock: f64) {
+    let p = s.held(i, clock)
+    s.all[i].from = p
+    s.all[i].changed = clock
+    s.all[i].does = to
+    s.all[i].began = clock
+    s.all[i].struck = false
+}
+
+/// The nearest of the other side whom not too many are at already.
+fn Field.picks(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let best = 0u64
+    let least = 1.0e9f32
+    for k in 0..s.all.len() {
+        let o = s.all[k]
+        if o.is.fight != me.is.fight || o.is.side == me.is.side || !o.up() || s.bodies[k].out || o.over > 0.0 { continue }
+        let far = s.off(i, k)
+        // One who is shot at may be anywhere; at one who is struck there is only so much room.
+        if !me.shoots() && !me.casts() {
+            let at = 0u64
+            for j in 0..s.all.len() { if j != i && s.all[j].foe == o.is.key && s.all[j].up() { at += 1u64 } }
+            let room = if o.is.who is .Beast(.Troll) { 7u64 } else if o.is.who is .Beast(_) | .Soldier(.King | .Assassin) { 4u64 } else { ROUND_ONE }
+            far += at.to_f32() * 0.55 + (if at >= room { 2.5f32 } else { 0.0 })
+            // Whoever is at them is answered first.
+            if o.foe == me.is.key { far -= 0.45 }
+        } else { far += (realm.rules.mix(me.is.key, o.is.key, (clock / 3.0).to_u64()) % 100u64).to_f32() * 0.02 }
+        if o.is.key == me.foe { far -= 0.35 }
+        if far < least { least = far; best = o.is.key }
+    }
+    s.all[i].foe = best
+    s.all[i].looks_at = clock + 0.45 + s.chance().to_f64() * 0.4
+}
+
+fn Field.step(mut s: Field, clock: f64, secs: f32) {
+    let wants: Vec<(f32, f32)> = Vec.with_capacity<(f32, f32)>(s.all.len())
+    for i in 0..s.all.len() {
+        let me = s.all[i]
+        if !me.up() {
+            // They slide a little way as they go down.
+            let slows = std.num.max<f32>(1.0 - 5.0 * secs, 0.0)
+            s.bodies[i].vx *= slows
+            s.bodies[i].vy *= slows
+            s.bodies[i].x += s.bodies[i].vx * secs
+            s.bodies[i].y += s.bodies[i].vy * secs
+            s.moves_shape(i, 0.0, clock)
+            wants.push((0.0, 0.0))
+            continue
+        }
+        if me.is.led { wants.push((0.0, 0.0)); continue }
+        if me.doomed > 0.0 && clock > me.doomed + WAITS_TO_FALL { s.fells(i, 0.0 - std.f32.cos(me.way), 0.0 - std.f32.sin(me.way), 0.5, clock); wants.push((0.0, 0.0)); continue }
+        if clock >= me.looks_at && me.over == 0.0 { s.picks(i, clock) }
+        if me.does is .At(_) | .Strikes {
+            let (long, lands) = me.blow_secs()
+            let t = (clock - me.began).to_f32()
+            if !me.struck && lands > 0.0 && t >= lands { s.all[i].struck = true; s.lands_on(i, clock) }
+            if t >= long && s.all[i].up() { s.turns_to(i, .Ready, clock) }
+        }
+        wants.push(s.wants(i, clock, secs))
+    }
+    // Everybody keeps out of what stands about their own fight.
+    let done: Vec<u64> = []
+    for i in 0..s.all.len() {
+        let fight = s.all[i].is.fight
+        if done.contains(fight) { continue }
+        done.push(fight)
+        let mine: Vec<u64> = [k for k in 0..s.all.len() if s.all[k].is.fight == fight]
+        let some: Vec<life.Body> = [s.bodies[k] for k in mine]
+        for n in 0..mine.len() { some[n].out = s.bodies[mine[n]].out || !s.all[mine[n]].up() || s.all[mine[n]].is.lift > 0.0 }
+        let none = life.Blocks {}
+        let at: Option<u64> = for k in 0..s.blocks.len() { if s.blocks[k].0 == fight { break .Some(k) } } else { .None }
+        life.go_on(mut some, [wants[k] for k in mine], secs, if at is .Some(k) { s.blocks[k].1 } else { none })
+        for n in 0..mine.len() { if !some[n].out { s.bodies[mine[n]] = life.Body { out: s.bodies[mine[n]].out, ..some[n] } } }
+    }
+    for i in 0..s.all.len() {
+        let me = s.all[i]
+        if !me.up() || me.is.led { continue }
+        let (vx, vy) = (s.bodies[i].vx, s.bodies[i].vy)
+        let pace = std.f32.sqrt(vx * vx + vy * vy)
+        // Toward whom they fight; on a longer way ahead of them.
+        let to = me.way
+        if me.over == 0.0 || !(me.is.who is .Beast(_)) {
+            if s.has(me.foe) is .Some(k) && me.over == 0.0 && (!me.is.stays || me.shoots()) { to = std.f32.atan2(s.bodies[k].y - s.bodies[i].y, s.bodies[k].x - s.bodies[i].x) } else { to = std.f32.atan2(me.is.dy, me.is.dx) }
+        }
+        if !me.rides() && pace > 0.75 * me.pace() && (me.over > 0.0 || s.foe_off(i) > 1.4) { to = std.f32.atan2(vy, vx) }
+        let off = to - me.way
+        off -= std.f32.floor(off / 6.2831853 + 0.5) * 6.2831853
+        // Not in the middle of a blow; and a horse goes round in a bow.
+        let quick: f32 = if me.rides() { if clock < me.passes { 0.0 } else { 3.2 } } else if me.does is .At(_) | .Strikes { 2.0 } else { 7.5 }
+        s.all[i].way += off * std.num.min<f32>(quick * secs, 1.0)
+        // Their legs go as far as they do, backward when they give ground.
+        let along = vx * std.f32.cos(me.way) + vy * std.f32.sin(me.way)
+        let gone = pace * secs * (if along < -0.02 { -1.0 } else { 1.0 })
+        let t = me.steps + gone / me.round_of_steps(pace)
+        s.all[i].steps = t - std.f32.floor(t)
+        s.moves_shape(i, pace, clock)
+    }
+    // Arrows come down.
+    for k in 0..s.arrows.len() {
+        let a = s.arrows[k]
+        if a.told || a.whom == 0u64 || clock < a.at + a.secs.to_f64() { continue }
+        s.arrows[k].told = true
+        let .Some(i) = s.has(a.whom) else { continue }
+        if !s.all[i].up() { continue }
+        let far = std.num.max<f32>(std.f32.sqrt((a.to_x - a.x) * (a.to_x - a.x) + (a.to_y - a.y) * (a.to_y - a.y)), 0.01)
+        s.is_struck(i, (a.to_x - a.x) / far, (a.to_y - a.y) / far, false, clock)
+    }
+}
+/// What the shape of a beast does now: one thing passes into the next.
+fn Field.moves_shape(mut s: Field, i: u64, pace: f32, clock: f64) {
+    let me = s.all[i]
+    if !(me.is.who is .Beast(_)) { return }
+    let t = (clock - me.began).to_f32()
+    let (act, phase): (f32, f32) = match me.does {
+        .Strikes => { let (long, lands) = me.blow_secs(); (realm.scene.STRIKES, through(t, lands, long)) }
+        .Down(_) => (realm.scene.DIES, std.num.min<f32>(t / 0.8, 1.0))
+        _ => if pace > (if me.is.who is .Beast(.Wolf) { 0.5f32 } else { 0.85 }) { (realm.scene.RUNS, me.steps) } else if pace > 0.10 { (realm.scene.STALKS, me.steps) } else { (realm.scene.WAITS, round_and(clock + me.seed().to_f64() * 9.0, 3.0)) }
+    }
+    if act != me.act { s.all[i].was_act = me.act; s.all[i].was_phase = me.phase; s.all[i].acted = clock; s.all[i].act = act }
+    s.all[i].phase = phase
+}
+/// How many tiles a round of their steps takes them at such a pace.
+fn Fighter.round_of_steps(f: Fighter, pace: f32) -> f32 {
+    if f.is.who is .Beast(b) { return f.points() / TILE_LONG * (if b == .Wolf { 3.0 } else if pace > 0.85 { 2.5 } else { 1.05 }) }
+    TALL_TILES * (if f.rides() { 1.3 } else if pace > 0.80 { realm.scene.Gait.Jog.stride() } else { realm.scene.Gait.Walk.stride() })
+}
+/// Points of the world to a metre of a beast's shape.
+fn Fighter.points(f: Fighter) -> f32 { if f.is.who is .Beast(b) { model_size(model_of(.Beast(b))) * wild_size(b) } else { 1.0 } }
+
+/// Where somebody wants to go now, and how fast; and whether they strike.
+fn Field.wants(mut s: Field, i: u64, clock: f64, secs: f32) -> (f32, f32) {
+    let me = s.all[i]
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let (px, py) = (me.is.post_x - x, me.is.post_y - y)
+    let home = std.f32.sqrt(px * px + py * py)
+    let busy = me.does is .At(_) | .Strikes
+    if me.over > 0.0 {
+        if me.is.who is .Beast(_) { let k = std.num.min<f32>(home / 0.4, 1.0) * me.pace() * 1.3 / std.num.max<f32>(home, 0.05); return (px * k, py * k) }
+        if !busy && !me.rides() && clock - me.over > 0.25 + me.seed().to_f64() { s.turns_to(i, .At(.Cheer), clock) }
+        return (0.0, 0.0)
+    }
+    let foe: Option<u64> = s.has(me.foe)
+    let far = if foe is .Some(k) { s.off(i, k) } else { 99.0f32 }
+    // Those who shoot and cast, and all who have a wall between them and the others, keep to their place.
+    if me.is.stays || me.shoots() || me.casts() {
+        if home > 0.12 {
+            // Whoever is come at with a sword gives ground.
+            let k = std.num.min<f32>(home / 0.35, 1.0) * me.pace() / std.num.max<f32>(home, 0.05)
+            if !busy { return (px * k, py * k) }
+        }
+        if !busy && clock >= me.next && home < 0.5 {
+            if me.casts() {} else if me.shoots() { if foe is .Some(_) || me.is.stays { s.strikes(i, clock) } } else if me.is.ahead { s.strikes(i, clock) }
+        }
+        return (0.0, 0.0)
+    }
+    let .Some(k) = foe else {
+        // Nobody is left to fight just now.
+        return (0.0, 0.0)
+    }
+    let (dx, dy) = ((s.bodies[k].x - x) / std.num.max<f32>(far, 0.01), (s.bodies[k].y - y) / std.num.max<f32>(far, 0.01))
+    let reach = me.reach() + s.bodies[k].wide - 0.215
+    if me.rides() {
+        // At the gallop up to them, the blow as they go by, on for a while and round again.
+        let (hx, hy) = (std.f32.cos(me.way), std.f32.sin(me.way))
+        if !busy && clock >= me.next && clock >= me.passes && far < reach + 0.75 && hx * dx + hy * dy > 0.7 { s.strikes(i, clock) }
+        let ahead = std.num.clamp<f32>(hx * dx + hy * dy + 0.45, 0.30, 1.0)
+        let much = me.pace() * (if clock < me.passes { 0.85 } else if far < reach { 0.45 } else { ahead })
+        return (hx * much, hy * much)
+    }
+    if busy {
+        // Into the blow until it lands, and then they stand.
+        let (_, lands) = me.blow_secs()
+        let t = (clock - me.began).to_f32()
+        if me.does is .At(.Hit | .Jolt | .Block | .Parry) || t > lands || far < reach * 0.80 { return (0.0, 0.0) }
+        return (dx * 0.55, dy * 0.55)
+    }
+    // How many of their own are nearer to that one than they are.
+    let before = 0u64
+    for j in 0..s.all.len() { if j != i && s.all[j].foe == me.foe && s.all[j].up() && s.off(j, k) < far { before += 1u64 } }
+    let room = if s.all[k].is.who is .Beast(.Troll) { 7u64 } else if s.all[k].is.who is .Beast(_) | .Soldier(.King | .Assassin) { 4u64 } else { ROUND_ONE }
+    if before >= room {
+        // Behind the others, ready to go in where one of them falls.
+        let hold = reach + 0.62
+        let k2 = std.num.clamp<f32>((far - hold) * 2.0, -0.5, 1.0) * me.pace() * 0.7
+        return (dx * k2 - dy * me.round * 0.10, dy * k2 + dx * me.round * 0.10)
+    }
+    if far > reach + 0.10 {
+        // They run up to them, and slow down before they are there.
+        let much = std.num.clamp<f32>((far - reach) * 1.6 + 0.30, 0.0, 1.0) * me.pace()
+        return (dx * much, dy * much)
+    }
+    if clock >= me.next && far < reach + 0.14 { s.strikes(i, clock); return (0.0, 0.0) }
+    // On guard: a step to a side, a step back when they are too near.
+    let sway = std.f32.sin((clock - std.f64.floor(clock / 628.0) * 628.0).to_f32() * 0.9 + me.seed() * 40.0)
+    let back = if far < reach * 0.78 { -0.40f32 } else { 0.0 }
+    let side = me.round * (if sway > 0.2 { 0.22f32 } else { 0.0 })
+    (dx * back - dy * side, dy * back + dx * side)
+}
+
+/// A blow begins, a shot or a spell.
+fn Field.strikes(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    if me.is.who is .Beast(_) || me.rides() || me.casts() || me.arms == .Crossbow { s.turns_to(i, .Strikes, clock) }
+    else { let n = s.throws(); s.turns_to(i, .At(me.arms.blow(n)), clock) }
+    let rest = if me.shoots() { 0.5 + 1.4 * s.chance() } else if me.casts() { 0.4 + s.chance() } else { 0.45 + 1.25 * s.chance() }
+    let long = if me.casts() { 2.4 } else if me.arms == .Crossbow { 4.2 } else { s.all[i].blow_secs().0 }
+    s.all[i].next = clock + (long + rest).to_f64()
+}
+
+/// A blow has come to where it lands.
+fn Field.lands_on(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    if !(me.does is .Strikes) && !(me.does is .At(.Cut | .Back | .Thrust | .Bash | .Jab | .Stab | .Push | .Chop | .Shoot)) { return }
+    let (ax, ay) = (std.f32.cos(me.way), std.f32.sin(me.way))
+    let .Some(k) = s.has(me.foe) else {
+        // At what is before them: a wall, a door.
+        if me.shoots() { s.shoots_off(i, clock); return }
+        if me.is.stays && me.is.ahead { s.events.push(Event { x: s.bodies[i].x + ax * 0.45, y: s.bodies[i].y + ay * 0.45, dx: 0.0 - ax, dy: 0.0 - ay, up: 0.5, what: .Dust, at: clock }) }
+        return
+    }
+    if me.shoots() { s.shoots_at(i, k, clock); return }
+    if me.casts() { return }
+    if me.is.stays { if me.is.ahead { s.events.push(Event { x: s.bodies[i].x + ax * 0.45, y: s.bodies[i].y + ay * 0.45, dx: 0.0 - ax, dy: 0.0 - ay, up: 0.5, what: .Dust, at: clock }) }; return }
+    let far = s.off(i, k)
+    if far > me.reach() + s.bodies[k].wide - 0.215 + 0.30 || !s.all[k].up() { return }
+    if me.rides() { s.all[i].passes = clock + 0.7 + s.chance().to_f64() * 0.8 }
+    let heavy = me.is.who is .Beast(.Troll | .Wolf) || me.rides() || me.does is .At(.Bash | .Chop)
+    s.is_struck(k, ax, ay, heavy, clock)
+}
+
+/// What becomes of somebody at whom a blow is aimed that comes along `ax`, `ay`.
+fn Field.is_struck(mut s: Field, k: u64, ax: f32, ay: f32, heavy: bool, clock: f64) {
+    let it = s.all[k]
+    let spot = Event { x: s.bodies[k].x, y: s.bodies[k].y, dx: ax, dy: ay, up: 0.62, what: .Blood, at: clock }
+    if it.doomed > 0.0 && clock >= it.doomed {
+        s.events.push(Event { what: if it.is.who == .Beast(.Dead) { .Dust } else { .Gush }, ..spot })
+        s.fells(k, ax, ay, if heavy { 1.5 } else { 0.8 }, clock)
+        return
+    }
+    if it.is.led { s.events.push(Event { x: spot.x - ax * 0.2, y: spot.y - ay * 0.2, what: .Sparks, ..spot }); return }
+    let luck = s.chance()
+    // In the middle of a blow of their own nobody wards one off.
+    let open = it.does is .At(.Cut | .Back | .Thrust | .Bash | .Jab | .Stab | .Push | .Chop | .Shoot) || it.does is .Strikes
+    if it.is.who is .Beast(_) || it.rides() || it.casts() || it.shoots() {
+        if luck < 0.55 { s.events.push(Event { what: if it.is.who == .Beast(.Dead) { .Dust } else { .Blood }, ..spot }) }
+        s.shoves(k, ax, ay, if it.is.who == .Beast(.Troll) { 0.0 } else { 0.35 })
+        return
+    }
+    if !open && luck < 0.60 {
+        s.events.push(Event { x: spot.x - ax * 0.22, y: spot.y - ay * 0.22, what: .Sparks, ..spot })
+        s.turns_to(k, .At(if it.arms == .Sword || it.arms == .Spear { .Block } else { .Parry }), clock)
+        s.shoves(k, ax, ay, if heavy { 0.7 } else { 0.35 })
+        // Who has warded one off strikes back.
+        s.all[k].next = std.f64.min(it.next, clock + 0.55)
+        return
+    }
+    if !open && luck < 0.72 { s.shoves(k, ax - ay * it.round * 0.6, ay + ax * it.round * 0.6, 1.3); return }
+    s.events.push(spot)
+    if open && !heavy && luck < 0.80 { return }
+    s.turns_to(k, .At(if heavy { .Jolt } else { .Hit }), clock)
+    s.shoves(k, ax, ay, if heavy { 1.5 } else { 0.8 })
+    s.all[k].next = std.f64.max(it.next, clock + 0.75)
+}
+fn Field.shoves(mut s: Field, k: u64, dx: f32, dy: f32, much: f32) { s.bodies[k].vx += dx * much; s.bodies[k].vy += dy * much }
+
+/// Somebody goes down, thrown along `dx`, `dy`.
+fn Field.fells(mut s: Field, k: u64, dx: f32, dy: f32, much: f32, clock: f64) {
+    let from_ahead = dx * std.f32.cos(s.all[k].way) + dy * std.f32.sin(s.all[k].way) < 0.2
+    let n = s.throws() % 10u64
+    let how: realm.scene.Move = if from_ahead { if n < 5u64 || much > 1.2 { .Fallen } else if n < 8u64 { .Sunk } else { .Doubled } } else if n < 6u64 { .Doubled } else { .Sunk }
+    s.turns_to(k, .Down(how), clock)
+    s.bodies[k].out = true
+    s.shoves(k, dx, dy, much)
+}
+
+/// An arrow at what is before them, where nobody is seen.
+fn Field.shoots_off(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let far = std.num.max<f32>(me.is.gap, 1.5)
+    let (jx, jy) = (s.chance() * 0.7 - 0.35, s.chance() * 0.7 - 0.35)
+    let up = s.chance()
+    s.arrows.push(Shot { x: s.bodies[i].x, y: s.bodies[i].y, up: 0.80 + me.is.lift / 19.0, to_x: s.bodies[i].x + me.is.dx * far + jx, to_y: s.bodies[i].y + me.is.dy * far + jy, to_up: 0.4 + up * 1.2, at: clock, secs: 0.25 + far * 0.115, whom: 0u64, told: false })
+}
+
+/// Everything stood still for `secs`.
+pub fn Field.held_still(mut s: Field, secs: f64) {
+    s.at += secs
+    for i in 0..s.all.len() {
+        s.all[i].began += secs
+        s.all[i].changed += secs
+        s.all[i].next += secs
+        s.all[i].looks_at += secs
+        s.all[i].acted += secs
+        if s.all[i].doomed > 0.0 { s.all[i].doomed += secs }
+        if s.all[i].over > 0.0 { s.all[i].over += secs }
+    }
+    for k in 0..s.arrows.len() { s.arrows[k].at += secs }
+    for k in 0..s.events.len() { s.events[k].at += secs }
+}
+
+/// Somebody lets go an arrow at another.
+fn Field.shoots_at(mut s: Field, i: u64, k: u64, clock: f64) {
+    let far = s.off(i, k)
+    let secs = 0.25 + far * 0.115
+    let (jx, jy) = (s.chance() * 0.5 - 0.25, s.chance() * 0.5 - 0.25)
+    // Of those who are to fall one is hit by it when it comes.
+    let hits = s.all[k].doomed > 0.0 || s.chance() < 0.35
+    let (lx, ly) = (s.bodies[k].x + s.bodies[k].vx * secs + (if hits { 0.0 } else { jx }), s.bodies[k].y + s.bodies[k].vy * secs + (if hits { 0.0 } else { jy }))
+    s.arrows.push(Shot { x: s.bodies[i].x, y: s.bodies[i].y, up: 0.80 + s.all[i].is.lift / 19.0, to_x: lx, to_y: ly, to_up: if hits { 0.55 + s.all[k].is.lift / 19.0 } else { s.all[k].is.lift / 19.0 }, at: clock, secs, whom: if hits { s.all[k].is.key } else { 0u64 }, told: false })
+}

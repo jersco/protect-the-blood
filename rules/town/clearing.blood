@@ -1,0 +1,161 @@
+/// Land a town clears of trees, stumps and old pits: a rectangle worked tile by tile by one of its villagers, and what
+/// the wood of it comes to. The rule that takes what stands on a tile is shared with building and walls.
+namespace realm.rules
+
+/// Seconds one hand takes to clear one tile of a patch.
+pub const FELL_SECS: u64 = 20u64
+
+/// A patch a town is clearing: its tiles, the one being worked now, and the one at work there.
+@derive(Copy, std.Json)
+pub struct Clear {
+    pub x0: u64,
+    pub y0: u64,
+    pub x1: u64,
+    pub y1: u64,
+    /// The tile being cleared now.
+    pub tx: u64 = 0,
+    pub ty: u64 = 0,
+    pub crew: Crew = Crew {},
+}
+
+fn span(a: u64, b: u64) -> (u64, u64) { if a <= b { (a, b) } else { (b, a) } }
+
+/// Whether a tile holds something a clearing order takes away: a tree of any age, a stump, or a dead thing or old pit.
+/// A living vein or a bush or herd is left alone.
+pub fn World.clearable(w: World, land: Land, tx: u64, ty: u64) -> bool {
+    if tx >= land.size || ty >= land.size || !land.bears(tx, ty) { return false }
+    match w.thing(land, tx, ty) {
+        .Some(p) => p.what == .Tree && p.stage != .Bare || p.stage == .Spent || p.stage == .Pit,
+        .None => false,
+    }
+}
+
+/// The first tile of the rectangle there is something to clear on, in the order of its tiles.
+fn World.clear_first(w: World, land: Land, x0: u64, y0: u64, x1: u64, y1: u64) -> Option<(u64, u64)> {
+    for y in y0..=y1 {
+        for x in x0..=x1 { if w.clearable(land, x, y) { return .Some((x, y)) } }
+    }
+    .None
+}
+
+/// How many tiles of a rectangle an order would clear.
+pub fn World.clearables(w: World, land: Land, lot: Lot) -> u64 {
+    let n = 0u64
+    for y in lot.y0..=lot.y1 { for x in lot.x0..=lot.x1 { if w.clearable(land, x, y) { n += 1u64 } } }
+    n
+}
+
+/// How many trees of any age stand on a rectangle to be cleared.
+pub fn World.clear_trees(w: World, land: Land, lot: Lot) -> u64 {
+    let n = 0u64
+    for y in lot.y0..=lot.y1 {
+        for x in lot.x0..=lot.x1 {
+            if w.thing(land, x, y) is .Some(p) && p.what == .Tree && p.stage != .Bare && w.clearable(land, x, y) { n += 1u64 }
+        }
+    }
+    n
+}
+
+/// How long a rectangle takes with one villager walking from the hall to its first tile.
+pub fn World.clear_time(w: World, land: Land, town: u64, lot: Lot) -> u64 {
+    let n = w.clearables(land, lot)
+    if n == 0u64 { return 0u64 }
+    let walk = match w.clear_first(land, lot.x0, lot.y0, lot.x1, lot.y1) {
+        .Some((x, y)) => w.walk_to(town, x, y),
+        .None => 0u64,
+    }
+    walk + n * FELL_SECS
+}
+
+/// Takes away what stands on a tile and says what wood it gives: a standing tree gives `CLEARED_WOOD`, the rest nothing.
+/// Whoever was digging there has to look for another.
+fn World.fell(mut w: World, land: Land, tx: u64, ty: u64) -> u64 {
+    let .Some(p) = w.thing(land, tx, ty) else { return 0u64 }
+    let wood: u64 = if p.what == .Tree && p.stage == .Stands { CLEARED_WOOD } else { 0u64 }
+    let now = w.now
+    let tile = ty * land.size + tx
+    for t in 0..w.towns.len() {
+        for i in 0..w.towns[t].digs.len() {
+            if w.towns[t].digs[i].tile != tile { continue }
+            w.towns[t].settle(now)
+            w.towns[t].digs[i] = Dig {}
+        }
+    }
+    w.mark(land, Patch { stage: .Bare, left: 0u64, since: now, ..p })
+    wood
+}
+
+/// Why a clearing order will not do, if it will not: off the town's land, nothing to clear, or nobody free to clear it.
+fn World.clear_refusal(w: World, land: Land, town: u64, ax: u64, ay: u64, bx: u64, by: u64) -> Option<Refused> {
+    let (x0, x1) = span(ax, bx)
+    let (y0, y1) = span(ay, by)
+    let t = w.towns[town]
+    if x1 >= land.size || y1 >= land.size || t.steps(x0, y0) > t.reach() || t.steps(x1, y1) > t.reach() { return .Some(.Beyond) }
+    if w.clear_first(land, x0, y0, x1, y1) is .None { return .Some(.Nothing) }
+    if t.idle() == 0u64 && t.working(.Wood) == 0u64 { return .Some(.NoHands) }
+    .None
+}
+
+/// Puts a patch on the town's list, with one of its idle villagers or one of its wood gang to work it.
+fn World.start_clear(mut w: World, land: Land, town: u64, ax: u64, ay: u64, bx: u64, by: u64) {
+    let (x0, x1) = span(ax, bx)
+    let (y0, y1) = span(ay, by)
+    let .Some((tx, ty)) = w.clear_first(land, x0, y0, x1, y1) else { return }
+    let now = w.now
+    let lent = w.towns[town].idle() == 0u64
+    if lent {
+        w.towns[town].settle(now)
+        w.towns[town].work[Res.Wood.index()] -= 1u64
+        w.tend(land, town)
+    }
+    let walk = w.walk_to(town, tx, ty)
+    let crew = Crew { hands: 1u64, left: FELL_SECS * 100u64, since: now + walk, lent: if lent { 1u64 } else { 0u64 }, of: if lent { Res.Wood.index() } else { 0u64 } }
+    w.towns[town].clears.push(Clear { x0, y0, x1, y1, tx, ty, crew })
+}
+
+/// A patch's next tile falls, with the wood of it to the store; then the patch goes on to the next, or the hand goes back
+/// to what it left.
+fn World.clear_step(mut w: World, land: Land, town: u64, k: u64) {
+    if k >= w.towns[town].clears.len() { return }
+    let c = w.towns[town].clears[k]
+    if c.crew.hands == 0u64 { return }
+    let now = w.now
+    if !w.clearable(land, c.tx, c.ty) {
+        match w.clear_first(land, c.x0, c.y0, c.x1, c.y1) {
+            .Some((x, y)) => {
+                w.towns[town].clears[k].tx = x
+                w.towns[town].clears[k].ty = y
+                w.towns[town].clears[k].crew = Crew { left: FELL_SECS * 100u64, since: now, ..c.crew }
+            }
+            .None => w.clear_done(land, town, k),
+        }
+        return
+    }
+    let wood = w.fell(land, c.tx, c.ty)
+    if wood > 0u64 { w.towns[town].gain(Goods { wood }, now) }
+    for t in 0..w.towns.len() { w.tend(land, t) }
+    match w.clear_first(land, c.x0, c.y0, c.x1, c.y1) {
+        .Some((x, y)) => {
+            w.towns[town].clears[k].tx = x
+            w.towns[town].clears[k].ty = y
+            w.towns[town].clears[k].crew = Crew { left: FELL_SECS * 100u64, since: now, ..c.crew }
+        }
+        .None => w.clear_done(land, town, k),
+    }
+}
+
+/// Takes a finished patch off the list and gives whoever worked it back.
+fn World.clear_done(mut w: World, land: Land, town: u64, k: u64) {
+    let c = w.towns[town].clears[k]
+    let n = w.towns[town].clears.len()
+    for i in (k + 1u64)..n { w.towns[town].clears[i - 1u64] = w.towns[town].clears[i] }
+    w.towns[town].clears.truncate(n - 1u64)
+    w.go_back(land, town, c.crew.of, c.crew.lent)
+}
+
+/// Whether a tile lies in the ground of a town, where what was cleared stays clear.
+fn World.in_town_ground(w: World, tile: u64, size: u64) -> bool {
+    let (tx, ty) = (tile % size, tile / size)
+    for t in w.towns { if t.steps(tx, ty) <= t.reach() { return true } }
+    false
+}

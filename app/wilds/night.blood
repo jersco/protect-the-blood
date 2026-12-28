@@ -3,7 +3,7 @@
 namespace realm
 
 /// The way a horde faces on the map's tiles, a step long: toward what it fights, or where it goes.
-priv fn App.horde_facing(s: App, h: rules.Horde) -> (f32, f32) {
+fn App.horde_facing(s: App, h: rules.Horde) -> (f32, f32) {
     let t = s.world().towns[h.town]
     let to = (t.tx.to_f32(), t.ty.to_f32())
     if h.fighting > 0u64 && !h.wall {
@@ -21,7 +21,7 @@ priv fn App.horde_facing(s: App, h: rules.Horde) -> (f32, f32) {
 
 /// Where the `i`th of a horde is on the map's tiles at a second of the world: walking in a pack, or in a line before those
 /// they fight.
-priv fn App.horde_man(s: App, h: rules.Horde, i: u64, at: f32) -> (f32, f32) {
+fn App.horde_man(s: App, h: rules.Horde, i: u64, at: f32) -> (f32, f32) {
     let (ox, oy) = show.PACK[i % show.PACK.len()]
     let (x, y) = (h.tx.to_f32() + ox, h.ty.to_f32() + oy)
     let (dx, dy) = s.horde_facing(h)
@@ -64,7 +64,7 @@ fn App.prowlers(s: App) -> Vec<life.Figure> {
     for h in s.world().hordes {
         if !s.horde_seen(h) { continue }
         // Counted from a time close by, so that no part of a second is lost.
-        let near = rules.Horde { since: h.since.saturating_sub(now.saturating_sub(5000u64)), next: h.next.saturating_sub(now.saturating_sub(5000u64)), fighting: if h.fighting == 0u64 { 0u64 } else { std.num.max<u64>(h.fighting.saturating_sub(now.saturating_sub(5000u64)), 1u64) }, sore: [], ..h.clone() }
+        let near = near_time(h, now)
         let at = (now - now.saturating_sub(5000u64)).to_f32() + s.since_whole()
         let who: rules.Cast = .Beast(h.beast)
         let secs: f32 = 1.1
@@ -72,6 +72,7 @@ fn App.prowlers(s: App) -> Vec<life.Figure> {
         let (fx, fy) = f.place(h.tx.to_f32(), h.ty.to_f32())
         let (gx, gy) = f.place(h.tx.to_f32() + dx, h.ty.to_f32() + dy)
         for i in 0..h.many {
+            if s.field.has(beast_key(h.id, i)) is .Some(_) { continue }
             let a = s.horde_man(near, i, at)
             let b = s.horde_man(near, i, at + secs * speed)
             let (ax, ay) = f.place(a.0, a.1)
@@ -97,6 +98,7 @@ fn App.prowlers(s: App) -> Vec<life.Figure> {
             out.push(g.figure(show.model_of(who), show.model_size(show.model_of(who)) * show.wild_size(h.beast), (ax, ay, ground.lift_at(f, ax, ay)), (bx, by, ground.lift_at(f, bx, by)), odd.to_f32() * 0.01, ui.Color { r: dim, g: dim * 0.95, b: dim * 0.87, a: 1.0 }))
         }
     }
+    for one in s.field.shapes(f, ground) { out.push(one) }
     for d in s.answers.downed {
         let gone = s.system.now - d.at
         if gone > show.LIES || gone < 0.0 { continue }
@@ -125,6 +127,7 @@ fn App.count_fallen(mut s: App, was: Vec<rules.Horde>) {
         let (fx, fy) = s.map.frame.place(h.tx.to_f32(), h.ty.to_f32())
         let (gx, gy) = s.map.frame.place(h.tx.to_f32() + dx, h.ty.to_f32() + dy)
         for i in left..h.many {
+            if s.field.has(beast_key(h.id, i)) is .Some(_) { continue }
             let (tx, ty) = s.horde_man(h, i, h.fighting.to_f32() + 1000.0)
             let (x, y) = s.map.frame.place(tx, ty)
             s.answers.downed.push(show.Downed { who: .Beast(h.beast), x, y, way: life.way(gx - fx, gy - fy), at: now, odd: rules.mix(h.id, i, 41u64) % 1000u64 })
@@ -141,12 +144,13 @@ fn App.horde_glows(s: App, dark: f32) -> (life.World, life.World) {
     let base = now.saturating_sub(5000u64)
     for h in s.world().hordes {
         if !s.horde_seen(h) { continue }
-        let near = rules.Horde { since: h.since.saturating_sub(base), next: h.next.saturating_sub(base), fighting: if h.fighting == 0u64 { 0u64 } else { std.num.max<u64>(h.fighting.saturating_sub(base), 1u64) }, sore: [], ..h.clone() }
+        let near = near_time(h, now)
         let at = (now - base).to_f32() + s.since_whole()
         let secs: f32 = 1.1
         let tint = ui.Color { r: 1.0, g: 0.16, b: 0.08, a: 0.18 + 0.20 * dark }
         let size: f32 = if h.beast == .Troll { 0.62 } else if h.beast == .Wolf { 0.36 } else { 0.27 }
         for i in 0..h.many {
+            if s.field.has(beast_key(h.id, i)) is .Some(_) { continue }
             let (atx, aty) = s.horde_man(near, i, at)
             let (tox, toy) = s.horde_man(near, i, at + secs * s.play.speed().to_f32())
             let (ax, ay) = f.place(atx, aty)
@@ -167,22 +171,13 @@ fn App.fight_lamps(s: App, move there: life.Lamps, dark: f32) -> life.Lamps {
     for k in 0..s.world().hordes.len() {
         let h = s.world().hordes[k]
         if !s.horde_seen(h) { continue }
-        let at = (h.tx, h.ty)
-        if h.fighting == 0u64 {
-            // Those at home wait for them with torches.
-            if s.town().garrison().total() == 0u64 { continue }
-            let .Some((fx, fy, _)) = s.world().field(s.play.land, k) else { continue }
-            at = (fx, fy)
-        }
-        let (x, y) = s.map.frame.place(at.0.to_f32(), at.1.to_f32())
-        all.push(life.Lamp { x, y, reach: 180.0, strong: 0.72 })
+        // Those at home wait for them with torches.
+        if h.fighting > 0u64 || s.town().garrison().total() == 0u64 { continue }
+        let .Some((fx, fy, _)) = s.world().field(s.play.land, k) else { continue }
+        let (x, y) = s.map.frame.place(fx.to_f32(), fy.to_f32())
+        all.push(life.Lamp { x, y, reach: 210.0, strong: 0.95 })
     }
-    for b in s.world().battles {
-        if !s.battle_seen(b) { continue }
-        let front = show.front_of(s.world(), b)
-        let (x, y) = s.map.frame.place(front.x, front.y)
-        all.push(life.Lamp { x, y, reach: 180.0, strong: 0.72 })
-    }
+    for one in s.fought { all.push(life.Lamp { x: one.x, y: one.y, reach: 210.0, strong: 0.95 * one.bright(s.beat) }) }
     for one in there.all { all.push(one) }
     life.Lamps { all, night: there.night }
 }

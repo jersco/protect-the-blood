@@ -28,6 +28,8 @@ pub enum Order {
     Wall
     /// The next step of land about the town.
     Claim
+    /// Clear the trees and dead things from a rectangle of the town's land, from one corner to the other.
+    Clear(u64, u64, u64, u64)
     /// The bought wall moved out to the land the town has claimed.
     WallOut
     /// A line of wall where it is drawn.
@@ -43,6 +45,8 @@ pub enum Order {
     Cancel(u64, u64)
     /// The finished building of the town whose lowest tile is `tx`, `ty`, taken down for half its price.
     Raze(u64, u64)
+    /// A gap in the town's wall at `tx`, `ty`, mended for the price of the piece.
+    Mend(u64, u64)
     /// So many at the site whose lowest tile this is, and at the walls: see crews.blood.
     Crew(u64, u64, u64)
     Masons(u64)
@@ -119,8 +123,10 @@ pub enum Refused {
     Spanning
     /// The land there would meet another town or leave the map.
     NoLand
-    /// Too few villagers live here yet to claim another step.
-    TooFew
+    /// The patch lies off the town's land.
+    Beyond
+    /// Nothing grows or lies on the patch that clearing takes away.
+    Nothing
     /// There is no bought wall to move out.
     NoWall
     /// The town is protected by a truce.
@@ -143,6 +149,7 @@ priv fn Order.most(o: Order) -> u64 {
         .Crew(_, _, hands) => hands
         .Masons(hands) => hands
         .Shift(from, many, _) => std.num.max<u64>(from, many)
+        .Clear(a, b, c, d) => std.num.max<u64>(std.num.max<u64>(a, b), std.num.max<u64>(c, d))
         .Court(deed) => deed.most()
         _ => 0u64
     }
@@ -158,6 +165,7 @@ priv fn Order.price(o: Order, w: World, town: u64) -> Option<Price> {
         .Wall => .Some(wall_price(t.wall + 1u64))
         .Claim => .Some(claim_price(t.land + 1u64))
         .WallOut => .Some(wall_out_price(t))
+        .Mend(tx, ty) => w.mend_price(town, tx, ty)
         _ => .None
     }
 }
@@ -205,9 +213,10 @@ pub fn wall_price(level: u64) -> Price {
 /// What the next step of land costs, in whole resources and seconds.
 pub fn claim_price(step: u64) -> Price {
     match step {
-        1u64 => Price { wood: 150u64, food: 150u64, gold: 60u64, secs: HOUR }
+        1u64 => Price { wood: 100u64, food: 100u64, gold: 30u64, secs: 3u64 * HOUR / 4u64 }
         2u64 => Price { wood: 300u64, food: 300u64, gold: 150u64, secs: 2u64 * HOUR }
-        _ => Price { wood: 600u64, food: 500u64, gold: 300u64, secs: 3u64 * HOUR }
+        3u64 => Price { wood: 600u64, food: 500u64, gold: 300u64, secs: 3u64 * HOUR }
+        _ => Price { wood: 900u64, food: 750u64, gold: 450u64, secs: 4u64 * HOUR }
     }
 }
 
@@ -290,11 +299,11 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
             if t.land >= TOP_LAND || t.claiming > 0u64 { return .Some(.Top) }
             let step = t.land + 1u64
             if t.level < step { return .Some(.HallFirst(step)) }
-            if step == 1u64 && t.villagers < 12u64 { return .Some(.TooFew) }
             if w.busy(town) >= QUEUE { return .Some(.BuildersBusy) }
             if !w.can_claim(land, town) { return .Some(.NoLand) }
             w.lacks_order(town, order)
         }
+        .Clear(ax, ay, bx, by) => w.clear_refusal(land, town, ax, ay, bx, by),
         .WallOut => {
             let t = w.towns[town]
             if t.wall == 0u64 { return .Some(.NoWall) }
@@ -323,6 +332,10 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
         .Untrain(k) => if k >= w.towns[town].queue.len() { .Some(.Gone) } else { .None }
         .Cancel(tx, ty) => if w.towns[town].unfinished(tx, ty) is .None { .Some(.Gone) } else { .None }
         .Raze(tx, ty) => if w.towns[town].finished_at(tx, ty) is .None { .Some(.Gone) } else { .None }
+        .Mend(tx, ty) => match w.mend_price(town, tx, ty) {
+            .None => .Some(.Gone),
+            .Some(price) => w.towns[town].lacks(price, w.now),
+        }
     }
 }
 
@@ -469,6 +482,7 @@ pub fn World.order(mut w: World, land: Land, town: u64, order: Order) -> Option<
             w.towns[town].pay(price, now)
             w.towns[town].claiming = now + price.secs
         }
+        .Clear(ax, ay, bx, by) => w.start_clear(land, town, ax, ay, bx, by),
         .WallOut => {
             w.towns[town].pay(price, now)
             w.towns[town].moving_wall = now + price.secs
@@ -526,6 +540,10 @@ pub fn World.order(mut w: World, land: Land, town: u64, order: Order) -> Option<
         .Raze(tx, ty) => {
             let .Some(k) = w.towns[town].finished_at(tx, ty) else { return .Some(.Gone) }
             w.pull_down(land, town, k, TORN)
+        }
+        .Mend(tx, ty) => {
+            w.towns[town].pay(price, now)
+            w.mend_breach(land, town, tx, ty)
         }
     }
     .None

@@ -1,0 +1,168 @@
+/// Who is in a fight now, told to the field (show/war/field.blood), which lets each of them find somebody to fight. The
+/// rules say how many there are and how many fall; the map says where they stand before and after.
+namespace realm
+
+/// Tiles about the middle of a fight that are looked at for what stands in the way.
+priv const WINDOW: u64 = 9u64
+
+/// Somebody on foot of the map, as the field takes them: where they are now, and where they are bound.
+priv fn App.enters(s: App, k: u64, key: u64) -> show.Enters {
+    let walk = s.map.world.walks[k]
+    let now = life.walker(walk, s.map.world, s.beat - s.map.at, s.beat)
+    let f = s.map.frame
+    let (x, y) = f.at(now.x, now.y)
+    let (px, py) = f.at(walk.to_x, walk.to_y)
+    let up = walk.to_lift - s.map.under.surface.lift_at(f, walk.to_x, walk.to_y)
+    show.Enters { key, fight: 0u64, side: 0u64, who: .Villager, town: 0u64, x, y, post_x: px, post_y: py, dx: 1.0, dy: 0.0
+        lift: if up > 2.0 { up } else { 0.0 }, kind: s.map.world.cuts[walk.first.to_u64()].figure.to_u32().saturating_sub(1u32), seed: walk.sprite.seed, tint: walk.sprite.tint }
+}
+
+/// What nobody goes through about a fight at `x`, `y`: houses, walls, water and rock.
+priv fn App.in_the_way(s: App, x: u64, y: u64, walls: Vec<(u64, u64)>) -> life.Blocks {
+    let wide = WINDOW * 2u64 + 1u64
+    let (left, top) = (x.to_i64() - WINDOW.to_i64(), y.to_i64() - WINDOW.to_i64())
+    let solid: Vec<bool> = [false for _ in 0..wide * wide]
+    for j in 0..wide {
+        for i in 0..wide {
+            let (tx, ty) = (left + i.to_i64(), top + j.to_i64())
+            solid[j * wide + i] = tx < 0i64 || ty < 0i64 || !s.play.land.walkable(tx.to_u64(), ty.to_u64())
+        }
+    }
+    for (tx, ty) in walls {
+        let (i, j) = (tx.to_i64() - left, ty.to_i64() - top)
+        if i >= 0i64 && j >= 0i64 && i < wide.to_i64() && j < wide.to_i64() { solid[j.to_u64() * wide + i.to_u64()] = true }
+    }
+    life.Blocks { left, top, wide, solid }
+}
+
+/// The number of one of a horde in the field.
+fn beast_key(h: u64, i: u64) -> u64 { show.WILD_KEYS | (h % 60_000_000u64 * 64u64 + i) }
+
+/// Whether a company is in a fight that is seen man by man.
+fn fights_in_the_field(w: rules.World, town: u64, g: rules.Group, map: show.Map) -> bool {
+    if map.seen[g.ty * map.frame.size + g.tx] == 0u8 { return false }
+    if g.battle != 0u64 || g.tears() { return true }
+    for k in 0..w.hordes.len() { if w.hordes[k].town == town && w.hordes[k].fighting > 0u64 && w.stands_to(k, g) { return true } }
+    false
+}
+
+/// Tells the field who is there now. Whoever it has is hidden where the map would draw them.
+fn App.to_the_field(mut s: App) {
+    let w = s.world()
+    let f = s.map.frame
+    if s.field.all.len() == 0u64 && w.battles.len() == 0u64 && !(if for h in w.hordes { if h.fighting > 0u64 { break true } } else { false } { true } else { false })
+        && !(if for t in w.towns { if for g in t.groups { if g.tears() { break true } } else { false } { break true } } else { false } { true } else { false }) { return }
+    let there: Vec<show.Enters> = []
+    let left: Vec<(u64, f32, f32)> = []
+    let blocks: Vec<(u64, life.Blocks)> = []
+    let away = s.played.roam is .Some(_) || s.played.fray is .Some(_)
+    let walls: Vec<(u64, u64)> = if away { [] } else { w.walls() }
+    for b in w.battles {
+        if s.battle_seen(b) && !(b.assault && b.wall > 0u64) { blocks.push((b.id * 4u64, s.in_the_way(b.tx, b.ty, walls))) }
+    }
+    for h in w.hordes {
+        if s.horde_seen(h) && h.fighting > 0u64 && !h.wall { blocks.push((h.id * 4u64 + 1u64, s.in_the_way(h.tx, h.ty, walls))) }
+    }
+    for m in s.map.files.men {
+        let .Some(k) = m.walk else { continue }
+        if k >= s.map.world.walks.len() || m.town >= w.towns.len() { continue }
+        let e = show.Enters { who: .Soldier(m.unit), town: m.town, group: m.group, led: m.unit.hero() is .Some(_), ..s.enters(k, m.who) }
+        let gap = std.f32.sqrt(m.aim_x * m.aim_x + 4.0 * m.aim_y * m.aim_y) / 33.94
+        let (ax, ay) = (m.aim_x / 24.0, m.aim_y / 12.0)
+        let (dx, dy) = show.unit_of((ax + ay) / 2.0, (ay - ax) / 2.0)
+        let fight: Option<(u64, u64, bool)> = .None
+        if m.casts && !away && w.group_at(m.town, m.group) is .Some(i) {
+            let g = w.towns[m.town].groups[i]
+            // Fallen since the map was drawn.
+            if !e.led && m.nth >= show.shown(g.troops.of(m.unit), m.per) { continue }
+            if g.battle != 0u64 {
+                if w.battle_at(g.battle) is .Some(j) && s.battle_seen(w.battles[j]) { fight = .Some((g.battle * 4u64, if w.battles[j].attacker == m.town { 1u64 } else { 2u64 }, w.battles[j].assault && w.battles[j].wall > 0u64)) }
+            } else if g.tears() { fight = .Some((g.id * 4u64 + 2u64 + (m.town << 40u64), 1u64, true)) }
+            else {
+                for j in 0..w.hordes.len() {
+                    if w.hordes[j].town == m.town && w.hordes[j].fighting > 0u64 && w.stands_to(j, g) { fight = .Some((w.hordes[j].id * 4u64 + 1u64, 2u64, w.hordes[j].wall)); break }
+                }
+            }
+        }
+        if fight is .Some((id, side, shut)) { there.push(show.Enters { fight: id, side, dx, dy, gap, stays: shut || e.lift > 0.0, ahead: gap < 1.35, ..e }) }
+        else if !e.led { left.push((m.who, e.post_x, e.post_y)) }
+    }
+    if !away {
+        // Townsfolk who have come running with what lay at hand.
+        for k in 0..s.map.walkers.len() {
+            let .Villager(p) = s.map.walkers[k] else { continue }
+            if p.who == 0u64 || p.town != w.me || k >= s.map.world.walks.len() { continue }
+            let key = show.FOLK_KEYS | p.who
+            let e = s.enters(k, key)
+            let at: Option<u64> = if e.kind != 3u32 && e.kind != 4u32 { .None } else {
+                for j in 0..w.hordes.len() {
+                    let h = w.hordes[j]
+                    let (dx, dy) = (e.post_x - h.tx.to_f32(), e.post_y - h.ty.to_f32())
+                    if s.horde_seen(h) && h.fighting > 0u64 && !h.wall && dx * dx + dy * dy < 14.0 && w.mob(j) > 0u64 { break .Some(j) }
+                } else { .None }
+            }
+            if at is .Some(j) {
+                let h = w.hordes[j]
+                let (dx, dy) = show.unit_of(h.tx.to_f32() - e.post_x, h.ty.to_f32() - e.post_y)
+                there.push(show.Enters { fight: h.id * 4u64 + 1u64, side: 2u64, town: p.town, dx, dy, ..e })
+            } else if s.field.has(key) is .Some(_) { left.push((key, e.post_x, e.post_y)) }
+        }
+        let now = w.now
+        for h in w.hordes {
+            if !s.horde_seen(h) { continue }
+            let (dx, dy) = s.horde_facing(h)
+            let near = near_time(h, now)
+            let at = (now - now.saturating_sub(5000u64)).to_f32() + s.since_whole()
+            for i in 0..h.many {
+                let key = beast_key(h.id, i)
+                if h.fighting == 0u64 { if s.field.has(key) is .Some(_) { let (x, y) = s.horde_man(near, i, at + 60.0); left.push((key, x, y)) }; continue }
+                let (x, y) = s.horde_man(near, i, at)
+                let (px, py) = s.horde_man(h, i, h.fighting.to_f32() + 1000.0)
+                there.push(show.Enters { key, fight: h.id * 4u64 + 1u64, side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x, y, post_x: px, post_y: py, dx, dy, gap: 0.9, stays: h.wall, ahead: i < 6u64, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16() })
+            }
+        }
+        // A horde that is gone from the map and was not beaten has made off.
+        for e in s.field.all {
+            let .Beast(b) = e.is.who else { continue }
+            if w.horde_at(e.is.group) is .Some(_) { continue }
+            let slain = for n in w.news { if n.at + 600u64 > w.now && n.what is .Slew(c, _, _, _) | .Stood(c, _, _, _) && c == b { break true } } else { false }
+            if !slain { left.push((e.is.key, e.is.x, e.is.y)) }
+        }
+    }
+    s.field.meet(there, left, move blocks, s.beat)
+    s.hide_the_fighting()
+}
+
+/// Nobody is drawn twice.
+priv fn App.hide_the_fighting(mut s: App) {
+    s.field.walks = []
+    for k in 0..s.map.files.men.len() {
+        let m = s.map.files.men[k]
+        if m.unit.hero() is .Some(_) { continue }
+        if m.walk is .Some(i) && s.field.holds(m.who) { s.map.world.walks[i].sprite.size = 0.0; s.field.walks.push(i) }
+    }
+    for k in 0..s.map.walkers.len() {
+        let .Villager(p) = s.map.walkers[k] else { continue }
+        if p.who != 0u64 && p.town == s.play.room.world.me && k < s.map.world.walks.len() && s.field.holds(show.FOLK_KEYS | p.who) { s.map.world.walks[k].sprite.size = 0.0; s.field.walks.push(k) }
+    }
+}
+
+/// The soldiers as they are seen at `clock`, those in a fight where it has them.
+fn App.files_now(s: App, clock: f64) -> show.Files {
+    let files = s.map.files_at(clock)
+    s.field.tell(mut files, s.map.frame, s.map.under.surface)
+    files
+}
+
+/// The same for townsfolk.
+fn App.folk_now(s: App, clock: f64) -> Vec<(u64, f32, f32)> {
+    let out = s.map.whereabouts(clock)
+    s.field.folk(mut out, s.map.frame)
+    out
+}
+
+/// A horde as it is told to `horde_man`, its times counted from close by, so that no part of a second is lost.
+fn near_time(h: rules.Horde, now: u64) -> rules.Horde {
+    let base = now.saturating_sub(5000u64)
+    rules.Horde { since: h.since.saturating_sub(base), next: h.next.saturating_sub(base), fighting: if h.fighting == 0u64 { 0u64 } else { std.num.max<u64>(h.fighting.saturating_sub(base), 1u64) }, sore: [], ..h.clone() }
+}

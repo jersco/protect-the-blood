@@ -1,9 +1,12 @@
-/// Soldiers against a building of another town: they go to it, tear it down blow by blow, and carry off a part of what the
-/// town has. Behind a wall that stands they have to break in first; what lies outside it is anybody's.
+/// Soldiers against a thing of another town: a building, finished or not, or a piece of its wall, gate or tower. They go
+/// to it, batter it blow by blow, and carry off a part of what a building held. Behind a wall that stands they have to
+/// break in first; what lies outside it, and any gap in it, is a way through.
 namespace realm.rules
 
-/// Seconds of the world between two blows at a building.
+/// Seconds of the world between two blows at what a company batters.
 pub const BLOW: u64 = 60u64
+/// How near another thing of the same sort a company turns to after its target falls, in tiles.
+priv const NEARBY: u64 = 6u64
 
 /// The town a goal is against.
 pub fn Goal.against(g: Goal) -> Option<u64> { match g { .Town(t) => .Some(t), .Raze(t, _, _) => .Some(t), _ => .None } }
@@ -12,7 +15,8 @@ pub fn Goal.against(g: Goal) -> Option<u64> { match g { .Town(t) => .Some(t), .R
 fn World.storms(w: World, goal: Goal, tx: u64, ty: u64) -> Option<u64> {
     match goal {
         .Town(t) => if w.towns[t].steps(tx, ty) <= w.towns[t].ring() { .Some(t) } else { .None }
-        .Raze(t, _, _) => if w.towns[t].wall_left(w.now) > 0u64 && w.towns[t].steps(tx, ty) <= w.towns[t].ring() { .Some(t) } else { .None }
+        // A gap in the wall is a way through for those who came for a thing behind it.
+        .Raze(t, _, _) => if w.towns[t].wall_left(w.now) > 0u64 && w.towns[t].steps(tx, ty) <= w.towns[t].ring() && !w.towns[t].gapped() { .Some(t) } else { .None }
         _ => .None
     }
 }
@@ -20,13 +24,13 @@ fn World.storms(w: World, goal: Goal, tx: u64, ty: u64) -> Option<u64> {
 /// What these soldiers do to a building with every blow, in points: iron does more than arrows.
 pub fn Troops.wreck(t: Troops, arms: Arms) -> u64 { std.num.max<u64>(((t.spearmen + t.pikemen + t.riders + t.swordsmen * 2u64 + t.knights * 2u64) * 3u64 * arms.spears + t.bows() * 2u64 * arms.bows + t.kings * 40u64 * arms.king + t.blades * 8u64 * arms.blade) / 200u64, 1u64) }
 
-/// Whether a group is at the building it is out against.
+/// Whether a group is at the thing it is out against.
 pub fn Group.tears(g: Group) -> bool { g.hacks > 0u64 && g.battle == 0u64 }
 
-/// A group that has come to its building begins on it.
+/// A group that has come to its target begins on it.
 fn World.set_to(mut w: World, town: u64, i: u64) {
     let .Raze(t, x, y) = w.towns[town].groups[i].goal else { return }
-    if w.building_on(t, x, y) is .None { w.leave_off(town, i); return }
+    if !w.batterable(t, x, y) { w.leave_off(town, i); return }
     if w.towns[town].groups[i].hacks == 0u64 { w.towns[town].groups[i].hacks = w.now + BLOW }
 }
 
@@ -36,26 +40,71 @@ priv fn World.leave_off(mut w: World, town: u64, i: u64) {
     w.towns[town].groups[i].goal = .Tile(w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
 }
 
-/// The next blow at a building.
+/// Stays where it stands, with nothing more to do.
+priv fn World.stand_guard(mut w: World, town: u64, id: u64) {
+    if w.group_at(town, id) is .Some(i) { w.leave_off(town, i) }
+}
+
+/// After a target falls they turn to the nearest other of the same sort within `NEARBY`, else stand on guard.
+fn World.after_fall(mut w: World, land: Land, town: u64, id: u64, t: u64, x: u64, y: u64, wall: bool) {
+    // A wall piece is next only while no gap is open in it.
+    if wall && w.towns[t].gapped() { w.stand_guard(town, id); return }
+    let best: Option<(u64, u64)> = .None
+    let least = 0xFFFFFFFFu64
+    if wall {
+        for p in w.towns[t].pieces {
+            if !p.stands() { continue }
+            let off = far_sq(p.tx, p.ty, x, y)
+            if steps_apart(p.tx, p.ty, x, y) <= NEARBY && off < least { least = off; best = .Some((p.tx, p.ty)) }
+        }
+        if w.towns[t].wall > 0u64 {
+            for (tx, ty) in w.towns[t].line() {
+                if !w.batterable(t, tx, ty) { continue }
+                let off = far_sq(tx, ty, x, y)
+                if steps_apart(tx, ty, x, y) <= NEARBY && off < least { least = off; best = .Some((tx, ty)) }
+            }
+        }
+    } else {
+        for b in w.towns[t].buildings {
+            if !w.frail(t, b) { continue }
+            let off = far_sq(b.tx, b.ty, x, y)
+            if steps_apart(b.tx, b.ty, x, y) <= NEARBY && off < least { least = off; best = .Some((b.tx, b.ty)) }
+        }
+    }
+    let .Some((nx, ny)) = best else { w.stand_guard(town, id); return }
+    w.head(land, town, id, .Raze(t, nx, ny))
+}
+
+/// The next blow at what a company batters: a building, or a section of wall.
 fn World.hack(mut w: World, land: Land, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
     w.towns[town].groups[i].hacks = 0u64
     if w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].way.len() > 0u64 { return }
     let .Raze(t, x, y) = w.towns[town].groups[i].goal else { return }
-    let .Some(k) = w.building_on(t, x, y) else { w.leave_off(town, i); return }
-    // One that cannot be brought down has a king in it: they see that, and stop.
-    if !w.frail(t, w.towns[t].buildings[k]) { w.leave_off(town, i); w.tell(town, .Barred(t, w.towns[t].buildings[k].kind)); return }
-    w.fall_out(town, t)
-    let points = w.towns[town].groups[i].troops.wreck(w.arms(town))
-    if w.batter(land, t, k, points) is .Some(kind) {
-        let took = w.plunder(t, std.num.max<u64>(w.towns[town].groups[i].troops.carry() / 2u64, 1u64))
-        let load = w.towns[town].groups[i].load
-        for r in resources() { load = load.with(r, load.of(r) + took.of(r)) }
-        w.towns[town].groups[i].load = load
-        w.leave_off(town, i)
-        w.tell(town, .Razed(t, kind, took.total()))
-        w.tell(t, .Burnt(town, kind))
-    } else { w.towns[town].groups[i].hacks = w.now + BLOW }
+    if w.building_at(t, x, y) is .Some(k) {
+        // One that cannot be brought down has a king in it: they see that, and stop.
+        if !w.frail(t, w.towns[t].buildings[k]) { w.leave_off(town, i); w.tell(town, .Barred(t, w.towns[t].buildings[k].kind)); return }
+        w.fall_out(town, t)
+        let points = w.towns[town].groups[i].troops.wreck(w.arms(town))
+        if w.batter(land, t, k, points) is .Some(kind) {
+            let took = w.plunder(t, std.num.max<u64>(w.towns[town].groups[i].troops.carry() / 2u64, 1u64))
+            let load = w.towns[town].groups[i].load
+            for r in resources() { load = load.with(r, load.of(r) + took.of(r)) }
+            w.towns[town].groups[i].load = load
+            // A tower that falls leaves its place in the wall empty.
+            w.towns[t].closed = w.closure(land, t)
+            w.masons_done(land, t)
+            w.after_fall(land, town, id, t, x, y, false)
+            w.tell(town, .Razed(t, kind, took.total()))
+            w.tell(t, .Burnt(town, kind))
+        } else { w.towns[town].groups[i].hacks = w.now + BLOW }
+    } else if w.wall_part_at(t, x, y) is .Some(_) {
+        w.fall_out(town, t)
+        let points = w.towns[town].groups[i].troops.wreck(w.arms(town))
+        if w.batter_wall(land, t, x, y, points) {
+            w.after_fall(land, town, id, t, x, y, true)
+        } else { w.towns[town].groups[i].hacks = w.now + BLOW }
+    } else { w.leave_off(town, i); return }
     w.shot_at(town, id, BLOW)
     w.alarm_at(land, town, id)
     w.meet(town, id)

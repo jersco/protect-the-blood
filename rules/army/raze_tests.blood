@@ -1,0 +1,138 @@
+/// What soldiers do to a wall section, a gap in it, and how long each sort of piece holds.
+namespace realm.rules.raze_tests
+
+priv fn land() -> realm.rules.Land { realm.rules.new_land(66u64) }
+
+/// A realm where every town does only what it is told.
+priv fn still_world(l: realm.rules.Land) -> realm.rules.World {
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    w
+}
+
+/// A clear tile outside the first town, and the open tile beside it.
+priv fn open_tile(w: realm.rules.World, l: realm.rules.Land) -> (u64, u64) {
+    let t = w.towns[0u64]
+    for dy in 0u64..10u64 {
+        for dx in 5u64..12u64 {
+            let (x, y) = (t.tx + dx, t.ty + dy)
+            if x + 1u64 < l.size && y < l.size && w.standable(l, x, y) && w.standable(l, x + 1u64, y) { return (x, y) }
+        }
+    }
+    (t.tx + 5u64, t.ty)
+}
+
+/// How many seconds of the world so many soldiers take to bring a piece of that sort down, from the order to the gap.
+priv fn time_to_break(l: realm.rules.Land, part: realm.rules.WallPart, troops: realm.rules.Troops) -> u64 {
+    let w = still_world(l)
+    let (x, y) = open_tile(w, l)
+    w.towns[0u64].pieces.push(realm.rules.Piece { tx: x, ty: y, gate: part is .Gate, stone: part is .Stone, up: true })
+    let .Some((ox, oy)) = w.foot_before(l, 0u64, x, y) else { assert false; return 0u64 }
+    let id = 99u64
+    w.groups_made = id
+    w.towns[1u64].groups.push(realm.rules.Group { id, troops, tx: ox, ty: oy, goal: .Home })
+    let began = w.now
+    assert w.order(l, 1u64, .Send(.Group(id), troops, .Raze(0u64, x, y))) is .None
+    for _ in 0..200u64 {
+        if w.towns[0u64].pieces[0u64].down { break }
+        w.advance(l, w.now + realm.rules.BLOW)
+    }
+    assert w.towns[0u64].pieces[0u64].down
+    w.now - began
+}
+
+test "a wall piece falls after about its toughness in blows, for ten, twenty and thirty spearmen" {
+    let l = land()
+    // 25 blows of 60 s: 25 s at 60 world seconds a second from 30 spearmen, 75 s from 10.
+    assert time_to_break(l, .Wood, realm.rules.Troops { spearmen: 30u64 }) == 25u64 * 60u64
+    assert time_to_break(l, .Wood, realm.rules.Troops { spearmen: 10u64 }) == 75u64 * 60u64
+    assert time_to_break(l, .Stone, realm.rules.Troops { spearmen: 30u64 }) == 70u64 * 60u64
+    assert time_to_break(l, .Gate, realm.rules.Troops { spearmen: 20u64 }) == 45u64 * 60u64
+    assert realm.rules.wall_toughness(.Wood) < realm.rules.wall_toughness(.Gate)
+        && realm.rules.wall_toughness(.Gate) < realm.rules.wall_toughness(.Stone)
+        && realm.rules.wall_toughness(.Stone) < realm.rules.wall_toughness(.Tower)
+}
+
+priv fn rich(l: realm.rules.Land) -> realm.rules.World {
+    let w = still_world(l)
+    for i in 0..4u64 { w.towns[0u64].stock[i] = 5000u64 * realm.rules.PART }
+    w
+}
+
+priv fn line(a: (u64, u64), b: (u64, u64)) -> realm.rules.Order {
+    .Fence(realm.rules.Fence { what: .Wall, stone: false, x0: a.0, y0: a.1, x1: b.0, y1: b.1 })
+}
+
+test "a gap in a drawn wall lets a way through, and the defender mends it for the price of the piece" {
+    let l = land()
+    let w = rich(l)
+    let (x, y) = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let r = 10u64
+    assert w.order(l, 0u64, line((x - r, y - r), (x + r, y + r))) is .None
+    assert w.order(l, 0u64, line((x + r, y + r), (x - r, y - r))) is .None
+    w.advance(l, w.now + 2u64 * realm.rules.DAY)
+    assert w.towns[0u64].guarded() == 1u64
+    let at = (0u64, 0u64)
+    let inner = (0u64, 0u64)
+    for p in w.towns[0u64].pieces {
+        if p.gate || !p.up || at.0 > 0u64 { continue }
+        let inside = if p.tx > x { (p.tx - 1u64, p.ty) } else if p.tx < x { (p.tx + 1u64, p.ty) } else if p.ty > y { (p.tx, p.ty - 1u64) } else { (p.tx, p.ty + 1u64) }
+        if w.standable(l, inside.0, inside.1) && realm.rules.steps_apart(inside.0, inside.1, x, y) < r { at = (p.tx, p.ty); inner = inside }
+    }
+    let (px, py) = at
+    let inside = inner
+    if px == 0u64 { assert false; return }
+    let .Some((ox, oy)) = w.foot_before(l, 0u64, px, py) else { assert false; return }
+    let before = realm.rules.path(l, w.walls(), (ox, oy), inside)
+    assert before.len() > 2u64 && !realm.rules.among(before, (px, py))
+    assert !w.batter_wall(l, 0u64, px, py, 10u64) && w.walled(px, py)
+    assert w.batter_wall(l, 0u64, px, py, realm.rules.wall_toughness(.Wood)) && !w.walled(px, py)
+    let open = realm.rules.path(l, w.walls(), (ox, oy), inside)
+    assert open.len() > 1u64 && realm.rules.path_tiles(l, open).contains(py * l.size + px) && open.len() < before.len()
+    // A gap cannot be battered again; the owner pays the price of a wood piece to mend it.
+    assert !w.batterable(0u64, px, py) && w.mend_price(0u64, px, py) == .Some(realm.rules.mason_price(.Wall, false))
+    assert w.order(l, 0u64, .Mend(px, py)) is .None
+    assert w.walled(px, py) && !w.towns[0u64].gapped() && !realm.rules.path_tiles(l, realm.rules.path(l, w.walls(), (ox, oy), inside)).contains(py * l.size + px)
+    assert w.order(l, 0u64, .Mend(px, py)) is .Some(.Gone)
+}
+
+test "an unfinished building is battered down, and they turn to the next near by, else stand on guard" {
+    let l = land()
+    let w = still_world(l)
+    let .Some((ax, ay)) = w.free_plot(l, 0u64, .House) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .House, tx: ax, ty: ay, ready: w.now + 720u64 })
+    let second: Option<(u64, u64)> = .None
+    for dy in -5i64..=5i64 {
+        for dx in -5i64..=5i64 {
+            if second is .Some(_) || dx == 0i64 && dy == 0i64 { continue }
+            let (x, y) = (ax.to_i64() + dx, ay.to_i64() + dy)
+            if x < 1i64 || y < 1i64 || x + 1i64 >= l.size.to_i64() || y + 1i64 >= l.size.to_i64() { continue }
+            let (bx, by) = (x.to_u64(), y.to_u64())
+            let far = realm.rules.steps_apart(bx, by, ax, ay)
+            if far < 2u64 || far > 5u64 { continue }
+            if w.standable(l, bx, by) && w.standable(l, bx + 1u64, by) && w.standable(l, bx, by + 1u64) && w.standable(l, bx + 1u64, by + 1u64) { second = .Some((bx, by)) }
+        }
+    }
+    let .Some((bx, by)) = second else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .House, tx: bx, ty: by, ready: w.now + 720u64 })
+    let start = realm.rules.door(l, w.walls(), w.towns[0u64].buildings[w.towns[0u64].buildings.len() - 2u64].lot())
+    let id = 77u64
+    let troops = realm.rules.Troops { spearmen: 30u64 }
+    w.groups_made = id
+    w.towns[1u64].groups.push(realm.rules.Group { id, troops, tx: start.0, ty: start.1, goal: .Home })
+    assert w.order(l, 1u64, .Send(.Group(id), troops, .Raze(0u64, ax, ay))) is .None
+    for _ in 0..100u64 {
+        if w.building_at(0u64, ax, ay) is .None { break }
+        w.advance(l, w.now + realm.rules.BLOW)
+    }
+    assert w.building_at(0u64, ax, ay) is .None && w.building_at(0u64, bx, by) is .Some(_)
+    let .Some(i) = w.group_at(1u64, id) else { assert false; return }
+    assert w.towns[1u64].groups[i].goal == .Raze(0u64, bx, by)
+    for _ in 0..200u64 {
+        if w.building_at(0u64, bx, by) is .None { break }
+        w.advance(l, w.now + realm.rules.BLOW)
+    }
+    assert w.building_at(0u64, bx, by) is .None
+    let .Some(j) = w.group_at(1u64, id) else { assert false; return }
+    assert w.towns[1u64].groups[j].goal is .Tile(_, _)
+}

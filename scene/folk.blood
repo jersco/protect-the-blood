@@ -35,9 +35,6 @@ pub fn walkers() -> Vec<life.Crowd> {
     out
 }
 
-/// How far a round of steps takes each kind, in points of the world.
-pub fn strides() -> Vec<f32> { [HEIGHT * (match k { 1u64 | 2u64 => 0.717, 9u64 | 10u64 => 1.033, 20u64 => 1.15, 21u64 | 22u64 | 23u64 | 47u64 | 51u64 | 55u64 => 1.068, 56u64 | 58u64 | 59u64 => 1.033, _ => 0.85 }) for k in 0..80u64] }
-
 /// What somebody has on and holds: bits as `folk.py` numbers the pieces, the two dyes (0 their town's) and how broad they are.
 priv struct Dress { wears: u32, main: u64, other: u64, broad: u64 }
 
@@ -202,17 +199,35 @@ priv fn in_rags(seed: u16) -> Dress {
     Dress { wears: bits(on), main: 0u64, other: 8u64, broad: 4u64 }
 }
 
-priv fn one(mut out: Vec<u8>, s: life.Sprite, tall: f32, kind: u32, d: Dress) {
+/// One record, as `Person` of folk.part.wgsl has it.
+priv fn one(mut out: Vec<u8>, s: life.Sprite, tall: f32, kind: u32, d: Dress, pose: Pose) {
     for x in [s.x, s.y, s.lift, tall] { out.push_u32_le(x.to_bits()) }
     for x in [s.cut.x, s.cut.y, s.seed, kind.to_u16()] { out.push_u16_le(x) }
     out.push_u32_le(d.wears)
     out.push_u32_le(bytes_of(s.tint))
     out.push_u32_le(byte(s.dark / 2.5) | (d.main.to_u32() << 8u32) | (d.other.to_u32() << 16u32) | ((d.broad * 255u64 / 100u64).to_u32() << 24u32))
     out.push_u32_le(s.was)
+    pose.put(mut out)
 }
 
-/// Puts somebody, and what bears them or is pushed by them, on the piles of `walkers`, as they are seen at `scale`.
-pub fn put_person(mut piles: Vec<Vec<u8>>, s: life.Sprite, scale: f32) {
+/// Puts somebody, and what bears them or is pushed by them, on the piles of `walkers`, as they are seen at `scale`; `clock`
+/// is how many seconds have passed since the start.
+pub fn put_person(mut piles: Vec<Vec<u8>>, s: life.Sprite, scale: f32, clock: f64) {
+    if folk_level(scale).to_u64() >= LEVELS || s.tint.a <= 0.004 || s.size <= 0.0 { return }
+    let kind = s.cut.figure.to_u32() - 1u32
+    let seed = s.seed.to_f32() / 65535.0
+    let pose = posed(kind, s.cut.y.to_f32() / 65535.0, seed, clock)
+    // Out of what they did before, not all at once.
+    let before = s.was & 255u32
+    let gone = ((s.was >> 16u32) & 255u32).to_f32() / 255.0
+    if before > 0u32 && gone < 0.999 { pose = between(posed(before - 1u32, ((s.was >> 8u32) & 255u32).to_f32() / 255.0, seed, clock), pose, smooth(0.0, 1.0, gone)) }
+    let easy = kind == 12u32 || kind == 72u32
+    let who = if easy || kind == 15u32 || kind == 16u32 { life.Sprite { cut: life.Cut { x: (part_of(s.cut.x.to_f32() / 65535.0 + turned(easy, seed, clock)) * 65535.0).to_u32().to_u16(), ..s.cut }, ..s } } else { s }
+    put_posed(mut piles, who, scale, pose)
+}
+
+/// The same for somebody whose pose is known.
+pub fn put_posed(mut piles: Vec<Vec<u8>>, s: life.Sprite, scale: f32, pose: Pose) {
     let level = folk_level(scale)
     if level.to_u64() >= LEVELS || s.tint.a <= 0.004 { return }
     let kind = s.cut.figure.to_u32() - 1u32
@@ -221,22 +236,22 @@ pub fn put_person(mut piles: Vec<Vec<u8>>, s: life.Sprite, scale: f32) {
     let tall = HEIGHT * s.size * (0.95 + throw(s.seed, 10u64).to_f32() * 0.0009)
     if kind >= 44u32 && kind < HOME {
         let arms = (kind.to_u64() - 44u64) / 4u64
-        one(mut piles[HEAVY * LEVELS + at], s, tall * (if arms == 3u64 { 1.05 } else { 1.03 }), kind, in_harness(arms, s.seed))
+        one(mut piles[HEAVY * LEVELS + at], s, tall * (if arms == 3u64 { 1.05 } else { 1.03 }), kind, in_harness(arms, s.seed), pose)
         if arms == 3u64 { put_horse(mut piles[HORSE * LEVELS + at], s, tall * 1.05, kind, true) }
         return
     }
-    if kind >= 37u32 && kind < HOME { one(mut piles[FIGHTER * LEVELS + at], s, tall * 0.97, kind, in_rags(s.seed)); return }
-    if kind >= 25u32 && kind < HOME { one(mut piles[MAGE * LEVELS + at], s, tall * 1.10, kind, in_robes((kind.to_u64() - 25u64) / 3u64, s.seed)); return }
+    if kind >= 37u32 && kind < HOME { one(mut piles[FIGHTER * LEVELS + at], s, tall * 0.97, kind, in_rags(s.seed), pose); return }
+    if kind >= 25u32 && kind < HOME { one(mut piles[MAGE * LEVELS + at], s, tall * 1.10, kind, in_robes((kind.to_u64() - 25u64) / 3u64, s.seed), pose); return }
     if !fights {
         let d = at_work(kind, s.seed)
         // No child has a beard.
         if s.size < 0.8 { d.wears = d.wears & (0xFFFF_FFFFu32 ^ bits([11u64, 24u64])) }
         if d.wears & 0x4000_0000u32 != 0u32 { tall *= 0.955 }
-        one(mut piles[WORKER * LEVELS + at], s, tall, kind, d)
-        if kind == 11u32 { one(mut piles[CART * LEVELS + at], s, tall, kind, Dress { wears: 0u32, main: 0u64, other: 0u64, broad: 50u64 }) }
+        one(mut piles[WORKER * LEVELS + at], s, tall, kind, d, pose)
+        if kind == 11u32 { one(mut piles[CART * LEVELS + at], s, tall, kind, Dress { wears: 0u32, main: 0u64, other: 0u64, broad: 50u64 }, pose) }
         return
     }
-    one(mut piles[FIGHTER * LEVELS + at], s, tall, kind, in_arms(kind, s.seed))
+    one(mut piles[FIGHTER * LEVELS + at], s, tall, kind, in_arms(kind, s.seed), pose)
     if kind == 9u32 || kind == 10u32 || kind == 19u32 {
         put_horse(mut piles[HORSE * LEVELS + at], s, tall, kind, false)
     }
@@ -248,9 +263,15 @@ priv fn put_horse(mut pile: Vec<u8>, s: life.Sprite, tall: f32, kind: u32, great
     let k = throw(s.seed, 11u64)
     if k < 45u64 || great { on = [0u64, 1u64] }
     if k % 3u64 == 0u64 || great { on.push(2u64) }
-    one(mut pile, s, tall, kind, Dress { wears: bits(on), main: 0u64, other: 0u64, broad: 50u64 })
+    one(mut pile, s, tall, kind, Dress { wears: bits(on), main: 0u64, other: 0u64, broad: 50u64 }, Pose {})
 }
 
 /// `x`, 0 to 1, as a byte; and a colour as four of them, red first.
 priv fn byte(x: f32) -> u32 { (std.num.clamp<f32>(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
 priv fn bytes_of(c: ui.Color) -> u32 { byte(c.r) | (byte(c.g) << 8u32) | (byte(c.b) << 16u32) | (byte(c.a) << 24u32) }
+
+/// With what somebody of this kind fights, by what their dice have given them to hold.
+pub fn arms_of(kind: u32, seed: u16) -> Arms {
+    if kind < 44u32 && told(kind) is .Some(w) { return if w.arms == .Spear && in_arms(kind, seed).wears & bits([19u64]) != 0u32 { .Halberd } else { w.arms } }
+    if told(kind) is .Some(w) { w.arms } else { .None }
+}

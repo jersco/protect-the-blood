@@ -1,0 +1,116 @@
+/// How those in a fight are drawn, picture by picture: where each is, how they hold themselves, and what flies.
+namespace realm.show
+
+/// The number by which the engine knows a beast of a horde that moves by itself (`life.Figure.tag`).
+fn Enters.tag(e: Enters) -> u32 { (e.key & 0xFFFF_FFFFu64).to_u32() + 1u32 }
+/// Which way they look on the picture, in radians: 0 to the viewer.
+fn Fighter.on_picture(f: Fighter) -> f32 { let (c, s) = (std.f32.cos(f.way), std.f32.sin(f.way)); life.way((c - s) * 24.0, (c + s) * 12.0) }
+/// How deep they have sunk into the ground they fell on, in points.
+fn Fighter.sunk(f: Fighter, clock: f64, deep: f32) -> f32 {
+    if f.up() { return 0.0 }
+    std.f64.clamp((clock - f.began - LIES_THERE) / SINKS, 0.0, 1.0).to_f32() * deep
+}
+
+/// How somebody holds themselves at `clock`.
+fn Field.held(s: Field, i: u64, clock: f64) -> realm.scene.Pose {
+    let me = s.all[i]
+    let t = (clock - me.began).to_f32()
+    let (vx, vy) = (s.bodies[i].vx, s.bodies[i].vy)
+    let pace = std.f32.sqrt(vx * vx + vy * vy)
+    let now = match me.does {
+        .At(m) | .Down(m) => realm.scene.doing(m, t)
+        _ => if me.rides() { realm.scene.in_the_saddle(me.is.who == .Soldier(.Knight), if me.does == .Strikes { .Fight } else if pace > 0.9 { .Run } else if pace > 0.12 { .Go } else { .Stand }, me.steps, 0.0, if me.does == .Strikes { t.to_f64() } else { 0.0 }) }
+            else if me.does == .Strikes { realm.scene.bends_it(t / 4.2, 0.0, 0.0) }
+            else if me.casts() { realm.scene.posed(me.is.kind, 0.0, me.seed(), clock) }
+            else { realm.scene.ready(me.arms, me.steps, pace / TALL_TILES, me.seed(), clock) }
+    }
+    let k = std.num.clamp<f32>((clock - me.changed).to_f32() / EASES, 0.0, 1.0)
+    if k < 1.0 { realm.scene.between(me.from, now, k * k * (3.0 - 2.0 * k)) } else { now }
+}
+
+/// Puts all of them on the land: people among the crowds, beasts where their shapes are, and what flies about.
+pub fn Field.put(s: Field, mut live: life.Live, f: Frame, ground: Surface) {
+    let clock = s.at
+    let view = live.view
+    for i in 0..s.all.len() {
+        let me = s.all[i]
+        if me.is.led { continue }
+        let (x, y) = f.place(s.bodies[i].x, s.bodies[i].y)
+        if x < view.x - 60.0 || y < view.y - 80.0 || x > view.x + view.wide + 60.0 || y > view.y + view.high + 80.0 { continue }
+        let lift = ground.lift_at(f, x, y) + me.is.lift
+        if me.is.who is .Beast(_) {
+            if s.shape(i, x, y, lift, clock) is .Some(shape) { live.figures.push(shape) }
+            continue
+        }
+        let turn = 0.25 - me.on_picture() / 6.2831853
+        // The horse goes by what is said here, whoever is on it by how they hold themselves.
+        let (vx, vy) = (s.bodies[i].vx, s.bodies[i].vy)
+        let kind = if me.rides() && vx * vx + vy * vy < 0.02 { if me.is.who == .Soldier(.Knight) { 57u32 } else { 19u32 } } else { me.is.kind }
+        let cut = life.Cut { figure: (kind + 1u32).to_u8(), x: ((turn - std.f32.floor(turn)) * 65535.0).to_u32().to_u16(), y: (me.steps * 65535.0).to_u32().to_u16(), w: 1u16, h: 1u16, foot_x: 0i16, foot_y: 0i16 }
+        realm.scene.put_posed(mut live.people, life.Sprite { cut, x, y, lift: lift - me.sunk(clock, 4.0), tint: me.is.tint, seed: me.is.seed }, live.scale, s.held(i, clock))
+    }
+    for e in s.events {
+        let (x, y) = f.place(e.x, e.y)
+        let (tx, ty) = f.place(e.x + e.dx, e.y + e.dy)
+        let (size, secs, tint): (f32, f32, ui.Color) = match e.what {
+            .Blood => (9.0, 0.50, GORE), .Gush => (15.0, 0.62, GORE)
+            .Sparks => (8.0, 0.30, ui.Color { r: 1.7, g: 1.15, b: 0.55, a: 1.0 }), .Dust => (9.0, 0.45, ui.Color { r: 0.34, g: 0.31, b: 0.27, a: 1.0 })
+        }
+        live.flares.push(life.Flare { glare: .Spray, x, y, lift: ground.lift_at(f, x, y) + e.up * 19.0, to_x: tx, to_y: ty, size, from: e.at, secs, seed: fraction(e.x * 7.3 + e.y * 3.1), tint })
+    }
+    for a in s.arrows {
+        let (x, y) = f.place(a.x, a.y)
+        let (tx, ty) = f.place(a.to_x, a.to_y)
+        // One that has hit somebody goes down with them.
+        live.flares.push(life.Flare { glare: .Arrow, x, y, lift: ground.lift_at(f, x, y) + a.up * 19.0, to_x: tx, to_y: ty, to_lift: ground.lift_at(f, tx, ty) + a.to_up * 19.0, size: 9.0, from: a.at, secs: a.secs, spread: if a.whom != 0u64 { 0.05 } else { STUCK } })
+    }
+}
+
+/// A beast as a figure; none for anybody else.
+fn Field.shape(s: Field, i: u64, x: f32, y: f32, lift: f32, clock: f64) -> Option<life.Figure> {
+    let me = s.all[i]
+    let .Beast(b) = me.is.who else { return .None }
+    let who: realm.rules.Cast = .Beast(b)
+    let first = acts_from(who)
+    let way = me.on_picture()
+    let dim: f32 = if b == .Wolf { 0.9 } else { 1.0 }
+    let g = life.Gait { born: true, act: first + me.act, was_act: first + me.was_act, phase: me.phase, was_phase: me.was_phase, go: if me.act == realm.scene.RUNS { 0.7 } else { 0.3 }, gone: std.f64.clamp((clock - me.acted) / life.PASSING.to_f64(), 0.0, 9.0).to_f32(), secs: LASTS, way, to_way: way }
+    let at = (x, y, lift - me.sunk(clock, 9.0))
+    .Some(life.Figure { tag: me.is.tag(), ..g.figure(model_of(who), me.points(), at, at, me.seed(), ui.Color { r: dim, g: dim * 0.95, b: dim * 0.87, a: 1.0 }) })
+}
+/// All the beasts, for the draw that says which shapes there are.
+pub fn Field.shapes(s: Field, f: Frame, ground: Surface) -> Vec<life.Figure> {
+    let out: Vec<life.Figure> = []
+    for i in 0..s.all.len() {
+        let (x, y) = f.place(s.bodies[i].x, s.bodies[i].y)
+        if s.shape(i, x, y, ground.lift_at(f, x, y), s.at) is .Some(shape) { out.push(shape) }
+    }
+    out
+}
+
+/// Whoever is in a fight is where the fight has them, not where the map would.
+pub fn Field.tell(s: Field, mut files: Files, f: Frame, ground: Surface) {
+    if s.all.len() == 0u64 { return }
+    for k in 0..files.men.len() {
+        let .Some(i) = s.has(files.men[k].who) else { continue }
+        if !s.all[i].up() || s.all[i].is.led { continue }
+        let (x, y) = f.place(s.bodies[i].x, s.bodies[i].y)
+        let turn = 0.25 - s.all[i].on_picture() / 6.2831853
+        files.men[k].x = x
+        files.men[k].y = y
+        files.men[k].lift = ground.lift_at(f, x, y) + s.all[i].is.lift
+        files.men[k].bx = 0.01
+        files.men[k].by = 0.01
+        files.men[k].secs = 0.0
+        files.men[k].faced = turn - std.f32.floor(turn)
+    }
+}
+/// The same for townsfolk.
+pub fn Field.folk(s: Field, mut was: Vec<(u64, f32, f32)>, f: Frame) {
+    for k in 0..was.len() {
+        let .Some(i) = s.has(FOLK_KEYS | was[k].0) else { continue }
+        if !s.all[i].up() { continue }
+        let (x, y) = f.place(s.bodies[i].x, s.bodies[i].y)
+        was[k] = (was[k].0, x, y)
+    }
+}

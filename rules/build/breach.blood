@@ -1,0 +1,152 @@
+/// A piece of another town's wall under the axe: how much each sort withstands, what one stroke takes off it, and the gap
+/// a fallen piece leaves until its owner mends it for the price of the piece again.
+namespace realm.rules
+
+/// What sort of wall stands on a tile.
+@derive(Copy, Eq)
+pub enum WallPart { Gate, Wood, Stone, Tower }
+
+/// What each withstands, in points. `Troops.wreck` deals 15 a blow to 10 spearmen, 30 to 20 and 45 to 30, and a blow falls
+/// every `BLOW` of 60 world seconds: at 60 world seconds a second a wood piece takes 25 s from 30 spearmen (75 s from 10),
+/// a gate 45 s from 20 (30 s from 30, 90 s from 10), a stone piece 70 s from 30 (210 s from 10), and a tower 80 s from 30
+/// (240 s from 10).
+pub fn wall_toughness(p: WallPart) -> u64 {
+    match p { .Wood => 1125u64, .Gate => 1350u64, .Stone => 3150u64, .Tower => 3600u64 }
+}
+
+/// What a tile of a wall built whole took from the axe, and whether it is down: by town, its tiles and its points.
+@derive(Copy, Eq, std.Json)
+pub struct WallHurt { pub tx: u64, pub ty: u64, pub hurt: u64 = 0, pub down: bool = false }
+
+/// Which sort of piece this is.
+pub fn Piece.sort(p: Piece) -> WallPart { if p.gate { .Gate } else if p.stone && !p.old { .Stone } else { .Wood } }
+
+/// What this piece withstands while whole.
+pub fn Piece.whole(p: Piece) -> u64 { wall_toughness(p.sort()) }
+
+/// How much of this piece still stands, in hundredths.
+pub fn Piece.health(p: Piece) -> u64 { std.num.max<u64>(p.whole().saturating_sub(p.hurt) * 100u64 / std.num.max<u64>(p.whole(), 1u64), if p.stands() { 1u64 } else { 0u64 }) }
+
+/// Whether a tile of a wall built whole was broken down there.
+pub fn Town.breached(t: Town, tx: u64, ty: u64) -> bool {
+    for h in t.wall_hurts { if h.tx == tx && h.ty == ty { return h.down } }
+    false
+}
+
+/// Whether any part of the wall is down, a way through it left open.
+pub fn Town.gapped(t: Town) -> bool {
+    for h in t.wall_hurts { if h.down { return true } }
+    for p in t.pieces { if p.down { return true } }
+    false
+}
+
+/// What sort of wall stands on a tile of `town`, if any that is whole does.
+pub fn World.wall_part_at(w: World, town: u64, tx: u64, ty: u64) -> Option<WallPart> {
+    let t = w.towns[town]
+    if t.tower_at(tx, ty) { return .Some(.Tower) }
+    if t.piece_at(tx, ty) is .Some(k) {
+        let p = t.pieces[k]
+        return if p.stands() { .Some(p.sort()) } else { .None }
+    }
+    if t.wall > 0u64 && t.steps(tx, ty) == t.ring() && !t.breached(tx, ty) {
+        return .Some(if t.gate(tx, ty) { .Gate } else if t.wall >= 2u64 { .Stone } else { .Wood })
+    }
+    .None
+}
+
+/// Whether soldiers may be sent to batter what stands on this tile of `town`: any building but the hall, finished or not,
+/// a tower, a gate, or a piece of its wall.
+pub fn World.batterable(w: World, town: u64, tx: u64, ty: u64) -> bool {
+    if w.building_at(town, tx, ty) is .Some(k) { return w.towns[town].buildings[k].kind != .Hall }
+    w.wall_part_at(town, tx, ty) is .Some(_)
+}
+
+/// The open tile just before a wall section, outside it, where those who come to batter it stand.
+pub fn World.foot_before(w: World, land: Land, town: u64, tx: u64, ty: u64) -> Option<(u64, u64)> {
+    let t = w.towns[town]
+    let best: Option<(u64, u64)> = .None
+    let far = 0u64
+    for (dx, dy) in [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64)] {
+        let (nx, ny) = (tx.to_i64() + dx, ty.to_i64() + dy)
+        if nx < 0i64 || ny < 0i64 || nx >= land.size.to_i64() || ny >= land.size.to_i64() { continue }
+        let (x, y) = (nx.to_u64(), ny.to_u64())
+        if !w.standable(land, x, y) { continue }
+        let off = steps_apart(x, y, t.tx, t.ty)
+        if best is .None || off > far { far = off; best = .Some((x, y)) }
+    }
+    best
+}
+
+/// What it costs to mend the gap at a tile of `town`'s wall, if there is one: the price of the piece.
+pub fn World.mend_price(w: World, town: u64, tx: u64, ty: u64) -> Option<Price> {
+    let t = w.towns[town]
+    if t.piece_at(tx, ty) is .Some(k) {
+        let p = t.pieces[k]
+        if p.down { return .Some(mason_price(if p.gate { .Gate } else { .Wall }, p.stone)) }
+        return .None
+    }
+    if t.breached(tx, ty) { return .Some(mason_price(if t.gate(tx, ty) { .Gate } else { .Wall }, t.wall >= 2u64)) }
+    .None
+}
+
+/// Mends a gap in a drawn wall or a wall built whole: the piece stands again as it was.
+pub fn World.mend_breach(mut w: World, land: Land, town: u64, tx: u64, ty: u64) {
+    if w.towns[town].piece_at(tx, ty) is .Some(k) {
+        let p = w.towns[town].pieces[k]
+        if p.down {
+            w.towns[town].pieces[k] = Piece { down: false, up: true, old: false, hurt: 0, done: w.now, ..p }
+            w.towns[town].closed = w.closure(land, town)
+            return
+        }
+    }
+    w.towns[town].wall_hurts = [h for h in w.towns[town].wall_hurts if h.tx != tx || h.ty != ty]
+}
+
+/// How much of the wall section at a tile still stands, in hundredths.
+pub fn World.wall_health_at(w: World, town: u64, tx: u64, ty: u64) -> Option<u64> {
+    let t = w.towns[town]
+    if t.piece_at(tx, ty) is .Some(k) {
+        let p = t.pieces[k]
+        if p.stands() { return .Some(p.health()) }
+        return .None
+    }
+    let .Some(part) = w.wall_part_at(town, tx, ty) else { return .None }
+    let whole = wall_toughness(part)
+    let hurt = 0u64
+    for h in t.wall_hurts { if h.tx == tx && h.ty == ty { hurt = h.hurt } }
+    .Some(std.num.max<u64>(whole.saturating_sub(hurt) * 100u64 / std.num.max<u64>(whole, 1u64), 1u64))
+}
+
+/// Takes `points` off a piece of wall or a wall built whole. Answers whether it fell, and leaves the gap.
+pub fn World.batter_wall(mut w: World, land: Land, town: u64, tx: u64, ty: u64, points: u64) -> bool {
+    if w.towns[town].piece_at(tx, ty) is .Some(k) {
+        let p = w.towns[town].pieces[k]
+        if !p.stands() { return false }
+        let harm = p.hurt + points
+        if harm >= p.whole() {
+            w.towns[town].pieces[k] = Piece { down: true, up: false, old: false, hurt: p.whole(), ..p }
+            w.towns[town].closed = w.closure(land, town)
+            w.masons_done(land, town)
+            return true
+        }
+        w.towns[town].pieces[k].hurt = harm
+        return false
+    }
+    let .Some(part) = w.wall_part_at(town, tx, ty) else { return false }
+    let whole = wall_toughness(part)
+    let at: Option<u64> = .None
+    for i in 0..w.towns[town].wall_hurts.len() {
+        if w.towns[town].wall_hurts[i].tx == tx && w.towns[town].wall_hurts[i].ty == ty { at = .Some(i) }
+    }
+    let harm = (if at is .Some(i) { w.towns[town].wall_hurts[i].hurt } else { 0u64 }) + points
+    if at is .Some(i) {
+        w.towns[town].wall_hurts[i].hurt = std.num.min<u64>(harm, whole)
+        if harm >= whole { w.towns[town].wall_hurts[i].down = true; return true }
+    } else if harm >= whole {
+        w.towns[town].wall_hurts.push(WallHurt { tx, ty, hurt: whole, down: true })
+        return true
+    } else {
+        w.towns[town].wall_hurts.push(WallHurt { tx, ty, hurt: harm, down: false })
+    }
+    false
+}

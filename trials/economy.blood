@@ -1,0 +1,717 @@
+/// The economy measured: what everything costs, what a worker brings home, what the land holds and how a town grows in
+/// its first hour. `blood run --release trials -- economy <prices|rates|stock|sim>`; see notes.
+namespace realm.trials
+
+/// `text` padded with spaces to `n` characters at least.
+priv fn eco_wide(text: str, n: u64) -> str {
+    let out = text.clone()
+    for _ in text.len()..n { out = "$out " }
+    out
+}
+
+/// `text` padded with spaces on the left to `n` characters at least.
+priv fn eco_pad(text: str, n: u64) -> str {
+    let out = ""
+    for _ in text.len()..n { out = "$out " }
+    "$out$text"
+}
+
+/// `value` in hundredths of a minute, with two places; a dash for nothing.
+priv fn eco_mins(value: u64) -> str {
+    if value == 0u64 { return "-" }
+    let frac = value % 100u64
+    let tens = frac / 10u64
+    "${value / 100u64}.${tens}${frac % 10u64}"
+}
+
+/// What one worker brings in an hour, and what one unit of each good is worth in worker-minutes, in thousandths.
+priv fn eco_worth(r: realm.rules.Res) -> u64 {
+    match r {
+        .Wood => 1000u64 * 1000u64 / realm.rules.WOOD_AN_HOUR
+        .Food => 1000u64 * 1000u64 / realm.rules.FARM_AN_HOUR
+        .Stone => 1000u64 * 1000u64 / realm.rules.STONE_AN_HOUR
+        .Gold => 1000u64 * 1000u64 / realm.rules.GOLD_AN_HOUR
+        .Iron => 1000u64 * 1000u64 / realm.rules.IRON_AN_HOUR + realm.rules.IRON_WOOD * 1000u64 * 1000u64 / realm.rules.WOOD_AN_HOUR + realm.rules.IRON_STONE * 1000u64 * 1000u64 / realm.rules.STONE_AN_HOUR
+    }
+}
+
+/// A price in hundredths of a worker-minute: the iron counts the wood and stone smelting it eats.
+priv fn eco_worker_minutes(p: realm.rules.Price) -> u64 {
+    let total = p.wood * eco_worth(.Wood) + p.food * eco_worth(.Food) + p.stone * eco_worth(.Stone) + p.gold * eco_worth(.Gold) + p.iron * eco_worth(.Iron)
+    total / 10000u64
+}
+
+/// One line of the price table: name, goods, time to build with one and with five hands, worker-minutes and the real
+/// minutes each gang size takes to bring the goods.
+priv fn eco_row(name: str, p: realm.rules.Price, gang: bool) -> str {
+    let goods = ""
+    if p.wood > 0u64 { goods = "$goods w${p.wood}" }
+    if p.food > 0u64 { goods = "$goods f${p.food}" }
+    if p.stone > 0u64 { goods = "$goods s${p.stone}" }
+    if p.gold > 0u64 { goods = "$goods g${p.gold}" }
+    if p.iron > 0u64 { goods = "$goods i${p.iron}" }
+    let mins = eco_worker_minutes(p)
+    let one = p.secs * 100u64 / realm.rules.HOUR
+    let five = p.secs * 100u64 / realm.rules.HOUR * 100u64 / 360u64
+    let cells = if gang {
+        "${eco_mins(mins / 8u64)} ${eco_mins(mins / 16u64)} ${eco_mins(mins / 30u64)} ${eco_mins(mins / 60u64)}"
+    } else {
+        "${eco_mins(mins)} ${eco_mins(mins / 2u64)} ${eco_mins(mins / 4u64)} ${eco_mins(mins / 8u64)}"
+    }
+    "${eco_wide(name, 20)}${eco_wide(goods, 26)}${eco_pad(eco_mins(one), 7)}${eco_pad(eco_mins(five), 7)}${eco_pad(eco_mins(mins), 7)}  $cells\n"
+}
+
+pub fn eco_prices(land: realm.rules.Land) -> str {
+    let b20 = eco_wide("", 20u64)
+    let h_price = eco_wide("price", 32u64)
+    let h = eco_pad("1hand", 7u64)
+    let h5 = eco_pad("5hand", 7u64)
+    let hw = eco_pad("wkmin", 7u64)
+    let out = "${b20}${h_price}${h}${h5}${hw}  gather min at 8 / 16 / 30 / 60 hands\n"
+    out = "${out}-- buildings, wood w / food f / stone s / gold g / iron i\n"
+    for k in realm.rules.kinds() {
+        if k == .Hall { continue }
+        let row = eco_row(eco_kind_name(k), realm.rules.building_price(k, 1u64), true)
+        out = "$out$row"
+    }
+    out = "${out}-- the hall's next level\n"
+    for level in 1..=3u64 {
+        let label = "Hall to level ${level + 1u64}"
+        let row = eco_row(label, realm.rules.building_price(.Hall, level), true)
+        out = "$out$row"
+    }
+    out = "${out}-- land and the wall it buys\n"
+    for step in 1..=realm.rules.TOP_LAND {
+        let label = "Claim step ${step}"
+        let row = eco_row(label, realm.rules.claim_price(step), true)
+        out = "$out$row"
+    }
+    let row = eco_row("Bought wall level 1", realm.rules.wall_price(1u64), true)
+    out = "$out$row"
+    let row2 = eco_row("Bought wall level 2", realm.rules.wall_price(2u64), true)
+    out = "$out$row2"
+    let w = realm.rules.new_world(land)
+    w.towns[0u64].wall = 1u64
+    let moved1 = eco_row("Wall moved out (L1)", realm.rules.wall_out_price(w.towns[0u64]), true)
+    out = "$out$moved1"
+    w.towns[0u64].wall = 2u64
+    let moved2 = eco_row("Wall moved out (L2)", realm.rules.wall_out_price(w.towns[0u64]), true)
+    out = "$out$moved2"
+    out = "${out}-- a drawn wall about a town that has claimed nothing: 84 pieces and 4 gates\n"
+    let wood_wall = realm.rules.mason_price(.Wall, false)
+    let stone_wall = realm.rules.mason_price(.Wall, true)
+    let wood_gate = realm.rules.mason_price(.Gate, false)
+    let stone_gate = realm.rules.mason_price(.Gate, true)
+    let palisade = realm.rules.Price { wood: wood_wall.wood * 84u64 + wood_gate.wood * 4u64, secs: wood_wall.secs * 84u64 + wood_gate.secs * 4u64 }
+    let stone = realm.rules.Price { wood: stone_wall.wood * 84u64 + stone_gate.wood * 4u64, stone: stone_wall.stone * 84u64 + stone_gate.stone * 4u64, secs: stone_wall.secs * 84u64 + stone_gate.secs * 4u64 }
+    let r1 = eco_row("  palisade ring", palisade, true)
+    out = "$out$r1"
+    let r2 = eco_row("  stone ring", stone, true)
+    out = "$out$r2"
+    let r3 = eco_row("  one wood piece", wood_wall, false)
+    out = "$out$r3"
+    let r4 = eco_row("  one stone piece", stone_wall, false)
+    out = "$out$r4"
+    let r5 = eco_row("  one wood gate", wood_gate, false)
+    out = "$out$r5"
+    let r6 = eco_row("  one stone gate", stone_gate, false)
+    out = "$out$r6"
+    out = "${out}-- soldiers and the rest at the fire; with arms on the racks the time is a third and wood and iron are not paid\n"
+    for u in realm.rules.units() {
+        if u == .Villager { continue }
+        let p = realm.rules.unit_price(u)
+        let name = eco_unit_name(u)
+        let row = eco_row(name, p, true)
+        out = "$out$row"
+        if u.kit().len() > 0u64 {
+            let armed = realm.rules.Price { wood: 0u64, iron: 0u64, food: p.food, stone: p.stone, gold: p.gold, secs: p.secs / 3u64 }
+            let named = "  $name with arms on the rack"
+            let row = eco_row(named, armed, true)
+            out = "$out$row"
+        }
+    }
+    out = "${out}-- arms, made one at a time on the racks\n"
+    for a in realm.rules.all_arms() {
+        let row = eco_row(eco_arm_name(a), realm.rules.Arm.price(a), true)
+        out = "$out$row"
+    }
+    out = "${out}-- crafts, three steps each\n"
+    for c in realm.rules.crafts() {
+        for made in 0..=2u64 {
+            let label = "${realm.rules.Craft.name(c)} ${made + 1u64}"
+            let row = eco_row(label, realm.rules.Craft.price(c, made), true)
+            out = "$out$row"
+        }
+    }
+    out = "${out}-- the king's court\n"
+    let row = eco_row("Assassin raised", realm.rules.assassin_price(), true)
+    out = "$out$row"
+    let hire = realm.rules.Price { gold: realm.rules.HIRE_GOLD, secs: 0u64 }
+    let row = eco_row("Hired soldier (gold only)", hire, true)
+    out = "$out$row"
+    "$out"
+}
+
+priv fn eco_kind_name(k: realm.rules.Kind) -> str {
+    match k {
+        .Hall => "Hall", .House => "House", .Farm => "Farm", .LumberCamp => "Lumber camp", .Quarry => "Quarry"
+        .Storehouse => "Storehouse", .Barracks => "Barracks", .Stable => "Stable", .Tower => "Watchtower"
+        .Smelter => "Smelter", .Smithy => "Smithy", .Orchard => "Orchard", .Piggery => "Piggery", .Bakery => "Bakery"
+        .Granary => "Granary", .Market => "Market", .Armoury => "Armoury", .Sanctum => "Sanctum"
+    }
+}
+
+priv fn eco_unit_name(u: realm.rules.Unit) -> str {
+    match u {
+        .Villager => "Villager", .Scout => "Scout", .Spearman => "Spearman", .Archer => "Archer", .Rider => "Rider"
+        .Cart => "Cart", .Mender => "Mender", .Pyromancer => "Pyromancer", .Warder => "Warder", .Gravecaller => "Gravecaller"
+        .King => "King", .Assassin => "Assassin", .Pikeman => "Pikeman", .Crossbowman => "Crossbowman", .Swordsman => "Swordsman", .Knight => "Knight"
+    }
+}
+
+priv fn eco_arm_name(a: realm.rules.Arm) -> str {
+    match a { .Spear => "Spear", .Bow => "Bow", .Lance => "Lance", .Pike => "Pike", .Crossbow => "Crossbow", .Sword => "Sword", .Armour => "Armour" }
+}
+
+/// Tenths of a good an hour one hand brings at `d` tiles from its camp, or from the hall for food: full pace to `near`,
+/// then a little less each tile, never under `least`.
+priv fn eco_pace(d: u64, near: u64) -> u64 {
+    if d <= near { 100u64 } else { std.num.max<u64>(100u64.saturating_sub((d - near) * realm.rules.FARTHER), realm.rules.LEAST) }
+}
+
+/// Tenths of what one hand brings in an hour, for a base rate in goods an hour, at `d` tiles from its camp.
+priv fn eco_gather(base: u64, d: u64, near: u64, tools: u64) -> u64 {
+    base * 10u64 * eco_pace(d, near) / 100u64 * tools / 100u64
+}
+
+/// Tenths of an hour of one hand: a decimal number with one place.
+priv fn eco_tenths(t: u64) -> str { "${t / 10u64}.${t % 10u64}" }
+
+/// What one hand brings home, at what distance, with what tools and in what season; what a building's staff makes; what
+/// the people pay and what they eat.
+pub fn eco_rates() -> str {
+    let far = [0u64, 5u64, 7u64, 10u64, 15u64, 20u64, 30u64, 40u64]
+    let b12 = eco_wide("", 12u64)
+    let out = "goods an hour (also a real minute) by one hand, at tiles from its camp (from the hall for wild food)\n"
+    out = "${out}${b12}"
+    for d in far {
+        let head = "d$d"
+        let cell = eco_pad(head, 7u64)
+        out = "$out$cell"
+    }
+    let plus = eco_pad("+45%", 8u64)
+    out = "$out$plus\n"
+    for (name, base, near, tools) in [("Wood", realm.rules.WOOD_AN_HOUR, realm.rules.NEAR, realm.rules.WOOD_AN_HOUR * 145u64 / 10u64), ("Stone", realm.rules.STONE_AN_HOUR, realm.rules.NEAR, realm.rules.STONE_AN_HOUR * 145u64 / 10u64), ("Gold", realm.rules.GOLD_AN_HOUR, realm.rules.NEAR, realm.rules.GOLD_AN_HOUR * 145u64 / 10u64), ("Wild food", realm.rules.FARM_AN_HOUR / 2u64, realm.rules.NEAR_HALL, realm.rules.FARM_AN_HOUR / 2u64)] {
+        let wide_name = eco_wide(name, 12u64)
+        out = "${out}${wide_name}"
+        for d in far {
+            let cell = eco_pad(eco_tenths(eco_gather(base, d, near, 100u64)), 7u64)
+            out = "$out$cell"
+        }
+        let cell = eco_pad(eco_tenths(tools), 8u64)
+        out = "$out$cell\n"
+    }
+    out = "${out}smelter: ${realm.rules.IRON_AN_HOUR} iron an hour a hand, always, eating ${realm.rules.IRON_WOOD * realm.rules.IRON_AN_HOUR} wood and ${realm.rules.IRON_STONE * realm.rules.IRON_AN_HOUR} stone an hour while both stand above ${realm.rules.IRON_KEEPS}\n"
+    out = "${out}-- fields: tenths of what a hand brings an hour, by tiles from the hall or a granary, in each season\n"
+    let d05 = eco_pad("d0-5", 7u64)
+    let d8h = eco_pad("d8", 7u64)
+    let d12h = eco_pad("d12", 7u64)
+    let d20h = eco_pad("d20", 7u64)
+    out = "${out}${b12}${d05}${d8h}${d12h}${d20h}  summer  winter 1  winter 2  winter 3  with +45%\n"
+    for (name, base) in [("Farm", realm.rules.FARM_AN_HOUR), ("Orchard", realm.rules.APPLES_AN_HOUR), ("Piggery", realm.rules.PORK_AN_HOUR)] {
+        let wide_name = eco_wide(name, 12u64)
+        out = "${out}${wide_name}"
+        for d in [0u64, 8u64, 12u64, 20u64] {
+            let hauled = std.num.max<u64>(100u64.saturating_sub(d.saturating_sub(realm.rules.NEAR_STORE) * 4u64), 60u64)
+            let cell = eco_pad(eco_tenths(base * 10u64 * hauled / 100u64), 7u64)
+            out = "$out$cell"
+        }
+        let winter = "  no lean  no lean  no lean "
+        if name != "Piggery" {
+            let w1 = eco_tenths(base * 10u64 / 3u64)
+            let w2 = eco_tenths(base * 10u64 / 4u64)
+            let w3 = eco_tenths(base * 10u64 / 5u64)
+            winter = "  $w1      $w2      $w3      "
+        }
+        let tool = eco_tenths(base * 145u64 / 10u64)
+        out = "${out}$winter  $tool\n"
+    }
+    let camp = realm.rules.WOOD_AN_HOUR * 6u64
+    let stone = realm.rules.STONE_AN_HOUR * 6u64
+    let gold = realm.rules.GOLD_AN_HOUR * 6u64
+    let iron = realm.rules.IRON_AN_HOUR * 6u64
+    let wheat = realm.rules.FARM_AN_HOUR * 5u64
+    let apples = realm.rules.APPLES_AN_HOUR * 4u64
+    let pork = realm.rules.PORK_AN_HOUR * 3u64
+    let wheat2 = realm.rules.BAKED_AN_HOUR * 2u64
+    let loaves = realm.rules.BAKED_AN_HOUR * 4u64
+    out = "${out}-- a building at full staff in summer, nothing lost on the way\n"
+    out = "${out}  lumber camp     6 hands  $camp wood an hour\n"
+    out = "${out}  quarry          6 hands  $stone stone an hour; 6 more for gold: $gold gold an hour\n"
+    out = "${out}  smelter         6 hands  $iron iron an hour, eating $iron wood and $iron stone\n"
+    out = "${out}  farm            5 hands  $wheat wheat an hour\n"
+    out = "${out}  orchard         4 hands  $apples apples an hour (3 hands: ${realm.rules.APPLES_AN_HOUR * 3u64}; 2: ${realm.rules.APPLES_AN_HOUR * 2u64}; 1: ${realm.rules.APPLES_AN_HOUR})\n"
+    out = "${out}  piggery         3 hands  $pork pork an hour\n"
+    out = "${out}  bakery          2 hands  turns $wheat2 wheat an hour into $loaves bread (a baker makes twice the wheat's worth)\n"
+    out = "${out}-- what the people eat and pay\n"
+    out = "${out}  a person eats 3 food an hour at normal rations (half 1.5, extra 4.5, double 6); 100 people at normal eat 300 food an hour\n"
+    out = "${out}  taxes, gold an hour per ten people: "
+    for x in realm.rules.taxes() {
+        let named = eco_tax_name(x)
+        out = "${out}${realm.rules.Tax.brings(x)}/${named} "
+    }
+    out = "${out}  (ten people at fair pay ${realm.rules.Tax.brings(.Fair)} gold an hour, ${realm.rules.Tax.brings(.Fair)} a person in a hundred)\n"
+    out = "${out}  soldiers beyond ${realm.rules.SERVE} force cost 1 gold per 2 force an hour: a spearman or archer 0.5, a swordsman 1, a knight 1.5\n"
+    let (s50, s70, s90, s100) = (realm.rules.between_of(50u64) / 60u64, realm.rules.between_of(70u64) / 60u64, realm.rules.between_of(90u64) / 60u64, realm.rules.between_of(100u64) / 60u64)
+    out = "${out}  a newcomer comes every $s100 s at mood 100, $s90 s at 90, $s70 s at 70, $s50 s at 50, while a bed is free and fewer than ${realm.rules.AT_FIRE} wait at the fire; the same clock sends one away under ${realm.rules.CONTENT}\n"
+    "$out"
+}
+
+priv fn eco_tax_name(x: realm.rules.Tax) -> str {
+    match x { .Alms => "alms", .None => "none", .Low => "low", .Fair => "fair", .High => "high", .Cruel => "cruel" }
+}
+
+/// How many of `what` lie within `ring` steps of a town's hall.
+priv fn eco_count(land: realm.rules.Land, t: realm.rules.Town, what: realm.rules.Wild, ring: u64) -> u64 {
+    let n = 0u64
+    for it in land.items {
+        if it.what == what && realm.rules.steps_apart(it.tx, it.ty, t.tx, t.ty) <= ring { n += 1u64 }
+    }
+    n
+}
+
+/// The base rate in goods an hour one hand gathers `what` at.
+priv fn eco_base(what: realm.rules.Wild) -> u64 {
+    match what {
+        .Tree => realm.rules.WOOD_AN_HOUR
+        .Gold => realm.rules.GOLD_AN_HOUR
+        .Stone => realm.rules.STONE_AN_HOUR
+        .Game | .Fish | .Berries => realm.rules.FARM_AN_HOUR / 2u64
+    }
+}
+
+/// What one tile of `what` holds when full, how many days a spent one takes to come back, and what a hand takes from it
+/// an hour at full pace.
+priv fn eco_wild_name(what: realm.rules.Wild) -> str {
+    match what { .Tree => "trees", .Gold => "gold", .Stone => "stone", .Berries => "berries", .Game => "game", .Fish => "fish" }
+}
+
+/// What the land holds about a town: counts and whole units by how far one walks. `reach` rings are tiles from the hall.
+pub fn eco_stock(land: realm.rules.Land) -> str {
+    let rings = [11u64, 20u64, 27u64, 40u64, 72u64]
+    let w = realm.rules.new_world(land)
+    let out = "wild things within a ring of tiles from the hall: the mean of ten towns, and the player's in brackets\n"
+    let h = eco_wide("good", 9u64)
+    out = "${out}${h}"
+    for ring in rings {
+        let head = "d${ring}"
+        let cell = eco_wide(head, 12u64)
+        out = "$out$cell"
+    }
+    let holds = eco_wide("holds", 7u64)
+    let hh = eco_wide("hand/h", 9u64)
+    out = "${out}${holds}${hh}min at full pace to clear the mean d27 stock\n"
+    for what in [realm.rules.Wild.Tree, .Gold, .Stone, .Berries, .Game, .Fish] {
+        let name = eco_wild_name(what)
+        let wide = eco_wide(name, 9u64)
+        out = "${out}${wide}"
+        for ring in rings {
+            let total = 0u64
+            for t in w.towns { total += eco_count(land, t, what, ring) }
+            let mine = eco_count(land, w.towns[0u64], what, ring)
+            let cell = "${total / 10u64} [$mine]"
+            let padded = eco_wide(cell, 12u64)
+            out = "$out$padded"
+        }
+        let holds = what.holds()
+        let holds_cell = eco_pad("$holds", 7u64)
+        let hand_cell = eco_pad("${eco_base(what)}", 9u64)
+        let rate = eco_base(what)
+        // worker-minutes to clear what lies within 27 steps, in whole minutes
+        let total27 = 0u64
+        for t in w.towns { total27 += eco_count(land, t, what, 27u64) }
+        let mean27 = total27 / 10u64
+        let wm = mean27 * holds / rate
+        out = "${out}${holds_cell}${hand_cell} ${wm}  (d27)\n"
+    }
+    out = "${out}-- what the player's town has by unit (d20 / d27 / d40), and the real minutes 16 / 30 / 60 hands clear it at full pace\n"
+    let t = w.towns[0u64]
+    for what in [realm.rules.Wild.Tree, .Gold, .Stone, .Berries, .Game, .Fish] {
+        let name = eco_wild_name(what)
+        let wide = eco_wide(name, 9u64)
+        let holds = what.holds()
+        let rate = eco_base(what)
+        let c20 = eco_count(land, t, what, 20u64)
+        let c27 = eco_count(land, t, what, 27u64)
+        let c40 = eco_count(land, t, what, 40u64)
+        let u27 = c27 * holds
+        let m16 = u27 / (16u64 * rate)
+        let m30 = u27 / (30u64 * rate)
+        let m60 = u27 / (60u64 * rate)
+        out = "${out}${wide}${c20 * holds} / $u27 / ${c40 * holds} units   $m16 / $m30 / $m60 min\n"
+    }
+    let regrown = eco_regrow(land)
+    "${out}\n${regrown}"
+}
+
+/// `w` with every wild tile within `ring` of town 0 marked spent at once, as if a host had cleared the land.
+priv fn eco_strip(mut w: realm.rules.World, land: realm.rules.Land, what: realm.rules.Wild, ring: u64) -> u64 {
+    let t = w.towns[0u64]
+    let n = 0u64
+    for it in land.items {
+        if it.what != what || realm.rules.steps_apart(it.tx, it.ty, t.tx, t.ty) > ring { continue }
+        w.patches.push(realm.rules.Patch { tile: it.ty * land.size + it.tx, what, stage: .Spent, left: 0u64, since: w.now })
+        n += 1u64
+    }
+    w.patches.sort_by({ a, b => if a.tile < b.tile { std.Ordering.Less } else { std.Ordering.Greater } })
+    n
+}
+
+/// What stands full again of `what` within `ring` steps of town 0: the land's own and what has grown or been found since.
+priv fn eco_back(w: realm.rules.World, land: realm.rules.Land, what: realm.rules.Wild, ring: u64) -> u64 {
+    let t = w.towns[0u64]
+    let n = 0u64
+    let (x0, y0) = (t.tx.saturating_sub(ring), t.ty.saturating_sub(ring))
+    let (x1, y1) = (std.num.min<u64>(t.tx + ring, land.size - 1u64), std.num.min<u64>(t.ty + ring, land.size - 1u64))
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if realm.rules.steps_apart(x, y, t.tx, t.ty) > ring { continue }
+            if w.thing(land, x, y) is .Some(p) && p.stage == .Stands && p.what == what { n += 1u64 }
+        }
+    }
+    n
+}
+
+/// How fast what was used up comes back: all wild tiles within 27 steps of town 0 marked spent at once, then counted at
+/// each dawn with nobody working.
+pub fn eco_regrow(land: realm.rules.Land) -> str {
+    let out = "wild tiles standing full again within 27 steps of town 0 after all of them were stripped at once\n"
+    let h = eco_wide("good", 9u64)
+    let c1 = eco_pad("at once", 9u64)
+    out = "${out}${h}${c1}"
+    for day in 1..=8u64 {
+        let head = "day $day"
+        let cell = eco_pad(head, 8u64)
+        out = "$out$cell"
+    }
+    out = "$out\n"
+    for what in [realm.rules.Wild.Tree, .Gold, .Stone, .Berries, .Game, .Fish] {
+        let wide = eco_wide(eco_wild_name(what), 9u64)
+        let base = realm.rules.new_world(land)
+        for i in 0..base.towns.len() { base.towns[i].bot = false }
+        let w = base
+        w.dice = 7u64
+        let n = eco_strip(mut w, land, what, 27u64)
+        let ncell = eco_pad("$n", 9u64)
+        out = "${out}${wide}${ncell}"
+        for day in 1..=8u64 {
+            while w.now < day * realm.rules.DAY { w.advance(land, w.now + realm.rules.HOUR) }
+            let back = eco_back(w, land, what, 27u64)
+            let cell = eco_pad("$back", 8u64)
+            out = "$out$cell"
+        }
+        out = "$out\n"
+    }
+    "$out"
+}
+
+
+/// What a town has done that is worth marking, and when; a number at or past the end.
+priv const ECO_NEVER: u64 = 0xFFFFFFFFFFFFu64
+priv const ECO_MARKS: u64 = 25u64
+priv const ECO_MARK_NAMES: [str; 25] = ["lumber camp", "house", "farm", "quarry", "barracks", "armoury", "first arms", "first soldier", "granary", "smelter", "smithy", "market", "stable", "first wall", "stone wall", "hall level 2", "first craft", "first claim", "watchtower", "hall level 3", "sanctum", "hall level 4", "16 villagers", "30 villagers", "60 villagers"]
+
+/// A snapshot of the player's town: people, stores, hall, army, buildings, mood, land, and how many minutes of income
+/// stand in each store.
+priv const ECO_COLS: u64 = 20u64
+priv const ECO_COL_NAMES: [str; 20] = ["villagers", "people", "idle", "wood", "food", "stone", "gold", "iron", "hall", "wall", "armed", "buildings", "houses", "mood", "land", "w.min", "f.min", "s.min", "g.min", "i.min"]
+
+/// What one world gave.
+priv struct EcoWorld {
+    snaps: Vec<u64>
+    miles: Vec<u64>
+    decisions: u64
+    gap_sum: u64
+    gap_max: u64
+    wait_sum: Vec<u64>
+    wait_long15: u64
+    wait_long: u64
+    nothing: u64
+    waited_first15: u64
+    works: u64
+    wgap_sum: u64
+    wgap_max: u64
+}
+
+/// A number that changes whenever the player has ordered something that changes the town: what it builds, trains, makes
+/// better, buys or explores.
+priv fn eco_sig(t: realm.rules.Town) -> u64 {
+    let m = 14695981039346656037u64
+    let m = (m ^ t.buildings.len()).wrapping_mul(1099511628211u64)
+    let m = (m ^ t.queue.len()).wrapping_mul(1099511628211u64)
+    let m = (m ^ t.level).wrapping_mul(1099511628211u64)
+    let m = (m ^ t.wall).wrapping_mul(1099511628211u64)
+    let m = (m ^ t.wall_out).wrapping_mul(1099511628211u64)
+    let m = (m ^ t.land).wrapping_mul(1099511628211u64)
+    let m = (m ^ t.made.len()).wrapping_mul(1099511628211u64)
+    let m = (m ^ t.racks.len()).wrapping_mul(1099511628211u64)
+    let m = (m ^ t.goals.len()).wrapping_mul(1099511628211u64)
+    let m = (m ^ (if t.explores { 1u64 } else { 0u64 })).wrapping_mul(1099511628211u64)
+    for i in 0..t.racks.len() { m = (m ^ t.racks[i]).wrapping_mul(1099511628211u64) }
+    for i in 0..t.goals.len() { m = (m ^ t.goals[i]).wrapping_mul(1099511628211u64) }
+    for i in 0..t.made.len() { m = (m ^ t.made[i]).wrapping_mul(1099511628211u64) }
+    for q in t.queue { m = (m ^ q.unit.index()).wrapping_mul(1099511628211u64) }
+    m
+}
+
+/// A number that changes only when the player has a new work, a craft, a claim or a wall going.
+priv fn eco_sig_works(t: realm.rules.Town) -> u64 {
+    let n = (((t.buildings.len() * 31u64 + t.queue.len()) * 31u64 + t.level) * 31u64 + t.wall) * 31u64 + t.land
+    let n = (n * 31u64 + t.wall_out) * 31u64 + t.made.len()
+    let m = 0u64
+    for i in 0..t.made.len() { m = m * 11u64 + t.made[i] }
+    n * 131u64 + m
+}
+
+/// What, of everything a town may do next, it cannot pay for: 0 when something can be done, 1..5 for the first good that
+/// stands in the way (its place in `resources` plus one), 6 when nothing on the list may be done at all, 7 when the town
+/// is already building as much as a neighbour ever does at once.
+pub fn eco_waiting(w: realm.rules.World, land: realm.rules.Land) -> u64 {
+    if w.busy(0u64) >= 2u64 { return 7u64 }
+    let short = 0u64
+    for kind in realm.rules.BUILDS {
+        let .Some((tx, ty)) = w.free_plot(land, 0u64, kind) else { continue }
+        match w.refusal(land, 0u64, .Build(kind, tx, ty)) {
+            .None => return 0u64,
+            .Some(realm.rules.Refused.Short(r)) => if short == 0u64 { short = r.index() + 1u64 },
+            _ => {}
+        }
+    }
+    for order in [realm.rules.Order.Upgrade, .Wall, .Claim, .WallOut] {
+        match w.refusal(land, 0u64, order) {
+            .None => return 0u64,
+            .Some(realm.rules.Refused.Short(r)) => if short == 0u64 { short = r.index() + 1u64 },
+            _ => {}
+        }
+    }
+    for u in [realm.rules.Unit.Spearman, .Archer, .Rider, .Pikeman, .Crossbowman, .Swordsman, .Knight, .Cart, .Scout, .Mender, .Pyromancer, .Warder, .Gravecaller] {
+        match w.refusal(land, 0u64, .Train(u)) {
+            .None => return 0u64,
+            .Some(realm.rules.Refused.Short(r)) => if short == 0u64 { short = r.index() + 1u64 },
+            _ => {}
+        }
+    }
+    for c in realm.rules.crafts() {
+        match w.refusal(land, 0u64, .Craft(c)) {
+            .None => return 0u64,
+            .Some(realm.rules.Refused.Short(r)) => if short == 0u64 { short = r.index() + 1u64 },
+            _ => {}
+        }
+    }
+    if short > 0u64 { short } else { 6u64 }
+}
+
+/// The most a store holds that is worth telling of, in minutes of what comes in, so that a starving store does not read
+/// as a great negative.
+priv fn eco_stock_min(t: realm.rules.Town, r: realm.rules.Res, at: u64) -> u64 {
+    let goods_min = t.rate(r) / 4i64
+    if goods_min <= 0i64 { return if t.has(r, at) == 0u64 { 0u64 } else { 99u64 } }
+    let m = t.has(r, at) / goods_min.to_u64()
+    std.num.min<u64>(m, 99u64)
+}
+
+/// Marks, in `miles`, the first time a town's standings reach each of `ECO_MARK_NAMES`.
+priv fn eco_racks_total(t: realm.rules.Town) -> u64 {
+    let n = 0u64
+    for r in t.racks { n += r }
+    n
+}
+
+priv fn eco_made_total(t: realm.rules.Town) -> u64 {
+    let n = 0u64
+    for m in t.made { n += m }
+    n
+}
+
+priv fn eco_mark(mut miles: Vec<u64>, t: realm.rules.Town, at: u64) {
+    let set = [t.standing(.LumberCamp) > 0u64, t.standing(.House) > 0u64, t.standing(.Farm) > 0u64, t.standing(.Quarry) > 0u64, t.standing(.Barracks) > 0u64, t.standing(.Armoury) > 0u64, eco_racks_total(t) > 0u64, t.armed() > 0u64, t.standing(.Granary) > 0u64, t.standing(.Smelter) > 0u64, t.standing(.Smithy) > 0u64, t.standing(.Market) > 0u64, t.standing(.Stable) > 0u64, t.wall >= 1u64, t.wall >= 2u64, t.level >= 2u64, eco_made_total(t) > 0u64, t.land >= 1u64, t.standing(.Tower) > 0u64, t.level >= 3u64, t.standing(.Sanctum) > 0u64, t.level >= 4u64, t.villagers >= 16u64, t.villagers >= 30u64, t.villagers >= 60u64]
+    for i in 0..ECO_MARKS {
+        if miles[i] == ECO_NEVER && set[i] { miles[i] = at }
+    }
+}
+
+/// Plays the player's town of one world on for `minutes` real minutes with a sensible ruler who looks every `look`
+/// world seconds and does what a neighbour would do, and records what came of it.
+priv fn eco_one(land: realm.rules.Land, dice: u64, minutes: u64, look: u64) -> EcoWorld {
+    let w = realm.rules.new_world(land)
+    w.dice = dice
+    let end = minutes * realm.rules.HOUR
+    let snap_every = 5u64 * realm.rules.HOUR
+    let out = EcoWorld { snaps: [], miles: Vec.filled<u64>(ECO_MARKS, ECO_NEVER), decisions: 0u64, gap_sum: 0u64, gap_max: 0u64, wait_sum: Vec.filled<u64>(5u64, 0u64), wait_long15: 0u64, wait_long: 0u64, nothing: 0u64, waited_first15: 0u64, works: 0u64, wgap_sum: 0u64, wgap_max: 0u64 }
+    let sig = eco_sig(w.towns[0u64])
+    let wsig = eco_sig_works(w.towns[0u64])
+    let last_change = 0u64
+    let wlast_change = 0u64
+    let waiting = 0u64
+    let wait_from = 0u64
+    let next_snap = 1u64
+    let at = 0u64
+    while at <= end {
+        if at > w.now { w.advance(land, at) }
+        // Before the ruler looks: is the town stalled for want of one good?
+        let code = eco_waiting(w, land)
+        if code >= 1u64 && code <= 5u64 {
+            if waiting != code {
+                // A new wait begins: close the last.
+                if waiting > 0u64 { eco_close(waiting, wait_from, w.now, mut out) }
+                waiting = code
+                wait_from = w.now
+            }
+        } else {
+            if waiting > 0u64 { eco_close(waiting, wait_from, w.now, mut out) }
+            waiting = 0u64
+            if code == 6u64 { out.nothing += look }
+        }
+        w.think(land, 0u64)
+        for c in w.towns[0u64].callers.clone() {
+            let _ = w.order(land, 0u64, .Answer(c.id, if c.wish is .Tribute(_) { w.towns[0u64].armed() < 30u64 } else { c.id % 2u64 == 0u64 }))
+        }
+        let now_sig = eco_sig(w.towns[0u64])
+        if now_sig != sig {
+            let gap = w.now.saturating_sub(last_change)
+            out.gap_sum += gap
+            if gap > out.gap_max { out.gap_max = gap }
+            out.decisions += 1u64
+            last_change = w.now
+            sig = now_sig
+        }
+        let now_works = eco_sig_works(w.towns[0u64])
+        if now_works != wsig {
+            let gap = w.now.saturating_sub(wlast_change)
+            out.wgap_sum += gap
+            if gap > out.wgap_max { out.wgap_max = gap }
+            out.works += 1u64
+            wlast_change = w.now
+            wsig = now_works
+        }
+        eco_mark(mut out.miles, w.towns[0u64], w.now)
+        while next_snap <= minutes / 5u64 && w.now >= next_snap * snap_every {
+            eco_snap(mut out.snaps, w, w.now)
+            next_snap += 1u64
+        }
+        at += look
+    }
+    if waiting > 0u64 { eco_close(waiting, wait_from, end, mut out) }
+    while next_snap <= minutes / 5u64 { eco_snap(mut out.snaps, w, w.now); next_snap += 1u64 }
+    out
+}
+
+/// Adds one wait, from `from` to `to` world seconds, to what a world keeps of them.
+priv fn eco_close(res: u64, from: u64, to: u64, mut out: EcoWorld) {
+    if res == 0u64 || res > 5u64 || to <= from { return }
+    let span = to - from
+    out.wait_sum[res - 1u64] += span
+    if span > out.wait_long { out.wait_long = span }
+    let first = 15u64 * realm.rules.HOUR
+    if from < first {
+        let part = std.num.min<u64>(to, first) - from
+        out.waited_first15 += part
+        if part > out.wait_long15 { out.wait_long15 = part }
+    }
+}
+
+/// Writes the player's town as it stands into the snapshot list.
+priv fn eco_snap(mut snaps: Vec<u64>, w: realm.rules.World, at: u64) {
+    let t = w.towns[0u64]
+    let row = [t.villagers, t.people(), t.idle(), t.has(.Wood, at), t.has(.Food, at), t.has(.Stone, at), t.has(.Gold, at), t.has(.Iron, at), t.level, t.wall, t.armed(), t.buildings.len(), t.standing(.House), t.mood, t.land, eco_stock_min(t, .Wood, at), eco_stock_min(t, .Food, at), eco_stock_min(t, .Stone, at), eco_stock_min(t, .Gold, at), eco_stock_min(t, .Iron, at)]
+    for v in row { snaps.push(v) }
+}
+
+/// `value` in hundredths as a decimal with one place, for a mean.
+priv fn eco_mean1(sum: u64, n: u64) -> str {
+    let v = sum * 10u64 / n
+    "${v / 10u64}.${v % 10u64}"
+}
+
+/// The player's first `minutes` real minutes, the mean of `worlds` dice: a snapshot every five minutes, the milestones and
+/// the waits.
+pub fn eco_sim(land: realm.rules.Land, worlds: u64, minutes: u64) -> str {
+    let look = 1200u64
+    let runs: Vec<EcoWorld> = []
+    for i in 0..worlds { runs.push(eco_one(land, realm.rules.mix(i, 7u64, 3u64) + 1u64, minutes, look)) }
+    let rows = minutes / 5u64
+    let sum_snaps = Vec.filled<u64>(rows * ECO_COLS, 0u64)
+    for run in runs { for i in 0..run.snaps.len() { sum_snaps[i] += run.snaps[i] } }
+    let out = "the player's town, mean of ${worlds} worlds (a sensible ruler looks every 20 real seconds), every 5 real minutes\n"
+    let head = eco_wide("min", 6u64)
+    out = "${out}${head}"
+    for c in 0..ECO_COLS {
+        let cell = eco_pad(ECO_COL_NAMES[c], 10u64)
+        out = "$out$cell"
+    }
+    out = "$out\n"
+    for row in 0..rows {
+        let when = eco_pad("${(row + 1u64) * 5u64}", 6u64)
+        out = "${out}${when}"
+        for c in 0..ECO_COLS {
+            let cell = eco_pad(eco_mean1(sum_snaps[row * ECO_COLS + c], worlds), 10u64)
+            out = "$out$cell"
+        }
+        out = "$out\n"
+    }
+    out = "${out}-- milestones: real minute reached, and in how many of the $worlds worlds\n"
+    for m in 0..ECO_MARKS {
+        let total = 0u64
+        let hits = 0u64
+        let most = 0u64
+        for run in runs {
+            let at = run.miles[m]
+            if at < ECO_NEVER { hits += 1u64; total += at; if at > most { most = at } }
+        }
+        let name = eco_wide(ECO_MARK_NAMES[m], 18u64)
+        if hits == 0u64 { out = "${out}${name}  never\n"; continue }
+        let mean = total / (hits * 360u64)
+        let hi = most / 360u64
+        out = "${out}${name} ${mean / 10u64}.${mean % 10u64} min (in $hits of $worlds, latest ${hi / 10u64}.${hi % 10u64})\n"
+    }
+    out = "${out}-- what the town waited for: seconds stalled with fewer than two works going, when one good was missing\n"
+    let names = ["wood", "food", "stone", "gold", "iron"]
+    for r in 0..5u64 {
+        let total = 0u64
+        for run in runs { total += run.wait_sum[r] }
+        out = "${out}  waiting on ${names[r]}: ${eco_mean1(total / 60u64, worlds)} s a world\n"
+    }
+    out = "${out}  nothing it could start at all, per world: "
+    let noth = 0u64
+    for run in runs { noth += run.nothing }
+    let noth_s = eco_mean1(noth / 60u64, worlds)
+    let l15 = 0u64
+    let l60 = 0u64
+    let w15 = 0u64
+    let dec = 0u64
+    let gap = 0u64
+    let gapmax = 0u64
+    for run in runs {
+        l15 += run.wait_long15
+        l60 += run.wait_long
+        w15 += run.waited_first15
+        dec += run.decisions
+        gap += run.gap_sum
+        gapmax += run.gap_max
+    }
+    out = "${out}${noth_s} s\n"
+    out = "${out}  longest single wait for one good: ${eco_mean1(l60 / 60u64, worlds)} s a world\n"
+    out = "${out}  in the first 15 min: longest wait ${eco_mean1(l15 / 60u64, worlds)} s, total waiting ${eco_mean1(w15 / 60u64, worlds)} s\n"
+    let works = 0u64
+    let wgap = 0u64
+    let wgapmax = 0u64
+    for run in runs {
+        works += run.works
+        wgap += run.wgap_sum
+        wgapmax += run.wgap_max
+    }
+    out = "${out}  orders taken: ${eco_mean1(dec, worlds)} a world; mean gap between two ${eco_mean1(gap / 60u64, std.num.max<u64>(dec, 1u64))} s\n"
+    out = "${out}  new works, crafts or claims: ${eco_mean1(works, worlds)} a world; mean gap between two ${eco_mean1(wgap / 60u64, std.num.max<u64>(works, 1u64))} s, longest gap ${eco_mean1(wgapmax / 60u64, worlds)} s\n"
+    "$out"
+}
+

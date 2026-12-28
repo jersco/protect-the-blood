@@ -1,7 +1,6 @@
 #include "life/light.part.wgsl"
 #include "life/lamps.part.wgsl"
 #include "folk.part.wgsl"
-#include "home.part.wgsl"
 
 // People and what they bear: the shadow triangles are their own draw, so nothing here is `discard`ed.
 @fragment

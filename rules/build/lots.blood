@@ -84,7 +84,7 @@ pub fn Lot.tiles(l: Lot) -> Vec<(u64, u64)> {
 pub fn Lot.holds(l: Lot, tx: u64, ty: u64) -> bool { tx >= l.x0 && tx <= l.x1 && ty >= l.y0 && ty <= l.y1 }
 
 /// How far from a town's hall, as a square, anything of it can stand, with the most land there can be.
-const REACH: u64 = RING + CLAIM * TOP_LAND + OUTLYING + 4u64
+const REACH: u64 = HOME_RING + CLAIM * TOP_LAND + OUTLYING + 4u64
 
 /// Whether the two share a tile, or have fewer than `gap` tiles between them.
 pub fn Lot.meets(a: Lot, b: Lot, gap: u64) -> bool {
@@ -121,17 +121,28 @@ pub enum Block {
 /// How far beyond the line of the wall a camp or a quarry may be put, to be by what it works.
 pub const OUTLYING: u64 = 9u64
 pub fn Kind.outlying(k: Kind) -> bool { k == .LumberCamp || k == .Quarry }
+/// How far beyond the ring the farms, orchards, pig yards, camps, quarries and watchtowers of a town may stand.
+pub const NEXT_TO: u64 = 4u64
+fn Kind.beside_fields(k: Kind) -> bool { k == .Farm || k == .Orchard || k == .Piggery }
 
-/// Whether a lot is where `town` builds: inside the line its wall runs on, and for a camp or a quarry outside it too.
+/// Whether a lot is where `town` builds: inside the line its wall runs on, and just outside it for a few kinds.
 fn World.near_enough(w: World, town: u64, kind: Kind, lot: Lot) -> bool {
     // What is walked round leaves a street to the line.
     let free: u64 = if kind == .Tower { 0u64 } else if kind.walked_on() { 1u64 } else { 2u64 }
     let t = w.towns[town]
     let reach = t.reach()
     if t.steps(lot.x0, lot.y0) + free <= reach && t.steps(lot.x1, lot.y1) + free <= reach { return true }
-    if !kind.outlying() || t.steps(lot.x0, lot.y0) > reach + OUTLYING || t.steps(lot.x1, lot.y1) > reach + OUTLYING { return false }
-    for o in w.towns {
-        if o.steps(lot.x0, lot.y0) > REACH { continue }
+    let gap = if kind.outlying() { OUTLYING } else if kind.beside_fields() || kind == .Tower { NEXT_TO } else { return false }
+    // The whole plot lies within `gap` tiles of the ring.
+    for (x, y) in [(lot.x0, lot.y0), (lot.x1, lot.y0), (lot.x0, lot.y1), (lot.x1, lot.y1)] {
+        if t.steps(x, y) > reach + gap { return false }
+    }
+    // On the town's own free land: nothing of another town's claim lies under it.
+    for i in 0..w.towns.len() {
+        if i == town { continue }
+        let o = w.towns[i]
+        let close = o.steps(lot.x0, lot.y0) <= o.reach() + OUTLYING + NEXT_TO || o.steps(lot.x1, lot.y1) <= o.reach() + OUTLYING + NEXT_TO || o.steps(lot.x0, lot.y1) <= o.reach() + OUTLYING + NEXT_TO || o.steps(lot.x1, lot.y0) <= o.reach() + OUTLYING + NEXT_TO
+        if !close { continue }
         for y in lot.y0..=lot.y1 { for x in lot.x0..=lot.x1 { if o.steps(x, y) < o.reach() + free { return false } } }
     }
     true
@@ -196,20 +207,9 @@ pub fn World.trees_on(w: World, land: Land, lot: Lot) -> u64 {
 
 /// Takes away all that grows on a lot, gives the town the wood of it, and sends whoever was at work there on.
 fn World.clear(mut w: World, land: Land, town: u64, lot: Lot) {
-    let trees = w.trees_on(land, lot)
-    let now = w.now
-    for (x, y) in lot.tiles() {
-        let tile = y * land.size + x
-        for t in 0..w.towns.len() {
-            for i in 0..w.towns[t].digs.len() {
-                if w.towns[t].digs[i].tile != tile { continue }
-                w.towns[t].settle(now)
-                w.towns[t].digs[i] = Dig {}
-            }
-        }
-        if w.thing(land, x, y) is .Some(p) { w.mark(land, Patch { stage: .Bare, left: 0u64, since: now, ..p }) }
-    }
-    if trees > 0u64 { w.towns[town].gain(Goods { wood: trees * CLEARED_WOOD }, now) }
+    let wood = 0u64
+    for (x, y) in lot.tiles() { wood += w.fell(land, x, y) }
+    if wood > 0u64 { w.towns[town].gain(Goods { wood }, w.now) }
     for t in 0..w.towns.len() { w.tend(land, t) }
 }
 
@@ -245,7 +245,7 @@ priv fn Town.walled_at(t: Town, tx: u64, ty: u64, far: u64) -> bool {
     if far > REACH { return false }
     for b in t.buildings { if b.lot().holds(tx, ty) && !b.kind.walked_on() { return true } }
     for p in t.pieces { if p.tx == tx && p.ty == ty && !p.gate && p.stands() { return true } }
-    t.wall > 0u64 && far == t.ring() && !t.gate(tx, ty)
+    t.wall > 0u64 && far == t.ring() && !t.gate(tx, ty) && !t.breached(tx, ty)
 }
 
 /// The tiles nobody walks on.

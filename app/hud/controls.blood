@@ -44,8 +44,8 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
                 let across = v.live("across", 0.0, motion.SETTLE)
                 let down = v.live("down", 0.0, motion.SETTLE)
                 let free = s.hand.placing is .None && s.hand.fencing is .None && s.played.watching is .None
-                if free { s.troops_hand(mut v, camera, across, down) }
-                if free || s.hand.lifting { s.hold_move(mut v, camera, across, down) }
+                if free && s.hand.clearing is .None { s.troops_hand(mut v, camera, across, down) }
+                if (free || s.hand.lifting) && s.hand.clearing is .None { s.hold_move(mut v, camera, across, down) }
                 s.turned_to(mut v, camera)
                 // It opens near enough to know one villager from another.
                 let opened = v.kept("opened", 1u64)
@@ -70,8 +70,11 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
                 if free && s.house.inside is .None && s.house.arriving is .None { s.over_card(mut v, camera) }
                 let q = s.quality(mut v, e)
                 s.land_from_above(mut v, camera, light, next, dark, free, e.look.calm, q)
-                if s.played.watching is .None { life.clouds(mut v, "clouds", ui.Box.fill(), "asset:clouds.webp", s.map.sky, s.map.frame.wide, s.map.frame.high, camera, light, life.Drift { much: if q.drift { 1.0 } else { 0.0 } }, 1024u32, next) }
-                if free { s.names(mut v, e, camera); s.site_pins(mut v, e, camera) }
+                if s.played.watching is .None {
+                    life.veil(mut v, "veil", ui.Box.fill(), s.map.fog.veil, s.map.frame.wide, s.map.frame.high, camera, light, "asset:clouds.webp", 1024u32, next)
+                    life.clouds(mut v, "clouds", ui.Box.fill(), "asset:clouds.webp", s.map.sky, s.map.frame.wide, s.map.frame.high, camera, light, life.Drift { much: if q.drift { 1.0 } else { 0.0 } }, 1024u32, next)
+                }
+                if free { s.names(mut v, e, camera); s.site_pins(mut v, e, camera); s.foe_sign(mut v, e, camera) }
                 if s.played.watching is .None && s.hand.placing is .Some(p) {
                     let carried = s.hand.fetching || s.holds(mut v, e, camera, p)
                     s.keep_in_sight(mut v, camera, p, carried || s.hand.lifting)
@@ -79,7 +82,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
                 if s.hand.fencing is .Some(f) { s.pegs(mut v, e, camera, f) }
                 if s.played.watching is .None { s.float_words(mut v, e, camera) }
                 s.frame_box(mut v, camera, across, down)
-                if free && s.house.inside is .None && s.played.fray is .None { s.reins(mut v, e, camera) }
+                if free && s.hand.clearing is .None && s.house.inside is .None && s.played.fray is .None { s.reins(mut v, e, camera) }
                 if s.house.inside is .None && s.played.fray is .None && s.played.watching is .None {
                     // Under the keys and the corner map, not over them.
                     gloom(mut v, true)
@@ -111,6 +114,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
                     v.spacer("rest", .Fill, .Fill)
                     s.inside_card(mut v, e, at)
                 } else {
+                    if s.play.paused { s.paused_sign(mut v, e) }
                     s.quick_keys(mut v)
                     s.strip(mut v, e)
                     s.notice_slot(mut v, e)
@@ -131,6 +135,16 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     s.ask_alert(mut v, e)
 }
 
+/// The slim sign at the top while the world stands still: a tap on it goes on.
+priv fn App.paused_sign(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.pressable(mut v, e, "paused", "Paused. Tap to go on.", ui.Box { w: .Fill, h: .Fixed(30.0) }, .Pause(false)) { mut v, down =>
+        v.row("sign", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DEEP, 0.72)), border_w: 1.0, border: .Some(ink(GILT)), radius: 15.0, pad: ui.Insets.zero() }) }) { mut v =>
+            vein.span(mut v, e, "words", "Paused", .Subheadline, .Primary)
+            vein.span(mut v, e, "go", "· tap to go on", .Caption, .Secondary)
+        }
+    }
+}
+
 /// The land with all that is on it, and what the hand does there. All of it is one door, so that it turns as one.
 priv fn App.land_from_above(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, light: life.Sky, next: Option<life.Sky>, dark: f32, free: bool, calm: bool, q: show.Quality) {
     let map = s.map.world
@@ -138,7 +152,9 @@ priv fn App.land_from_above(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, light:
         (life.World { wide: map.wide, high: map.high, walks: map.walks.clone(), cuts: map.cuts.clone(), bends: map.bends.clone() }, [])
     } else { s.stepped_back(mut v, calm) }
     if !calm { s.poke_faint(mut faint) }
-    let layers: Vec<life.Layer> = [life.Layer { sheet: show.sheet(), world: people, at: s.map.at }]
+    // While the world stands still, people stand where the last whole second left them.
+    let at = if s.still() { v.now() } else { s.beat }
+    let layers: Vec<life.Layer> = [life.Layer { sheet: show.sheet(), world: people, at: if s.still() { at } else { s.map.at } }]
     let (rings, glows) = s.horde_glows(dark)
     if free {
         let marks = s.marks(mut v)
@@ -150,15 +166,17 @@ priv fn App.land_from_above(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, light:
     let boats = s.hero_boats()
     if boats.sprites.len() + boats.walks.len() > 0u64 { layers.push(life.Layer { sheet: show.sheet(), world: boats }) }
     if rings.sprites.len() + rings.walks.len() > 0u64 {
-        layers.push(life.Layer { sheet: show.sheet(), world: glows, lit: false, sheer: true, at: s.beat })
-        layers.push(life.Layer { sheet: life.Sheet { px: 0.17, ..show.rooms_sheet() }, world: rings, lit: false, sheer: true, at: s.beat })
+        layers.push(life.Layer { sheet: show.sheet(), world: glows, lit: false, sheer: true, at })
+        layers.push(life.Layer { sheet: life.Sheet { px: 0.17, ..show.rooms_sheet() }, world: rings, lit: false, sheer: true, at })
     }
     let arrows = s.arrow_volleys()
-    if arrows.sprites.len() + arrows.walks.len() > 0u64 { layers.push(life.Layer { sheet: show.sheet(), world: arrows, sheer: true, at: s.beat }) }
+    if arrows.sprites.len() + arrows.walks.len() > 0u64 { layers.push(life.Layer { sheet: show.sheet(), world: arrows, sheer: true, at }) }
     let bars = s.horde_bars()
     if bars.sprites.len() > 0u64 { layers.push(life.Layer { sheet: show.small(show.marks_sheet()), world: bars }) }
     let harm = s.harm_bars()
     if harm.sprites.len() > 0u64 { layers.push(life.Layer { sheet: show.small(show.marks_sheet()), world: harm, sheer: true }) }
+    let clearing = s.clear_marks()
+    if clearing.sprites.len() > 0u64 { layers.push(life.Layer { sheet: show.board_sheet(), world: clearing, lit: false }) }
     let models: Vec<life.Figure> = []
     if s.played.watching is .None {
         if s.hand.placing is .None && s.hand.fencing is .None { for one in s.prowlers() { models.push(one) }; for one in s.wanderers() { models.push(one) } }
@@ -172,13 +190,15 @@ priv fn App.land_from_above(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, light:
         // The ground is made where it is looked at.
         let from = if s.eye.tile is .Some(_) { 0u32 } else { s.map.under.land.from() }
         let seen = life.land_with(mut v, "land", ui.Box.fill(), s.map.under.land.mesh, show.sheet(), map, s.map.packed, camera
-            life.Show { layers, figures: models, flames: s.flames(), flares: s.flares(), light, next, lamps: s.fight_lamps(s.map.lamps(dark), dark), faint, spots: s.fight_spots(), chosen: s.map_glow(), rate: 60u32, holds: true, from, coarse: s.map.under.land.coarse(camera.scale.x), ahead: s.eye.opened < OPENS, ..q.show() }
-            s.shapes, scene.put_person)
+            life.Show { live: s.field.all.len() > 0u64, layers, figures: models, flames: s.flames(), flares: s.flares(), light, next, lamps: s.fight_lamps(s.map.lamps(dark), dark), faint, spots: s.fight_spots(), chosen: s.map_glow(), rate: 60u32, holds: true, from, coarse: s.map.under.land.coarse(camera.scale.x), ahead: s.eye.opened < OPENS, ..q.show() }
+            s.shapes, { mut p, who, k => scene.put_person(mut p, who, k, s.beat) })
         if seen.view is .Some(view) && s.map.lacks(view) { v.answer(.Viewed(view)) }
         if seen.tap is .Some(tap) {
-            if s.hand.placing is .Some(p) { s.board_tapped(mut v, p, tap) }
+            if s.hand.clearing is .Some(_) {}
+            else if s.hand.placing is .Some(p) { s.board_tapped(mut v, p, tap) }
             else if s.hand.fencing is .Some(_) { if s.map.under.surface.tapped(s.map.frame, tap) is .Some((tx, ty)) { v.answer(.Masonry(.Point(tx, ty))) } }
             else { v.answer(.Tapped(tap)) }
         }
+        if s.hand.clearing is .Some(c) { s.clear_hand(mut v, camera, c) }
     }
 }

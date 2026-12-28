@@ -84,6 +84,21 @@ land lets go of a part by putting a new one in its place, so nothing can be forg
 
 `s.world()` is the world and `s.town()` the player's town.
 
+## A fight in sight
+
+The rules say who fights, how many are left and how long it lasts; they know no single soldier. Who strikes whom is for the eye:
+
+1. `App.to_the_field` (`app/army/field.blood`) tells each second who is in a fight that is seen: soldiers, beasts and townsfolk.
+2. `show.Field` (`show/war/field.blood`) finds each of them somebody to fight, moves them, and lets as many fall as the rules say.
+   Bodies that push past each other are `life.Body`; how they hold themselves is `scene/pose.blood`, from the keyframes in `art/moves`.
+3. `App.frame` moves it on picture by picture (`life.frame_live`), without drawing the map anew.
+
+## What is known of the land
+
+`show.Fog` (`show/fog.blood`) keeps which tiles are known and which are watched now, and gives both to `life.Veil`, which lifts
+the mist. What stands a few tiles beyond is drawn already, so the map is drawn anew only when somebody comes to the edge of that.
+The rules keep the cells the people have trod (`Town.trod`).
+
 ## Where does it go?
 
 | You want | Go to |

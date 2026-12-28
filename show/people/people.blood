@@ -22,7 +22,7 @@ struct Person { pub town: u64, pub job: Job, pub who: u64 = 0, pub left: f64 = 0
 enum Walker { Villager(Person), Caller(u64), Builder(Builder), Party(u64, f32), Company(u64, u64, u64, u64, f32, f32), Other }
 
 /// Points over the ground a second on foot, a little slower than soldiers go: whatever they are about, and however far it is.
-const PACE: f32 = 23.0
+const PACE: f32 = 19.5
 /// Nobody goes quite as fast as the next.
 priv fn pace_of(n: u64) -> f32 { PACE * (0.88 + ((n >> 12u64) % 25u64).to_f32() * 0.01) }
 /// So far to the right of the way they keep, for those who come toward them, and so far they stray from it.
@@ -436,6 +436,16 @@ priv fn place_at(lot: realm.rules.Lot, j: u64) -> (f32, f32) {
 
 /// Somebody who builds: on their way to the site while the first of them has not come there, and then with a hammer at it.
 pub fn builder(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, home_door: (u64, u64), lot: realm.rules.Lot, b: Builder, j: u64, look: Looks, n: u64, now: u64, speed: u64) -> bool {
+    worker(mut world, l, t, mut ways, home_door, lot, b, j, look, n, now, speed, HAMMER)
+}
+
+/// Somebody clearing a tile: on their way there, and then chopping at the tree beside it.
+fn chopper(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, home_door: (u64, u64), lot: realm.rules.Lot, b: Builder, j: u64, look: Looks, n: u64, now: u64, speed: u64) -> bool {
+    worker(mut world, l, t, mut ways, home_door, lot, b, j, look, n, now, speed, CHOP)
+}
+
+/// Somebody at a site of one tile or many, walking there first and then at their work with `pose`.
+fn worker(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, home_door: (u64, u64), lot: realm.rules.Lot, b: Builder, j: u64, look: Looks, n: u64, now: u64, speed: u64, pose: Pose) -> bool {
     let (sx, sy) = place_at(lot, j)
     let (tx, ty) = (std.num.max<f32>(sx + 0.5, 0.0).to_u64(), std.num.max<f32>(sy + 0.5, 0.0).to_u64())
     if tx >= t.frame.size || ty >= t.frame.size || !t.seen_at((tx, ty)) { return false }
@@ -454,14 +464,15 @@ pub fn builder(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: 
             world.bends.push(life.Bend { x: px, y: py, first: run(WALK, heading(way, i)) })
         }
         let first = run(WALK, heading(way, 0u64))
-        let there = world.cuts[run(HAMMER, to).to_u64()]
+        let there = world.cuts[run(pose, to).to_u64()]
         let body = life.Sprite { cut: there, x: ax, y: ay, tint: look.coat, seed: look.seed }
         world.walks.push(life.Walk { sprite: body, to_x: x, to_y: y, secs, done, first, steps: WALK.steps.to_u32(), beat: 0.11, bend, bends: (way.len() - 2u64).to_u32() })
         return true
     }
-    let first = run(HAMMER, to)
+    let first = run(pose, to)
     let body = life.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: look.coat, seed: look.seed }
-    world.walks.push(life.Walk { sprite: body, to_x: x, to_y: y, secs: 1.0, done: ((n >> 16u64) % 2000u64).to_f32() / 1000.0, first, steps: HAMMER.steps.to_u32(), beat: 0.17, back: .Some(first) })
+    let beat: f32 = if pose == CHOP { 0.22 } else { 0.17 }
+    world.walks.push(life.Walk { sprite: body, to_x: x, to_y: y, secs: 1.0, done: ((n >> 16u64) % 2000u64).to_f32() / 1000.0, first, steps: pose.steps.to_u32(), beat, back: .Some(first) })
     true
 }
 
@@ -527,6 +538,27 @@ fn add_people(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.Lan
             for j in 0..post.who.len() {
                 let who = post.who[j]
                 let n = realm.rules.mix(who - 1u64, i, l.seed + 5u64)
+                if post.clear {
+                    let tile = post.at
+                    let lot = realm.rules.Lot { x0: tile.0, y0: tile.1, x1: tile.0, y1: tile.1 }
+                    let since = w.now
+                    for c in w.towns[i].clears { if c.tx == tile.0 && c.ty == tile.1 { since = c.crew.since } }
+                    let one = Builder { town: i, at: tile, since, walk: w.walk_to(i, tile.0, tile.1), who: if own { who } else { 0u64 } }
+                    let look = looks(i, n >> 3u64)
+                    if own {
+                        let (sx, sy) = place_at(lot, j)
+                        let (x, y) = f.place(sx, sy)
+                        let what = realm.rules.mix(tile.0 * 65536u64 + tile.1, j, 31u64)
+                        if mine.bring(mut world, l, around, mut ways, who, what, (x, y, toward(lot, sx, sy), CHOP), look, n, 0.0) is .Some((left, secs)) {
+                            people.push(.Builder(Builder { left, secs, ..one }))
+                            continue
+                        }
+                        if chopper(mut world, l, around, mut ways, home_door, lot, Builder { since: 0u64, ..one }, j, look, n, w.now, speed) {
+                            people.push(.Builder(Builder { since: 0u64, ..one }))
+                        }
+                    }
+                    continue
+                }
                 // The gang at the walls works at the pieces it sets next.
                 let walls_ = post.at == AT_WALLS
                 if walls_ && j >= open.len() { continue }

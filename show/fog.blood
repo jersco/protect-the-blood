@@ -1,0 +1,423 @@
+/// What a town knows of the land and what it watches now. Rules give the history (what the land showed at first, the
+/// cells its people walked, what it has built and taken); each frame this adds what its own people see about them now,
+/// and tells the veil in life which tiles are known and which are watched, so that the mist lifts where they go.
+namespace realm.show
+
+/// Tiles beyond what is known that are given their trees and houses already, under the opaque mist, so that nothing
+/// comes into being as the mist lifts off it.
+const PREBUILD: i64 = 5i64
+/// The map is drawn anew once less than so many steps are built ahead of what is known.
+const OUTGROWN: i64 = 3i64
+/// Seconds the burn takes to travel from the middle of a sight to its edge, before each tile's own lift.
+const SPREAD: f32 = 0.55f32
+/// How far round its gate a fight that is shown is cleared of mist, in tiles.
+const FIGHT_CLEAR: f32 = 22.0f32
+
+/// One who sees now: a key that stays the same as it moves, where it is in eighth tiles, and how far it sees in tiles.
+struct Seer { key: u64, x: i64, y: i64, r: f32 }
+
+/// The known and watched land of one town, and the veil that shows it.
+pub struct Fog {
+    pub veil: life.Veil = life.Veil {}
+    pub size: u64 = 0
+    /// Cells of the town's trod read already, and whether the land's first sight was told.
+    cells: u64 = 0
+    begun: bool = false
+    all: bool = false
+    /// For each tile: whether it has been told to the veil as known, whether it is watched now, and how many watch it.
+    known: Vec<u8> = []
+    watched: Vec<u8> = []
+    cover: Vec<u8> = []
+    /// Who watched the last time the watchers were placed, and where each was and how far it saw.
+    keys: Vec<u64> = []
+    xs: Vec<i64> = []
+    ys: Vec<i64> = []
+    rs: Vec<f32> = []
+    /// A fight shown clears its ground, and a hero walked out on the land lifts the mist about them.
+    pub clear: Option<(u64, u64)> = .None
+    pub roam: Option<(u64, u64)> = .None
+    /// A number that changes whenever what is known or watched does.
+    pub stamp: u64 = 0
+    /// What is told of it for drawing: how clearly each tile is seen, the same with what lies near, that as the map was
+    /// last drawn by it, and whether what is known by now has come to the edge of that.
+    sight: Vec<u8> = []
+    near: Vec<u8> = []
+    built: Vec<u8> = []
+    pub outgrew: bool = false
+}
+
+/// A fog that knows nothing yet.
+pub fn Fog.fresh() -> Fog { Fog {} }
+
+/// A fresh fog over a land of `size` tiles.
+fn Fog.begin(mut f: Fog, size: u64, tiles: life.Tiles) {
+    let across = (size + 3u64) / 2u64
+    f.size = size
+    f.veil = life.Veil.of(tiles, -2i64, -2i64, across, across)
+    f.cells = 0u64
+    f.known = Vec.filled<u8>(size * size, 0u8)
+    f.sight = f.known.clone()
+    f.near = f.known.clone()
+    f.built = []
+    f.outgrew = false
+    f.watched = Vec.filled<u8>(size * size, 0u8)
+    f.cover = Vec.filled<u8>(size * size, 0u8)
+    f.keys = []
+    f.xs = []
+    f.ys = []
+    f.rs = []
+    f.begun = false
+    f.stamp += 1u64
+}
+
+/// A tile is known from now on.
+priv fn Fog.learns(mut f: Fog, at: u64) {
+    f.known[at] = 1u8
+    f.stamp += 1u64
+    let v = if f.watched[at] != 0u8 { 4u8 } else { 2u8 }
+    f.sight[at] = v
+    f.near[at] = v
+    let n = f.size.to_i64()
+    let (x, y) = ((at % f.size).to_i64(), (at / f.size).to_i64())
+    // Its neighbours are most often known, and then nothing about it is new.
+    let inner = x > 0i64 && y > 0i64 && x + 1i64 < n && y + 1i64 < n && f.known[at - 1u64] != 0u8 && f.known[at + 1u64] != 0u8 && f.known[at - f.size] != 0u8 && f.known[at + f.size] != 0u8
+    if inner { return }
+    for dy in 0i64 - PREBUILD..=PREBUILD {
+        let wide = PREBUILD - (if dy < 0i64 { 0i64 - dy } else { dy })
+        if y + dy < 0i64 || y + dy >= n { continue }
+        for tx in std.num.max<i64>(x - wide, 0i64)..=std.num.min<i64>(x + wide, n - 1i64) {
+            let to = ((y + dy) * n + tx).to_u64()
+            if f.near[to] == 0u8 { f.near[to] = 2u8 }
+        }
+    }
+    if f.outgrew || f.built.len() != f.near.len() { return }
+    for (dx, dy) in [(0i64 - OUTGROWN, 0i64), (OUTGROWN, 0i64), (0i64, 0i64 - OUTGROWN), (0i64, OUTGROWN)] {
+        let (tx, ty) = (x + dx, y + dy)
+        if tx >= 0i64 && ty >= 0i64 && tx < n && ty < n && f.built[(ty * n + tx).to_u64()] == 0u8 { f.outgrew = true }
+    }
+}
+
+/// The tile at `tx`, `ty` is known from now on, without lifting.
+pub fn Fog.know_tile(mut f: Fog, tx: u64, ty: u64) {
+    if tx >= f.size || ty >= f.size { return }
+    let at = ty * f.size + tx
+    if f.known[at] != 0u8 { return }
+    f.learns(at)
+    f.veil.know(tx, ty)
+}
+
+/// The same within `r` tiles of `cx`, `cy`: at once, or burning from the middle out over `SPREAD` seconds from `clock`.
+fn Fog.disc(mut f: Fog, cx: f32, cy: f32, r: f32, clock: f32, spread: bool) {
+    let n = f.size.to_i64()
+    let x0 = std.num.max<i64>(std.f32.floor(cx - r).to_i64(), 0i64)
+    let y0 = std.num.max<i64>(std.f32.floor(cy - r).to_i64(), 0i64)
+    let x1 = std.num.min<i64>(std.f32.ceil(cx + r).to_i64(), n - 1i64)
+    let y1 = std.num.min<i64>(std.f32.ceil(cy + r).to_i64(), n - 1i64)
+    let r2 = r * r
+    for ty in y0..=y1 {
+        for tx in x0..=x1 {
+            let dx = tx.to_f32() - cx
+            let dy = ty.to_f32() - cy
+            let d2 = dx * dx + dy * dy
+            if d2 > r2 { continue }
+            let at = ty.to_u64() * f.size + tx.to_u64()
+            if f.known[at] != 0u8 { continue }
+            f.learns(at)
+            if spread { f.veil.lift(tx.to_u64(), ty.to_u64(), clock + std.f32.sqrt(d2) / r * SPREAD) }
+            else { f.veil.know(tx.to_u64(), ty.to_u64()) }
+        }
+    }
+}
+
+/// The stretch of tiles along row `ty` that lie within `r` tiles of `cx`, `cy`: from first to last, or none when first is past last.
+fn row_span(cx: f32, cy: f32, r: f32, ty: i64) -> (i64, i64) {
+    let dy = ty.to_f32() - cy
+    let left = r * r - dy * dy
+    if left < 0.0 { return (1i64, 0i64) }
+    let half = std.f32.sqrt(left)
+    (std.f32.ceil(cx - half).to_i64(), std.f32.floor(cx + half).to_i64())
+}
+
+/// Rows of the land that a circle of `r` tiles about `cy` touches, from first to last.
+fn row_range(cy: f32, r: f32, n: i64) -> (i64, i64) {
+    (std.num.max<i64>(std.f32.floor(cy - r).to_i64(), 0i64), std.num.min<i64>(std.f32.ceil(cy + r).to_i64(), n - 1i64))
+}
+
+/// A watcher now sees the tile at `tx`, `ty`: watched if none watched it before, and known, lifting from `cx`, `cy` outward.
+fn Fog.see_more(mut f: Fog, tx: u64, ty: u64, cx: f32, cy: f32, r: f32, clock: f32, spread: bool) {
+    let at = ty * f.size + tx
+    let was = f.cover[at]
+    if was < 255u8 { f.cover[at] = was + 1u8 }
+    if was == 0u8 {
+        f.watched[at] = 1u8
+        if f.known[at] != 0u8 { f.sight[at] = 4u8; f.near[at] = 4u8 }
+        f.stamp += 1u64
+        f.veil.watch(tx, ty, true)
+    }
+    if f.known[at] == 0u8 {
+        f.learns(at)
+        if spread {
+            let dx = tx.to_f32() - cx
+            let dy = ty.to_f32() - cy
+            f.veil.lift(tx, ty, clock + std.f32.sqrt(dx * dx + dy * dy) / r * SPREAD)
+        } else { f.veil.know(tx, ty) }
+    }
+}
+
+/// A watcher no longer looks at the tile at `tx`, `ty`: watched no longer if nobody else looks at it.
+fn Fog.see_less(mut f: Fog, tx: u64, ty: u64) {
+    let at = ty * f.size + tx
+    if f.cover[at] == 0u8 { return }
+    f.cover[at] -= 1u8
+    if f.cover[at] == 0u8 {
+        f.watched[at] = 0u8
+        if f.known[at] != 0u8 { f.sight[at] = 2u8; f.near[at] = 2u8 }
+        f.stamp += 1u64
+        f.veil.watch(tx, ty, false)
+    }
+}
+
+/// A watcher begins to see every tile within `r` tiles of `cx`, `cy`.
+fn Fog.cover_add(mut f: Fog, cx: f32, cy: f32, r: f32, clock: f32, spread: bool) {
+    let n = f.size.to_i64()
+    let (y0, y1) = row_range(cy, r, n)
+    for ty in y0..=y1 {
+        let (a, b) = row_span(cx, cy, r, ty)
+        for tx in std.num.max<i64>(a, 0i64)..=std.num.min<i64>(b, n - 1i64) {
+            f.see_more(tx.to_u64(), ty.to_u64(), cx, cy, r, clock, spread)
+        }
+    }
+}
+
+/// A watcher no longer sees the tiles only it saw.
+fn Fog.cover_remove(mut f: Fog, cx: f32, cy: f32, r: f32) {
+    let n = f.size.to_i64()
+    let (y0, y1) = row_range(cy, r, n)
+    for ty in y0..=y1 {
+        let (a, b) = row_span(cx, cy, r, ty)
+        for tx in std.num.max<i64>(a, 0i64)..=std.num.min<i64>(b, n - 1i64) {
+            f.see_less(tx.to_u64(), ty.to_u64())
+        }
+    }
+}
+
+/// A watcher moves from one place to another: only the ring it gains and the ring it loses are looked at.
+fn Fog.cover_move(mut f: Fog, ox: f32, oy: f32, cx: f32, cy: f32, r: f32, clock: f32, spread: bool) {
+    let n = f.size.to_i64()
+    let (oy0, oy1) = row_range(oy, r, n)
+    let (cy0, cy1) = row_range(cy, r, n)
+    let y0 = std.num.min<i64>(oy0, cy0)
+    let y1 = std.num.max<i64>(oy1, cy1)
+    for ty in y0..=y1 {
+        let (oa, ob) = if ty >= oy0 && ty <= oy1 { row_span(ox, oy, r, ty) } else { (1i64, 0i64) }
+        let (na, nb) = if ty >= cy0 && ty <= cy1 { row_span(cx, cy, r, ty) } else { (1i64, 0i64) }
+        let (oa, ob) = (std.num.max<i64>(oa, 0i64), std.num.min<i64>(ob, n - 1i64))
+        let (na, nb) = (std.num.max<i64>(na, 0i64), std.num.min<i64>(nb, n - 1i64))
+        let (had_old, has_new) = (oa <= ob, na <= nb)
+        if !had_old && !has_new { continue }
+        if !has_new { for tx in oa..=ob { f.see_less(tx.to_u64(), ty.to_u64()) }; continue }
+        if !had_old { for tx in na..=nb { f.see_more(tx.to_u64(), ty.to_u64(), cx, cy, r, clock, spread) }; continue }
+        // Lost: what was seen and is not now.
+        let la = std.num.max<i64>(oa, 0i64)
+        let lb = std.num.min<i64>(ob, na - 1i64)
+        if la <= lb { for tx in la..=lb { f.see_less(tx.to_u64(), ty.to_u64()) } }
+        let ra = std.num.max<i64>(oa, nb + 1i64)
+        let rb = ob
+        if ra <= rb { for tx in ra..=rb { f.see_less(tx.to_u64(), ty.to_u64()) } }
+        // Gained: what is seen and was not.
+        let ga = std.num.max<i64>(na, 0i64)
+        let gb = std.num.min<i64>(nb, oa - 1i64)
+        if ga <= gb { for tx in ga..=gb { f.see_more(tx.to_u64(), ty.to_u64(), cx, cy, r, clock, spread) } }
+        let ha = std.num.max<i64>(na, ob + 1i64)
+        let hb = nb
+        if ha <= hb { for tx in ha..=hb { f.see_more(tx.to_u64(), ty.to_u64(), cx, cy, r, clock, spread) } }
+    }
+}
+
+/// What the rules know of the town's land: the first sight of the land, the cells its people walked, what it has built,
+/// what shrines it holds, a fight shown, a hero walked, and the whole land when the workbench asks for it.
+pub fn Fog.sync(mut f: Fog, l: realm.rules.Land, w: realm.rules.World, show: Show, clock: f32, tiles: life.Tiles) {
+    if f.size != l.size || !f.begun || f.veil.grid().0 == 0u64 { f.begin(l.size, tiles) }
+    if show.all != f.all {
+        f.all = show.all
+        f.begin(l.size, tiles)
+    }
+    let fresh = !f.begun
+    f.begun = true
+    if f.all {
+        if fresh {
+            for ty in 0..l.size {
+                for tx in 0..l.size {
+                    f.watched[ty * l.size + tx] = 1u8
+                    f.know_tile(tx, ty)
+                    f.veil.watch(tx, ty, true)
+                }
+            }
+            f.stamp += 1u64
+        }
+        return
+    }
+    if fresh {
+        for ty in 0..l.size { for tx in 0..l.size { if l.seen(tx, ty) > 0u64 { f.know_tile(tx, ty) } } }
+    }
+    let me = w.me
+    let cells = w.towns[me].trod_cells(l.size)
+    if f.cells > cells.len() { f.cells = 0u64 }
+    for k in f.cells..cells.len() {
+        let (tx, ty, wide) = cells[k]
+        let r = if wide { realm.rules.RIDER_LOOK } else { realm.rules.FOOT_LOOK }
+        f.disc(tx.to_f32(), ty.to_f32(), r.to_f32(), clock, !fresh)
+    }
+    f.cells = cells.len()
+    for b in w.towns[me].buildings {
+        if b.ready == 0u64 { f.disc(b.tx.to_f32(), b.ty.to_f32(), b.looks().to_f32(), clock, !fresh) }
+    }
+    for s in w.shrines {
+        if s.holder is .Some(h) && h == me { f.disc(s.tx.to_f32(), s.ty.to_f32(), realm.rules.WATCH.to_f32(), clock, !fresh) }
+    }
+    f.roam = show.roam
+    if show.roam is .Some((tx, ty)) { f.disc(tx.to_f32(), ty.to_f32(), realm.rules.RIDER_LOOK.to_f32(), clock, !fresh) }
+    f.clear = .None
+    if show.watch is .Some(watch) {
+        if report_at(w, watch.report) is .Some(k) {
+            let (gate, _) = gate_of(w, w.reports[k])
+            f.clear = .Some(gate)
+            f.disc(gate.0.to_f32(), gate.1.to_f32(), FIGHT_CLEAR, clock, false)
+        }
+    }
+}
+
+/// Adds one to a list of watchers, its place rounded to an eighth of a tile.
+fn watching(mut list: Vec<Seer>, key: u64, x: f32, y: f32, r: f32) {
+    list.push(Seer { key, x: std.f32.floor(x * 8.0 + 0.5).to_i64(), y: std.f32.floor(y * 8.0 + 0.5).to_i64(), r })
+}
+
+/// Where each of the town's own sees from now, for this frame: its reach, what it has built and taken, its soldiers and
+/// riders, its villagers and carts, its scouts, its heroes out on the land, a fight shown, a hero walked.
+pub fn Fog.walk(mut f: Fog, l: realm.rules.Land, w: realm.rules.World, fr: Frame, walkers: Vec<Walker>, world: life.World, at: f64, clock: f64) {
+    if f.size != l.size || f.size == 0u64 || f.all { return }
+    let me = w.me
+    let t = w.towns[me]
+    let now: f32 = clock.to_f32()
+    let since = clock - at
+    let want: Vec<Seer> = []
+    watching(mut want, 1u64, t.tx.to_f32(), t.ty.to_f32(), (t.reach() + realm.rules.TOWN_SEES).to_f32())
+    for k in 0..t.buildings.len() {
+        let b = t.buildings[k]
+        if b.ready == 0u64 { watching(mut want, 16u64 + k, b.tx.to_f32(), b.ty.to_f32(), b.looks().to_f32()) }
+    }
+    for k in 0..w.shrines.len() {
+        let s = w.shrines[k]
+        if s.holder is .Some(h) && h == me { watching(mut want, 4096u64 + k, s.tx.to_f32(), s.ty.to_f32(), realm.rules.WATCH.to_f32()) }
+    }
+    for g in t.groups {
+        let r = g.look().to_f32()
+        let (x, y) = (g.tx.to_f32(), g.ty.to_f32())
+        for k in 0..walkers.len() {
+            let .Company(town, id, _, _, _, _) = walkers[k] else { continue }
+            if town != me || id != g.id { continue }
+            let one = life.walker(world.walks[k], world, since, clock)
+            let (tx, ty) = fr.at(one.x, one.y)
+            x = tx
+            y = ty
+        }
+        watching(mut want, 65536u64 + g.id, x, y, r)
+    }
+    for r in w.rangers {
+        if r.town != me { continue }
+        let (x, y) = (r.tx.to_f32(), r.ty.to_f32())
+        let key = realm.rules.ranger_key(r.id)
+        for k in 0..walkers.len() {
+            let .Company(town, id, _, _, _, _) = walkers[k] else { continue }
+            if town != me || id != key { continue }
+            let one = life.walker(world.walks[k], world, since, clock)
+            let (tx, ty) = fr.at(one.x, one.y)
+            x = tx
+            y = ty
+        }
+        watching(mut want, 1048576u64 + r.id, x, y, realm.rules.RIDER_LOOK.to_f32())
+    }
+    for (k, who) in [(0u64, realm.rules.Hero.King), (1u64, realm.rules.Hero.Assassin)] {
+        if w.stray(me, who) is .Some(st) { watching(mut want, 2097152u64 + k, st.tx.to_f32(), st.ty.to_f32(), realm.rules.RIDER_LOOK.to_f32()) }
+    }
+    for k in 0..walkers.len() {
+        match walkers[k] {
+            .Villager(p) => if p.town == me {
+                let one = life.walker(world.walks[k], world, since, clock)
+                let (tx, ty) = fr.at(one.x, one.y)
+                watching(mut want, 3145728u64 + p.who, tx, ty, realm.rules.FOOT_LOOK.to_f32())
+            }
+            .Builder(b) => if b.town == me {
+                let one = life.walker(world.walks[k], world, since, clock)
+                let (tx, ty) = fr.at(one.x, one.y)
+                watching(mut want, 3145728u64 + b.who, tx, ty, realm.rules.FOOT_LOOK.to_f32())
+            }
+            .Party(id, _) => {
+                let mine = false
+                for p in w.parties { if p.id == id && p.town == me { mine = true } }
+                if mine {
+                    let one = life.walker(world.walks[k], world, since, clock)
+                    let (tx, ty) = fr.at(one.x, one.y)
+                    watching(mut want, 4194304u64 + id, tx, ty, realm.rules.FOOT_LOOK.to_f32())
+                }
+            }
+            _ => {}
+        }
+    }
+    if f.roam is .Some((tx, ty)) { watching(mut want, 5242880u64, tx.to_f32(), ty.to_f32(), realm.rules.RIDER_LOOK.to_f32()) }
+    if f.clear is .Some((tx, ty)) { watching(mut want, 6291456u64, tx.to_f32(), ty.to_f32(), FIGHT_CLEAR) }
+
+    // Those already watching stay where they are while they have not moved a little; the rest are taken away or put down.
+    let had = f.keys.len()
+    let used = Vec.filled<bool>(had, false)
+    for one in want {
+        let at = 0u64
+        let found = false
+        for j in 0..had {
+            if f.keys[j] == one.key { at = j; found = true }
+        }
+        if found {
+            used[at] = true
+            if f.xs[at] == one.x && f.ys[at] == one.y && f.rs[at] == one.r { continue }
+            let (ox, oy, old) = (f.xs[at].to_f32() / 8.0, f.ys[at].to_f32() / 8.0, f.rs[at])
+            if old == one.r {
+                f.cover_move(ox, oy, one.x.to_f32() / 8.0, one.y.to_f32() / 8.0, one.r, now, true)
+            } else {
+                f.cover_remove(ox, oy, old)
+                f.cover_add(one.x.to_f32() / 8.0, one.y.to_f32() / 8.0, one.r, now, true)
+            }
+            f.xs[at] = one.x
+            f.ys[at] = one.y
+            f.rs[at] = one.r
+            continue
+        }
+        f.keys.push(one.key)
+        f.xs.push(one.x)
+        f.ys.push(one.y)
+        f.rs.push(one.r)
+        f.cover_add(one.x.to_f32() / 8.0, one.y.to_f32() / 8.0, one.r, now, true)
+    }
+    let i = had
+    while i > 0u64 {
+        i -= 1u64
+        if used[i] { continue }
+        f.cover_remove(f.xs[i].to_f32() / 8.0, f.ys[i].to_f32() / 8.0, f.rs[i])
+        let _ = (try f.keys.remove(i)).ok()
+        let _ = (try f.xs.remove(i)).ok()
+        let _ = (try f.ys.remove(i)).ok()
+        let _ = (try f.rs.remove(i)).ok()
+    }
+}
+
+/// How clearly each tile is seen for what is drawn on it: 0 unknown, 2 known but not watched now, 4 watched now.
+pub fn Fog.seen(f: Fog) -> Vec<u8> { f.sight.clone() }
+
+/// The same with what lies within `PREBUILD` steps of it, for what is built beneath the mist before it lifts.
+pub fn Fog.grown(mut f: Fog) -> Vec<u8> {
+    f.outgrew = false
+    f.built = f.near.clone()
+    f.built.clone()
+}
+
+/// How known and how watched a tile is now, each 0 to 255, for the small map.
+pub fn Fog.look(f: Fog, tx: u64, ty: u64) -> (u8, u8) { f.veil.look(tx, ty) }

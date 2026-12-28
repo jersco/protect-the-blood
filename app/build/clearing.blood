@@ -1,0 +1,165 @@
+/// Clearing land by hand: the card in the tray, the rectangle dragged over the map or the trees tapped one by one, what
+/// the patch comes to in wood and time, and the marks on what is still to be felled.
+namespace realm
+
+/// The patch being chosen: its two corners, if any have been chosen yet.
+@derive(Copy, Eq)
+pub struct Clearing { pub from: Option<(u64, u64)> = .None, pub to: Option<(u64, u64)> = .None }
+
+pub enum ClearMsg {
+    Open
+    /// A drag from one corner to the other.
+    Drag((u64, u64), (u64, u64))
+    /// One tile tapped.
+    Point((u64, u64))
+    Build
+    Leave
+}
+
+fn App.on_clear(mut s: App, what: ClearMsg) {
+    match what {
+        .Open => {
+            s.hand.clearing = .Some(Clearing {})
+            s.sheets.panel = .Closed
+            s.hand.picked = .None
+            s.hand.placing = .None
+            s.hand.chosen = []
+            s.hand.fencing = .None
+            s.hand.crossing = .None
+            s.hand.plot = .None
+            s.hand.refusal = ""
+            s.builds.stamped = []
+        }
+        .Drag(a, b) => if s.hand.clearing is .Some(_) { s.hand.clearing = .Some(Clearing { from: .Some(s.within_clear(a)), to: .Some(s.within_clear(b)) }) }
+        .Point(at) => if s.hand.clearing is .Some(_) { let one = s.within_clear(at); s.hand.clearing = .Some(Clearing { from: .Some(one), to: .Some(one) }) }
+        .Build => if s.clearing_lot() is .Some(lot) {
+            if s.give(.Clear(lot.x0, lot.y0, lot.x1, lot.y1)) { s.hand.clearing = .Some(Clearing {}) }
+            else { s.builds.shakes += 1u64 }
+        }
+        .Leave => s.hand.clearing = .None
+    }
+}
+
+/// A tile held in the town's own land, where clearing may be asked for.
+fn App.within_clear(s: App, at: (u64, u64)) -> (u64, u64) {
+    let t = s.town()
+    let far = t.reach()
+    let most = s.play.land.size - 1u64
+    (std.num.clamp<u64>(at.0, t.tx.saturating_sub(far), std.num.min<u64>(t.tx + far, most)), std.num.clamp<u64>(at.1, t.ty.saturating_sub(far), std.num.min<u64>(t.ty + far, most)))
+}
+
+/// The rectangle chosen now, if it has a corner.
+fn App.clearing_lot(s: App) -> Option<rules.Lot> {
+    if s.hand.clearing is .Some(c) {
+        if c.from is .Some(a) && c.to is .Some(b) {
+            return .Some(rules.Lot { x0: std.num.min<u64>(a.0, b.0), y0: std.num.min<u64>(a.1, b.1), x1: std.num.max<u64>(a.0, b.0), y1: std.num.max<u64>(a.1, b.1) })
+        }
+    }
+    .None
+}
+
+/// The tile under a point of the screen, in the town's own land.
+fn App.clear_at(s: App, camera: ui.Zoom, rect: ui.Rect, x: f32, y: f32) -> Option<(u64, u64)> {
+    let (sx, sy) = life.point(camera, rect, x, y)
+    let (wx, wy) = s.map.under.surface.relief.under(s.map.frame.tiles(), sx, sy, camera.turn.x)
+    let .Some(tile) = s.map.frame.tile(wx, wy) else { return .None }
+    .Some(s.within_clear(tile))
+}
+
+/// Hears a finger or the mouse dragging out a patch or tapping a tree, in the box that `camera` moves.
+fn App.clear_hand(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, c: Clearing) {
+    v.stack("clear_hand", ui.Box.fill()) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Clear(.Leave))
+        v.key(.Enter, ui.Mods {}, .Clear(.Build))
+        let heard = v.pan(.Any)
+        if heard is .Some(ev) {
+            if ev.kind is .Start {
+                if s.clear_at(camera, ev.rect, ev.x - ev.dx, ev.y - ev.dy) is .Some(to) {
+                    v.feel(.Tick)
+                    v.answer(.Clear(.Drag(to, to)))
+                }
+            } else if ev.kind is .Move {
+                if s.clear_at(camera, ev.rect, ev.x, ev.y) is .Some(to) && c.to != .Some(to) {
+                    let from = c.from ?? to
+                    v.feel(.Tick)
+                    v.answer(.Clear(.Drag(from, to)))
+                }
+            }
+            v.quiet_within(ui.Rect { x: ev.x - 6.0, y: ev.y - 6.0, w: 12.0, h: 12.0 })
+        }
+        if v.tap(.All) is .Some(t) {
+            if t.button == .Right && !t.mods.cmd && !t.mods.ctrl && !t.mods.opt && !t.mods.shift { v.answer(.Clear(.Leave)); return }
+            if s.clear_at(camera, t.rect, t.x, t.y) is .Some(to) && (c.from != .Some(to) || c.to != .Some(to)) { v.answer(.Clear(.Point(to))) }
+        }
+    }
+}
+
+/// The marks of clearing over the land: the chosen patch in the town's colour or red, and a cross on every tree or
+/// stump still to be felled in the patches already ordered.
+fn App.clear_marks(s: App) -> life.World {
+    let f = s.map.frame
+    let g = s.map.under.surface
+    let w = s.world()
+    let land = s.play.land
+    let t = s.town()
+    let out = life.World { wide: f.wide, high: f.high }
+    let select = ui.Color { r: 0.62, g: 0.95, b: 0.70, a: 0.75 }
+    let gold = ui.Color { r: 1.0, g: 0.84, b: 0.40, a: 0.90 }
+    if s.clearing_lot() is .Some(lot) {
+        let no = w.refusal(land, w.me, .Clear(lot.x0, lot.y0, lot.x1, lot.y1))
+        let tone = if no is .None { select } else if no == .Some(.Nothing) { show.faded(show.WHITE, 0.55) } else { show.faded(show.NO, 0.8) }
+        for y in lot.y0..=lot.y1 {
+            for x in lot.x0..=lot.x1 {
+                let (px, py) = f.place(x.to_f32(), y.to_f32())
+                let lift = g.bare(x.to_f32(), y.to_f32())
+                out.sprites.push(life.Sprite { cut: show.board_cut(show.PLATE.to_u16()), x: px, y: py, lift, flat: true, tint: tone })
+                out.sprites.push(life.Sprite { cut: show.board_cut(show.RIM.to_u16()), x: px, y: py, lift, flat: true, tint: show.faded(show.WHITE, 0.75) })
+                if w.clearable(land, x, y) { out.sprites.push(life.Sprite { cut: show.board_cut(show.CROSS.to_u16()), x: px, y: py, lift, flat: true, tint: gold }) }
+            }
+        }
+    }
+    for c in t.clears {
+        for y in c.y0..=c.y1 {
+            for x in c.x0..=c.x1 {
+                if !w.clearable(land, x, y) { continue }
+                let (px, py) = f.place(x.to_f32(), y.to_f32())
+                let lift = g.bare(x.to_f32(), y.to_f32())
+                out.sprites.push(life.Sprite { cut: show.board_cut(show.RIM.to_u16()), x: px, y: py, lift, flat: true, tint: show.faded(gold, 0.45) })
+                out.sprites.push(life.Sprite { cut: show.board_cut(show.CROSS.to_u16()), x: px, y: py, lift, flat: true, tint: gold })
+            }
+        }
+    }
+    out
+}
+
+/// What clearing the chosen patch comes to, and the two keys: do it, or leave.
+fn App.clearing_card(s: App, mut v: ui.View<Msg>, e: vein.Env, c: Clearing) {
+    let w = s.world()
+    let land = s.play.land
+    let title = "Clear land"
+    let detail = "Drag over trees to fell them, or tap trees one by one."
+    let ready = false
+    let no: Option<rules.Refused> = .None
+    if s.clearing_lot() is .Some(lot) {
+        let tiles = w.clearables(land, lot)
+        let trees = w.clear_trees(land, lot)
+        let wood = w.trees_on(land, lot) * rules.CLEARED_WOOD
+        let secs = w.clear_time(land, w.me, lot)
+        no = w.refusal(land, w.me, .Clear(lot.x0, lot.y0, lot.x1, lot.y1))
+        ready = no is .None
+        if tiles == 0u64 { detail = "Nothing there to clear." }
+        else {
+            let wait = wait_words(std.num.max<u64>(secs / s.play.speed(), 1u64))
+            detail = if tiles == trees { "$trees trees · $wood wood · $wait" }
+                else { "$tiles tiles to clear, $trees trees · $wood wood · $wait" }
+            if no is .Some(why) { detail = "$detail\n${why_not(why)}" }
+        }
+    }
+    let _ = c
+    slab(mut v, e, "clearing", title, detail) { mut v =>
+        v.row("do", ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
+            v.col("left", ui.Box { w: .Fill }) { mut v => key_row(mut v, e, "leave", [Key { key: "leave", words: "Cancel", said: "Leave clearing", tap: .Clear(.Leave) }]) }
+            v.col("right", ui.Box { w: .Fill }) { mut v => key_row(mut v, e, "put", [Key { key: "put", words: "Do it", said: "Clear the patch", tap: .Clear(.Build), strong: true, refused: no is .Some(_), off: !ready }]) }
+        }
+    }
+}

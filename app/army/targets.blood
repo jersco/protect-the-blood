@@ -1,0 +1,105 @@
+/// What one of your companies may be sent against with a tap, what it is called, where it stands on the map, and the marks
+/// that say so before and after the tap.
+namespace realm
+
+/// What a wall section of `town` at a tile is called: a gate, a palisade, a stone wall or a watchtower.
+fn App.target_low(s: App, town: u64, x: u64, y: u64) -> str {
+    let t = s.world().towns[town]
+    if s.world().building_at(town, x, y) is .Some(k) { return kind_low(t.buildings[k].kind) }
+    if t.piece_at(x, y) is .Some(k) {
+        let p = t.pieces[k]
+        return match p.sort() { .Gate => "gate", .Stone => "stone wall", _ => "palisade" }
+    }
+    if t.wall > 0u64 && t.steps(x, y) == t.ring() { return if t.gate(x, y) { "gate" } else if t.wall >= 2u64 { "stone wall" } else { "palisade" } }
+    "wall"
+}
+
+/// The words for what a goal is out against, with "the": "the gate", "the watchtower", "the house".
+fn App.target_words(s: App, town: u64, x: u64, y: u64) -> str { "the ${s.target_low(town, x, y)}" }
+
+/// The tile of a piece of wall under a tap, from the sprite that stands there.
+fn App.wall_tile(s: App, at: Hit) -> Option<(u64, u64)> {
+    let .Some((i, _)) = at.sprite else { return .None }
+    let one = s.map.world.sprites[i]
+    let .Some((tx, ty)) = s.map.frame.tile(one.x, one.y) else { return .None }
+    .Some((tx, ty))
+}
+
+/// Whether a goal is something of another's to be attacked, and where it stands: its foot on the map, the ground's height
+/// there, how wide its mark is, and whether it is a lot or a ring.
+fn App.aim_on_goal(s: App, goal: rules.Goal) -> Option<(f32, f32, f32, f32, bool)> {
+    let w = s.world()
+    let f = s.map.frame
+    let ground = s.map.under.surface
+    match goal {
+        .Raze(t, x, y) => {
+            if w.building_at(t, x, y) is .Some(k) {
+                let lot = w.towns[t].buildings[k].lot()
+                let (px, py) = show.lot_foot(f, lot)
+                return .Some((px, py, ground.lift_at(f, px, py), 62.0 * (lot.x1 - lot.x0 + 1u64).to_f32(), true))
+            }
+            let (px, py) = f.place(x.to_f32(), y.to_f32())
+            .Some((px, py, ground.lift_at(f, px, py), 46.0, false))
+        }
+        .Town(t) => {
+            let lot = rules.Lot { x0: w.towns[t].tx, y0: w.towns[t].ty, x1: w.towns[t].tx, y1: w.towns[t].ty }
+            for b in w.towns[t].buildings { if b.kind == .Hall { lot = b.lot() } }
+            let (px, py) = show.lot_foot(f, lot)
+            .Some((px, py, ground.lift_at(f, px, py), 62.0 * (lot.x1 - lot.x0 + 1u64).to_f32(), true))
+        }
+        .Group(t, id) => {
+            if t == w.me { return .None }
+            for i in 0..s.map.stands.len() {
+                if s.map.stands[i] is .Company(ot, oid) && ot == t && oid == id {
+                    let one = s.map.world.sprites[s.map.ground + i]
+                    return .Some((one.x, one.y, one.lift, 46.0, false))
+                }
+            }
+            for m in s.map.files_at(s.beat).men {
+                if m.town == t && m.group == id && (m.x != 0.0 || m.y != 0.0) { return .Some((m.x, m.y, m.lift, 46.0, false)) }
+            }
+            .None
+        }
+        .Horde(id) => {
+            for h in w.hordes {
+                if h.id != id { continue }
+                let (px, py) = f.place(h.tx.to_f32(), h.ty.to_f32())
+                return .Some((px, py, ground.lift_at(f, px, py), 46.0, false))
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+/// What the hand is over while soldiers are chosen and it can be attacked: where it stands, and that it is a fight.
+fn App.attack_at(s: App, at: Hit) -> Option<Aim> {
+    if s.hand.chosen.len() == 0u64 { return .None }
+    let .Some(goal) = s.goal_at(at) else { return .None }
+    if goal is .Tile(_, _) || goal is .Home || goal is .Shrine(_) || goal is .Wall(_, _) { return .None }
+    if goal is .Group(t, _) && t == s.world().me { return .None }
+    let .Some((x, y, lift, wide, lot)) = s.aim_on_goal(goal) else { return .None }
+    .Some(Aim { x, y, lift, wide, lot, kind: .Fight })
+}
+
+/// A red ring pulses once where soldiers were just sent against something.
+fn App.pulse_target(mut s: App, goal: rules.Goal) {
+    if goal is .Home || goal is .Tile(_, _) || goal is .Shrine(_) || goal is .Wall(_, _) { return }
+    if goal is .Group(t, _) && t == s.world().me { return }
+    let .Some((x, y, lift, wide, _)) = s.aim_on_goal(goal) else { return }
+    s.hand.strike = .Some((x, y, lift, wide))
+    s.hand.strike_n += 1u64
+}
+
+/// The sword sign over what the mouse is over while soldiers are chosen and it can be attacked.
+fn App.foe_sign(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+    if s.hand.chosen.len() == 0u64 || s.hand.foe is .None { return }
+    let .Some(a) = s.hand.foe else { return }
+    let high = if a.lot { 86.0 } else { 42.0 }
+    v.col("foe_sign", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+        v.pin(camera, a.x, a.y * life.DEEP, (a.lift + high) * life.STANDS, 0.5, 0.5)
+        v.stack("plate", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DEEP, 0.84)), border_w: 1.5, border: .Some(FOE_MARK), radius: 16.0, pad: ui.Insets.zero() }) }) { mut v =>
+            icon(mut v, "picture", "sword", 22.0)
+        }
+    }
+}

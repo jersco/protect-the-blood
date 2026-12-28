@@ -1,0 +1,77 @@
+/// What the player's hand changes about the work in their town: who works where, what is taken back, who is trained.
+namespace realm
+
+@derive(Copy)
+pub enum TownMsg {
+    /// A site or a place of work by its lowest tile: opened; and a building not finished taken back.
+    Site(u64, u64), TakeBack(u64, u64)
+    /// A store opened to say who works for it; so many hands at it; one more; and everybody idle shared out over all.
+    Hands(rules.Res), Work(rules.Res, i64), More(rules.Res), ShareOut
+    /// Soldiers to be trained, so many; and one of those waiting called off.
+    Drill(rules.Unit, u64), Untrain(u64)
+}
+
+fn App.on_town(mut s: App, what: TownMsg, wall: f64) {
+    match what {
+        .Site(tx, ty) => s.open_site(tx, ty)
+        .TakeBack(tx, ty) => {
+            let kind = s.built_kind(tx, ty)
+            let before = s.town_parts()
+            if s.give(.Cancel(tx, ty)) {
+                if kind is .Some(k) { s.float_gain(before, k, (tx, ty), 0.0, wall) }
+                s.hand.picked = .None
+            }
+        }
+        .Hands(r) => if s.hand.workers.len() > 0u64 { s.send_workers(.Gang(r)) } else { s.hand.store = if s.hand.store is .Some(was) && was == r { .None } else { .Some(r) } }
+        .Work(r, hands) => { s.builds.done = .None; let _ = s.give(.Work(r, std.num.max<i64>(hands, 0i64).to_u64())) }
+        .More(r) => s.one_more(r)
+        .ShareOut => {
+            let work = s.town().shared_out()
+            for r in [rules.Res.Food, rules.Res.Wood, rules.Res.Stone, rules.Res.Gold, rules.Res.Iron] {
+                let now = s.town().working(r)
+                if work[r.index()] != now { let _ = s.give(.Work(r, work[r.index()])) }
+            }
+        }
+        .Drill(unit, many) => { for _ in 0..many { if !s.give(.Train(unit)) { break } } }
+        .Untrain(k) => s.untrain(k, wall)
+    }
+}
+
+/// A site or a place of work is pressed: those chosen go there; else it calls for as many as are free, and its card has
+/// more or fewer.
+priv fn App.open_site(mut s: App, tx: u64, ty: u64) {
+    let work = s.work_at(tx, ty)
+    if s.hand.workers.len() > 0u64 {
+        if work is .Some(r) { s.send_workers(.Gang(r)); return }
+        if s.town().crew_at(tx, ty) is .Some(_) { s.send_workers(.Site(tx, ty)); return }
+    }
+    if work is .Some(r) {
+        let n = would_fill(s.town(), r)
+        let all = s.town().working(r) + n
+        if n > 0u64 { let _ = s.give(.Work(r, all)) }
+    }
+    s.builds.stamped = []
+    s.hand.workers = []
+    s.hand.chosen = []
+    s.hand.picked = .Some(Picked { title: "", detail: "", offer: .Site(tx, ty) })
+}
+
+/// One more there: somebody with nothing to do, or else one of the largest other gang.
+priv fn App.one_more(mut s: App, r: rules.Res) {
+    if s.town().places_free(r) > 0u64 && s.town().idle() == 0u64 && s.town().most_at(r) is .Some(other) {
+        let left = s.town().working(other) - 1u64
+        let _ = s.give(.Work(other, left))
+    }
+    let all = s.town().working(r) + 1u64
+    if s.town().idle() > 0u64 { let _ = s.give(.Work(r, all)) }
+}
+
+/// One of those who wait to be trained is called off; what is given back floats up from where they waited.
+priv fn App.untrain(mut s: App, k: u64, wall: f64) {
+    if k >= s.town().queue.len() { return }
+    let kind = s.town().queue[k].unit.trained_at()
+    let before = s.town_parts()
+    if !s.give(.Untrain(k)) { return }
+    let at: Option<(u64, u64)> = for b in s.town().buildings { if b.kind == kind && b.ready == 0u64 { break .Some((b.tx, b.ty)) } } else { .None }
+    if at is .Some(place) { s.float_gain(before, kind, place, 26.0, wall) }
+}

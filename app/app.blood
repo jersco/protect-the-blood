@@ -12,11 +12,11 @@ pub enum Msg {
     Order(rules.Order), Decide(rules.Order)
     /// A shrine by its name on the map.
     Shrine(u64)
-    /// A site by its lowest tile: opened, so many at it, and taken back. And a store opened to say who works for it.
-    Site(u64, u64), Crew(u64, u64, u64), TakeBack(u64, u64), Hands(rules.Res), More(rules.Res), ShareOut
+    /// The work and the training in your town.
+    Town(TownMsg)
     Open(Panel), Sheet(vein.SheetTap), BuildOn(u64, u64), Shelf(u64), RealmTab(u64), OpenAt(Panel, u64)
-    /// A step of the guide hidden for the rest of the day.
-    Board(Board), Masonry(Masonry), Drill(rules.Unit, u64), Untrain(u64), Work(rules.Res, i64)
+    /// Building: from the board, and walls.
+    Board(Board), Masonry(Masonry)
     Speed(u64), Whole(bool), Over
     Visit(rules.Place), Muster(rules.Unit, i64), March(rules.Place), Recall(u64)
     /// Those chosen on the map.
@@ -538,42 +538,6 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Sound(id, e) => s.music_hear(id, e, wall)
         .Friends(what) => s.on_friends(what.clone(), wall, mut cmds)
-        .Site(tx, ty) => if s.hand.workers.len() > 0u64 && s.work_at(tx, ty) is .Some(r) { s.send_workers(.Gang(r)) } else if s.hand.workers.len() > 0u64 && s.play.room.world.towns[s.play.room.world.me].crew_at(tx, ty) is .Some(_) { s.send_workers(.Site(tx, ty)) } else {
-            // A place of work that calls for people gets as many as are free, at one press; its card then has more or fewer.
-            if s.work_at(tx, ty) is .Some(r) {
-                let me = s.play.room.world.me
-                let n = would_fill(s.play.room.world.towns[me], r)
-                if n > 0u64 { let _ = s.give(.Work(r, s.play.room.world.towns[me].working(r) + n)) }
-            }
-            s.builds.stamped = []; s.hand.workers = []; s.hand.chosen = []; s.hand.picked = .Some(Picked { title: "", detail: "", offer: .Site(tx, ty) })
-        }
-        .Crew(tx, ty, hands) => { let _ = s.give(.Crew(tx, ty, hands)) }
-        .TakeBack(tx, ty) => {
-            let kind = s.built_kind(tx, ty)
-            let before = s.town_parts()
-            if s.give(.Cancel(tx, ty)) {
-                if kind is .Some(k) { s.float_gain(before, k, (tx, ty), 0.0, wall) }
-                s.hand.picked = .None
-            }
-        }
-        // One more there: somebody with nothing to do, or else one of the largest other gang.
-        .More(r) => {
-            let me = s.play.room.world.me
-            let town = s.play.room.world.towns[me]
-            if town.places_free(r) > 0u64 && town.idle() == 0u64 && town.most_at(r) is .Some(other) { let _ = s.give(.Work(other, town.working(other) - 1u64)) }
-            if s.play.room.world.towns[me].idle() > 0u64 { let _ = s.give(.Work(r, s.play.room.world.towns[me].working(r) + 1u64)) }
-        }
-        // Those with nothing to do are shared out over the free places.
-        .ShareOut => {
-            let town = s.play.room.world.towns[s.play.room.world.me]
-            let work = rules.Town.shared_out(town)
-            let was: [u64; 5] = [town.working(.Wood), town.working(.Food), town.working(.Stone), town.working(.Gold), town.working(.Iron)]
-            for r in [rules.Res.Food, rules.Res.Wood, rules.Res.Stone, rules.Res.Gold, rules.Res.Iron] {
-                if work[r.index()] == was[r.index()] { continue }
-                let _ = s.give(.Work(r, work[r.index()]))
-            }
-        }
-        .Hands(r) => if s.hand.workers.len() > 0u64 { s.send_workers(.Gang(r)) } else { s.hand.store = if s.hand.store is .Some(was) && was == r { .None } else { .Some(r) } }
         .Open(panel) => { s.hand = Hand {}; s.sheets.panel = panel }
         .OpenAt(panel, shelf) => { s.hand = Hand {}; s.sheets.panel = panel; s.sheets.shelf = shelf }
         .Sheet(_) => { s.sheets.panel = .Closed; s.hand.plot = .None }
@@ -597,21 +561,6 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .BuildOn(tx, ty) => { s.sheets.panel = .Build; s.hand.picked = .None; s.hand.plot = .Some((tx, ty)) }
         .Board(what) => s.on_board(what, mut cmds)
         .Masonry(what) => s.on_masonry(what)
-        .Drill(unit, many) => { for _ in 0..many { if !s.give(.Train(unit)) { break } } }
-        .Untrain(k) => {
-            let me = s.play.room.world.me
-            let queue = s.play.room.world.towns[me].queue
-            if k < queue.len() {
-                let kind = queue[k].unit.trained_at()
-                let before = s.town_parts()
-                if s.give(.Untrain(k)) {
-                    for b in s.play.room.world.towns[me].buildings {
-                        if b.kind == kind && b.ready == 0u64 { s.float_gain(before, kind, (b.tx, b.ty), 26.0, wall); break }
-                    }
-                }
-            }
-        }
-        .Work(res, hands) => { s.builds.done = .None; let _ = s.give(.Work(res, std.num.max<i64>(hands, 0i64).to_u64())) }
         .Speed(speed) => { s.play.goes(speed); s.dirty = true }
         .Whole(all) => s.all = all
         // The coarse land stays under until all is made where the eye came down.
@@ -634,6 +583,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NewSeason => { s.begin(rules.next_seed(s.play.room.world.seed, s.sheets.crowd), s.sheets.crowd, cmds.now()); s.go_home(mut cmds); restarted = true }
         .Crowd(i) => s.sheets.crowd = CROWDS[std.num.min<u64>(i, CROWDS.len() - 1u64)]
         .Leave(on) => s.sheets.leaving = on
+        .Town(what) => s.on_town(what, wall)
         .Order(o) => { let _ = s.give(o) }
         .Decide(o) => if s.give(o) { s.sheets.panel = .Closed }
         .Refuse(no) => s.refuse(no)

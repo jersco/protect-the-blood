@@ -44,7 +44,7 @@ priv fn drawer(seed: u16) -> u64 { seed.to_u64() % DRAWERS }
 /// Who is not seen any more goes, and the others are found again.
 priv fn Bearings.sweeps(mut b: Bearings, clock: f64) {
     b.swept = clock
-    b.all.retain { one => clock - one.at < FORGETS && clock >= one.at }
+    b.all.retain { one => std.f64.abs(clock - one.at) < FORGETS }
     b.first = Vec.filled<u16>(DRAWERS, 0u16)
     b.next = []
     for i in 0..b.all.len() { b.files(i) }
@@ -58,11 +58,16 @@ priv fn Bearings.files(mut b: Bearings, i: u64) {
 /// Who that is of those that are kept, or a new one; none when there are too many.
 priv fn Bearings.whose(mut b: Bearings, seed: u16, kind: u32, x: f32, y: f32, way: f32, clock: f64) -> Option<u64> {
     let k = b.first[drawer(seed)].to_u64()
+    let (best, least): (Option<u64>, f32) = (.None, JUMPS * JUMPS)
     while k > 0u64 {
         let i = k - 1u64
-        if b.all[i].seed == seed && b.all[i].at < clock && far_sq(b.all[i].x - x, b.all[i].y - y) < JUMPS * JUMPS { return .Some(i) }
+        let far = far_sq(b.all[i].x - x, b.all[i].y - y)
+        // A picture may be drawn twice before the clock goes on: whoever stands where they stood at this very moment is no
+        // second one. Anybody else of this seed is.
+        if b.all[i].seed == seed && far < least && (b.all[i].at < clock || far < 0.0001) { best = .Some(i); least = far }
         k = b.next[i].to_u64()
     }
+    if best is .Some(_) { return best }
     if b.all.len() >= AT_MOST { return .None }
     b.all.push(Bearing { seed, kind, at: clock - 0.016, x, y, way, seeks: clock + LOOKS_ROUND * (seed.to_f64() / 65536.0) })
     b.files(b.all.len() - 1u64)
@@ -83,13 +88,25 @@ priv fn idle_hands(kind: u32) -> Option<u64> { match kind { 12u32 | 72u32 | 65u3
 
 /// Puts somebody of the map on the piles of `realm.scene.walkers`, as they are seen at `scale` at `clock`.
 pub fn Bearings.put(mut b: Bearings, mut piles: Vec<Vec<u8>>, s: life.Sprite, scale: f32, clock: f64) {
+    if scale < SEES_LIMBS || s.tint.a <= 0.004 || s.size <= 0.0 { realm.scene.put_person(mut piles, s, scale, clock); return }
+    let .Some((p, way, steps)) = b.holds(s, clock) else { realm.scene.put_person(mut piles, s, scale, clock); return }
+    let turn = way / 6.2831853
+    let legs = if realm.show.rides(s.cut) { (steps * 65535.0).to_u32().to_u16() } else { s.cut.y }
+    // How dark it is about them is told in the last byte.
+    let who = life.Sprite { cut: life.Cut { x: ((turn - std.f32.floor(turn)) * 65535.0).to_u32().to_u16(), y: legs, ..s.cut }, was: s.was & 0xFF00_0000u32, ..s }
+    realm.scene.put_posed(mut piles, who, scale, p, false, clock)
+}
+
+/// How somebody holds themselves at `clock`, the way they look, and how far a horse is through a round of its legs; none for
+/// whom nothing is kept.
+fn Bearings.holds(mut b: Bearings, s: life.Sprite, clock: f64) -> Option<(realm.scene.Pose, f32, f32)> {
     let kind = realm.scene.does(s)
-    if scale < SEES_LIMBS || s.tint.a <= 0.004 || s.size <= 0.0 || !keeps(kind) { realm.scene.put_person(mut piles, s, scale, clock); return }
-    if clock - b.swept > 1.0 || clock < b.swept || b.first.len() == 0u64 { b.sweeps(clock) }
+    if !keeps(kind) { return .None }
+    if clock - b.swept > 1.0 || clock < b.swept - FORGETS || b.first.len() == 0u64 { b.sweeps(clock) }
     let tall = realm.scene.HEIGHT * s.size
     let (x, y) = (s.x / tall, 2.0 * s.y / tall)
     let way = realm.scene.faces(s, clock) * 6.2831853
-    let .Some(i) = b.whose(s.seed, kind, x, y, way, clock) else { realm.scene.put_person(mut piles, s, scale, clock); return }
+    let .Some(i) = b.whose(s.seed, kind, x, y, way, clock) else { return .None }
     let to = b.goes(i, s, kind, x, y, way, clock)
     let me = b.all[i]
     let p = me.flow.on(to, me.way)
@@ -97,16 +114,14 @@ pub fn Bearings.put(mut b: Bearings, mut piles: Vec<Vec<u8>>, s: life.Sprite, sc
     let grip: f32 = match kind { 3u32 | 4u32 | 17u32 => 0.130, 61u32 => 0.180, _ => 0.0 }
     if grip > 0.0 { p = p.keeps_hold(to, grip) }
     if stands(kind) && me.gait <= 0.0 { p = me.tread.under(p, x, y, me.way) }
-    let turn = me.way / 6.2831853
-    let legs = if realm.show.rides(s.cut) { (me.steps * 65535.0).to_u32().to_u16() } else { s.cut.y }
-    // How dark it is about them is told in the last byte.
-    let who = life.Sprite { cut: life.Cut { x: ((turn - std.f32.floor(turn)) * 65535.0).to_u32().to_u16(), y: legs, ..s.cut }, was: s.was & 0xFF00_0000u32, ..s }
-    realm.scene.put_posed(mut piles, who, scale, p, false, clock)
+    .Some((p, me.way, me.steps))
 }
 
 /// The time since they were last drawn goes by for one of them; how they hold themselves then, but for what comes after them.
 priv fn Bearings.goes(mut b: Bearings, i: u64, s: life.Sprite, kind: u32, x: f32, y: f32, way: f32, clock: f64) -> realm.scene.Pose {
     let gone = (clock - b.all[i].at).to_f32()
+    // No time went by: they are as they were.
+    if gone <= 0.0 && kind == b.all[i].kind && b.all[i].changed > -8.0 { return b.all[i].last }
     let secs = std.num.clamp<f32>(gone, 0.001, 0.05)
     let rides = realm.show.rides(s.cut)
     let (vx, vy) = ((x - b.all[i].x) / std.num.max<f32>(gone, 0.004), (y - b.all[i].y) / std.num.max<f32>(gone, 0.004))
@@ -140,7 +155,7 @@ priv fn Bearings.goes(mut b: Bearings, i: u64, s: life.Sprite, kind: u32, x: f32
         to = to.attends(to_them, me.says(clock), me.close, hands, seed, clock)
     }
     // New to the eye they are at it already; else what they do begins as they were, at the speed they had.
-    let new = me.changed < 0.0
+    let new = me.changed < -8.0
     if new { b.all[i].changed = clock - 5.0; b.all[i].last = to; b.all[i].before = to }
     else if kind != me.kind { b.all[i].drift = realm.scene.Drift.new(me.before, me.last, to, me.secs); b.all[i].changed = clock }
     b.all[i].kind = kind

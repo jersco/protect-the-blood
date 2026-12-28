@@ -1,9 +1,9 @@
 # The king and the assassin, as the rules have them
 
-[KING.md](KING.md) is the design. This is its shape in `rules`: `king.blood` (the king), `court.blood` (the
-orders), `rooms.blood` (the insides of the houses), `shadow.blood`
-(the assassin), `odds.blood` (what a try comes to), `moon.blood` (the chronicle and the end), `view.blood` (what one
-player may know), `temper.blood` (the neighbours), `stakes.blood` (every number). `trials` plays whole
+[KING.md](KING.md) is the design. This is its shape in `rules`: `rules/court/king.blood` (the king), `rules/court/court.blood` (the
+orders), `rules/court/rooms.blood` (the insides of the houses), `rules/court/shadow.blood`
+(the assassin), `rules/minds/odds.blood` (what a try comes to), `rules/land/moon.blood` (the chronicle and the end), `rules/world/view.blood` (what one
+player may know), `rules/minds/temper.blood` (the neighbours), `rules/world/stakes.blood` (every number). `trials` plays whole
 worlds and shows how they go: `notes/trials.md`.
 
 ## Types

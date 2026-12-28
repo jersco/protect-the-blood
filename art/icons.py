@@ -200,6 +200,12 @@ def emblems():
     s = Shape().poly((40, 10), (72, 10), (72, 62), (100, 76), (116, 90), (116, 104), (40, 104)).poly((40, 104), (116, 104), (116, 114), (64, 114), (62, 108), (56, 116), (38, 116))
     s.line((40, 24), (72, 24), w=4, on=80).line((4, 40), (30, 40), w=5).line((10, 62), (30, 62), w=5).line((4, 84), (30, 84), w=5)
     out['leap'] = brass(s.im, metal=(158, 116, 76))
+    # Iron: three cast bars in a stack, so that it reads as metal and not as anything rolled.
+    def bar(x, y):
+        s = Shape().poly((x - 31, y + 18), (x - 24, y - 3), (x + 24, y - 3), (x + 31, y + 18))
+        return s.poly((x - 23, y - 7), (x - 13, y - 21), (x + 13, y - 21), (x + 23, y - 7))
+    stack = bar(33, 96).over(bar(95, 96)).over(bar(64, 52))
+    out['iron'] = brass(stack.im, metal=(196, 204, 218))
     # Arms on the racks, and who bears them.
     out['spear'] = brass(Shape().line((64, 34), (64, 126), w=6).poly((64, 0), (76, 24), (68, 42), (60, 42), (52, 24)).line((54, 46), (74, 46), w=5).turned(-35).im)
     out['bow'] = brass(Shape().curve((40, 4), (122, 64), (40, 124), w=9).line((40, 4), (40, 124), w=2.4).im)

@@ -32,7 +32,10 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
         // Wool and linen: dull, soft where the light ends, paler along its edge.
         let q = vec3<f32>(p.x * 27.0, p.y * 10.0, p.z * 27.0);
         let g = grain(q);
-        own *= 0.74 + 0.46 * g;
+        own *= (0.66 + 0.58 * g) * (0.46 + 0.66 * smoothstep(0.25, 0.62, grain(p * 13.0 + v.own.w * 19.0)));
+        // Worn thin and grey where it rubs.
+        let worn = smoothstep(0.60, 0.82, grain(p * vec3<f32>(41.0, 23.0, 41.0) + v.own.w * 7.0)) * some;
+        own = mix(own, vec3<f32>(dot(own, vec3<f32>(0.3, 0.55, 0.15))) * vec3<f32>(1.35, 1.25, 1.10) + 0.006, worn * 0.55);
         if (near_ > 0.0) { own *= 1.0 + 0.055 * sin(p.y * 1300.0) * sin((p.x + p.z) * 1300.0) * near_; }
         // Mended here and there with what there was.
         let k = fract(v.own.w * 61.7);
@@ -43,7 +46,7 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
             own *= 1.0 - 0.45 * some * (1.0 - smoothstep(0.0015, 0.0045, abs(patch_ + 0.002))) * step(0.52, fract(k * 5.3)) * step(p.y, 0.70);
         }
         // Mud climbs from the hem, in tongues.
-        let mud = smoothstep(0.34, 0.03, p.y + 0.16 * (g - 0.5));
+        let mud = smoothstep(0.44, 0.06, p.y + 0.16 * (g - 0.5));
         own = mix(own, vec3<f32>(0.030, 0.023, 0.016) + own * 0.22, mud * 0.80);
         if (what == 8 && some > 0.0) {
             // Quilted in long seams, each roll of it round.
@@ -58,7 +61,8 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
         nap = 0.16;
     } else if (what == 0) {
         let g = grain(p * 34.0);
-        own *= 0.84 + 0.26 * g;
+        // Sooty and unwashed.
+        own *= (0.62 + 0.42 * g) * (0.72 + 0.36 * smoothstep(0.25, 0.60, grain(p * 19.0 + v.own.w * 23.0)));
         creeps = 0.30;
         shine = 0.10;
         narrow = 18.0;
@@ -90,16 +94,22 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
         narrow = 11.0;
         nap = 0.03;
     } else if (what == 3) {
-        // Plate: beaten by hand and dented since, dark, mirroring a grey sky; brown where nobody wipes it.
+        // Black iron: flat where a hammer fell, each blow at its own slant; scratched to the bare metal, rust and soot in
+        // the hollows.
         let g = grain(p * 24.0 + v.own.w * 30.0);
-        n = normalize(n + (vec3<f32>(grain(p * 24.0 + v.own.w * 30.0 + vec3<f32>(0.7, 0.0, 0.0)), grain(p * 24.0 + v.own.w * 30.0 + vec3<f32>(0.0, 0.0, 0.7)), g) - vec3<f32>(g, g, 0.5)) * 0.26 * some);
-        own *= 0.70 + 0.24 * grain(p * 62.0);
-        if (near_ > 0.0) { own *= 1.0 + 0.45 * (grain(vec3<f32>(p.x * 90.0 + p.y * 160.0, p.y * 260.0, p.z * 90.0)) - 0.5) * near_; }
-        own = mix(own, own * vec3<f32>(0.74, 0.46, 0.28), smoothstep(0.64, 0.90, g) * 0.34);
-        shine = 1.25;
-        narrow = 46.0;
-        mirrors = 0.85;
-        nap = 0.10;
+        let blow = floor(p * 58.0 + vec3<f32>(g, grain(p * 31.0), grain(p * 27.0 + vec3<f32>(3.0, 1.0, 2.0))) * 2.2);
+        n = normalize(n + (vec3<f32>(speck(blow), speck(blow + 13.0), speck(blow + 29.0)) - 0.5) * 0.34 * some);
+        own *= (0.70 + 0.50 * grain(p * 62.0)) * (0.88 + 0.24 * speck(blow + 7.0));
+        own = mix(own, vec3<f32>(0.070, 0.036, 0.021) * (0.4 + g), smoothstep(0.52, 0.86, grain(p * 21.0 + v.own.w * 11.0)) * 0.55);
+        own = mix(own, vec3<f32>(0.012, 0.011, 0.011), smoothstep(0.42, 0.20, g) * 0.60);
+        if (near_ > 0.0) {
+            let cut = smoothstep(0.86, 0.94, grain(vec3<f32>(p.x * 40.0 + p.y * 170.0, p.y * 60.0 - p.z * 130.0, p.z * 40.0)));
+            own = mix(own, vec3<f32>(0.22, 0.215, 0.21), cut * 0.55 * near_);
+        }
+        shine = 0.95;
+        narrow = 16.0;
+        mirrors = 0.42;
+        nap = 0.06;
     } else if (what == 4) {
         // Mail: dark, and a thousand rings of which now this one glints and now that.
         if (near_ > 0.0) {

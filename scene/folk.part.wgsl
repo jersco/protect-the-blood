@@ -219,6 +219,10 @@ fn hung(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, k: Pose, seed: f32, cloc
         let most = mix(min(l.x, r.x), max(l.x, r.x), ahead * 0.5 + 0.5);
         mine.x = mix(mine.x, most, 0.60 * smoothstep(0.0, 0.25, low));
         h.p = mine + hips_way(k, vec3<f32>(p.x * 1.05, 0.0, p.z - mix(-0.042, 0.042, side)));
+        // Over a thigh that is lifted it lies, and does not let the knee through.
+        let thigh = normalize(mix(lk - ls, rk - rs, side));
+        let lies = max(thigh.x, 0.0) * smoothstep(0.0, 0.30, low) * (1.0 - smoothstep(1.05, 1.60, low)) * clamp(p.x / 0.045, 0.0, 1.0);
+        h.p += vec3<f32>(0.022, 0.075, 0.0) * lies;
         // It is cloth too, though short: it swings after them.
         h.p.x += loose * (0.010 * sin(clock * 1.9 + p.z * 20.0 + seed * 20.0) + 0.24 * k.hem.x + 0.02 * length(k.hem) * sin(clock * 6.0 + p.z * 24.0 + seed * 40.0));
         h.p.z += loose * 0.26 * k.hem.y;
@@ -392,8 +396,8 @@ fn dye(i: i32) -> vec3<f32> {
     if (i == 6) { return vec3<f32>(0.52, 0.26, 0.20); }
     if (i == 7) { return vec3<f32>(0.33, 0.40, 0.47); }
     // What sorcerers wear: bone white and flax, dried blood and soot, night blue and slate, mould and pitch.
-    if (i == 9) { return vec3<f32>(0.92, 0.87, 0.76); }
-    if (i == 10) { return vec3<f32>(0.72, 0.62, 0.46); }
+    if (i == 9) { return vec3<f32>(0.70, 0.64, 0.53); }
+    if (i == 10) { return vec3<f32>(0.52, 0.44, 0.33); }
     if (i == 11) { return vec3<f32>(0.34, 0.10, 0.08); }
     if (i == 12) { return vec3<f32>(0.17, 0.12, 0.12); }
     if (i == 13) { return vec3<f32>(0.24, 0.29, 0.42); }
@@ -419,12 +423,12 @@ fn crafts(which: i32) -> vec3<f32> {
 fn towns(tint: vec3<f32>) -> vec3<f32> {
     // Dyed by hand, and worn: no cloth is as bright as a banner.
     let grey = dot(tint, vec3<f32>(0.30, 0.55, 0.15));
-    return mix(vec3<f32>(grey) * vec3<f32>(1.08, 1.0, 0.88), tint, 0.78) * 0.78 + 0.014;
+    return mix(vec3<f32>(grey) * vec3<f32>(1.08, 1.0, 0.88), tint, 0.58) * 0.52 + 0.008;
 }
 fn chosen(which: f32, tint: vec3<f32>) -> vec3<f32> {
     let i = i32(which * 255.0 + 0.5);
     if (i == 0) { return towns(tint); }
-    return dye(i) * 0.86;
+    return dye(i) * 0.62;
 }
 fn dyed(what: u32, s: Person, seed: f32) -> vec3<f32> {
     if (what == 0u) { return vec3<f32>(1.0); }
@@ -435,23 +439,23 @@ fn dyed(what: u32, s: Person, seed: f32) -> vec3<f32> {
         if (k < 0.26) { return vec3<f32>(0.17, 0.13, 0.11); }
         if (k < 0.52) { return vec3<f32>(0.33, 0.21, 0.14); }
         if (k < 0.70) { return vec3<f32>(0.50, 0.34, 0.20); }
-        if (k < 0.82) { return vec3<f32>(0.76, 0.60, 0.36); }
+        if (k < 0.82) { return vec3<f32>(0.50, 0.38, 0.22); }
         if (k < 0.92) { return vec3<f32>(0.58, 0.27, 0.13); }
-        return vec3<f32>(0.68, 0.67, 0.65);
+        return vec3<f32>(0.42, 0.41, 0.39);
     }
     if (what == 4u) {
         let k = fract(seed * 7.3);
-        return mix(vec3<f32>(0.76, 0.57, 0.46), vec3<f32>(0.42, 0.27, 0.19), smoothstep(0.35, 1.0, k));
+        return mix(vec3<f32>(0.70, 0.53, 0.43), vec3<f32>(0.42, 0.27, 0.19), smoothstep(0.35, 1.0, k));
     }
     if (what == 5u) {
         let k = fract(seed * 5.1);
         return select(select(vec3<f32>(0.21, 0.21, 0.24), vec3<f32>(0.27, 0.28, 0.21), k > 0.75), vec3<f32>(0.31, 0.25, 0.20), k < 0.45);
     }
-    if (what == 6u) { return mix(vec3<f32>(0.22, 0.165, 0.13), vec3<f32>(0.42, 0.295, 0.195), fract(seed * 3.9)); }
+    if (what == 6u) { return mix(vec3<f32>(0.15, 0.12, 0.10), vec3<f32>(0.29, 0.205, 0.145), fract(seed * 3.9)); }
     if (what == 7u) {
         let k = fract(seed * 9.1);
-        // Bright, blackened, or gone brown.
-        return select(select(vec3<f32>(0.45, 0.46, 0.49), vec3<f32>(0.32, 0.33, 0.37), k > 0.50), vec3<f32>(0.41, 0.36, 0.31), k > 0.85);
+        // Black from the forge, blacker, or gone brown.
+        return select(select(vec3<f32>(0.25, 0.25, 0.265), vec3<f32>(0.185, 0.185, 0.20), k > 0.50), vec3<f32>(0.27, 0.225, 0.19), k > 0.85);
     }
     if (what == 8u) { return towns(s.tint.rgb); }
     let k = fract(seed * 17.3);

@@ -3,63 +3,64 @@
     python3 heavies.py PICTURE     shows some of them
 
 As with everybody else there is one shape with all that any of them has on, and a person's record says which pieces they
-wear (`scene/folk.blood`, `in_harness`). The plate is late and gothic: fluted, pointed, narrow at the waist."""
+wear (`scene/folk.blood`, `in_harness`). The plate is black, crude and jagged (`iron.py`): made to
+frighten, by people who had little time."""
 import sys
 
 import numpy as np
 
-from folk import (FUR, ALWAYS, AVENTAIL, CHEST, CLOAK, CLOTH, FLESH, HAIR, HAND, HEAD, HIDE, HIPS, LARM, LEATHER, LFORE, LFOOT, LSHIN, LTHIGH, MAIL, METAL, OTHER, QUILT, RARM, RAW, RFOOT, RFORE, RSHIN,
-                  RTHIGH, SHIELD, SKIRT, STEEL, STRANDS, TOOL, TOWN, WOOD, WRAPPED, HIP, bearded, belt, bends, blouse, body, both, cloak, joint, over, skirt, sleeves, trunk)
+from folk import (FUR, ALWAYS, CHEST, CLOTH, HAIR, HAND, HEAD, HIDE, HIPS, LEATHER, LTHIGH, MAIL, METAL, OTHER, QUILT, RAW,
+                  RTHIGH, SHIELD, STEEL, STRANDS, TOOL, TOWN, WOOD, WRAPPED, HIP, bearded, belt, bends, blouse, body, both,
+                  cloak, over, skirt, sleeves, trunk)
+from iron import SOOT, bands, horn, panel, shoulder, some, spike, strap, strips, studs
 from life import V, normals, rgb, step
 
 (QUILTED, MAILED, SURCOAT, CUIRASS, SHOULDERS, ARMS, LEGS, HOUNDSKULL, SALLET, GREAT, POT, CAMAIL, CREST, WINGS, MANTLE, SWORD, GREATSWORD, MACE, HEATER, PIKE, CROSSBOW, BOLTS, PAVISE, SCABBARD, BEVOR, CHIN,
  TASSETS, SASH) = range(28)
-GILT, DARK, BLADE, GRIP, SABLE = rgb(168, 128, 66), rgb(58, 58, 64), rgb(138, 143, 152), rgb(46, 32, 26), rgb(30, 26, 30)
-
-
-def flutes(k, deep):
-    """Plate is stiffer for the ridges beaten into it."""
-    return lambda a, s: 1 + deep * np.cos(a * k) * np.sin(np.pi * np.clip(s, 0, 1))
+GILT, DARK, BLADE, GRIP, SABLE = rgb(122, 92, 52), rgb(58, 58, 64), rgb(104, 104, 108), rgb(46, 32, 26), rgb(30, 26, 30)
 
 
 def cuirass(f):
-    ridge = lambda a, s: 1 + .13 * np.maximum(np.cos(a), 0) ** 8 + .012 * np.cos(a * 12) * (.3 + .7 * s)
-    f.tube([(.004, .552, 0, .088, .106), (.004, .580, 0, .085, .100), (.013, .635, 0, .105, .118), (.021, .700, 0, .120, .137), (.012, .757, 0, .110, .139), (.000, .794, 0, .087, .114), (-.002, .812, 0, .070, .085)], 20, CUIRASS, HIPS,
-           STEEL, METAL, bend=bends, shut=(False, False), wave=ridge)
-    # A gilt edge at the neck and the waist.
-    for y, a, b in ((.809, .073, .088), (.560, .091, .109)):
-        f.tube([(.001, y - .005, 0, a, b), (.001, y + .005, 0, a, b)], 16, CUIRASS, HIPS, RAW, METAL, GILT, dense=1, bend=bends, shut=(False, False), thin=True)
-    # Lames below the belt that open over the hips.
-    for i, (y, a) in enumerate(((.546, .104), (.518, .116), (.490, .127), (.462, .137))):
-        f.tube([(.002, y + .017, 0, a - .008, a + .008), (.002, y - .013, 0, a, a + .017)], 16, CUIRASS, HIPS, STEEL, METAL, .94 - .05 * i, dense=1, shut=(False, False), thin=True, wave=lambda x, s: 1 + .035 * np.maximum(np.cos(x), 0) ** 6)
-    # Two long plates that hang from them before the thighs.
-    m = 6 if f.near else 3
-    for z in (1, -1):
-        g = V([[(.142 + .012 * s + .020 * np.cos(u * 1.4), .470 - .135 * s, z * .058 + u * .045 * (1 - .55 * s ** 3)) for u in np.linspace(-1, 1, m)] for s in np.linspace(0, 1, m)])
-        f.sheet(g, TASSETS, SKIRT, STEEL, METAL, .96, thick=.007, toward=(-1, .4, z * .05))
+    """Black plates one over the other, each with teeth at its lower edge, and a keel down the middle to turn a point."""
+    keel = lambda a, s: 1 + .15 * np.maximum(np.cos(a), 0) ** 10
+    bands(f, [(.812, .690, .070, .086, .122, .140, .012), (.712, .628, .110, .122, .108, .118, .012), (.650, .556, .096, .106, .084, .096, .005)], CUIRASS, HIPS, sides=20, jag=.014, wave=keel, bend=bends)
+    # Lames below the belt that open over the hips, longer at the sides.
+    bands(f, [(.566, .522, .084, .100, .108, .132, .002), (.536, .486, .098, .118, .124, .152, .002)], CUIRASS, HIPS, jag=.020, tone=.56)
+    for q in (((.030, .806, .078), (.118, .745, .040), (.140, .700, .004), (.124, .640, -.040), (.090, .580, -.084)), ((-.060, .806, .078), (-.106, .745, .040), (-.122, .700, .004), (-.108, .640, -.040), (-.080, .580, -.084))):
+        strap(f, q, CUIRASS, HIPS)
+    studs(f, [(np.cos(a) * c + x, y, np.sin(a) * d) for y, c, d, x in ((.706, .118, .137, .012), (.640, .112, .125, .012), (.570, .098, .112, .004)) for a in np.arange(-1.3, 1.4, .43)], .0065, CUIRASS, HIPS, look=(0, .66, 0))
+    # Two plates strapped to the thighs: they go where the thigh goes.
+    m = 5 if f.near else 3
+    for z, thigh in ((1, RTHIGH), (-1, LTHIGH)):
+        s = np.linspace(0, 1, m)
+        for k, (top, low, out) in enumerate(((.478, .385, .092), (.408, .300, .084))):
+            u = np.linspace(-1, 1, 5)
+            end = low + .018 * np.array([1, -.6, .5, -1.1, .9])
+            g = V([[(out * np.cos(q * 1.1) + .010 * t, top + (e - top) * t, z * (.048 + q * .062)) for q, e in zip(u, end)] for t in s])
+            f.sheet(g, TASSETS, thigh, STEEL, METAL, (.48 + .20 * s + .7 * s ** 6)[:, None] * np.ones(5), thick=.006, toward=(-1, .4, z * .05), bone2=HIPS, w=((1 - s) * .5 * (k == 0))[:, None] * np.ones(5), beat=.004)
 
 
 def harness(f):
     """What goes on the arms and legs."""
     def side(z, thigh, shin, foot, arm, fore):
-        # One great plate over the shoulder with a raised edge toward the neck, and three under it.
-        for i, (y, r, x) in enumerate(((.802, .080, .000), (.766, .069, .000), (.736, .059, .000), (.708, .051, .000))):
-            f.orb((x - .002, y, z * (.110 + .005 * i)), (r, .046 - .004 * i, r * .92), SHOULDERS, arm, STEEL, METAL, sides=13, rows=8, tone=1.02 - .06 * i, shape=lambda d: np.where(d[:, 1] > -.30, 1 + .05 * np.maximum(d[:, 0], 0), .72), up=(0, 1, z * .55))
-        f.tube([(.052, .826, z * .076, .006, .018), (.004, .866, z * .068, .006, .026), (-.050, .830, z * .076, .006, .016)], 6, SHOULDERS, arm, RAW, METAL, GILT, front=(0, 1, 0))
-        # The arm in its tube, a winged cop on the elbow, a long cuff and a hand of plates.
-        f.tube([(0, .720, z * .108, .044, .041), (0, .650, z * .106, .040, .038)], 11, ARMS, arm, STEEL, METAL, .92, shut=(False, False))
-        f.orb((-.008, .628, z * .110), (.049, .036, .044), ARMS, arm, STEEL, METAL, sides=10, rows=7, bone2=fore, w=.5)
-        f.tube([(-.040, .634, z * .136, .004, .014), (-.016, .628, z * .166, .005, .030), (.022, .630, z * .140, .004, .012)], 5, ARMS, arm, STEEL, METAL, 1.05, front=(0, 1, 0)) if f.near else None
-        f.tube([(.002, .606, z * .106, .043, .040), (.002, .560, z * .106, .044, .040), (.004, .524, z * .106, .035, .033), (.005, .496, z * .106, .049, .045)], 12, ARMS, fore, STEEL, METAL, shut=(False, False), wave=lambda a, s: 1 + .06 * np.maximum(np.cos(a), 0) ** 6)
-        f.tube([(.004, .496, z * .106, .031, .025), (.010, .474, z * .106, .036, .028), (.012, .446, z * .105, .035, .026), (.010, .428, z * .104, .022, .018)], 10, ARMS, fore, STEEL, METAL, .86)
-        # Thigh, a cop with a fin outward, a greave, and a pointed shoe of lames.
-        f.tube([(.006, .455, z * .046, .066, .056), (.006, .390, z * .046, .062, .054), (.006, .306, z * .044, .054, .050)], 13, LEGS, thigh, STEEL, METAL, .95, shut=(False, False), wave=lambda a, s: 1 + .07 * np.maximum(np.cos(a), 0) ** 6)
-        f.orb((.020, .266, z * .043), (.047, .046, .049), LEGS, thigh, STEEL, METAL, sides=10, rows=7, bone2=shin, w=.5, shape=lambda d: 1 + .12 * np.maximum(d[:, 0], 0) ** 6)
-        if f.near:
-            f.tube([(-.032, .272, z * .082, .004, .012), (.000, .266, z * .106, .004, .028), (.034, .272, z * .084, .004, .011)], 5, LEGS, thigh, STEEL, METAL, 1.05, bend=lambda p: (shin, .5), front=(0, 1, 0))
-        f.tube([(.004, .248, z * .043, .054, .049), (-.004, .205, z * .043, .058, .050), (-.006, .150, z * .042, .051, .047), (-.002, .080, z * .042, .040, .037), (.000, .050, z * .042, .046, .042)], 13, LEGS, shin, STEEL, METAL,
-               shut=(False, False), wave=lambda a, s: 1 + .10 * np.maximum(np.cos(a), 0) ** 6)
-        f.tube([(-.046, .008, z * .042, .022, .024), (-.034, .012, z * .042, .033, .032), (.002, .016, z * .042, .037, .034), (.040, .003, z * .046, .024, .036), (.074, -.006, z * .048, .017, .030), (.122, -.012, z * .050, .006, .008)], 11, LEGS, foot, STEEL, METAL, .88, front=(0, 1.0, 0))
+        # Three broken lames on each shoulder, spiked; the right one is the larger, as nobody made them for one another.
+        shoulder(f, z, SHOULDERS, arm, large=1.14 if z > 0 else .96, spikes=3 if z > 0 else 2, seed=3 + int(z), hooked=z > 0)
+        f.tube([(0, .730, z * .108, .044, .041), (0, .645, z * .106, .046, .043)], 10, ARMS, arm, STEEL, METAL, lambda p, s: .62 + .7 * s ** 5, shut=(False, False), jag=.012, beat=.003)
+        # A cop with a spike on the elbow, a splinted cuff that flares over the hand, and plates on the knuckles.
+        f.orb((-.008, .628, z * .110), (.050, .034, .044), ARMS, arm, STEEL, METAL, sides=9, rows=6, tone=.7, bone2=fore, w=.5, beat=.004)
+        spike(f, (-.030, .628, z * .124), (-.100, .640, z * .162), .017, ARMS, arm)
+        f.tube([(.005, .500, z * .106, .036, .033), (.004, .540, z * .106, .042, .039), (.002, .600, z * .106, .056, .052)], 11, ARMS, fore, STEEL, METAL, lambda p, s: .62 + .85 * s ** 5, shut=(False, False), dense=1, jag=.018, beat=.003, thin=True)
+        f.tube([(.004, .500, z * .106, .040, .036), (.012, .468, z * .106, .040, .031), (.012, .440, z * .105, .034, .026)], 9, ARMS, fore, STEEL, METAL, .66, dense=1, jag=.008, beat=.003)
+        for h in (.560, .530):
+            spike(f, (.000, h, z * .142), (-.030, h + .030, z * .182), .010, ARMS, fore)
+        # Thigh, a cop with a spike, a greave with teeth over the knee, and a shoe that ends in claws.
+        f.tube([(.006, .465, z * .046, .062, .054), (.006, .390, z * .046, .064, .056), (.006, .305, z * .044, .058, .053)], 12, LEGS, thigh, STEEL, METAL, lambda p, s: .60 + .75 * s ** 6, shut=(False, False), dense=1, jag=.012, beat=.003, wave=lambda a, s: 1 + .08 * np.maximum(np.cos(a), 0) ** 6)
+        f.orb((.020, .266, z * .043), (.048, .042, .049), LEGS, thigh, STEEL, METAL, sides=9, rows=6, tone=.76, bone2=shin, w=.5, beat=.004)
+        spike(f, (.052, .272, z * .044), (.104, .306, z * .050), .017, LEGS, thigh, bend=lambda p: (shin, .5))
+        f.tube([(.000, .052, z * .042, .044, .040), (-.002, .085, z * .042, .040, .037), (-.006, .155, z * .042, .052, .047), (.000, .232, z * .043, .064, .056)], 12, LEGS, shin, STEEL, METAL, lambda p, s: .62 + .8 * s ** 6, shut=(False, False), dense=1, jag=.020, beat=.003, thin=True, wave=lambda a, s: 1 + .14 * np.maximum(np.cos(a), 0) ** 6)
+        f.tube([(-.046, .008, z * .042, .022, .024), (-.034, .012, z * .042, .034, .033), (.004, .018, z * .042, .040, .036), (.040, .004, z * .046, .027, .038), (.078, -.006, z * .048, .016, .034)], 9, LEGS, foot, STEEL, METAL, .66, front=(0, 1.0, 0), dense=1, beat=.003)
+        for k in (-1, 0, 1):
+            spike(f, (.066, -.004, z * .047 + k * .020), (.120 - .012 * abs(k), -.014, z * .049 + k * .029), .012, LEGS, foot, sides=4)
     both(side)
 
 
@@ -70,39 +71,50 @@ def helmets(f):
     # Mail about face and neck, under all but the closed ones.
     f.orb((.006, .937, 0), SKULL, CAMAIL, HEAD, STEEL, MAIL, sides=14, rows=11, tone=.60, shape=over(WRAPPED, .12))
     f.tube([(.004, .885, 0, .055, .055), (.000, .850, 0, .068, .080), (-.002, .812, 0, .096, .138), (0, .764, 0, .118, .166)], 18, CAMAIL, CHEST, STEEL, MAIL, .60, shut=(False, False), thin=True, torn=.014, bend=lambda p: (HEAD, step(.835, .88, p[:, 1])))
-    # A pointed skull with a snout: air for a man, and nothing for a point.
-    f.orb((.002, .946, 0), SKULL, HOUNDSKULL, HEAD, STEEL, METAL, sides=16, rows=12, shape=lambda d: over(lambda e: np.ones(len(e)), .16 + .42 * step(.80, 1, d[:, 1]))(d))
-    snout = lambda a, s: 1 + .06 * np.maximum(np.cos(a), 0) ** 4
-    f.tube([(.030, .932, 0, .056, .066), (.064, .930, 0, .047, .056), (.100, .922, 0, .030, .036), (.138, .908, 0, .009, .011)], 12, HOUNDSKULL, HEAD, STEEL, METAL, 1.04, front=(0, 1, 0), wave=snout)
-    for z in (1, -1):
-        f.tube([(.052, .966, z * .046, .004, .003), (.078, .962, z * .032, .005, .004), (.090, .958, z * .014, .004, .003)], 4, HOUNDSKULL, HEAD, RAW, LEATHER, SABLE * .4, dense=1, front=(0, 1, 0))
-        f.orb((.018, .950, z * .072), (.012, .012, .006), HOUNDSKULL, HEAD, RAW, METAL, sides=7, rows=5, tone=GILT)
-    # A deep bowl drawn out to a tail over the neck, a slit before the eyes.
-    f.orb((.000, .948, 0), SKULL, SALLET, HEAD, STEEL, METAL, sides=16, rows=12, shape=lambda d: over(lambda e: step(-.42, -.30, e[:, 1] - .30 * np.maximum(e[:, 0], 0)), .24 + .10 * step(.5, 1, d[:, 1]))(d))
-    f.tube([(-.030, .930, 0, .024, .070), (-.074, .905, 0, .018, .068), (-.116, .876, 0, .012, .050), (-.146, .858, 0, .004, .014)], 9, SALLET, HEAD, STEEL, METAL, .95, front=(0, 1, 0))
-    f.tube([(.050, .944, -.058, .004, .005), (.090, .944, 0, .004, .006), (.050, .944, .058, .004, .005)], 4, SALLET, HEAD, RAW, LEATHER, SABLE * .35, dense=1, front=(0, 1, 0))
-    f.tube([(-.070, .990, 0, .004, .005), (-.020, 1.052, 0, .006, .005), (.050, 1.022, 0, .005, .005), (.084, .966, 0, .003, .004)], 5, SALLET, HEAD, STEEL, METAL, 1.05)
-    f.tube([(.008, .826, 0, .086, .088), (.018, .866, 0, .070, .066), (.030, .900, 0, .060, .056), (.032, .916, 0, .058, .054)], 12, BEVOR, HEAD, STEEL, METAL, .92, shut=(False, False), wave=snout, thin=True)
-    # A closed pot with a cross of brass and breaths in it.
-    f.tube([(.004, .858, 0, .074, .066), (.006, .900, 0, .084, .070), (.004, .960, 0, .084, .072), (.002, 1.000, 0, .078, .069), (0, 1.028, 0, .054, .050)], 16, GREAT, HEAD, STEEL, METAL, shut=(False, True), dense=1, wave=lambda a, s: 1 + .11 * np.maximum(np.cos(a), 0) ** 5)
-    f.tube([(.048, .956, -.058, .005, .005), (.098, .956, 0, .005, .0055), (.048, .956, .058, .005, .005)], 4, GREAT, HEAD, RAW, LEATHER, SABLE * .3, dense=1, front=(0, 1, 0))
-    f.tube([(.090, 1.006, 0, .004, .008), (.099, .956, 0, .004, .007), (.088, .868, 0, .004, .008)], 4, GREAT, HEAD, RAW, METAL, GILT, dense=1)
-    f.tube([(.050, .942, -.062, .004, .006), (.100, .942, 0, .004, .006), (.050, .942, .062, .004, .006)], 4, GREAT, HEAD, RAW, METAL, GILT, dense=1, front=(0, 1, 0))
-    # A broad iron hat.
+    dent = .0028
+    slit = lambda piece, y, x, wide=.046, r=.0062: f.tube([(x - .040, y + .008, -wide, r, r), (x, y - .002, -.012, r, r), (x + .002, y - .006, 0, r * .3, r * .3), (x, y - .002, .012, r, r), (x - .040, y + .008, wide, r, r)], 4, piece, HEAD, RAW, LEATHER, SOOT * .5, dense=1, front=(0, 1, 0))
+    # A skull that is drawn out before into a hooked beak, with a broken comb over it.
+    f.orb((.002, .946, 0), SKULL, HOUNDSKULL, HEAD, STEEL, METAL, sides=16, rows=11, tone=.72, beat=dent, shape=lambda d: over(lambda e: np.ones(len(e)), .17 + .20 * step(.80, 1, d[:, 1]))(d))
+    f.tube([(.030, .940, 0, .058, .069), (.070, .936, 0, .046, .056), (.108, .918, 0, .030, .034), (.136, .884, 0, .018, .019), (.146, .842, 0, .003, .003)], 11, HOUNDSKULL, HEAD, STEEL, METAL, lambda p, s: .62 + .9 * s ** 2, front=(0, 1, 0), beat=dent)
+    slit(HOUNDSKULL, .966, .078)
+    for i, (x, y) in enumerate(((.050, 1.010), (.010, 1.032), (-.032, 1.022), (-.066, .990))):
+        spike(f, (x, y, 0), (x - .040 - .010 * i, y + .062 - .014 * i, 0), .013, HOUNDSKULL, HEAD)
+    # A deep bowl with a grate of bars before the face, and lames down the neck.
+    f.orb((.000, .950, 0), SKULL, SALLET, HEAD, STEEL, METAL, sides=16, rows=11, tone=.74, beat=dent, shape=lambda d: over(lambda e: 1 - step(.34, .50, e[:, 0]) * step(.34, .18, e[:, 1]), .22 + .08 * step(.5, 1, d[:, 1]))(d))
+    f.tube([(-.004, .930, 0, .080, .074), (-.034, .892, 0, .074, .086), (-.050, .850, 0, .074, .098)], 14, SALLET, HEAD, STEEL, METAL, lambda p, s: .58 + .8 * s ** 5, dense=1, shut=(False, False), jag=.016, beat=dent, thin=True, wave=lambda a, s: 1 - .62 * np.maximum(np.cos(a), 0) ** 1.5)
+    f.tube([(.030, .974, -.072, .010, .007), (.086, .972, 0, .012, .007), (.030, .974, .072, .010, .007)], 5, SALLET, HEAD, STEEL, METAL, .95, front=(0, 1, 0), beat=dent)
+    f.orb((.012, .930, 0), SKULL, SALLET, HEAD, RAW, LEATHER, sides=10, rows=8, tone=SOOT, shape=lambda d: over(lambda e: step(-.50, -.25, e[:, 0]), .17 + .10 * step(.7, 1, d[:, 0]))(d))
+    for z in (-.044, -.022, 0, .022, .044):
+        x = .100 - 9 * z * z
+        f.rod((x - .004, .974, z), (x - .006 - .2 * abs(z), .880 + abs(z) * .5, z * .86), .0055, SALLET, HEAD, STEEL, METAL, 1.0, sides=4)
+    spike(f, (-.010, 1.030, 0), (-.040, 1.110, 0), .016, SALLET, HEAD)
+    # A collar of iron to the mouth, that ends in teeth.
+    f.tube([(.004, .812, 0, .090, .100), (.014, .846, 0, .078, .080), (.026, .884, 0, .072, .072)], 14, BEVOR, HEAD, STEEL, METAL, lambda p, s: .58 + .9 * s ** 5, dense=1, shut=(False, False), jag=.020, beat=dent, thin=True)
+    # A face of iron: a wedge with two narrow slits, breaths punched in it, and a rim broken off below.
+    wedge = lambda a, s: 1 + .20 * np.maximum(np.cos(a), 0) ** 4
+    f.tube([(-.002, 1.034, 0, .042, .040), (.000, 1.008, 0, .076, .070), (.004, .960, 0, .086, .076), (.006, .900, 0, .084, .072), (.010, .846, 0, .072, .062)], 16, GREAT, HEAD, STEEL, METAL, lambda p, s: .70 + .75 * s ** 7, dense=1, shut=(True, False), jag=.022, beat=dent, wave=wedge, thin=True)
+    slit(GREAT, .960, .102, wide=.056, r=.0068)
+    f.tube([(.070, 1.012, 0, .006, .009), (.108, .960, 0, .006, .008), (.110, .900, 0, .006, .008), (.098, .846, 0, .003, .003)], 4, GREAT, HEAD, STEEL, METAL, 1.05, dense=1)
+    studs(f, [(.094 - 10 * z * z, y, z) for z in (-.040, -.022, .022, .040) for y in (.925, .895)], .006, GREAT, HEAD, look=(0, .91, 0))
+    # An iron hat, its brim hacked, with a plate that hangs from it before the mouth.
     y = .966
-    f.tube([(.004, y - .006, 0, .079, .072), (.002, y + .030, 0, .074, .067), (.000, y + .058, 0, .050, .046), (0, y + .070, 0, .014, .012)], 14, POT, HEAD, STEEL, METAL, shut=(False, True), wave=lambda a, s: 1 + .06 * np.maximum(np.abs(np.cos(a)), 0) ** 10)
-    n = 16 if f.near else 8
+    f.tube([(.004, y - .006, 0, .080, .073), (.002, y + .030, 0, .074, .067), (-.006, y + .062, 0, .046, .042)], 14, POT, HEAD, STEEL, METAL, .72, shut=(False, True), beat=dent, dense=1)
+    n = 16 if f.near else 9
     a = 2 * np.pi * np.arange(n + 1) / n
-    g = V([[(np.cos(x) * r * 1.10 + .004, h, np.sin(x) * r) for x in a] for r, h in ((.066, y + .002), (.092, y - .012), (.120, y - .036))])
-    f.sheet(g, POT, HEAD, STEEL, METAL, .95, thick=.006, toward=(0, y - .5, 0))
-    # What tells a knight from far: horsehair in their town's colour, or two black wings.
-    f.tube([(.012, 1.040, 0, .007, .007), (-.010, 1.108, 0, .020, .013), (-.062, 1.112, 0, .026, .016), (-.112, 1.052, 0, .023, .015), (-.136, .960, 0, .015, .011), (-.140, .880, 0, .004, .004)], 8, CREST, HEAD, TOWN, STRANDS, flow=0.0)
+    hack = .012 * (np.arange(n + 1) % 2) * some(n + 1, 5)
+    hack[-1] = hack[0]
+    g = V([[(np.cos(x) * (r - k * c) * 1.08 + .004, h - .010 * k * np.cos(2 * x), np.sin(x) * (r - k * c)) for x, c in zip(a, hack)] for r, h, k in ((.066, y + .002, 0), (.094, y - .012, .3), (.124, y - .034, 1))])
+    f.sheet(g, POT, HEAD, STEEL, METAL, V([.60, .72, 1.15])[:, None] * np.ones(n + 1), thick=.007, toward=(0, y - .5, 0), beat=dent)
+    g = V([[(.092 - 8 * z * z + .004 * t, .926 - .070 * t - .012 * (k % 2) * (t > .9), z) for k, z in enumerate(np.linspace(-.054, .054, 6))] for t in (0, .5, 1)])
+    f.sheet(g, POT, HEAD, STEEL, METAL, V([.95, .66, 1.1])[:, None] * np.ones(6), thick=.005, toward=(0, .9, 0), beat=dent)
+    # What tells a knight from far: a crown of spikes with a rag of horsehair in their town's colour, or two horns.
+    for i, x in enumerate(np.arange(9) * 2 * np.pi / 9 + .35):
+        c, q, high = np.cos(x), np.sin(x), .066 + .030 * (i % 2)
+        spike(f, (c * .074, 1.004, q * .066), (c * .102, 1.004 + high, q * .094), .0135, CREST, HEAD)
+    f.tube([(.002, 1.000, 0, .083, .076), (.002, 1.020, 0, .080, .073)], 14, CREST, HEAD, STEEL, METAL, .95, dense=1, shut=(False, False), beat=dent, jag=.006)
+    f.tube([(-.060, 1.030, 0, .012, .014), (-.110, 1.010, 0, .020, .026), (-.140, .930, 0, .016, .030), (-.150, .840, 0, .008, .024), (-.152, .760, 0, .001, .006)], 8, CREST, HEAD, TOWN, STRANDS, tone=lambda p, s: 1 - .3 * s, flow=0.0)
     for z in (1, -1):
-        g = V([[(.004 - .070 * t - .085 * u * (.45 + .55 * t), .996 + .150 * t ** .8 - .055 * u + .030 * u * t, z * (.058 + .062 * t ** 1.5 + .040 * u)) for u in np.linspace(0, 1, 5)] for t in np.linspace(0, 1, 6)])
-        # Every other feather ends lower.
-        g[-1, 1::2, 1] -= .022
-        g[-1, 0::2, 1] += .010
-        f.sheet(g, WINGS, HEAD, RAW, STRANDS, SABLE * 1.5, thick=.008, toward=(0, 1.0, z * 3))
+        horn(f, [(.004, .985, z * .060), (.000, 1.000, z * .112), (.006, 1.040, z * .152), (.024, 1.100, z * .160), (.050, 1.160, z * .140)], .027, WINGS, HEAD, .62)
     chin = bearded
     f.orb((.012, .935, 0), SKULL, CHIN, HEAD, HAIR, STRANDS, sides=14, rows=12, shape=over(chin, .10))
 
@@ -115,25 +127,19 @@ def coats(f):
     skirt(f, MAILED, STEEL, MAIL, .552, .300, .024, .026, .45, .62, torn=.020)
     sleeves(f, MAILED, STEEL, MAIL, .012, .560, .62, cuff=.008, folds=.4)
     # The town's colour over it all, split before and behind to ride, dark at its torn hem.
-    f.tube([(.004, .474, 0, .126, .142), (.004, .545, 0, .114, .130), (.004, .590, 0, .112, .126), (.014, .640, 0, .127, .139), (.022, .700, 0, .140, .156), (.013, .757, 0, .130, .157), (.000, .800, 0, .100, .128)], 24, SURCOAT, HIPS, TOWN, CLOTH, bend=bends, shut=(False, False), folds='coat', deep=.8, shade=24,
-           wave=lambda a, s: 1 + .09 * np.maximum(np.cos(a), 0) ** 8 + .02 * np.cos(a * 9) * (1 - s))
-    m = 9 if f.near else 4
-    for way, low in ((1, .215), (-1, .200)):
-        for z in (1, -1):
-            u = np.linspace(.04, 1, m)
-            s = np.linspace(0, 1, m)
-            tear = .020 * np.abs(np.sin(u * 19 + z))
-            g = V([[(way * (.126 * np.cos(q * 1.25) + .062 * t ** .7 + .013 * t ** .7 * np.cos(q * 9)), HIP[1] + .010 + (low + k - HIP[1] - .010) * t, z * (np.sin(q * 1.25) * .144 + .010 * t + .036 * t * q)) for q, k in zip(u, tear)] for t in s])
-            f.sheet(g, SURCOAT, SKIRT, TOWN, CLOTH, (1 - .45 * s ** 3)[:, None] * (1 - .30 * np.sqrt(s)[:, None] * (np.cos(u * 9) < 0)), flow=s[:, None] * np.ones(m), toward=(-way, .5, 0))
-    f.tube([(x, y, z, a, b) for x, y, z, a, b in trunk(.534, .574, .068)], 18, SURCOAT, HIPS, HIDE, LEATHER, .8, dense=1, shut=(False, False), bend=bends)
+    for way in (1, -1):
+        panel(f, SURCOAT, TOWN, [(.000, .808, 0, .088, .120), (.010, .766, 0, .132, .158), (.018, .706, 0, .146, .160), (.012, .645, 0, .134, .146), (.004, .590, 0, .120, .134), (.004, .530, 0, .120, .140), (.004, .480, 0, .128, .146)], .80, 41 + way, way, bend=bends)
+    for way, low in ((1, .200), (-1, .160)):
+        strips(f, SURCOAT, TOWN, way, .122, .140, HIP[1] + .012, low, 6, 31 + way, spread=.064, uneven=.120)
+    f.tube([(x, y, z, a, b) for x, y, z, a, b in trunk(.534, .574, .062)], 18, SURCOAT, HIPS, HIDE, LEATHER, .8, dense=1, shut=(False, False), bend=bends)
     f.orb((.126, .554, 0), (.008, .021, .020), SURCOAT, HIPS, RAW, METAL, sides=8, rows=5, tone=GILT)
     # Or only a band of it from the shoulder to the hip.
-    f.tube([(.082, .812, .078, .009, .028), (.134, .770, .056, .009, .034), (.153, .705, .020, .009, .038), (.141, .645, -.020, .009, .038), (.118, .600, -.058, .009, .036), (.094, .560, -.090, .009, .032)], 6, SASH, CHEST, TOWN, CLOTH, front=(1, 0, 0))
-    f.tube([(-.082, .812, .078, .009, .028), (-.112, .770, .056, .009, .034), (-.116, .705, .020, .009, .038), (-.110, .645, -.020, .009, .038), (-.100, .600, -.058, .009, .036), (-.084, .560, -.090, .009, .032)], 6, SASH, CHEST, TOWN, CLOTH, front=(1, 0, 0))
+    f.tube([(.082, .812, .078, .009, .028), (.134, .770, .056, .009, .034), (.153, .705, .020, .009, .038), (.141, .645, -.020, .009, .038), (.118, .600, -.058, .009, .036), (.094, .560, -.090, .009, .032)], 6, SASH, CHEST, TOWN, CLOTH, tone=lambda p, s: .80 - .30 * (np.sin(s * 23) > .3), front=(1, 0, 0), wave=lambda a, s: 1 + .28 * np.sin(s * 31 + 2 * np.sign(np.sin(a))))
+    f.tube([(-.082, .812, .078, .009, .028), (-.112, .770, .056, .009, .034), (-.116, .705, .020, .009, .038), (-.110, .645, -.020, .009, .038), (-.100, .600, -.058, .009, .036), (-.084, .560, -.090, .009, .032)], 6, SASH, CHEST, TOWN, CLOTH, tone=lambda p, s: .80 - .30 * (np.sin(s * 23) > .3), front=(1, 0, 0), wave=lambda a, s: 1 + .28 * np.sin(s * 31 + 2 * np.sign(np.sin(a))))
     for piece, more in ((QUILTED, .021), (MAILED, .027)):
         belt(f, piece, more)
-    cloak(f, MANTLE, TOWN, .090, tone=.90, wide=.235)
-    f.tube([(-.014, .846, 0, .078, .098), (-.010, .826, 0, .106, .142), (-.010, .796, 0, .108, .150), (-.008, .776, 0, .092, .134)], 16, MANTLE, CHEST, RAW, FUR, rgb(74, 64, 58), shut=(False, False), thin=True, wave=lambda a, s: 1 + .05 * np.cos(a * 11))
+    cloak(f, MANTLE, TOWN, .070, tone=.80, wide=.235, torn=.150)
+    f.tube([(-.014, .846, 0, .078, .098), (-.010, .826, 0, .106, .142), (-.010, .796, 0, .108, .150), (-.008, .776, 0, .092, .134)], 16, MANTLE, CHEST, RAW, FUR, rgb(52, 46, 44), shut=(False, False), thin=True, jag=.030, beat=.007, wave=lambda a, s: 1 + .09 * np.cos(a * 11))
 
 
 def weapons(f):
@@ -144,10 +150,12 @@ def weapons(f):
         f.rod(at(-grip), at(.034), .0085, piece, TOOL, RAW, LEATHER, GRIP, .0095)
         f.orb(at(-grip - .012), (.015, .015, .011), piece, TOOL, RAW, METAL, sides=8, rows=6, tone=GILT)
         f.tube([(*at(.046, -guard), .006, .006), (*at(.038, -guard * .5), .007, .007), (*at(.036), .010, .010), (*at(.038, guard * .5), .007, .007), (*at(.046, guard), .006, .006)], 6, piece, TOOL, RAW, METAL, GILT, dense=1, front=(0, 1, 0))
-        f.tube([(*at(.040), wide, .0055), (*at(long * .55), wide * .84, .0050), (*at(long * .90), wide * .60, .0040), (*at(long), .001, .001)], 6, piece, TOOL, RAW, METAL, BLADE, dense=1, shut=(True, False))
+        # Notched by what it met, and broader before its point.
+        f.tube([(*at(k * long + .040 * (1 - k), .004 * (i % 3 - 1)), wide * w, .0055 * (1 - .4 * k)) for i, (k, w) in enumerate(zip([0, .16, .20, .24, .44, .47, .50, .70, .84, 1], [.95, .95, .62, .98, .90, .60, .95, .92, 1.15, .03]))], 4, piece, TOOL, RAW, METAL, BLADE, dense=1, shut=(True, False))
     blade(SWORD, .055, .560, .0200, .070)
     blade(GREATSWORD, .150, .790, .0250, .100)
     f.rod(at(-.09), at(.300), .0095, MACE, TOOL, RAW, WOOD, GRIP)
+    spike(f, at(.36), at(.47), .014, MACE, TOOL)
     for k in range(6):
         t = k * np.pi / 3
         o = V([np.cos(t), 0, np.sin(t)])
@@ -155,11 +163,13 @@ def weapons(f):
         g = V([[c + o * r + V([0, h, 0]) for r, h in zip((.006, w), (h0, h1))] for w, h0, h1 in ((.008, -.050, -.050), (.050, -.020, -.012), (.046, .018, .024), (.008, .056, .056))])
         f.sheet(g, MACE, TOOL, STEEL, METAL, 1.0, thick=.006, toward=c + np.cross(o, [0, 1.0, 0]) * 3)
     # Five paces of ash with a long narrow point.
-    f.rod(at(-.42), at(1.36), .0094, PIKE, TOOL, RAW, WOOD, rgb(112, 84, 56), .0072)
+    f.rod(at(-.42), at(1.36), .0094, PIKE, TOOL, RAW, WOOD, rgb(62, 48, 36), .0072)
     f.tube([(*at(1.18, .008), .003, .004), (*at(1.35, .008), .003, .004)], 4, PIKE, TOOL, STEEL, METAL, .8, dense=1) if f.near else None
-    f.tube([(*at(1.34), .010, .010), (*at(1.375), .007, .010), (*at(1.395), .005, .021), (*at(1.44), .003, .013), (*at(1.515), .001, .001)], 6, PIKE, TOOL, RAW, METAL, BLADE, dense=1)
+    f.tube([(*at(1.34), .010, .012), (*at(1.40), .005, .026), (*at(1.44), .004, .015), (*at(1.56), .001, .001)], 6, PIKE, TOOL, RAW, METAL, BLADE, dense=1)
+    for k in (1, -1):
+        spike(f, at(1.41, 0, k * .012), at(1.345, 0, k * .062), .009, PIKE, TOOL, sides=4)
     # Held as a tool is, its stock up along the hand, the bow across the far end.
-    f.tube([(*at(-.155), .021, .010), (*at(-.090), .017, .012), (*at(.040), .013, .012), (*at(.300), .012, .011)], 7, CROSSBOW, TOOL, RAW, WOOD, rgb(104, 68, 42), dense=1)
+    f.tube([(*at(-.155), .021, .010), (*at(-.090), .017, .012), (*at(.040), .013, .012), (*at(.300), .012, .011)], 7, CROSSBOW, TOOL, RAW, WOOD, rgb(64, 46, 32), dense=1)
     bow = [(.232, -.205), (.268, -.135), (.292, -.060), (.298, 0), (.292, .060), (.268, .135), (.232, .205)]
     f.tube([(*at(a, .010, c), .009 - .020 * abs(c), .0075) for a, c in bow], 6, CROSSBOW, TOOL, STEEL, METAL, .8, front=(1, 0, 0))
     f.tube([(*at(.232, .012, -.205), .0022, .0022), (*at(.120, .014, 0), .0022, .0022), (*at(.232, .012, .205), .0022, .0022)], 4, CROSSBOW, TOOL, RAW, CLOTH, rgb(196, 186, 156), dense=1)
@@ -179,10 +189,12 @@ def shields(f):
     lx, ly, lz = x, y, -z - .034
 
     def field(p, u, w):
-        """Parted down the middle in the town's colour and sable, with a gilt cross."""
-        cross = (np.abs(u) < .012) | (np.abs(w - .045) < .012)
-        dye = np.where(cross, RAW, np.where(u > 0, TOWN, RAW))
-        tone = np.where(cross[:, None], GILT, np.where((u > 0)[:, None], V([1.0, 1.0, 1.0]), SABLE * 1.7))
+        """Boards, some still in the town's colour and some black, split along their seams and raked by claws."""
+        seam = np.abs((u * 18.5 + .5) % 1 - .5) < .10
+        claw = (np.abs((w + u * .55 - .010) * 24 % 1 - .5) < .13) & (np.abs(w - .010) < .062) & (np.abs(u) < .075)
+        bare = seam | claw
+        dye = np.where(bare | (u <= -.028), RAW, TOWN)
+        tone = np.where(bare[:, None], SOOT * 1.4, np.where((u > -.028)[:, None], V([.92, .92, .92]), SABLE * 1.7))
         return dye, tone
     outline = [(-.110, .140), (-.055, .152), (0, .155), (.055, .152), (.110, .140), (.114, .040), (.096, -.050), (.060, -.130), (0, -.200), (-.060, -.130), (-.096, -.050), (-.114, .040)]
     o = V(outline)
@@ -207,12 +219,16 @@ def shields(f):
     mid = np.repeat(p[t].mean(1), 3, 0)
     dye, tone = field(mid, mid[:, 0] - lx, mid[:, 1] - ly)
     f.add(p[q], np.arange(len(q)).reshape(-1, 3), HEATER, SHIELD, dye, CLOTH, tone)
-    f.add(p + [0, 0, .010], t[:, ::-1], HEATER, SHIELD, RAW, WOOD, rgb(92, 66, 44))
+    f.add(p + [0, 0, .010], t[:, ::-1], HEATER, SHIELD, RAW, WOOD, rgb(46, 36, 28))
     ring = V([(lx + a, ly + b, lz - .004) for a, b in outline + [outline[0]]])
-    f.tube([(*c, .0085, .0085) for c in ring], 5, HEATER, SHIELD, STEEL, METAL, .95, dense=1, shut=(False, False), front=(0, 0, 1))
+    f.tube([(*c, .0085, .0085) for c in ring], 5, HEATER, SHIELD, STEEL, METAL, .8, dense=1, shut=(False, False), front=(0, 0, 1), beat=.004)
+    for i, (a, b) in enumerate(outline):
+        q = V([a, b]) / np.hypot(a, b)
+        spike(f, (lx + a, ly + b, lz - .004), (lx + a + q[0] * .036, ly + b + q[1] * .036, lz - .016), .012, HEATER, SHIELD, sides=4)
+    spike(f, (lx, ly + .010, lz - .036), (lx, ly + .010, lz - .100), .022, HEATER, SHIELD, sides=6)
     # The great shield a crossbowman carries on the back and loads behind.
     m = 7 if f.near else 3
-    g = V([[(-.146 - .034 * np.cos(u * 1.35) - .014 * (abs(u) < .2), .900 - .640 * s_, u * .160) for u in np.linspace(-1, 1, m)] for s_ in np.linspace(0, 1, m)])
+    g = V([[(-.146 - .034 * np.cos(u * 1.35) - .014 * (abs(u) < .2), .900 - .640 * s_ + (.034 * np.cos(u * 7 + 1) if s_ in (0, 1) else 0), u * .160) for u in np.linspace(-1, 1, m)] for s_ in np.linspace(0, 1, m)])
     f.sheet(g, PAVISE, CHEST, TOWN, WOOD, .92, thick=.014, toward=(1, .6, 0))
     f.tube([(-.196, .900, 0, .008, .026), (-.198, .600, 0, .010, .028), (-.196, .262, 0, .008, .026)], 6, PAVISE, CHEST, RAW, WOOD, SABLE * 2.0, dense=1)
     for s_ in (.780, .420):

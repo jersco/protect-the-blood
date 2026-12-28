@@ -7,8 +7,10 @@ import sys
 
 import numpy as np
 
-from folk import (ALWAYS, CHEST, CLOAK, CLOTH, FLESH, FUR, HAND, HEAD, HIDE, HIP, HIPS, LARM, LEATHER, LFORE, MAIN, METAL, ONE, OTHER, RARM, RAW, RFORE, SKIRT, STEEL, STRANDS, TOOL, TOWN, WOOD, WRAPPED, Folk, bends, blouse,
-                  body, over, sleeves, trunk)
+from folk import (ALWAYS, CHEST, CLOAK, CLOTH, FLESH, FUR, HAND, HEAD, HIDE, HIP, HIPS, LARM, LEATHER, LFORE, MAIN, METAL,
+                  ONE, OTHER, RARM, RAW, RFORE, SKIRT, STEEL, TOOL, TOWN, WOOD, WRAPPED, Folk, bends, blouse, body, over,
+                  trunk)
+from iron import lame, spike
 from life import V, rgb, step
 
 # A dye and stuffs that only they have: the colour of their craft, what shines by itself, cloth that smoulders at its hem,
@@ -32,7 +34,7 @@ def robe(f):
     f.tube(blouse(.474, .826, .018), 20, ROBE, HIPS, MAIN, CLOTH, bend=bends, shut=(False, False), folds='coat', deep=1.1, shade=24)
     n, m = (32, 8) if f.near else (12, 4)
     a = np.linspace(0, 2 * np.pi, n + 1)
-    tear = torn(n + 1, 3, .055)
+    tear = torn(n + 1, 3, .110)
     tear[-1] = tear[0]
     g, flow, tone = np.zeros((m, n + 1, 3)), np.zeros((m, n + 1)), np.ones((m, n + 1))
     for i, s in enumerate(np.linspace(0, 1, m)):
@@ -42,6 +44,14 @@ def robe(f):
         flow[i] = s
         tone[i] = (1 - .20 * s ** .6 * (1 - np.cos(a * 7 + .6 * np.sin(a * 2)))) * (1 - .4 * s ** 5)
     f.sheet(g, ROBE, SKIRT, MAIN, CLOTH, tone, flow=flow, toward=(0, .3, 0))
+    # Ribs that are not theirs, bound over the breast, and an iron spike on each shoulder.
+    for z in (1, -1):
+        for i, y in enumerate((.765, .728, .691, .654)):
+            a = np.linspace(.12, 1.25, 5)
+            q, p = .124 - .005 * abs(i - 1), .144 - .008 * abs(i - 1)
+            f.tube([(np.cos(x) * q + .012, y + .020 * np.sin(x * 2) - .012 * k, z * np.sin(x) * p, .0075 - .001 * k, .0075 - .001 * k) for k, x in enumerate(a)], 5, ROBE, HIPS, RAW, FLESH, BONE * .62, dense=1, bend=bends)
+        lame(f, z, ROBE, RARM if z > 0 else LARM, .842, .822, .020, .098, .040, 1.6, lift=.030, jag=.020, tone=.55, seed=5 + int(z))
+        spike(f, (0, .836, z * .136), (-.016, .920, z * .178), .014, ROBE, RARM if z > 0 else LARM)
     # A broad belt with a buckle, and the ends of it.
     f.tube([(x, y, z, p, q) for x, y, z, p, q in trunk(.532, .586, .036)], 14, ROBE, HIPS, HIDE, LEATHER, dense=1, shut=(False, False), bend=bends)
     f.orb((.098, .560, 0), (.008, .022, .020), ROBE, HIPS, RAW, METAL, sides=8, rows=5, tone=GILT)
@@ -184,9 +194,9 @@ def signs(f):
         horn(f, [(.010, .990, s * .058), (-.020, 1.040, s * .108), (-.060, 1.050, s * .150), (-.085, 1.000, s * .172), (-.060, .945, s * .176), (-.015, .930, s * .164)], .026, HORNS, HEAD, rgb(58, 46, 42))
     # The shield: an iron collar, plates on the shoulders that stand up, a plate on the chest, all with runes.
     for z, arm in ((1, RARM), (-1, LARM)):
-        for i, (y, w, r) in enumerate(((.820, .126, .086), (.784, .140, .074), (.750, .144, .062))):
-            f.orb((-.002, y, z * w), (r, .040, r * .92), PLATES, arm, STEEL, RUNED if i == 0 else METAL, sides=12, rows=8, tone=1 - .08 * i, bone2=CHEST, w=.45, shape=lambda d: np.where(d[:, 1] > -.3, 1.0, .72), up=(0, 1, z * .55))
-        horn(f, [(-.004, .842, z * .130), (-.012, .905, z * .158), (-.020, .975, z * .166)], .020, PLATES, CHEST, IRON * 1.5, METAL)
+        for i in range(3):
+            lame(f, z, PLATES, arm, .862 - .030 * i, .838 - .034 * i, .024, .132 - .014 * i, .036, 1.8, lift=.060 if i == 0 else .014, jag=.020, tone=.72, seed=61 + i, stuff=RUNED if i == 0 else METAL)
+        horn(f, [(-.004, .842, z * .130), (-.012, .905, z * .168), (-.020, .985, z * .170), (-.012, 1.040, z * .140)], .020, PLATES, CHEST, IRON * 1.2, METAL)
     f.tube([(.004, .600, 0, .092, .106), (.013, .660, 0, .110, .124), (.019, .720, 0, .122, .142), (.008, .780, 0, .108, .136), (-.002, .814, 0, .086, .112)], 16, PLATES, HIPS, STEEL, RUNED, bend=bends, shut=(False, False), wave=lambda a, s: 1 + .12 * np.maximum(np.cos(a), 0) ** 6)
     f.tube([(-.004, .812, 0, .092, .116), (-.012, .862, 0, .096, .110), (-.028, .920, 0, .116, .124)], 14, PLATES, CHEST, STEEL, METAL, .9, dense=1, shut=(False, False), thin=True)
     # The dead: a stag's antlers, a collar of bones and heads at the belt.
@@ -220,8 +230,8 @@ def mage(f):
     wide_sleeves(f)
     cowl(f)
     dark(f)
-    tatters(f, TATTERS, OTHER, CLOTH, .050, .205, .130, 11)
-    tatters(f, BURNT, OTHER, SMOULDER, .050, .215, .170, 23)
+    tatters(f, TATTERS, OTHER, CLOTH, .040, .205, .210, 11)
+    tatters(f, BURNT, OTHER, SMOULDER, .040, .215, .230, 23)
     stole(f)
     staffs(f)
     signs(f)

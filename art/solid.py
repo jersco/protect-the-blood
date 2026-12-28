@@ -21,6 +21,8 @@ import fewer
 import mats
 import roster
 import sculpt
+import banners
+import undergrowth
 import woods
 
 np.seterr(all='ignore')
@@ -34,7 +36,7 @@ GRAIN = ('sprouts', 'wheat', 'wheat_green')
 FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hexfire', 'hexcore', 'blood') + ('rock_black', 'char', 'ember', 'ash', 'moor', 'scales')
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
          'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury',
-         'sanctum', 'gloom', 'clutter', 'hearth', 'bench')
+         'sanctum', 'gloom', 'clutter', 'hearth', 'bench', 'stump', 'pit', 'fish', 'banner')
 # Of leaves: each is made four times, from near to far, and turned about as it stands, so that no side of it is the sunny one.
 WOODS = ('tree', 'bush', 'berry', 'berry_picked', 'dead')
 # The same of blades: thin, and every one of them meant.
@@ -45,10 +47,10 @@ MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barr
         'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140),
         'smelter': (3000, 240), 'smithy': (3000, 240), 'orchard': (4500, 340), 'piggery': (3000, 240), 'bakery': (3000, 240),
         'granary': (3000, 240), 'market': (4500, 360), 'armoury': (3000, 240), 'sanctum': (5200, 420),
-        'gloom': (1600, 220), 'clutter': (520, 90), 'hearth': (2600, 260), 'bench': (420, 60)}
+        'gloom': (1600, 220), 'clutter': (520, 90), 'hearth': (2600, 260), 'bench': (420, 60), 'stump': (260, 60), 'pit': (900, 160), 'fish': (180, 60), 'banner': (900, 170)}
 # What lies low and has no large faces: how far its corners may move, in tiles, and the pixels a part of it must show, for the
 # shape between near and far and for the one from afar.
-LOW = {'hearth': ((0.012, 12), (0.028, 30)), 'bench': ((0.012, 12), (0.030, 30)), 'stump': ((0.010, 12), (0.030, 40)),
+LOW = {'hearth': ((0.018, 20), (0.036, 50)), 'bench': ((0.012, 12), (0.030, 30)), 'stump': ((0.010, 12), (0.030, 40)),
        'pit': ((0.014, 12), (0.040, 60)), 'fish': ((0.004, 1), (0.010, 1)), 'banner': ((0.005, 1), (0.011, 1))}
 # How deep what stands on the ground goes into it, in tiles, so that slopes show no gap; and what is so low that its foot would show.
 DEEP, SHALLOW = -0.30, -0.035
@@ -454,8 +456,16 @@ WOOD.update({'bush.%d' % i: lambda level, i=i: woods.bush(i + 3, 0.17, level) fo
 WOOD.update({'berry.%d' % i: lambda level, i=i: woods.bush(i + 7, 0.24, level, True) for i in range(2)})
 WOOD.update({'berry_picked.%d' % i: lambda level, i=i: woods.bush(i + 7, 0.24, level) for i in range(2)})
 WOOD.update({'dead.%d' % i: lambda level, i=i: roster._grown(sculpt.dead(i, level)) for i in range(sculpt.DEAD)})
+WOOD.update({'%s.%d' % (kind, i): lambda level, i=i, make=make: make(i, level)
+             for kind, many, make in (('grass', 5, undergrowth.grass), ('bloom', 3, undergrowth.bloom), ('heather', 2, undergrowth.heather), ('tuft', 3, undergrowth.tuft))
+             for i in range(many)})
+WOOD.update({'reeds': undergrowth.reeds, 'leaf': undergrowth.leaf})
 for name, make in WOOD.items():
     THINGS[name] = roster.Thing(name, lambda make=make: make(0), (1.3, 2.8, 3.0, 0.85))
+# What the sheet has as a picture is another model here.
+for kind, many, make in (('stump', 3, undergrowth.stump), ('pit', 2, undergrowth.pit), ('fish', 4, undergrowth.fish), ('banner', 3, banners.banner)):
+    for i in range(many):
+        THINGS['%s.%d' % (kind, i)] = roster.Thing('%s.%d' % (kind, i), lambda i=i, make=make: make(i), (1.0, 1.0, 1.0, 1.0))
 # The same shape as another, in another stone.
 SAME = {'hall_sand.%d' % a: 'hall.%d' % a for a in roster.AGES}
 

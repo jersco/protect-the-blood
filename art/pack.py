@@ -11,7 +11,6 @@ import time
 import numpy as np
 from PIL import Image, ImageFilter
 
-import banners
 import flat
 import job
 import mats
@@ -252,7 +251,7 @@ def flats(cells, library, bare):
         cells.put(name, shine(rgb), a, ax, ay)
     for name, (rgb, a) in flat.air().items():
         cells.put(name, rgb, a, flat.AX, flat.AY - (30 if name.startswith('arrow') else 0), grade=False)
-    for name, (rgb, a, ax, ay) in (*banners.cells().items(), *meadow.cells().items()):
+    for name, (rgb, a, ax, ay) in meadow.cells().items():
         cells.put(name, rgb, a, ax, ay, grade=False)
 
 

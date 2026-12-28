@@ -1,6 +1,5 @@
 """Writes sheet.blood: where each picture is in the sheet, as functions, so that nothing is named by a word at run
 time."""
-import banners
 import flat
 import meadow
 import roster
@@ -63,7 +62,7 @@ def table(places, wide, high):
                '/// Points of the world to a pixel of the sheet.', 'pub const SHEET_PX: f32 = %.8ff32' % (48.0 / flat.TILE)]
     t.run('tree_cut', ['tree.%d' % i for i in range(10)])
     for kind, many in (('gold', 4), ('stone', 4), ('mist', 2), ('crag', 3), ('bush', 3), ('sheep', 2), ('cow', 2),
-                       ('smoke', 4), ('arrow', 4)):
+                       ('smoke', 4)):
         t.run('%s_cut' % kind, ['%s.%d' % (kind, i) for i in range(many)])
     for kind, many, what in (('peak', len(roster.PEAKS), 'A mountain for a square of the land: 0 and 1 for 2 tiles a side, 2 and 3 for 3,\n'
                               '/// 4 and 5 for 4, 6 a long crest and 7 a bare shoulder, both for 4 and laid across the screen; they overlap\n'
@@ -107,9 +106,6 @@ def table(places, wide, high):
     t.one('shrine_cut', 'shrine')
     t.one('shrine_own_cut', 'shrine.own')
     t.one('shrine_lit_cut', 'shrine.night')
-    t.one('banner_pole_cut', 'banner.pole', 'The banner over a company, back to front: its pole, its cloth in grey for the town\'s colour, and its hem and sign.')
-    t.one('banner_own_cut', 'banner.own')
-    t.run('banner_sign_cut', ['banner.' + k for k in banners.SIGNS], 'Crossed spears, a bow, a horseshoe.')
     t.run('grass_cut', ['grass.%d' % i for i in range(meadow.SEVERAL['grass'])], 'A clump of tall grass.')
     t.run('bloom_cut', ['bloom.%d' % i for i in range(meadow.SEVERAL['bloom'])], 'The same in flower: white, yellow, violet.')
     t.run('heather_cut', ['heather.%d' % i for i in range(meadow.SEVERAL['heather'])])

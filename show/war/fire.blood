@@ -9,7 +9,7 @@ fn Field.lets_fly(mut s: Field, i: u64, clock: f64) {
     let (x, y) = (s.bodies[i].x, s.bodies[i].y)
     s.sounds(.Throws, x, y)
     let far = std.f32.sqrt((to_x - x) * (to_x - x) + (to_y - y) * (to_y - y))
-    s.balls.push(Ball { flight: lobbed(osmosis.Vec3.new(x * TILE_M, y * TILE_M, me.is.lift / 19.0 * BODY_LONG + 1.9), osmosis.Vec3.new(to_x * TILE_M, to_y * TILE_M, 0.2), clock, 0.50 + far * 0.115), reach, side: me.is.side, fight: me.is.fight })
+    s.balls.push(Ball { flight: lobbed(osmosis.Vec3.new(x * TILE_M, y * TILE_M, me.is.lift / 19.0 * BODY_LONG + 1.9), osmosis.Vec3.new(to_x * TILE_M, to_y * TILE_M, 0.2), clock, 0.50 + far * 0.115), reach, side: me.is.side, fight: me.is.fight, great: s.greatly(i, NOW_AND_THEN) })
 }
 
 /// What has come to where it was thrown bursts.
@@ -17,16 +17,24 @@ fn Field.balls_burst(mut s: Field, clock: f64) {
     let there: Vec<Ball> = [b for b in s.balls if b.flight.there(clock)]
     if there.len() == 0u64 { return }
     s.balls.retain { b => !b.flight.there(clock) }
-    for b in there { let at = b.flight.place(clock); s.bursts(at.x / TILE_M, at.y / TILE_M, b.reach, 8.5, b.fight, b.side, clock) }
+    for b in there { let at = b.flight.place(clock); s.bursts(at.x / TILE_M, at.y / TILE_M, b, clock) }
     s.buries()
 }
 
-/// Fire bursts there and throws all about it: whoever the rules have felled is dead, the rest get up again. `side` threw it.
-fn Field.bursts(mut s: Field, x: f32, y: f32, reach: f32, hard: f32, fight: u64, side: u64, clock: f64) {
-    s.gore.blasts(x, y, reach, clock)
-    s.sounds(.Bursts, x, y, reach)
-    s.lights(x, y, reach)
-    let burst = osmosis.Burst { at: osmosis.Vec3.new(x * TILE_M, y * TILE_M, 0.1), reach: reach * TILE_M * 1.35, hard }
+/// How hard a great one throws those in the middle of it, in metres a second.
+priv const THROWS: f32 = 8.5
+/// How much of the picture of a great one the others make.
+priv const SMALLER: f32 = 0.60
+
+/// Fire bursts there. Those about it are driven back or go down where they are, and whoever the rules have felled burns; a
+/// great one throws one or two of them through the air, and what lay there with them.
+fn Field.bursts(mut s: Field, x: f32, y: f32, b: Ball, clock: f64) {
+    let (reach, fight, side) = (b.reach, b.fight, b.side)
+    let seen = if b.great { reach } else { reach * SMALLER }
+    s.gore.blasts(x, y, seen, clock)
+    s.sounds(.Bursts, x, y, seen)
+    s.lights(x, y, seen)
+    let burst = osmosis.Burst { at: osmosis.Vec3.new(x * TILE_M, y * TILE_M, 0.1), reach: reach * TILE_M * 1.35, hard: THROWS }
     let hit: Vec<u64> = []
     for k in 0..s.all.len() {
         let o = s.all[k]
@@ -35,17 +43,23 @@ fn Field.bursts(mut s: Field, x: f32, y: f32, reach: f32, hard: f32, fight: u64,
         if dx * dx + dy * dy < reach * reach { hit.push(o.is.key) }
     }
     if hit.len() > 0u64 { s.meets(fight, clock) }
+    let fly = s.nearest_of(hit, x, y, if b.great { 1u64 + s.throws() % 2u64 } else { 0u64 })
     for key in hit {
         let .Some(k) = s.has(key) else { continue }
         s.dies_instead(k)
+        // Who falls instead of another has their number.
+        let flies = fly.contains(key)
         let (dx, dy) = unit_of(s.bodies[k].x - x, s.bodies[k].y - y)
         if s.all[k].doomed > 0.0 {
             if !(s.all[k].is.who is .Beast(.Dead)) { s.gore.bleeds(s.bodies[k].x, s.bodies[k].y, 1.0, dx, dy, 2.2, 16u64); s.gore.mists(s.bodies[k].x, s.bodies[k].y, 1.0, dx, dy, 14.0, clock) }
-            // In the middle of it nobody is left whole; at its rim they catch fire.
             let off = std.f32.sqrt((s.bodies[k].x - x) * (s.bodies[k].x - x) + (s.bodies[k].y - y) * (s.bodies[k].y - y)) / reach
-            s.falls(k, dx, dy, hard * (1.12 - 0.62 * off), .Fire, clock, .Some(burst))
-        } else { s.hurts(k, 0.34, clock); s.topples(k, dx, dy, hard, .Some(burst), clock) }
+            if flies { s.falls(k, dx, dy, THROWS * (1.12 - 0.62 * off), .Fire, clock, true, .Some(burst)) } else { s.falls(k, dx, dy, 2.8 - 1.0 * off, .Fire, clock) }
+        } else {
+            s.hurts(k, 0.34, clock)
+            if flies { s.topples(k, dx, dy, THROWS, .Some(burst), clock) } else if s.chance() < 0.40 { s.topples(k, dx, dy, 2.4, .None, clock) } else { s.staggers(k, dx, dy, 1.8, clock) }
+        }
     }
+    if !b.great { return }
     // What lies there flies up again.
     s.gore.litter.blown(burst)
     for n in 0..s.fallen.len() {
@@ -54,8 +68,26 @@ fn Field.bursts(mut s: Field, x: f32, y: f32, reach: f32, hard: f32, fight: u64,
     }
 }
 
+/// So many of these who stand nearest to a place.
+priv fn Field.nearest_of(s: Field, some: Vec<u64>, x: f32, y: f32, many: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    while out.len() < many && out.len() < some.len() {
+        let best: Option<(f32, u64)> = .None
+        for key in some {
+            let .Some(k) = s.has(key) else { continue }
+            let (dx, dy) = (s.bodies[k].x - x, s.bodies[k].y - y)
+            let far = dx * dx + dy * dy
+            if out.contains(key) || best is .Some((least, _)) && least <= far { continue }
+            best = .Some((far, key))
+        }
+        let .Some((_, key)) = best else { break }
+        out.push(key)
+    }
+    out
+}
+
 /// Fire that is thrown there from afar and comes at `when`: only for trying things out.
-pub fn Field.sets_off(mut s: Field, x: f32, y: f32, reach: f32, when: f64) { s.balls.push(Ball { flight: lobbed(osmosis.Vec3.new((x - 6.0) * TILE_M, (y + 6.0) * TILE_M, 1.9), osmosis.Vec3.new(x * TILE_M, y * TILE_M, 0.1), when - 1.7, 1.7), reach, side: 9u64, fight: 0u64 }) }
+pub fn Field.sets_off(mut s: Field, x: f32, y: f32, reach: f32, when: f64) { s.balls.push(Ball { flight: lobbed(osmosis.Vec3.new((x - 6.0) * TILE_M, (y + 6.0) * TILE_M, 1.9), osmosis.Vec3.new(x * TILE_M, y * TILE_M, 0.1), when - 1.7, 1.7), reach, side: 9u64, fight: 0u64, great: true }) }
 
 /// What burns as it flies lets go of sparks and smoke all along its way.
 fn Field.balls_shed(mut s: Field, clock: f64, secs: f32) {

@@ -1,0 +1,301 @@
+/// The beasts on foot, picture by picture. A herd keeps together about its home: it grazes, looks up, walks on in curves
+/// and runs as one from whoever frightens it. Every one of them goes round what is solid (solid.blood) and the others, turns
+/// only as it goes, and walks out when something is built where it stands. Places and ways are in tiles.
+namespace realm.show
+
+@derive(Copy, Eq)
+priv enum Urge { Grazes, Looks, Walks }
+
+/// One beast.
+pub struct Animal {
+    pub key: u64
+    pub kind: realm.scene.Creature
+    pub x: f32
+    pub y: f32
+    priv vx: f32 = 0.0
+    priv vy: f32 = 0.0
+    /// The way it looks, as an angle over the tiles from the x axis; its pace in tiles a second; how far its legs have gone.
+    pub way: f32 = 0.0
+    pub pace: f32 = 0.0
+    steps: f32 = 0.0
+    head: f32 = 0.0
+    doing: Urge = .Grazes
+    left: f32 = 0.0
+    priv goal_x: f32 = 0.0
+    priv goal_y: f32 = 0.0
+    /// To which side it last went round something, how long it has not come on, and how long it must still think.
+    priv side: f32 = 1.0
+    priv stuck: f32 = 0.0
+    priv seed: f32 = 0.0
+    priv tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+}
+
+/// One herd: where it is at home, where it is gathered now, what it keeps clear of, and whether it runs.
+priv struct Flock {
+    tile: u64
+    home: (f32, f32)
+    at: (f32, f32)
+    range: f32
+    next: f32 = 0.0
+    fear: f32 = 0.0
+    from: (f32, f32)
+    blocks: life.Blocks
+    /// The herds near enough for theirs and these to be in each other's way.
+    near: Vec<u32> = []
+    all: Vec<Animal> = []
+}
+
+/// Somebody a beast keeps away from: where, and how near is too near.
+@derive(Copy)
+pub struct Fright { pub x: f32, pub y: f32, pub near: f32 }
+
+pub struct Roaming {
+    flocks: Vec<Flock> = []
+    pub frights: Vec<Fright> = []
+    at: f64 = 0.0
+    dice: u64 = 1
+}
+
+/// How far about its home a herd can go.
+priv const ABOUT: u64 = 9u64
+
+priv fn Roaming.chance(mut r: Roaming) -> f32 {
+    r.dice = r.dice.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+    ((r.dice >> 33u64) % 10007u64).to_f32() / 10007.0
+}
+
+/// Takes over who lives there now: those who were there stay where they are, and what is solid is looked at anew.
+pub fn Roaming.meet(mut r: Roaming, all: Vec<Grazer>, solid: Solid) {
+    let was = std.mem.replace(mut r.flocks, [])
+    for d in all {
+        if r.flocks.len() == 0u64 || r.flocks[r.flocks.len() - 1u64].tile != d.flock || r.flocks[r.flocks.len() - 1u64].all[0u64].key / 8u64 != d.key / 8u64 {
+            r.flocks.push(Flock { tile: d.flock, home: (d.home_x, d.home_y), at: (d.home_x, d.home_y), range: d.range, next: 20.0 * r.chance(), from: (d.home_x, d.home_y), blocks: solid.blocks(d.home_x.to_u64(), d.home_y.to_u64(), ABOUT) })
+        }
+        let k = r.flocks.len() - 1u64
+        let one = Animal { key: d.key, kind: d.kind, x: d.x, y: d.y, way: d.seed * 6.2831853, left: 6.0 * r.chance(), seed: d.seed, tint: d.tint }
+        let found = false
+        for f in was {
+            if f.tile != d.flock { continue }
+            for b in f.all {
+                if b.key != d.key { continue }
+                found = true
+                one = Animal { key: b.key, kind: b.kind, x: b.x, y: b.y, vx: b.vx, vy: b.vy, way: b.way, pace: b.pace, steps: b.steps, head: b.head, doing: b.doing, left: b.left, goal_x: b.goal_x, goal_y: b.goal_y, side: b.side, stuck: b.stuck, seed: b.seed, tint: d.tint }
+            }
+            r.flocks[k].at = f.at
+            r.flocks[k].fear = f.fear
+            r.flocks[k].from = f.from
+        }
+        // Nobody starts in a house or a pond.
+        if !found && shut_at(r.flocks[k].blocks, one.x, one.y) {
+            if way_out(r.flocks[k].blocks, one.x, one.y) is .Some((x, y)) { one.x = x; one.y = y }
+        }
+        r.flocks[k].all.push(move one)
+    }
+    for k in 0..r.flocks.len() {
+        let (x, y) = r.flocks[k].home
+        let near: Vec<u32> = [j.to_u32() for j in 0..r.flocks.len() if j != k && std.f32.abs(r.flocks[j].home.0 - x) < 7.0 && std.f32.abs(r.flocks[j].home.1 - y) < 7.0]
+        r.flocks[k].near = near
+    }
+}
+
+priv fn shut_at(b: life.Blocks, x: f32, y: f32) -> bool {
+    if b.at(std.f32.floor(x + 0.5).to_i64(), std.f32.floor(y + 0.5).to_i64()) { return true }
+    for (px, py, thick) in b.posts { if (x - px) * (x - px) + (y - py) * (y - py) < thick * thick { return true } }
+    false
+}
+
+/// The nearest open place to somebody who stands in something.
+priv fn way_out(b: life.Blocks, x: f32, y: f32) -> Option<(f32, f32)> {
+    for ring in 1..24u64 {
+        for k in 0..16u64 {
+            let a = k.to_f32() * 0.39269908
+            let (px, py) = (x + std.f32.cos(a) * ring.to_f32() * 0.4, y + std.f32.sin(a) * ring.to_f32() * 0.4)
+            if !shut_at(b, px, py) { return .Some((px, py)) }
+        }
+    }
+    .None
+}
+
+/// An angle brought within half a turn of nothing.
+priv fn half_turn(a: f32) -> f32 { a - 6.2831853 * std.f32.floor(a / 6.2831853 + 0.5) }
+
+/// Everybody in the herds near enough to be `seen` moves on to `clock`.
+pub fn Roaming.goes_on(mut r: Roaming, clock: f64, seen: |f32, f32| -> bool) {
+    let secs = std.f64.clamp(clock - r.at, 0.0, 0.1).to_f32()
+    r.at = clock
+    if secs <= 0.0 { return }
+    for k in 0..r.flocks.len() {
+        if !seen(r.flocks[k].home.0, r.flocks[k].home.1) { continue }
+        r.herds(k, secs)
+    }
+}
+
+/// The herd as one: frightened, or going somewhere else.
+priv fn Roaming.herds(mut r: Roaming, k: u64, secs: f32) {
+    let f = r.flocks[k].home
+    let scared: Option<(f32, f32)> = for w in r.frights {
+        if std.f32.abs(w.x - f.0) > 14.0 || std.f32.abs(w.y - f.1) > 14.0 { continue }
+        let hit = for b in r.flocks[k].all { let (dx, dy) = (b.x - w.x, b.y - w.y); if dx * dx + dy * dy < w.near * w.near { break true } } else { false }
+        if hit { break .Some((w.x, w.y)) }
+    } else { .None }
+    if scared is .Some(from) {
+        r.flocks[k].fear = 2.5
+        r.flocks[k].from = from
+    } else {
+        r.flocks[k].fear = std.num.max<f32>(r.flocks[k].fear - secs, 0.0)
+    }
+    r.flocks[k].next -= secs
+    if r.flocks[k].next <= 0.0 && r.flocks[k].fear <= 0.0 {
+        r.flocks[k].next = 18.0 + 24.0 * r.chance()
+        let (a, far) = (6.2831853 * r.chance(), r.flocks[k].range * std.f32.sqrt(r.chance()))
+        let (x, y) = (f.0 + std.f32.cos(a) * far, f.1 + std.f32.sin(a) * far)
+        if !shut_at(r.flocks[k].blocks, x, y) { r.flocks[k].at = (x, y) }
+    }
+    let many = r.flocks[k].all.len()
+    let bodies: Vec<life.Body> = []
+    let wants: Vec<(f32, f32)> = []
+    for i in 0..many {
+        let (wx, wy, inside) = r.thinks(k, i, secs)
+        let b = r.flocks[k].all[i]
+        // Whoever is in a wall that was just built goes straight out of it, and nobody pushes them back in.
+        bodies.push(life.Body { x: b.x, y: b.y, vx: b.vx, vy: b.vy, wide: room(b.kind), out: inside })
+        wants.push((wx, wy))
+    }
+    // Those of the herds beside are gone round, and go round these in their own turn.
+    for j in r.flocks[k].near {
+        for b in r.flocks[j.to_u64()].all { bodies.push(life.Body { x: b.x, y: b.y, wide: room(b.kind), firm: true }); wants.push((0.0, 0.0)) }
+    }
+    life.go_on(mut bodies, wants, secs, r.flocks[k].blocks)
+    for i in 0..many {
+        let out = bodies[i].out
+        let (was_x, was_y) = (r.flocks[k].all[i].x, r.flocks[k].all[i].y)
+        let (walks, stride) = r.flocks[k].all[i].kind.walks(r.flocks[k].all[i].seed)
+        let b = r.flocks[k].all[i]
+        if out { b.x += wants[i].0 * secs; b.y += wants[i].1 * secs; b.vx = wants[i].0; b.vy = wants[i].1 }
+        else { b.x = bodies[i].x; b.y = bodies[i].y; b.vx = bodies[i].vx; b.vy = bodies[i].vy }
+        let (dx, dy) = (b.x - was_x, b.y - was_y)
+        let gone = std.f32.sqrt(dx * dx + dy * dy)
+        // The legs go as far as the ground does: nobody runs on the spot.
+        b.steps = b.steps + gone / stride
+        b.steps -= std.f32.floor(b.steps)
+        b.pace = gone / secs
+        b.stuck = if b.doing == .Walks && b.pace < walks * 0.25 { b.stuck + secs } else { 0.0 }
+        r.flocks[k].all[i] = b
+    }
+}
+
+/// How far from its middle others keep, in tiles.
+priv fn room(kind: realm.scene.Creature) -> f32 {
+    match kind { .Cow | .Bull => 0.32, .Stag | .Hind => 0.26, .Sheep | .Boar => 0.22, _ => 0.1 }
+}
+
+/// What one of them does next, and how it wants to move; whether it is inside something.
+priv fn Roaming.thinks(mut r: Roaming, k: u64, i: u64, secs: f32) -> (f32, f32, bool) {
+    let b = r.flocks[k].all[i]
+    let (walks, _) = b.kind.walks(b.seed)
+    let fear = r.flocks[k].fear
+    let runs = walks * (if b.kind == .Hare || b.kind == .Fox { 2.6f32 } else { 3.2 })
+    let speed = walks * (0.82 + 0.3 * b.seed)
+    b.left -= secs
+    let inside = shut_at(r.flocks[k].blocks, b.x, b.y)
+    if inside {
+        if way_out(r.flocks[k].blocks, b.x, b.y) is .Some((x, y)) { b.goal_x = x; b.goal_y = y; b.doing = .Walks }
+    } else if fear > 0.0 {
+        // All together away from it, each a little to its own side.
+        let from = r.flocks[k].from
+        let away = std.f32.atan2(b.y - from.1, b.x - from.0) + (b.seed - 0.5) * 0.9
+        b.goal_x = b.x + std.f32.cos(away) * 3.0
+        b.goal_y = b.y + std.f32.sin(away) * 3.0
+        b.doing = .Walks
+    } else if b.doing == .Walks {
+        let (dx, dy) = (b.goal_x - b.x, b.goal_y - b.y)
+        if dx * dx + dy * dy < 0.06 || b.stuck > 0.6 || b.left < -14.0 { b.doing = .Grazes; b.left = 4.0 + 9.0 * r.chance(); b.stuck = 0.0 }
+    } else if b.left <= 0.0 {
+        let n = r.chance()
+        let at = r.flocks[k].at
+        let (dx, dy) = (b.x - at.0, b.y - at.1)
+        let strayed = dx * dx + dy * dy > 1.6 * 1.6
+        if b.doing == .Grazes && n < 0.34 && !strayed { b.doing = .Looks; b.left = 1.2 + 2.0 * r.chance() }
+        else if n < 0.6 && !strayed { b.doing = .Grazes; b.left = 3.0 + 7.0 * r.chance() }
+        else {
+            // A few steps, to a place about where the herd is.
+            let (a, far) = (6.2831853 * r.chance(), 0.35 + 1.0 * r.chance())
+            let (x, y) = (at.0 + std.f32.cos(a) * far, at.1 + std.f32.sin(a) * far)
+            if !shut_at(r.flocks[k].blocks, x, y) { b.goal_x = x; b.goal_y = y; b.doing = .Walks; b.left = 0.0 } else { b.left = 0.5 }
+        }
+    }
+    let low: f32 = if b.doing == .Grazes { if b.kind == .Fox || b.kind == .Hare { 0.45 } else { 1.0 } } else if b.doing == .Looks { -0.55 } else { 0.0 }
+    b.head += (low - b.head) * std.num.min<f32>(secs * 3.0, 1.0)
+    let goes: f32 = if b.doing == .Walks { if fear > 0.0 || inside { runs } else { speed } } else { 0.0 }
+    let wants = (0.0f32, 0.0f32)
+    if goes > 0.0 {
+        let aim = std.f32.atan2(b.goal_y - b.y, b.goal_x - b.x)
+        let way = if inside { aim } else { clear_way(r.flocks[k].blocks, mut b, aim, 0.45 + goes * 0.9) }
+        // A turn takes steps: round in an arc, the slower the sharper.
+        let off = half_turn(way - b.way)
+        let quick: f32 = if fear > 0.0 || inside { 5.0 } else { 2.4 }
+        b.way = half_turn(b.way + std.num.clamp<f32>(off, 0.0 - quick * secs, quick * secs))
+        let pace = if std.f32.abs(off) > 0.7 { goes * 0.4 } else { goes }
+        wants = (std.f32.cos(b.way) * pace, std.f32.sin(b.way) * pace)
+    }
+    r.flocks[k].all[i] = b
+    (wants.0, wants.1, inside)
+}
+
+/// The way nearest to `aim` in which it is open for `ahead` tiles: it swings out early and round.
+priv fn clear_way(blocks: life.Blocks, mut b: Animal, aim: f32, ahead: f32) -> f32 {
+    for k in 0..9u64 {
+        for side in [b.side, 0.0 - b.side] {
+            let a = aim + side * k.to_f32() * 0.35
+            if blocks.clear(b.x, b.y, b.x + std.f32.cos(a) * ahead, b.y + std.f32.sin(a) * ahead, 0.22) {
+                if k > 0u64 { b.side = side }
+                return a
+            }
+            if k == 0u64 { break }
+        }
+    }
+    aim + b.side * 2.6
+}
+
+/// Moves those in view on to `clock` and puts them among the walkers of the frame.
+pub fn Roaming.put(mut r: Roaming, mut live: life.Live, f: Frame, ground: Surface, clock: f64) {
+    let view = live.view
+    r.goes_on(clock, { x, y => { let (px, py) = f.place(x, y); in_view(view, px, py) } })
+    for flock in r.flocks {
+        for b in flock.all {
+            let (x, y) = f.place(b.x, b.y)
+            if !in_view(view, x, y) { continue }
+            let lift = ground.lift_at(f, x, y)
+            let (walks, _) = b.kind.walks(b.seed)
+            let goes = std.num.clamp<f32>(b.pace / (walks * 0.6), 0.0, 1.0) + std.num.clamp<f32>((b.pace - walks * 1.5) / walks, 0.0, 1.0)
+            realm.scene.Led { kind: b.kind, x, y, lift
+                rise_x: (ground.lift_at(f, x + 28.0, y) - ground.lift_at(f, x - 28.0, y)) / 56.0
+                rise_y: (ground.lift_at(f, x, y + 14.0) - ground.lift_at(f, x, y - 14.0)) / 28.0
+                // The shader counts the way from the other axis.
+                way: std.f32.atan2(std.f32.cos(b.way), std.f32.sin(b.way)), steps: b.steps, head: b.head, goes, seed: b.seed, tint: b.tint
+                dark: ground.relief.dark(b.x, b.y) }.put(mut live.people)
+        }
+    }
+}
+
+/// Where the `n`th of the kind is, in tiles; for the workbench and checks.
+pub fn Roaming.where_is(r: Roaming, kind: realm.scene.Creature, n: u64) -> Option<(f32, f32)> {
+    let left = n
+    for flock in r.flocks {
+        for b in flock.all {
+            if b.kind != kind { continue }
+            if left == 0u64 { return .Some((b.x, b.y)) }
+            left -= 1u64
+        }
+    }
+    .None
+}
+
+pub fn Roaming.any(r: Roaming) -> bool { r.flocks.len() > 0u64 }
+
+/// Everybody: their number, where they are, the way they look and their pace.
+pub fn Roaming.all(r: Roaming) -> Vec<(u64, f32, f32, f32, f32)> {
+    let out: Vec<(u64, f32, f32, f32, f32)> = []
+    for flock in r.flocks { for b in flock.all { out.push((b.key, b.x, b.y, b.way, b.pace)) } }
+    out
+}

@@ -38,28 +38,6 @@ priv fn at_home(land: Surface, f: Frame, x: f32, y: f32, kind: realm.scene.Creat
     realm.scene.Beast { kind, x, y, lift, rise_x: (r - l) / 56.0, rise_y: (d - u) / 28.0, roams: far, herd, seed, dark: land.relief.dark((tx + ty) / 2.0, (ty - tx) / 2.0) }
 }
 
-priv fn a_herd(mut out: Vec<realm.scene.Beast>, l: realm.rules.Land, land: Surface, f: Frame, tile: u64, sight: u64) {
-    let (tx, ty) = (tile % l.size, tile / l.size)
-    let n = realm.rules.mix(tx, ty, l.seed + 302u64)
-    let (x, y) = f.place(tx.to_f32(), ty.to_f32())
-    let herd = herd_of(l, tile)
-    let many = match herd { .Boar => 3u64, .Sheep => 5u64 + n % 3u64, _ => 4u64 + n % 2u64 }
-    for k in 0..many {
-        let m = realm.rules.mix(n, k + 1u64, 303u64)
-        let kind: realm.scene.Creature = match herd { .Deer => if k == 0u64 { .Stag } else { .Hind }, .Boar => .Boar, .Cattle => if k == 0u64 { .Bull } else { .Cow }, .Sheep => .Sheep }
-        // Round about the middle, each with room to itself.
-        let a = (k.to_f32() + 0.6 * share(m, 0u64)) / many.to_f32() * 6.2831853
-        let wide: f32 = match herd { .Cattle => 27.0, .Deer => 21.0, _ => 16.0 }
-        let r = wide * (0.7 + 0.5 * share(m, 10u64))
-        let one = at_home(land, f, x, y, kind, 46.0, share(n, 20u64), share(m, 20u64))
-        one.off_x = std.f32.cos(a) * r
-        one.off_y = std.f32.sin(a) * r * 0.5
-        let shade = 0.86 + 0.28 * share(m, 30u64)
-        one.tint = ui.Color { r: shade, g: shade, b: shade, a: dim(sight).a }
-        out.push(one)
-    }
-}
-
 priv fn a_flock(mut out: Vec<realm.scene.Beast>, land: Surface, f: Frame, tx: u64, ty: u64, n: u64, kind: realm.scene.Creature, many: u64, wide: f32, high: f32) {
     let (x, y) = f.place(tx.to_f32(), ty.to_f32())
     for k in 0..many {
@@ -73,7 +51,8 @@ priv fn a_flock(mut out: Vec<realm.scene.Beast>, land: Surface, f: Frame, tx: u6
     }
 }
 
-/// Everyone who lives on the known land of the `k`th square, whose tiles are `tiles`.
+/// The birds over the known land of the `k`th square, whose tiles are `tiles`. Who goes on foot walks by itself
+/// (roaming.blood).
 fn wildlife(l: realm.rules.Land, land: Surface, w: realm.rules.World, seen: Vec<u8>, f: Frame, tiles: Vec<u32>, square: Vec<u8>, k: u64) -> Vec<realm.scene.Beast> {
     let out: Vec<realm.scene.Beast> = []
     for q in w.lairs {
@@ -83,36 +62,80 @@ fn wildlife(l: realm.rules.Land, land: Surface, w: realm.rules.World, seen: Vec<
     for own in tiles {
         let tile = own.to_u64()
         let (tx, ty) = (tile % l.size, tile / l.size)
-        if seen[tile] == 0u8 { continue }
-        let patch = w.patch_at(tile)
-        let item: Option<realm.rules.Wild> = if l.item_at(tx, ty) is .Some(i) { .Some(l.items[i].what) } else { .None }
-        if patch is .Some(p) { if p.what == .Game && p.stage == .Stands { a_herd(mut out, l, land, f, tile, seen[tile].to_u64()) } }
-        else if item == .Some(.Game) { a_herd(mut out, l, land, f, tile, seen[tile].to_u64()) }
-        if tx == 0u64 || ty == 0u64 || tx + 1u64 >= l.size || ty + 1u64 >= l.size { continue }
+        if seen[tile] == 0u8 || tx == 0u64 || ty == 0u64 || tx + 1u64 >= l.size || ty + 1u64 >= l.size { continue }
         let n = realm.rules.mix(tx, ty, l.seed + 306u64)
         let odd = n % 1000u64
         if odd >= 24u64 { continue }
         let ground = l.at(tx, ty)
-        if ground == .Sand {
+        if ground == .Sand && odd < 12u64 {
             let wet = for (dx, dy) in [(0u64, 1u64), (2u64, 1u64), (1u64, 0u64), (1u64, 2u64)] { if l.at(tx + dx - 1u64, ty + dy - 1u64) == .Water { break true } } else { false }
-            if wet && odd < 12u64 { a_flock(mut out, land, f, tx, ty, n, .Gull, 2u64 + n % 3u64, 105.0, 58.0) }
-            continue
+            if wet { a_flock(mut out, land, f, tx, ty, n, .Gull, 2u64 + n % 3u64, 105.0, 58.0) }
         }
-        if ground == .Wood { if odd < 1u64 { a_flock(mut out, land, f, tx, ty, n, .Crow, 3u64 + n % 4u64, 90.0, 78.0) }; continue }
-        if ground != .Grass && ground != .Dry || odd >= 10u64 { continue }
-        if item is .Some(_) || patch is .Some(_) { continue }
+        if ground == .Wood && odd < 1u64 { a_flock(mut out, land, f, tx, ty, n, .Crow, 3u64 + n % 4u64, 90.0, 78.0) }
+    }
+    out
+}
+
+/// One who lives on foot on the open land: where it starts, among which others, and how far about it they go.
+@derive(Copy)
+pub struct Grazer {
+    /// Its own number, and that of its herd: the tile they are at home on.
+    pub key: u64
+    pub flock: u64
+    pub kind: realm.scene.Creature
+    /// The middle of the herd's home, and the place it starts at, in tiles.
+    pub home_x: f32
+    pub home_y: f32
+    pub x: f32
+    pub y: f32
+    pub range: f32
+    pub seed: f32
+    pub tint: ui.Color
+}
+
+priv fn a_herd(mut out: Vec<Grazer>, l: realm.rules.Land, tile: u64, sight: u64) {
+    let (tx, ty) = (tile % l.size, tile / l.size)
+    let n = realm.rules.mix(tx, ty, l.seed + 302u64)
+    let herd = herd_of(l, tile)
+    let many = match herd { .Boar => 3u64, .Sheep => 5u64 + n % 3u64, _ => 4u64 + n % 2u64 }
+    for k in 0..many {
+        let m = realm.rules.mix(n, k + 1u64, 303u64)
+        let kind: realm.scene.Creature = match herd { .Deer => if k == 0u64 { .Stag } else { .Hind }, .Boar => .Boar, .Cattle => if k == 0u64 { .Bull } else { .Cow }, .Sheep => .Sheep }
+        // Round about the middle, each with room to itself.
+        let a = (k.to_f32() + 0.6 * share(m, 0u64)) / many.to_f32() * 6.2831853
+        let wide: f32 = match herd { .Cattle => 0.9, .Deer => 0.7, _ => 0.55 }
+        let r = wide * (0.7 + 0.5 * share(m, 10u64))
+        let shade = 0.86 + 0.28 * share(m, 30u64)
+        out.push(Grazer { key: tile * 16u64 + k, flock: tile, kind, home_x: tx.to_f32(), home_y: ty.to_f32()
+            x: tx.to_f32() + std.f32.cos(a) * r, y: ty.to_f32() + std.f32.sin(a) * r, range: 2.6, seed: share(m, 20u64)
+            tint: ui.Color { r: shade, g: shade, b: shade, a: dim(sight).a } })
+    }
+}
+
+/// Everyone who lives on foot on the known land: the herds of the game tiles, and hares and foxes in the grass.
+pub fn grazers(l: realm.rules.Land, w: realm.rules.World, seen: Vec<u8>) -> Vec<Grazer> {
+    let out: Vec<Grazer> = []
+    for tile in 0..l.size * l.size {
+        if seen[tile] == 0u8 { continue }
+        let (tx, ty) = (tile % l.size, tile / l.size)
+        let patch = w.patch_at(tile)
+        let item: Option<realm.rules.Wild> = if l.item_at(tx, ty) is .Some(i) { .Some(l.items[i].what) } else { .None }
+        if patch is .Some(p) { if p.what == .Game && p.stage == .Stands { a_herd(mut out, l, tile, seen[tile].to_u64()) } }
+        else if item == .Some(.Game) { a_herd(mut out, l, tile, seen[tile].to_u64()) }
+        if tx == 0u64 || ty == 0u64 || tx + 1u64 >= l.size || ty + 1u64 >= l.size || item is .Some(_) || patch is .Some(_) { continue }
+        let n = realm.rules.mix(tx, ty, l.seed + 306u64)
+        let odd = n % 1000u64
+        let ground = l.at(tx, ty)
+        if odd >= 10u64 || ground != .Grass && ground != .Dry { continue }
         let near = for t in w.towns { if realm.rules.far_sq(tx, ty, t.tx, t.ty) <= 144u64 { break true } } else { false }
         if near { continue }
-        let (x, y) = f.place(tx.to_f32(), ty.to_f32())
         let m = realm.rules.mix(n, 1u64, 307u64)
-        if odd < 1u64 { out.push(at_home(land, f, x, y, .Fox, 95.0, share(m, 0u64), share(m, 20u64))) }
-        else {
-            for k in 0..(1u64 + m % 2u64) {
-                let one = at_home(land, f, x, y, .Hare, 52.0, share(m, k * 9u64), share(m, 20u64 + k * 7u64))
-                let shade = 0.84 + 0.3 * share(m, 30u64)
-                one.tint = ui.Color { r: shade, g: shade, b: shade, a: 1.0 }
-                out.push(one)
-            }
+        let kind: realm.scene.Creature = if odd < 1u64 { .Fox } else { .Hare }
+        for k in 0..(if odd < 1u64 { 1u64 } else { 1u64 + m % 2u64 }) {
+            let shade = 0.84 + 0.3 * share(m, 30u64)
+            out.push(Grazer { key: tile * 16u64 + 8u64 + k, flock: tile, kind, home_x: tx.to_f32(), home_y: ty.to_f32()
+                x: tx.to_f32() + 0.3 * k.to_f32(), y: ty.to_f32() - 0.2 * k.to_f32(), range: if odd < 1u64 { 4.5 } else { 2.2 }, seed: share(m, 20u64 + k * 7u64)
+                tint: ui.Color { r: shade, g: shade, b: shade, a: dim(seen[tile].to_u64()).a } })
         }
     }
     out

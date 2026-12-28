@@ -40,6 +40,18 @@ fn lit(c: vec3<f32>) -> vec3<f32> {
 fn lamps_now() -> vec2<f32> { return numbers.sheet.zw; }
 const TAU: f32 = 6.2831853;
 
+// One the app leads picture by picture: its place, the way it looks, its legs and its head are said (`Led` in life.blood).
+fn led(s: Roamer) -> Roamed {
+    var r: Roamed;
+    let goes = -s.home.w - 1.0;
+    r.at = s.place.xy;
+    r.way = s.home.x;
+    r.steps = s.home.y;
+    r.moves = min(goes, 1.0);
+    r.afraid = clamp(goes - 1.0, 0.0, 1.0);
+    return r;
+}
+
 // Turned forward and down about `at`: up is x, forward is y.
 fn bowed(p: vec2<f32>, at: vec2<f32>, a: f32) -> vec2<f32> {
     let d = p - at;
@@ -49,7 +61,8 @@ fn bowed(p: vec2<f32>, at: vec2<f32>, a: f32) -> vec2<f32> {
 @vertex
 fn vs(s: Roamer, shape: Corner) -> Varying {
     var none_: Varying;
-    let far_ = s.home.w * 1.4 + abs(s.home.x) + abs(s.home.y) + s.more.w * 1.2 + 120.0;
+    let is_led = s.home.w < 0.0;
+    let far_ = select(s.home.w * 1.4 + abs(s.home.x) + abs(s.home.y) + s.more.w * 1.2, 0.0, is_led) + 120.0;
     if (beside(on_screen(s.place.xy) - vec2<f32>(0.0, s.place.z * door.zoom), far_)) { none_.position = nowhere(); return none_; }
     var p = vec3<f32>(shape.p.xyz) / 8192.0;
     let q = vec4<f32>(shape.q) / 8192.0;
@@ -86,14 +99,18 @@ fn vs(s: Roamer, shape: Corner) -> Varying {
         p = vec3<f32>(p.x * cos(tip) - p.y * sin(tip), p.y * cos(tip) + p.x * sin(tip), p.z);
         n = vec3<f32>(n.x * cos(tip) - n.y * sin(tip), n.y * cos(tip) + n.x * sin(tip), n.z);
     } else {
-        r = roamed(s, 78.0 + 30.0 * seed);
+        if (is_led) { r = led(s); } else { r = roamed(s, 78.0 + 30.0 * seed); }
         let moves = r.moves;
         let steps = r.steps;
         let afraid = r.afraid;
-        let grazes = (1.0 - moves) * (1.0 - afraid) * smoothstep(-0.45, -0.1, sin(time * TAU * (190.0 + floor(seed * 40.0)) / 3600.0 + seed * 60.0));
+        // Whoever is led says how low its head is.
+        var grazes = (1.0 - moves) * (1.0 - afraid) * smoothstep(-0.45, -0.1, sin(time * TAU * (190.0 + floor(seed * 40.0)) / 3600.0 + seed * 60.0));
+        if (is_led) { grazes = s.home.z; }
         let swing = max(moves * 0.42, afraid * 0.62);
         if (part == 2u) {
-            let a1 = TAU * (steps + mine);
+            // At a gallop the fore legs go together and the hind legs after them.
+            let gallop = select(0.0, afraid, is_led);
+            let a1 = TAU * (steps + mix(mine, select(0.4, 0.0, q.y > 0.0) + 0.08 * sign(p.x), step(0.5, gallop)));
             // Back on the ground, forward through the air with the knee bent.
             let hip = sin(a1) * swing;
             let knee = max(cos(a1), 0.0) * swing * 1.7;
@@ -114,7 +131,7 @@ fn vs(s: Roamer, shape: Corner) -> Varying {
             let flick = sin(time * TAU * 1.0 + seed * 40.0) * smoothstep(0.2, 0.8, sin(time * TAU * 401.0 / 3600.0 + seed * 17.0));
             p.x += flick * w.x * 0.45 * max(q.x - p.y + 0.04, 0.05);
         }
-        if (part != 7u) { p.y += abs(sin(TAU * steps)) * swing * 0.05; }
+        if (part != 7u) { p.y += abs(sin(TAU * steps)) * swing * select(0.05, 0.14, is_led && afraid > 0.5); }
     }
 
     var out: Varying;

@@ -1,0 +1,179 @@
+/// What nobody stands in: water and rock, houses and building sites, walls and gates, and the round things that stand on a
+/// tile (trunks, boulders, sculptures, graves). In tiles, a whole number at the middle of each. The animals walk round it,
+/// fights take it as it stands, and the ways of the townspeople keep off what is carved.
+namespace realm.show
+
+/// A round thing: the middle of it and how thick it is.
+@derive(Copy)
+pub struct Stump { pub x: f32, pub y: f32, pub thick: f32 }
+
+/// The tile it stands on.
+pub fn Stump.tile(p: Stump, size: u64) -> u64 { std.f32.floor(p.y + 0.5).to_u64() * size + std.f32.floor(p.x + 0.5).to_u64() }
+
+pub struct Solid {
+    pub size: u64 = 0
+    /// Tiles that are shut as a whole.
+    pub shut: Vec<bool> = []
+    /// For each tile the number of the thing on it, from 1; 0 for none.
+    pub at: Vec<u32> = []
+    pub posts: Vec<Stump> = []
+}
+
+/// Sculptures and what older days left standing: the carved things, which the ways of people go round.
+pub fn carved(l: realm.rules.Land, w: realm.rules.World, f: Frame) -> Vec<Stump> {
+    let out: Vec<Stump> = []
+    let near: Vec<u8> = []
+    near.resize_u8(l.size * l.size, 0u8)
+    for t in w.towns {
+        for b in t.buildings {
+            let lot = b.lot()
+            for y in lot.y0.saturating_sub(1u64)..std.num.min<u64>(lot.y1 + 2u64, l.size) { for x in lot.x0.saturating_sub(1u64)..std.num.min<u64>(lot.x1 + 2u64, l.size) { near[y * l.size + x] = 1u8 } }
+        }
+    }
+    for i in 0..w.towns.len() { for (tx, ty, which) in town_gloom(w, l, i) { out.push(Stump { x: tx.to_f32(), y: ty.to_f32(), thick: gloom_thick(which) }) } }
+    for ty in 0..l.size {
+        for tx in 0..l.size {
+            if near[ty * l.size + tx] != 0u8 { continue }
+            let n = realm.rules.mix(tx, ty, l.seed + 23u64)
+            if gloom_at(l, f, tx, ty, n) is .Some(k) { out.push(Stump { x: tx.to_f32(), y: ty.to_f32(), thick: gloom_thick(k) }) }
+            // A grave or a cross stands where `growth` puts it, anywhere on its tile.
+            else if relic_at(l, tx, ty, n) { out.push(Stump { x: tx.to_f32() + ((n >> 8u64) % 90u64).to_f32() / 100.0 - 0.45, y: ty.to_f32() + ((n >> 16u64) % 90u64).to_f32() / 100.0 - 0.45, thick: 0.3 }) }
+        }
+    }
+    out
+}
+
+/// How much room the `k`th gloom thing takes, as it is drawn in the wild.
+priv fn gloom_thick(k: u64) -> f32 {
+    match k { 15u64 => 1.3, 12u64 | 13u64 | 14u64 | 16u64 => 0.75, 3u64 | 6u64 | 9u64 | 10u64 => 0.55, 0u64 | 4u64 | 7u64 | 8u64 | 11u64 => 0.42, _ => 0.25 }
+}
+
+/// The tiles a way for people does not lead over: what the rules say is walled, and what is carved.
+pub fn off_limits(l: realm.rules.Land, w: realm.rules.World, f: Frame) -> Vec<(u64, u64)> {
+    let out = w.walls()
+    for p in carved(l, w, f) { let tile = p.tile(l.size); out.push((tile % l.size, tile / l.size)) }
+    out
+}
+
+/// A way that is drawn from point to point (`line`, in the world's points), bent out round whatever thing stands by it: a
+/// trunk, a boulder, a stone.
+pub fn Solid.round(s: Solid, f: Frame, line: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    if line.len() < 2u64 { return line.clone() }
+    let out: Vec<(f32, f32)> = [s.beside_it(f, line[0u64].0, line[0u64].1)]
+    for i in 1..line.len() {
+        let (a, b) = (f.at(line[i - 1u64].0, line[i - 1u64].1), f.at(line[i].0, line[i].1))
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+        let n = std.f32.ceil(std.f32.sqrt(dx * dx + dy * dy) / 0.4).to_u64()
+        for k in 1..n {
+            let t = k.to_f32() / n.to_f32()
+            if s.clears(a.0 + dx * t, a.1 + dy * t) is .Some((x, y)) { out.push(f.place(x, y)) }
+        }
+        out.push(s.beside_it(f, line[i].0, line[i].1))
+    }
+    out
+}
+
+/// A place to stand, in the world's points: the same, or just clear of the thing that is there.
+pub fn Solid.beside_it(s: Solid, f: Frame, x: f32, y: f32) -> (f32, f32) {
+    let (tx, ty) = f.at(x, y)
+    if s.clears(tx, ty) is .Some((cx, cy)) { f.place(cx, cy) } else { (x, y) }
+}
+
+/// Where somebody who would walk through a thing goes instead, just clear of it; none when nothing is there.
+priv fn Solid.clears(s: Solid, x: f32, y: f32) -> Option<(f32, f32)> {
+    let (tx, ty) = (std.f32.floor(x + 0.5), std.f32.floor(y + 0.5))
+    if tx < 1.0 || ty < 1.0 { return .None }
+    for j in 0..3u64 {
+        for i in 0..3u64 {
+            let .Some(p) = s.post_on(tx.to_u64() + i - 1u64, ty.to_u64() + j - 1u64) else { continue }
+            let (dx, dy) = (x - p.x, y - p.y)
+            let (far, room) = (std.f32.sqrt(dx * dx + dy * dy), p.thick + 0.1)
+            if far >= room { continue }
+            let (ux, uy) = if far > 0.001 { (dx / far, dy / far) } else { (0.7071f32, -0.7071f32) }
+            return .Some((p.x + ux * room, p.y + uy * room))
+        }
+    }
+    .None
+}
+
+/// All that is solid on the land as the world has it now.
+pub fn solid_of(l: realm.rules.Land, w: realm.rules.World, f: Frame) -> Solid {
+    let n = l.size * l.size
+    let s = Solid { size: l.size, shut: [false for _ in 0..n], at: [0u32 for _ in 0..n] }
+    for ty in 0..l.size {
+        for tx in 0..l.size {
+            let tile = ty * l.size + tx
+            if !l.walkable(tx, ty) { s.shut[tile] = true; continue }
+            let item: Option<(realm.rules.Wild, realm.rules.Stage)> = if w.patch_at(tile) is .Some(p) { .Some((p.what, p.stage)) }
+                else if l.item_at(tx, ty) is .Some(i) { .Some((l.items[i].what, .Stands)) } else { .None }
+            let .Some((what, stage)) = item else { continue }
+            if stage == .Pit { s.post(tile, tx.to_f32(), ty.to_f32(), 0.45); continue }
+            if stage != .Stands && stage != .Young { continue }
+            match what {
+                .Tree => {
+                    // Where it stands, a little off the middle of its tile (`thing` in wild.blood).
+                    let m = realm.rules.mix(tx, ty, l.seed + 1u64)
+                    let (jx, jy) = ((m % 17u64).to_f32() - 8.0, ((m >> 8u64) % 9u64).to_f32() - 4.0)
+                    s.post(tile, tx.to_f32() + (jx / 24.0 + jy / 12.0) / 2.0, ty.to_f32() + (jy / 12.0 - jx / 24.0) / 2.0, if stage == .Young { 0.12 } else { 0.24 })
+                }
+                .Gold | .Stone => s.post(tile, tx.to_f32(), ty.to_f32(), 0.42)
+                .Berries => s.post(tile, tx.to_f32(), ty.to_f32(), 0.2)
+                _ => {}
+            }
+        }
+    }
+    for k in w.shrines { for (x, y) in k.lot().tiles() { s.shut_at(x, y) } }
+    for t in w.towns {
+        for b in t.buildings { for (x, y) in b.lot().tiles() { s.shut_at(x, y) } }
+        for p in t.pieces { if p.stands() { s.shut_at(p.tx, p.ty) } }
+        if t.wall > 0u64 { for (x, y) in t.line() { if !t.breached(x, y) { s.shut_at(x, y) } } }
+    }
+    for p in carved(l, w, f) { s.post(p.tile(l.size), p.x, p.y, p.thick) }
+    s
+}
+
+priv fn Solid.shut_at(mut s: Solid, x: u64, y: u64) { if x < s.size && y < s.size { s.shut[y * s.size + x] = true } }
+
+priv fn Solid.post(mut s: Solid, tile: u64, x: f32, y: f32, thick: f32) {
+    s.posts.push(Stump { x, y, thick })
+    s.at[tile] = s.posts.len().to_u32()
+}
+
+/// The thing on a tile.
+pub fn Solid.post_on(s: Solid, x: u64, y: u64) -> Option<Stump> {
+    if x >= s.size || y >= s.size { return .None }
+    let k = s.at[y * s.size + x].to_u64()
+    if k == 0u64 { .None } else { .Some(s.posts[k - 1u64]) }
+}
+
+/// Whether a place is in something: a shut tile, or nearer to a thing than it is thick.
+pub fn Solid.holds(s: Solid, x: f32, y: f32) -> bool {
+    let (tx, ty) = (std.f32.floor(x + 0.5), std.f32.floor(y + 0.5))
+    if tx < 0.0 || ty < 0.0 || tx.to_u64() >= s.size || ty.to_u64() >= s.size || s.shut[ty.to_u64() * s.size + tx.to_u64()] { return true }
+    // The thick ones reach into the tiles beside theirs.
+    for dy in 0..3u64 {
+        for dx in 0..3u64 {
+            let (nx, ny) = (tx.to_u64() + dx, ty.to_u64() + dy)
+            if nx < 1u64 || ny < 1u64 { continue }
+            if s.post_on(nx - 1u64, ny - 1u64) is .Some(p) && (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y) < p.thick * p.thick { return true }
+        }
+    }
+    false
+}
+
+/// The squares about a tile, `far` to each side, for bodies that move (`life.go_on`); what is beyond them is shut.
+pub fn Solid.blocks(s: Solid, x: u64, y: u64, far: u64) -> life.Blocks {
+    let wide = far * 2u64 + 1u64
+    let (left, top) = (x.to_i64() - far.to_i64(), y.to_i64() - far.to_i64())
+    let solid: Vec<bool> = Vec.filled<bool>(wide * wide, true)
+    let posts: Vec<(f32, f32, f32)> = []
+    for j in 1..wide - 1u64 {
+        for i in 1..wide - 1u64 {
+            let (tx, ty) = (left + i.to_i64(), top + j.to_i64())
+            if tx < 0i64 || ty < 0i64 || tx.to_u64() >= s.size || ty.to_u64() >= s.size { continue }
+            solid[j * wide + i] = s.shut[ty.to_u64() * s.size + tx.to_u64()]
+            if s.post_on(tx.to_u64(), ty.to_u64()) is .Some(p) { posts.push((p.x, p.y, p.thick)) }
+        }
+    }
+    life.Blocks { left, top, wide, solid, posts }
+}

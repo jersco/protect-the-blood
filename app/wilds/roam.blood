@@ -27,12 +27,8 @@ pub enum RoamMsg {
 
 pub struct Roam {
     pub walk: rules.Walk
-    run: u64
-    pulse: show.Pulse = show.Pulse {}
-    /// Where everybody was before the last beat, on the map.
-    was: Vec<(f32, f32)> = []
-    gaits: Vec<life.Gait> = []
-    pull: Option<(f32, f32)> = .None
+    /// The walk's beats and the feet that move between them.
+    pace: show.Pacer
     /// How far the land was turned when a finger last led or tapped.
     turn: f32 = 0.0
     pub adrift: bool = false
@@ -44,8 +40,6 @@ pub struct Roam {
     /// The lairs whose beasts have all fallen, told already.
     cleared: Vec<u64> = []
     fell: bool = false
-    /// Beats since it was over.
-    after: u64 = 0
 }
 /// What is said over their heads, and how far they see, does not get smaller with them.
 const SAID: f32 = 0.36
@@ -137,7 +131,7 @@ pub fn App.on_roam(mut s: App, what: RoamMsg, mut cmds: ui.Cmds<Msg>) {
             if s.give(.Court(.Lurk(t))) { s.stop_walking(); s.sheets.panel = .Court }
         }
         .Beat(run) => {
-            let ours = if s.played.roam is .Some(r) { r.run == run } else { false }
+            let ours = if s.played.roam is .Some(r) { r.pace.run == run } else { false }
             if ours { s.walk_on(mut cmds) }
         }
         .Tap(tap) => s.touch_roam(tap)
@@ -146,22 +140,21 @@ pub fn App.on_roam(mut s: App, what: RoamMsg, mut cmds: ui.Cmds<Msg>) {
             let (mx, my) = s.shown_at(r.walk, 0u64, turn)
             r.turn = turn
             r.adrift = false
-            r.pull = .Some((x - mx, y - my))
+            r.pace.pull = .Some((x - mx, y - my))
             s.played.roam = .Some(move r)
         }
         _ => {
             let .Some(r) = std.mem.replace(mut s.played.roam, .None) else { return }
             match what {
                 .Adrift(on) => r.adrift = on
-                .Loose => { r.pull = .None; r.walk.duel.tell(0u64, .Stop) }
+                .Loose => { r.pace.pull = .None; r.walk.duel.tell(0u64, .Stop) }
                 .Softly => { let on = !r.walk.duel.all[0u64].sneaks; r.walk.duel.tell(0u64, .Sneak(on)) }
                 .Use(k) => r.walk.duel.tell(0u64, .Use(k))
-                .Climb => { r.pull = .None; r.walk.duel.tell(0u64, .Climb) }
+                .Climb => { r.pace.pull = .None; r.walk.duel.tell(0u64, .Climb) }
                 .Leap => {
                     let b = r.walk.duel.all[0u64].clone()
-                    let (dx, dz) = if r.pull is .Some((px, py)) { ((px + py * 2.0).to_i64(), (py * 2.0 - px).to_i64()) }
-                        else if b.intent is .At(_) { (0i64 - b.fx, 0i64 - b.fz) } else { (b.fx, b.fz) }
-                    r.walk.duel.tell(0u64, .Dodge(b.x + dx, b.z + dz))
+                    let (x, z) = r.pace.leap(b)
+                    r.walk.duel.tell(0u64, .Dodge(x, z))
                 }
                 _ => {}
             }
@@ -174,7 +167,9 @@ priv fn App.set_out(mut s: App, who: rules.Hero, mut cmds: ui.Cmds<Msg>) {
     let .Some(walk) = s.play.room.world.walk(s.play.land, s.play.room.world.me, who) else { return }
     s.played.frays += 1u64
     let told = walk.tile()
-    s.played.roam = .Some(Roam { walk, run: s.played.frays, pulse: show.Pulse { last: cmds.now() }, told })
+    let pace = show.Pacer.start(s.played.frays)
+    pace.hold(cmds.now())
+    s.played.roam = .Some(Roam { walk, pace, told })
     s.map.under.land.jumped()
     s.sheets.panel = .Closed
     s.hand.picked = .None
@@ -215,26 +210,29 @@ priv fn App.walk_on(mut s: App, mut cmds: ui.Cmds<Msg>) {
     let now = cmds.now()
     // A fight in a house comes first: out here everything waits for it.
     if s.played.fray is .Some(_) {
-        r.pulse.last = now
-        cmds.after(std.time.millis(200i64), .Roam(.Beat(r.run)))
+        r.pace.hold(now)
+        cmds.after(std.time.millis(200i64), .Roam(.Beat(r.pace.run)))
         s.played.roam = .Some(move r)
         return
     }
-    let many = r.pulse.due(now)
+    let many = r.pace.due(now)
     if many > 0u64 {
-        r.was = [s.stands(r.walk, i) for i in 0..r.walk.duel.all.len()]
+        let was = [s.stands(r.walk, i) for i in 0..r.walk.duel.all.len()]
+        r.pace.remember(move was)
         for _ in 0..many {
-            if r.pull is .Some((px, py)) {
+            if r.pace.pull is .Some((px, py)) {
                 let (mx, my) = s.shown_at(r.walk, 0u64, r.turn)
                 let (x, z) = s.trodden(r.walk, mx + px, my + py, r.turn)
                 r.walk.duel.tell(0u64, .Go(0u64, x, z))
             }
             r.walk.duel.step()
         }
-        if r.walk.duel.over is .Some(_) { r.after += many }
+        let over = r.walk.duel.over is .Some(_)
+        r.pace.ended(over, many)
         let at = [s.stands(r.walk, i) for i in 0..r.walk.duel.all.len()]
-        show.step_all(mut r.gaits, r.walk.duel, r.was, at, show.SMALL, r.pulse.secs())
-        r.pulse.done(r.walk.duel, 0u64, s.beat)
+        let secs = r.pace.secs()
+        r.pace.smooth(r.walk.duel, at, show.SMALL, secs)
+        r.pace.done(r.walk.duel, 0u64, s.beat)
     }
     // Whose lair has nobody left in it.
     let packs: Vec<u64> = []
@@ -248,9 +246,9 @@ priv fn App.walk_on(mut s: App, mut cmds: ui.Cmds<Msg>) {
     let far = rules.far(tx.to_i64(), ty.to_i64(), r.told.0.to_i64(), r.told.1.to_i64()).to_u64()
     let fell = over && !r.fell
     if fell { r.fell = true }
-    let run = r.run
-    let falls = r.after < 26u64
-    let gap = r.pulse.gap(now)
+    let run = r.pace.run
+    let falls = !r.pace.still()
+    let gap = r.pace.gap(now)
     s.played.roam = .Some(move r)
     if far >= TOLD || (far > 0u64 && down.len() > 0u64) { s.hear_of() }
     for p in down {
@@ -275,7 +273,7 @@ priv fn App.walk_on(mut s: App, mut cmds: ui.Cmds<Msg>) {
         let out = match who { .King => if v.king is .Some(k) { k.out is .Some(_) } else { false }, .Assassin => if v.assassin is .Some(a) { a.doing is .Roaming(_) } else { false } }
         if !out { s.played.roam = .None; s.map.under.land.jumped(); s.dirty = true; return }
         let .Some(r) = std.mem.replace(mut s.played.roam, .None) else { return }
-        if r.walk.nears_edge(s.play.land) { s.play.room.world.go_along(s.play.land, me, mut r.walk); r.was = [] }
+        if r.walk.nears_edge(s.play.land) { s.play.room.world.go_along(s.play.land, me, mut r.walk); r.pace.forget() }
         s.played.roam = .Some(move r)
     }
     if !over || falls { cmds.after(std.time.millis(gap), .Roam(.Beat(run))) }
@@ -291,7 +289,7 @@ fn App.shown_at(s: App, k: rules.Walk, i: u64, turn: f32) -> (f32, f32) {
 /// A finger that taps: at a beast, to strike it; anywhere else, to go there.
 pub fn App.touch_roam(mut s: App, tap: life.Tap) {
     let .Some(r) = std.mem.replace(mut s.played.roam, .None) else { return }
-    r.pull = .None
+    r.pace.pull = .None
     let round = life.Round.of(tap.turn)
     let near: Option<u64> = .None
     let least: f32 = 17.0
@@ -319,7 +317,7 @@ priv fn App.layers(s: App, r: Roam, turn: f32) -> Layers {
     let ground = s.map.under.surface
     let d = r.walk.duel
     let out = Layers { rings: show.empty(f), folk: show.empty(f), hero: show.empty(f), models: [], aim: show.empty(f), marks: show.empty(f), danger: show.empty(f), hits: show.empty(f) }
-    let secs = r.pulse.secs()
+    let secs = r.pace.secs()
     let night = show.lamps(s.hour()) > 0.5
     let (hx, hy) = s.stands(r.walk, 0u64)
     let round = life.Round.of(turn)
@@ -327,7 +325,7 @@ priv fn App.layers(s: App, r: Roam, turn: f32) -> Layers {
     for i in 0..d.all.len() {
         let b = d.all[i]
         let (x, y) = s.stands(r.walk, i)
-        let (from_x, from_y) = if i < r.was.len() { r.was[i] } else { (x, y) }
+        let (from_x, from_y) = r.pace.then(i, x, y)
         let (from_lift, lift) = (ground.lift_at(f, from_x, from_y), ground.lift_at(f, x, y))
         let (way, over) = show.looks_to(b.fx, b.fz)
         let hit = b.hurt > 0u64 && d.beat < b.hurt + 4u64
@@ -337,7 +335,7 @@ priv fn App.layers(s: App, r: Roam, turn: f32) -> Layers {
         let from_lift = if b.aloft > 0u8 { lift } else { from_lift }
         if b.aloft > 0u8 && d.standing(i) {
             // The light they throw over the town: whoever is in it is seen.
-            let n = r.pulse.beats.to_i64()
+            let n = r.pace.beats().to_i64()
             let (ax, ay) = s.flat(r.walk, b.eye_x - b.eye_dx * n, b.eye_z - b.eye_dz * n)
             let (bx, by) = s.flat(r.walk, b.eye_x, b.eye_z)
             let sure = std.num.min<f32>(b.wary.to_f32() / 100.0, 1.0)
@@ -360,7 +358,7 @@ priv fn App.layers(s: App, r: Roam, turn: f32) -> Layers {
         if b.indoors > d.beat { continue }
         if b.who == .Folk { show.passer(mut out.folk, d, i, (from_x, from_y, from_lift), (x, y, lift), secs, if hit { ui.Color { r: 1.7, g: 0.6, b: 0.5, a: 1.0 } } else { show.looks(0u64, b.name).coat }) }
         let shape = show.model_of(b.who)
-        let g = if i < r.gaits.len() { r.gaits[i] } else { let g = life.Gait {}; show.step(mut g, b, d.beat, 0.0, secs); g }
+        let g = r.pace.gait(i, b, d.beat, secs)
         let tint = if hit { ui.Color { r: 1.7, g: 0.6, b: 0.5, a: faint } } else if shape == 1u32 { ui.Color { r: 0.90, g: 0.84, b: 0.76, a: faint } } else { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: faint } }
         if b.who != .Folk { out.models.push(g.figure(shape, show.model_size(shape) * show.SMALL, (from_x, from_y, from_lift), (x, y, lift), i.to_f32() * 0.37, tint)) }
         if b.act == .Fallen { continue }
@@ -415,7 +413,7 @@ priv fn App.layers(s: App, r: Roam, turn: f32) -> Layers {
 priv fn App.roam_flares(s: App, r: Roam) -> Vec<life.Flare> {
     let out = s.flares()
     let k = r.walk
-    let own = show.strokes(k.duel, r.pulse, show.model_size(0u32) * show.SMALL, { i => if k.duel.all[i].aloft > 0u8 || k.duel.all[i].who == .Folk && k.duel.all[i].indoors > k.duel.beat { .None } else { let (x, y) = s.stands(k, i); .Some((x, y, s.map.under.surface.lift_at(s.map.frame, x, y))) } }, { x, z => let (px, py) = s.flat(k, x, z); (px, py, s.map.under.surface.lift_at(s.map.frame, px, py)) })
+    let own = show.strokes(k.duel, r.pace, show.model_size(0u32) * show.SMALL, { i => if k.duel.all[i].aloft > 0u8 || k.duel.all[i].who == .Folk && k.duel.all[i].indoors > k.duel.beat { .None } else { let (x, y) = s.stands(k, i); .Some((x, y, s.map.under.surface.lift_at(s.map.frame, x, y))) } }, { x, z => let (px, py) = s.flat(k, x, z); (px, py, s.map.under.surface.lift_at(s.map.frame, px, py)) })
     for f in own { out.push(f) }
     out
 }
@@ -439,7 +437,7 @@ priv fn App.hidden_spot(s: App, r: Roam, who: u64) -> life.Spot {
 
 /// The walk, in place of the map from above.
 fn App.roam_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, r: Roam, light: life.Sky) {
-    v.stack("walk${r.run}", ui.Box.fill()) { mut v =>
+    v.stack("walk${r.pace.run}", ui.Box.fill()) { mut v =>
         let f = s.map.frame
         let dark = std.num.clamp<f32>((show.lamps(s.hour()) - 0.375) / 0.625, 0.0, 1.0)
         let light = show.opened(light, dark)
@@ -521,7 +519,7 @@ priv fn App.stay_by(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, r: Roam, x: f3
     let kept = v.kept("by", 5u64)
     let first = kept[0u64] == 0.0
     let held = camera.x.held || camera.scale.held
-    if !r.adrift { jolted(mut v, camera, r.walk.duel, 0u64, r.pulse.beats) }
+    if !r.adrift { jolted(mut v, camera, r.walk.duel, 0u64, r.pace.beats()) }
     // Moved by a hand since the last look, and only moved: a wheel and two fingers come nearer, and stay by them.
     let moved = !first && kept[0u64] == 1.0 && (std.f32.abs(camera.x.to - kept[1u64]) > 0.5 || std.f32.abs(camera.y.to - kept[2u64]) > 0.5) && std.f32.abs(camera.scale.to - kept[3u64]) < 0.0001 && std.f32.abs(camera.turn.to - kept[4u64]) < 0.01
     if !r.adrift && (camera.x.held && !camera.scale.held || !held && moved) { v.answer(.Roam(.Adrift(true))) }

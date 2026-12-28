@@ -7,6 +7,8 @@ namespace realm.show
 const TILE_M: f32 = 3.04
 const BODY_LONG: f32 = 1.70
 priv const POINTS_M: f32 = 19.0 / 1.70
+/// And points of ground that lies across the picture to a metre: a tile is 24 to each side.
+priv const ACROSS_M: f32 = 24.0 / 0.7071068 / TILE_M
 /// As many stains at once, as many clouds, and as many things of somebody's lying about.
 priv const STAINS: u64 = 240u64
 priv const CLOUDS: u64 = 90u64
@@ -93,6 +95,8 @@ fn Gore.sparks(mut g: Gore, x: f32, y: f32, up: f32, dx: f32, dy: f32) {
         g.litter.throw(osmosis.Thrown { at: osmosis.Vec3.new(x * TILE_M, y * TILE_M, up), v, half: osmosis.Vec3.new(0.016, 0.016, 0.016), tag: SPARK, life })
     }
 }
+/// Half the size of a piece of timber: long and thin.
+fn beam(half: f32, long: f32) -> osmosis.Vec3 { osmosis.Vec3.new(half * long, half * 0.42, half * 0.34) }
 /// What a wall, or a door, gives off when it is struck.
 fn Gore.splinters(mut g: Gore, x: f32, y: f32, up: f32, dx: f32, dy: f32, many: u64, wood: bool) {
     for _ in 0..many {
@@ -100,7 +104,7 @@ fn Gore.splinters(mut g: Gore, x: f32, y: f32, up: f32, dx: f32, dy: f32, many: 
         let v = osmosis.Vec3.new((dx + g.either() * 0.6) * k, (dy + g.either() * 0.6) * k, 0.6 + 2.6 * g.chance())
         let half = 0.035 + 0.075 * g.chance() * g.chance()
         let life = 3.0 + 4.0 * g.chance()
-        g.litter.throw(osmosis.Thrown { at: osmosis.Vec3.new(x * TILE_M, y * TILE_M, up), v, half: osmosis.Vec3.new(half, half * 0.7, half * 0.5), bounce: 0.38, tag: if wood { WOOD } else { STONE }, life })
+        g.litter.throw(osmosis.Thrown { at: osmosis.Vec3.new(x * TILE_M, y * TILE_M, up), v, half: if wood { beam(half, 2.4) } else { osmosis.Vec3.new(half, half * 0.7, half * 0.5) }, bounce: 0.38, tag: if wood { WOOD } else { STONE }, life })
     }
 }
 /// A piece of somebody, or what they held, goes off alone, so fast in metres a second.
@@ -223,6 +227,22 @@ priv const WET: ui.Color = ui.Color { r: 0.235, g: 0.010, b: 0.010, a: 1.0 }
 /// Whether something on the picture is in view, with room for what is about it.
 fn in_view(view: ui.DoorView, x: f32, y: f32) -> bool { x > view.x - 40.0 && y > view.y - 60.0 && x < view.x + view.wide + 40.0 && y < view.y + view.high + 60.0 }
 
+/// What is broken off is seen as the block it is, turned as it is turned; when its time is over it sinks away.
+priv fn chunk_of(t: osmosis.Thrown, x: f32, y: f32, low: f32) -> Option<life.Chunk> {
+    let (of, tint): (life.Stuff, ui.Color) = match t.tag {
+        STONE => (.Stone, ui.Color { r: 0.47, g: 0.45, b: 0.42, a: 1.0 })
+        WOOD => (.Timber, ui.Color { r: 0.43, g: 0.32, b: 0.22, a: 1.0 })
+        CLOD => (.Earth, ui.Color { r: 0.30, g: 0.245, b: 0.19, a: 1.0 })
+        MEAT => (.Flesh, ui.Color { r: 0.52, g: 0.085, b: 0.075, a: 1.0 })
+        ICE => (.Ice, ui.Color { r: 0.66, g: 0.80, b: 0.90, a: 1.0 })
+        _ => return .None
+    }
+    let under = 1.0 - std.num.clamp<f32>((t.life - t.age) / 1.4, 0.0, 1.0)
+    let deep = 2.2 * std.num.min<f32>(t.half.x, std.num.min<f32>(t.half.y, t.half.z))
+    let q = t.turn
+    .Some(life.Chunk { x, y, lift: low, high: (t.at.z - deep * under * under) * POINTS_M, turn: (q.x, q.y, q.z, q.w), half: (t.half.x * ACROSS_M, t.half.y * ACROSS_M, t.half.z * ACROSS_M), of, tint, seed: fraction(t.half.x * 977.0) })
+}
+
 fn Gore.put(g: Gore, mut live: life.Live, f: Frame, ground: Surface, clock: f64) {
     let view = live.view
     for s in g.stains {
@@ -255,11 +275,12 @@ fn Gore.put(g: Gore, mut live: life.Live, f: Frame, ground: Surface, clock: f64)
             continue
         }
         if t.tag == SHAFT { put_shaft(mut live, f, ground, t.at.plus(t.turn.turn(osmosis.Vec3.new(1.0, 0.0, 0.0)), t.half.x), t.turn.turn(osmosis.Vec3.new(1.0, 0.0, 0.0)), 0.0, std.num.clamp<f32>((t.life - t.age) / 2.0, 0.0, 1.0), clock); continue }
+        if chunk_of(t, x, y, low) is .Some(piece) { live.chunks.push(piece); continue }
         // As long as the way it goes in a moment.
-        let long: f32 = if t.tag == SPARK { 0.050 } else if t.tag == EMBER { 0.075 } else if t.tag == DROP { 0.032 } else { 0.0 }
+        let long: f32 = if t.tag == SPARK { 0.050 } else if t.tag == EMBER { 0.075 } else { 0.032 }
         let (bx, by) = f.place((t.at.x - t.v.x * long) / TILE_M, (t.at.y - t.v.y * long) / TILE_M)
-        let tint = if t.tag == EMBER { let k = std.num.clamp<f32>((t.life - t.age) / t.life, 0.0, 1.0); ui.Color { r: 1.7 * k + 0.08, g: 0.62 * k * k + 0.03, b: 0.10 * k * k + 0.02, a: 1.0 } } else if t.tag == CLOD { ui.Color { r: 0.135, g: 0.115, b: 0.09, a: 1.0 } } else if t.tag == SPARK { ui.Color { r: 2.6, g: 1.7, b: 0.7, a: 1.0 } } else if t.tag == DROP { ui.Color { r: 0.30, g: 0.012, b: 0.012, a: 1.0 } } else if t.tag == MEAT { ui.Color { r: 0.26, g: 0.030, b: 0.026, a: 1.0 } } else if t.tag == ICE { ui.Color { r: 0.55, g: 0.76, b: 0.92, a: 1.0 } } else if t.tag == WOOD { ui.Color { r: 0.30, g: 0.21, b: 0.13, a: 1.0 } } else { ui.Color { r: 0.40, g: 0.38, b: 0.36, a: 1.0 } }
-        live.flares.push(life.Flare { glare: .Drop, x, y, lift: low + t.at.z * POINTS_M, to_x: bx, to_y: by, to_lift: low + (t.at.z - t.v.z * long) * POINTS_M, size: t.half.x * POINTS_M * (if t.tag == DROP { 1.25 } else if t.tag == STONE || t.tag == WOOD || t.tag == CLOD || t.tag == MEAT || t.tag == ICE { std.num.clamp<f32>((t.life - t.age) / 0.9, 0.0, 1.0) } else { 1.0 }), from: clock - 0.02, secs: 2.0, spread: if t.tag == STONE || t.tag == WOOD || t.tag == CLOD || t.tag == MEAT || t.tag == ICE { 1.0 } else { 0.0 }, seed: fraction(t.half.x * 977.0 + t.age * (if t.lies { 0.0 } else { 0.7 })), tint })
+        let tint = if t.tag == EMBER { let k = std.num.clamp<f32>((t.life - t.age) / t.life, 0.0, 1.0); ui.Color { r: 1.7 * k + 0.08, g: 0.62 * k * k + 0.03, b: 0.10 * k * k + 0.02, a: 1.0 } } else if t.tag == SPARK { ui.Color { r: 2.6, g: 1.7, b: 0.7, a: 1.0 } } else { ui.Color { r: 0.30, g: 0.012, b: 0.012, a: 1.0 } }
+        live.flares.push(life.Flare { glare: .Drop, x, y, lift: low + t.at.z * POINTS_M, to_x: bx, to_y: by, to_lift: low + (t.at.z - t.v.z * long) * POINTS_M, size: t.half.x * POINTS_M * (if t.tag == DROP { 1.25 } else { 1.0 }), from: clock - 0.02, secs: 2.0, seed: fraction(t.half.x * 977.0), tint })
     }
     for c in g.clouds {
         if clock < c.at { continue }

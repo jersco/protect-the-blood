@@ -145,21 +145,6 @@ piece('wild', { bpm: 63, hall: [5, -9], loud: -20 }, (s) => {
   for (const [at, h] of [[0, 460], [24, 380], [50, 520]]) s.put('wind', at, 10, h, { db: -34, pan: at % 3 ? 0.5 : -0.5, a: 1.4, rise: 0.5, over: 0 })
 })
 
-// ---- Under another king's walls: their banners, not yours. ----
-piece('foreign', { bpm: 76, hall: [4, -10], loud: -20 }, (s) => {
-  const c = 'Dm:4 Eb:4 Dm:4 Cm:4 Dm:4 Eb:4 Gm:4 A:4'
-  for (const at of [0, 32]) {
-    s.bass('bow', at, c, { floor: 26, db: -16 })
-    s.pad('sing', at, c, { voices: 3, about: 48, db: -23, a: 4, b: 3 })
-    s.broken('pluck', at, c, '0 . 0 1 . 0 2 .', { floor: 38, db: -15, a: 0.7, b: 0.4 })
-    s.beatOut(at, 32, 'x..o..o. x..o.oo.', war(s, -21, 60))
-  }
-  viol(s, 8, 'd4 eb4 f#4 g4 | a4:2 g4 f#4 | eb4:2 d4:2', { db: -18, pan: -0.4 })
-  horn(s, 24, 'd3 g3 bb3:2 | a3:4', { db: -19 })
-  viol(s, 34, 'a4:1.5 bb4:0.5 a4:2 | g4 f#4 eb4 f#4 | d4:4 | c4 d4 eb4 g4 | f#4 g4 a4 bb4 | g4:4 | bb4 a4 g4 d4 | c#4:4', { db: -17 })
-  s.put('bow', 64, 6, 26, { db: -17 }); toll(s, 64, 38, -22)
-})
-
 // ---- Fights. ----
 const gallop = 'X.oxX.ox X.oxXoxx'
 /** Blood for the wall: soldiers against whatever climbs it. */

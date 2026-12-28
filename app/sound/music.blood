@@ -1,29 +1,32 @@
-/// The music of the game: a piece for each thing it is about. Where the eye is, what comes and who fights says which
-/// is wanted; a piece that is over leaves a silence behind it, and a fight does not wait for one. They are written in
-/// `art/music/songs.mjs` and lie in `assets/music`. What is about a foe is no piece but goes round in layers
+/// The music of the game: a piece for each thing it is about, heard where it means something and not again until it does:
+/// when the game opens, when the day turns, in the hall, when somebody is led by hand, at the end of a king. All else of
+/// the time the place itself is heard. The pieces are written in `art/music/songs.mjs` and lie in `assets/music`. What is about a foe is no piece but goes round in layers
 /// (vigil.blood). The short calls are in calls.blood.
 namespace realm
 
 /// What the music is about, the most pressing last.
 @derive(Copy, Eq)
-pub enum Theme { Realm, Day, Winter, Dusk, Night, Wild, Foreign, Hall, Stalk, Threat, Battle, Siege, Duel, Requiem, Crown }
+pub enum Theme { Realm, Day, Winter, Dusk, Night, Wild, Hall, Stalk, Threat, Battle, Siege, Duel, Requiem, Crown }
 
 /// How many themes there are.
-const THEMES: u64 = 15u64
+const THEMES: u64 = 14u64
 
 /// What the music is doing now, kept in `App` and not saved.
 pub struct Music {
     /// What the piece playing is about.
     theme: Theme = .Realm,
     /// Which piece of each theme comes next.
-    next: [u64; 15] = [0u64; 15],
+    next: [u64; 14] = [0u64; 14],
     /// The number of the sound playing, or 0 for none, and how loud it is.
     id: u64 = 0,
     level: f64 = 0.0,
-    /// By the wall clock: until when it is still between two pieces, and since when another theme is wanted, and which.
+    /// By the wall clock: until when it is still between two pieces, since when another theme is wanted, and which.
     still: f64 = 0.0,
     wants: Theme = .Realm,
     wants_from: f64 = 0.0,
+    /// Which part of the day it was last, and until when a piece may begin about what has just changed.
+    hour: Theme = .Realm,
+    due: f64 = 0.0,
     /// Until when a fight counts as going on, after it was last seen.
     fight_till: f64 = 0.0,
     /// The same of a storm of your own town, and of somebody going for whoever is led by hand.
@@ -64,17 +67,15 @@ const SETTLES: f64 = 5.0
 const BENEATH: f64 = 0.5
 const BENEATH_GREAT: f64 = 0.7
 const GIVES_WAY: f64 = 10.0
-/// Tiles about a town that sound of it, past its wall; and how far off its site the wilds begin.
-const HEARD_FROM: u64 = 4u64
-/// The land seen from so high is no place any more: only the hour counts.
-const TOO_HIGH: f32 = 0.42
+/// So many seconds after something changed a piece may still begin about it; after that it is let go.
+const STILL_NEWS: f64 = 20.0
 
 /// The pieces of a theme, by their files, or the calm ones; none of one that is played in layers.
 fn Theme.pieces(t: Theme, calm: bool) -> Vec<str> {
     match t {
         .Day | .Winter if calm => ["town-calm"], .Night if calm => ["night-calm"]
         .Realm => ["realm"], .Day => ["day-1", "day-2"], .Winter => ["winter", "day-1"], .Dusk => ["dusk"], .Night => ["night-1", "night-2"]
-        .Wild => ["wild"], .Foreign => ["foreign"], .Hall => ["hall"], .Stalk => ["stalk"], .Crown => ["crown"]
+        .Wild => ["wild"], .Hall => ["hall"], .Stalk => ["stalk"], .Crown => ["crown"]
         .Threat | .Battle | .Siege | .Duel | .Requiem => []
     }
 }
@@ -82,8 +83,7 @@ fn Theme.pieces(t: Theme, calm: bool) -> Vec<str> {
 /// Whether it is about something that will not wait.
 fn Theme.pressing(t: Theme) -> bool { t is .Threat | .Battle | .Siege | .Duel | .Requiem | .Crown }
 
-/// The themes of the hours and of open land: which of them it is changes with every few steps of the eye, so that one that
-/// plays is heard to its end.
+/// The themes of the hours: one that plays is heard to its end.
 fn Theme.idles(t: Theme) -> bool { t is .Realm | .Day | .Winter | .Dusk | .Night }
 
 /// How loud a piece is played: quiet ones lie under the game.
@@ -120,22 +120,8 @@ fn App.at_duel(s: App) -> bool {
     false
 }
 
-/// What the place beneath the eye sounds of, if it is not your own town.
-fn App.place_theme(s: App) -> Option<Theme> {
-    let .Some(view) = s.map.under.view else { return .None }
-    if view.scale < TOO_HIGH { return .None }
-    let .Some((tx, ty)) = s.map.frame.tile(view.x + view.wide / 2.0, view.y + view.high / 2.0) else { return .None }
-    let w = s.world()
-    for t in 0..w.towns.len() {
-        if w.towns[t].steps(tx, ty) > w.towns[t].ring() + HEARD_FROM { continue }
-        return if t == w.me { .None } else { .Some(.Foreign) }
-    }
-    .Some(.Wild)
-}
-
 /// What the music should be about now.
 fn App.theme_now(s: App, wall: f64) -> Theme {
-    let w = s.world()
     if s.played.fray is .Some(_) { return if wall < s.music.duel_till { .Duel } else { .Stalk } }
     if s.played.roam is .Some(r) { return if wall < s.music.duel_till { .Duel } else if r.walk.who == .Assassin { .Stalk } else { .Wild } }
     if wall < s.music.storm_till { return .Siege }
@@ -143,11 +129,15 @@ fn App.theme_now(s: App, wall: f64) -> Theme {
     if s.danger_place() is .Some(_) { return .Threat }
     if s.house.inside is .Some(_) { return .Hall }
     if !s.music.opened { return .Realm }
-    if s.place_theme() is .Some(t) { return t }
+    s.hour_theme()
+}
+
+/// What part of the day it is, and of the year.
+fn App.hour_theme(s: App) -> Theme {
     let hour = s.hour() / 60u64
     if hour >= 21u64 || hour < 5u64 { return .Night }
     if hour >= 18u64 { return .Dusk }
-    if (w.now % rules.SEASON) * 4u64 / rules.SEASON == 3u64 { .Winter } else { .Day }
+    if (s.world().now % rules.SEASON) * 4u64 / rules.SEASON == 3u64 { .Winter } else { .Day }
 }
 
 /// Stops the music at once, as when the app is hidden or music is turned off.
@@ -158,23 +148,26 @@ fn App.music_silence(mut s: App, mut cmds: ui.Cmds<Msg>) {
     if s.music.out_id != 0u64 { sound.cancel(mut cmds, s.music.out_id); s.music.out_id = 0u64 }
     s.vigil_stops(mut cmds)
     s.music.denied = false
-    s.music.still = 0.0
     s.music.fight_till = 0.0
     s.music.storm_till = 0.0
     s.music.duel_till = 0.0
 }
 
+/// Lets the piece that plays fade out.
+fn App.music_goes(mut s: App, wall: f64, secs: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.music.id == 0u64 { return }
+    sound.volume(mut cmds, s.music.id, 0.0, secs)
+    if s.music.out_id != 0u64 { sound.cancel(mut cmds, s.music.out_id) }
+    s.music.out_id = s.music.id
+    s.music.out_until = wall + secs
+    s.music.id = 0u64
+}
+
 /// Begins the next piece about `theme`, and lets the one that plays fade out.
 fn App.music_begin(mut s: App, wall: f64, theme: Theme, mut cmds: ui.Cmds<Msg>) {
     let fast = theme.pressing()
-    if s.music.id != 0u64 {
-        let out = if fast { FADES_FAST } else { FADES }
-        sound.volume(mut cmds, s.music.id, 0.0, out)
-        if s.music.out_id != 0u64 { sound.cancel(mut cmds, s.music.out_id) }
-        s.music.out_id = s.music.id
-        s.music.out_until = wall + out
-        s.music.id = 0u64
-    }
+    s.music.due = 0.0
+    s.music_goes(wall, if fast { FADES_FAST } else { FADES }, mut cmds)
     if theme.layered() {
         s.music.theme = theme
         s.music.denied = false
@@ -197,8 +190,8 @@ fn App.music_begin(mut s: App, wall: f64, theme: Theme, mut cmds: ui.Cmds<Msg>) 
 /// Which place a theme has in `Music.next`.
 fn Theme.index(t: Theme) -> u64 {
     match t {
-        .Realm => 0u64, .Day => 1u64, .Winter => 2u64, .Dusk => 3u64, .Night => 4u64, .Wild => 5u64, .Foreign => 6u64, .Hall => 7u64
-        .Stalk => 8u64, .Threat => 9u64, .Battle => 10u64, .Siege => 11u64, .Duel => 12u64, .Requiem => 13u64, .Crown => 14u64
+        .Realm => 0u64, .Day => 1u64, .Winter => 2u64, .Dusk => 3u64, .Night => 4u64, .Wild => 5u64, .Hall => 6u64
+        .Stalk => 7u64, .Threat => 8u64, .Battle => 9u64, .Siege => 10u64, .Duel => 11u64, .Requiem => 12u64, .Crown => 13u64
     }
 }
 
@@ -222,8 +215,14 @@ fn App.music_is_as_loud(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
 /// Called from the tick, about once a second: what is wanted, and when it is time for it. A realm that waits for the player
 /// is silent as it is still.
 fn App.music_tick(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
-    if s.hidden || !s.kept.settings.music || s.waited { s.music_silence(mut cmds); s.music.away = s.hidden || s.waited; return }
-    if s.music.away { s.music.away = false; s.music.still = wall + BACK_STILL; s.music.slow_until = wall + BACK_STILL + BACK_FADES }
+    if s.hidden || !s.kept.settings.music || s.waited {
+        s.music_silence(mut cmds)
+        s.music.away = s.hidden || s.waited
+        // After a long time away, or when music is turned on, the day is told anew.
+        if !s.hidden { s.music.hour = .Realm; s.music.still = 0.0 }
+        return
+    }
+    if s.music.away { s.music.away = false; s.music.still = std.f64.max(s.music.still, wall + BACK_STILL); s.music.slow_until = wall + BACK_STILL + BACK_FADES }
     if s.music.out_id != 0u64 && wall >= s.music.out_until { sound.cancel(mut cmds, s.music.out_id); s.music.out_id = 0u64 }
     if s.music.low_until > 0.0 && wall >= s.music.low_until {
         s.music.low_until = 0.0
@@ -237,20 +236,31 @@ fn App.music_tick(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
     if s.stormed() { s.music.storm_till = wall + FIGHT_HOLDS }
     if s.fight_in_sight() { s.music.fight_till = wall + FIGHT_HOLDS }
     let want = s.theme_now(wall)
-    if want != s.music.wants { s.music.wants = want; s.music.wants_from = wall }
+    let hour = s.hour_theme()
+    if hour != s.music.hour { s.music.hour = hour; s.music.due = wall + STILL_NEWS }
+    if want != s.music.wants {
+        s.music.wants = want
+        s.music.wants_from = wall
+        // The hours are told when the day turns, not when the eye comes home from elsewhere.
+        if !want.idles() { s.music.due = wall + STILL_NEWS }
+    }
     if want.layered() {
         if s.music.id != 0u64 || want != s.music.theme { s.music_begin(wall, want, mut cmds) } else { s.vigil_lies(want, wall, .None, mut cmds) }
         return
     }
-    // Peace again: the parts go one after the other, and then there is room for a piece.
+    // Peace again: the parts go one after the other.
     s.vigil_lies(want, wall, .None, mut cmds)
     if s.music.vigil.fades(wall) { return }
     if s.music.id == 0u64 {
-        if wall >= s.music.still || want.pressing() || want != s.music.theme && !want.idles() { s.music_begin(wall, want, mut cmds) }
+        let news = want == .Realm || want.pressing() || wall < s.music.due
+        if news && (wall >= s.music.still || want.pressing() || want != s.music.theme && !want.idles()) { s.music_begin(wall, want, mut cmds) }
         return
     }
     if want == s.music.theme || want.idles() && s.music.theme.idles() { return }
-    if want.pressing() || s.played.fray is .Some(_) || s.played.roam is .Some(_) || wall - s.music.wants_from >= SETTLES { s.music_begin(wall, want, mut cmds) }
+    if want.pressing() || s.played.fray is .Some(_) || s.played.roam is .Some(_) || wall - s.music.wants_from >= SETTLES {
+        // What it was about is over, and the hour is no news.
+        if want.idles() && wall >= s.music.due { s.music_goes(wall, FADES, mut cmds); s.music.still = wall + s.noises.within(s.measure().still) } else { s.music_begin(wall, want, mut cmds) }
+    }
 }
 
 /// A tap on the land is a gesture a browser accepts: try again what it refused to start.

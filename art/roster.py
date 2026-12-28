@@ -9,6 +9,7 @@ import numpy as np
 import arcane
 import castle
 import forge
+import gloom as gloom_art
 import homes
 import larder
 import mountain
@@ -190,6 +191,12 @@ SMALL = (
     ('deer', 12, lambda i: scatter.deer(i // 4, i % 4), (0.5, 0.65, 0.75, 0.35)),
     ('fish', 4, scatter.fish, (0.6, 0.6, 0.4, 0.4)),
 )
+
+
+def gloom():
+    """The twelve sombre things of `gloom.py`: drawn as shapes only, with no picture in the sheet."""
+    return [Thing('gloom.%d' % n, lambda n=n: gloom_art.gloom(n), (1.0, 1.5, 1.4, 0.7), baked=True)
+            for n in range(gloom_art.MANY)]
 
 
 def wild():

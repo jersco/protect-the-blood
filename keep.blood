@@ -14,8 +14,10 @@ pub struct Arriving {
     pub who: rules.Hero
     pub from: (f32, f32, f32)
     pub to: (f32, f32, f32)
-    /// Where they end, in the room.
+    /// The door in the house's picture and where they end in it, and how large they are on the land.
+    pub door: (f32, f32, f32)
     pub next: (f32, f32, f32)
+    pub size: f32
     pub secs: f32
     pub since: f64
     pub run: u64
@@ -30,10 +32,10 @@ pub struct Carried { pub who: rules.Who, pub from: Option<(u64, u64)> = .None }
 pub enum Inside {
     Look(u64, u64, u64)
     Leave
-    /// Left by going away from it: the camera stays where it is.
-    Out
-    /// The floors of this opening have come to rest.
-    Opened(u64)
+    /// The dark that hid the land has gone, after so many openings.
+    Gone(u64)
+    /// To another room of it, by a door, a swipe or a tap.
+    Room(u64)
     /// A hero who walked in from the street has come to the threshold, or to the room.
     Arrived(u64)
     /// One more step of walking in from the street.
@@ -48,10 +50,10 @@ pub enum Inside {
 
 /// Somebody in a room, as they lie on the picture.
 @derive(Copy)
-priv struct Body { room: u64, place: u64, x: f32, y: f32, who: rules.Who }
+struct Body { room: u64, place: u64, x: f32, y: f32, who: rules.Who }
 
-/// What is drawn of a house.
-priv struct Plan { world: life.World, bodies: Vec<Body>, open: (f32, f32), figures: Vec<life.Figure> }
+/// What is drawn of a house over its rooms: the spots somebody can be put, and each figure with its room.
+struct Plan { marks: life.World, bodies: Vec<Body>, figures: Vec<(u64, life.Figure)> }
 
 const SLANT: f32 = 0.70710678
 
@@ -128,7 +130,7 @@ fn who_name(who: rules.Who) -> str {
 }
 
 /// The rooms of a house, with the light each is seen in: yours as they are, another's as they are remembered.
-priv fn App.rooms_of(s: App, at: Looking) -> (rules.Layout, Vec<rules.RoomView>) {
+fn App.rooms_of(s: App, at: Looking) -> (rules.Layout, Vec<rules.RoomView>) {
     let plan: rules.Layout = s.kept.world.plan_at(at.town, at.tx, at.ty) ?? .Single
     let seen = if at.town == 0u64 { s.kept.world.king_rooms_at(0u64, at.tx, at.ty) } else { s.kept.world.assassin_seen_at(0u64, at.tx, at.ty) }
     (plan, seen)
@@ -161,20 +163,18 @@ priv fn at_rest(c: rules.Cast, x: f32, y: f32, way: f32, tint: ui.Color, n: u64)
     }
 }
 
-priv fn App.plan_of(s: App, at: Looking) -> Plan {
+fn App.plan_of(s: App, at: Looking) -> Plan {
     let (plan, seen) = s.rooms_of(at)
     let mine = at.town == 0u64
     let (wide, high) = plan_size(plan)
     let bodies: Vec<Body> = []
-    let figures: Vec<life.Figure> = []
+    let figures: Vec<(u64, life.Figure)> = []
     let tint = if mine { WHITE } else { ui.Color { r: 0.62, g: 0.72, b: 0.92, a: 1.0 } }
-    let open = room_at(plan, plan.bed().0)
     for r in seen {
         let look = room_look(plan, r.room)
         let (cx, cy) = room_at(plan, r.room)
         let waiting = 0u64
         for f in r.faces {
-            if f.who == .King && mine { open = (cx, cy) }
             if f.place == rules.ANY {
                 // Those with no spot of their own stand about the door.
                 let (x, y) = floor_point(plan, r.room, plan.opening(.Door) ?? 0u64)
@@ -182,7 +182,7 @@ priv fn App.plan_of(s: App, at: Looking) -> Plan {
                 waiting += 1u64
                 let (x, y) = (cx + x - 14.0 - (k / 3u64).to_f32() * 20.0 + (k % 3u64).to_f32() * 9.0, cy + y + 4.0 + (k % 3u64).to_f32() * 10.0)
                 bodies.push(Body { room: rules.ANY, place: 0u64, x, y, who: f.who })
-                if cast_of(f.who) is .Some(c) { figures.push(at_rest(c, x, y, 1.1 + 0.3 * (k % 3u64).to_f32(), tint, figures.len())) }
+                if cast_of(f.who) is .Some(c) { figures.push((r.room, at_rest(c, x, y, 1.1 + 0.3 * (k % 3u64).to_f32(), tint, figures.len()))) }
                 continue
             }
             let (x, y) = floor_point(plan, r.room, f.place)
@@ -190,43 +190,23 @@ priv fn App.plan_of(s: App, at: Looking) -> Plan {
             let (x, y) = if plan.ground(r.room, f.place) != .Free && rest_spot(look) is .Some((rx, ry, _)) { (cx + rx + 26.0, cy + ry + 30.0) } else { (cx + x, cy + y) }
             bodies.push(Body { room: r.room, place: f.place, x, y, who: f.who })
             // They look into the room, and a little toward the viewer.
-            if cast_of(f.who) is .Some(c) { figures.push(at_rest(c, x, y, std.num.clamp<f32>((cx - x) / 70.0, -1.2, 1.2), tint, figures.len())) }
+            if cast_of(f.who) is .Some(c) { figures.push((r.room, at_rest(c, x, y, std.num.clamp<f32>((cx - x) / 70.0, -1.2, 1.2), tint, figures.len()))) }
         }
     }
-    let world = life.World { wide, high }
-    // The rooms lie under all who stand in them, from the top floor down.
-    let order: Vec<u64> = []
-    for room in 0..plan.rooms().len() { order.push(room) }
-    for i in 1..order.len() {
-        let k = i
-        while k > 0u64 && room_at(plan, order[k]).1 < room_at(plan, order[k - 1u64]).1 {
-            let one = order[k]
-            order[k] = order[k - 1u64]
-            order[k - 1u64] = one
-            k -= 1u64
-        }
-    }
-    for room in order {
-        let known = mine
-        for r in seen { if r.room == room { known = true } }
-        // A memory is paler and colder than what is there; the unknown is a shape in the dark.
-        let tint = if !known { ui.Color { r: 0.05, g: 0.05, b: 0.07, a: 1.0 } } else if mine { WHITE } else { ui.Color { r: 0.66, g: 0.72, b: 0.86, a: 1.0 } }
-        let (x, y) = room_at(plan, room)
-        world.sprites.push(life.Sprite { cut: room_cut(room_look(plan, room)), x, y, flat: true, tint })
-    }
+    let marks = life.World { wide, high }
     if mine && at.held is .Some(held) {
         // Every spot that would take them shines a little; a ring lies under them where they are now.
-        for room in order {
+        for room in 0..plan.rooms().len() {
             let (cx, cy) = room_at(plan, room)
             for place in 0..plan.wide(room) * rules.DEEP {
                 if !plan.takes(held.who, room, place) || plan.settled(room, place) != place { continue }
                 let (x, y) = floor_point(plan, room, place)
-                world.sprites.push(life.Sprite { cut: dot_cut(), x: cx + x, y: cy + y, flat: true, glows: true })
+                marks.sprites.push(life.Sprite { cut: dot_cut(), x: cx + x, y: cy + y, glows: true })
             }
         }
-        for b in bodies { if held.from == .Some((b.room, b.place)) && b.who == held.who { world.sprites.push(life.Sprite { cut: ring_cut(), x: b.x, y: b.y, flat: true, glows: true }) } }
+        for b in bodies { if held.from == .Some((b.room, b.place)) && b.who == held.who { marks.sprites.push(life.Sprite { cut: ring_cut(), x: b.x, y: b.y, glows: true }) } }
     }
-    Plan { world, bodies, open, figures }
+    Plan { marks, bodies, figures }
 }
 
 /// Why whoever is taken up may not stand at a spot, by the rules' word. A guard already in the house needs no free hands:
@@ -264,36 +244,26 @@ pub fn App.on_inside(mut s: App, what: Inside, mut cmds: ui.Cmds<Msg>) {
     s.refusal = ""
     match what {
         .Look(town, tx, ty) => {
-            let was = s.inside
             s.arriving = .None
+            s.left = .None
             s.inside = .Some(Looking { town, tx, ty })
-            if was is .Some(old) && (old.town != town || old.tx != tx || old.ty != ty) { s.unroof(old.town, (old.tx, old.ty), false, mut cmds) }
-            s.chosen = []
-            s.go_to((tx, ty), 9.0, mut cmds)
-            s.unroof(town, (tx, ty), true, mut cmds)
-            s.opening = true
+            s.panel = .Closed
             s.openings += 1u64
-            cmds.after(std.time.millis(1350i64), .Inside(.Opened(s.openings)))
         }
-        .Opened(n) => if n == s.openings { s.opening = false }
+        .Gone(n) => if n == s.openings { s.left = .None }
+        .Room(room) => if s.inside is .Some(at) { s.inside = .Some(Looking { room: .Some(room), ..at }) }
         .Arrived(n) => if s.arriving is .Some(a) && a.run == n {
             if a.phase == 0u64 {
-                let secs = 0.55f32
-                s.arriving = .Some(Arriving { from: a.to, to: a.next, secs, since: cmds.now(), phase: 1u64, ..a })
-                cmds.after(std.time.millis(600i64), .Inside(.Arrived(n)))
+                s.arriving = .Some(Arriving { from: a.door, to: a.next, secs: 0.9, since: cmds.now(), phase: 1u64, ..a })
+                cmds.after(std.time.millis(920i64), .Inside(.Arrived(n)))
             } else { s.arriving = .None }
         }
         .Tread(n) => if s.arriving is .Some(a) && a.run == n { cmds.after(std.time.millis(33i64), .Inside(.Tread(n))) }
-        .Leave => if s.inside is .Some(at) {
+        .Leave => if s.inside is .Some(_) {
+            s.left = s.inside
             s.arriving = .None
             s.inside = .None
-            s.go_to((at.tx, at.ty), 1.5, mut cmds)
-            s.unroof(at.town, (at.tx, at.ty), false, mut cmds)
-        }
-        .Out => if s.inside is .Some(at) {
-            s.arriving = .None
-            s.inside = .None
-            s.unroof(at.town, (at.tx, at.ty), false, mut cmds)
+            cmds.after(std.time.millis(STAGE_GOES), .Inside(.Gone(s.openings)))
         }
         .Take(held) => if s.inside is .Some(at) { s.inside = .Some(Looking { held: .Some(held), ..at }) }
         .Drop => if s.inside is .Some(at) { s.inside = .Some(Looking { held: .None, ..at }) }
@@ -302,27 +272,11 @@ pub fn App.on_inside(mut s: App, what: Inside, mut cmds: ui.Cmds<Msg>) {
             s.inside = .Some(Looking { held: .None, ..at })
         }
         .Tap(tap) => if s.inside is .Some(at) {
-            let seat = s.seat(at)
-            let (x, y) = ((tap.x - seat.x) / seat.size + seat.from.0, (tap.y + seat.lift - seat.y) / seat.size + seat.from.1)
-            if s.in_rooms(at, x, y) {
-                if s.door_at(at, x, y) is .Some(room) {
-                    s.inside = .Some(Looking { room: .Some(room), ..at })
-                    s.go_to((at.tx, at.ty), 9.0, mut cmds)
-                } else { s.tap_inside(at, x, y) }
-            } else if at.held is .None {
-                let next: Option<(u64, u64, u64)> = .None
-                if s.map.under.surface.tapped(s.map.frame, tap) is .Some((tx, ty)) {
-                    for t in 0..s.kept.world.towns.len() {
-                        if next is .Some(_) { break }
-                        for b in s.kept.world.towns[t].buildings {
-                            if b.lot().off(tx, ty) == 0u64 && (t != at.town || b.tx != at.tx || b.ty != at.ty) && s.known_inside(t, b.tx, b.ty) {
-                                next = .Some((t, b.tx, b.ty))
-                                break
-                            }
-                        }
-                    }
-                }
-                if next is .Some((t, tx, ty)) { s.on_inside(.Look(t, tx, ty), mut cmds) } else { s.on_inside(.Out, mut cmds) }
+            let (x, y) = (tap.x - ABOUT, tap.y - ABOUT)
+            let seen = s.room_seen(at)
+            match room_under(s.rooms_of(at).0, seen, x, y) {
+                .Some(room) => if room == seen { s.tap_inside(at, x, y) } else if s.known_rooms(at).contains(room) { s.inside = .Some(Looking { room: .Some(room), ..at }) }
+                .None => if at.held is .None { s.on_inside(.Leave, mut cmds) }
             }
         }
     }
@@ -373,24 +327,6 @@ priv fn App.house_title(s: App, at: Looking) -> str {
     if at.town == 0u64 { "Your $name" } else { "${s.kept.world.towns[at.town].name}: the $name" }
 }
 
-/// The floors on their way out of the house: small, one on another, and then each in its place, the one looked at first.
-priv fn slid_out(plan: Plan, gone: f32) -> life.World {
-    let out = life.World { wide: plan.world.wide, high: plan.world.high }
-    let (ox, oy) = plan.open
-    for s in plan.world.sprites {
-        if s.cut.h < 300u16 { continue }
-        let late = 0.55 + std.num.min<f32>((std.f32.abs(s.y - oy) + std.f32.abs(s.x - ox)) / s.size / 2200.0, 0.3)
-        let secs = late + 0.5
-        let cut = out.cuts.len().to_u32()
-        out.cuts.push(s.cut)
-        out.walks.push(life.Walk {
-            sprite: life.Sprite { x: ox + (s.x - ox) * 0.25, y: oy + (s.y - oy) * 0.25, size: s.size * 0.3, ..s }, to_x: s.x, to_y: s.y
-            secs, done: gone / secs, wait: late / secs, first: cut, steps: 1u32, swell: 1.0 / 0.3
-        })
-    }
-    out
-}
-
 /// Where a house's picture lies on the land: its point `from`, the middle of the room behind the door, over the point `x`,
 /// `y` of the world, `lift` above it, a point of the picture being `size` of the world's.
 @derive(Copy)
@@ -415,32 +351,22 @@ fn App.start_in(mut s: App, tx: u64, ty: u64, who: rules.Hero, from: (f32, f32),
     let at = Looking { town: 0u64, tx, ty }
     let q = s.seat(at)
     let layout = s.rooms_of(at).0
-    let door_cell = layout.opening(.Door) ?? 0u64
-    let (px, py) = spot_point(layout, 0u64, door_cell)
+    let (px, py) = spot_point(layout, 0u64, layout.opening(.Door) ?? 0u64)
     let (tx0, ty0) = q.on(px, py)
-    let (gx, gy) = (tx0, ty0)
-    if who == .King {
-        for b in s.plan_of(at).bodies { if b.who == .King { gx = b.x; gy = b.y } }
-        let (x, y) = q.on(gx, gy)
-        gx = x; gy = y
-    } else {
-        let (cx, cy) = room_at(layout, 0u64)
-        let (x, y) = q.on(cx, cy)
-        gx = x; gy = y
-    }
+    let (gx, gy) = room_at(layout, 0u64)
+    if who == .King { for b in s.plan_of(at).bodies { if b.who == .King && b.room == 0u64 { gx = b.x; gy = b.y } } }
     let lift_from = s.map.under.surface.lift_at(s.map.frame, from.0, from.1)
-    s.inside = .Some(at)
+    s.inside = .Some(Looking { room: .Some(0u64), ..at })
+    s.left = .None
     s.chosen = []
     s.picked = .None
     s.panel = .Closed
-    s.unroof(0u64, (tx, ty), true, mut cmds)
-    s.opening = false
     s.openings += 1u64
     s.arrivals += 1u64
     let run = s.arrivals
     let far = std.f32.sqrt((tx0 - from.0) * (tx0 - from.0) + (ty0 - from.1) * (ty0 - from.1))
     let secs = std.num.clamp<f32>(far / 160.0, 0.22, 0.85)
-    s.arriving = .Some(Arriving { who, from: (from.0, from.1, lift_from), to: (tx0, ty0, q.lift), next: (gx, gy, q.lift), secs, since: cmds.now(), run, phase: 0u64 })
+    s.arriving = .Some(Arriving { who, from: (from.0, from.1, lift_from), to: (tx0, ty0, q.lift), door: (px, py, 0.0), next: (gx, gy, 0.0), size: q.size, secs, since: cmds.now(), run, phase: 0u64 })
     cmds.after(std.time.millis((secs * 1000.0).to_i64() + 40i64), .Inside(.Arrived(run)))
     cmds.after(std.time.millis(33i64), .Inside(.Tread(run)))
 }
@@ -463,8 +389,8 @@ fn App.aim_arrive(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, a: Arriving) {
     v.slide_to(camera.y, cy, token)
 }
 
-/// The figure of a hero walking in, at `elapsed` seconds after they set out from the street.
-priv fn walker(q: Seat, a: Arriving, elapsed: f32) -> life.Figure {
+/// The figure of a hero walking in, `elapsed` seconds after they set out, so large, and so far from the corner.
+fn walker(a: Arriving, elapsed: f32, size: f32, off: f32) -> life.Figure {
     let t = std.num.clamp<f32>(elapsed / std.num.max<f32>(a.secs, 0.01), 0.0, 1.0)
     let (x, y, lift) = (a.from.0 + (a.to.0 - a.from.0) * t, a.from.1 + (a.to.1 - a.from.1) * t, a.from.2 + (a.to.2 - a.from.2) * t)
     let way = std.f32.atan2(a.to.0 - a.from.0, a.to.1 - a.from.1)
@@ -473,49 +399,14 @@ priv fn walker(q: Seat, a: Arriving, elapsed: f32) -> life.Figure {
     let act = scene.RUNS + acts_from(cast)
     let phase = elapsed * 2.4
     life.Figure {
-        shape, x, y, lift, to_x: x, to_y: y, to_lift: lift, secs: 0.05, size: model_size(shape) * q.size, way, to_way: way
+        shape, x: x + off, y: y + off, lift, to_x: x + off, to_y: y + off, to_lift: lift, secs: 0.05, size: model_size(shape) * size, way, to_way: way
         act, phase, rate: 0.0, go: 1.0, was_act: act, was_phase: phase, was_go: 1.0, gone: 3.0, seed: 0.5
         tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
     }
 }
 
-/// Whether a point of the picture is on one of the rooms, walls and all.
-priv fn App.in_rooms(s: App, at: Looking, x: f32, y: f32) -> bool {
-    let plan = s.rooms_of(at).0
-    let px = rooms_sheet().px
-    for room in 0..plan.rooms().len() {
-        let (cx, cy) = room_at(plan, room)
-        let c = room_cut(room_look(plan, room))
-        if std.f32.abs(x - cx) < c.w.to_f32() * px / 2.0 && y > cy - c.foot_y.to_f32() * px && y < cy + (c.h.to_f32() - c.foot_y.to_f32()) * px { return true }
-    }
-    false
-}
-
-/// The picture laid on the land.
-priv fn Plan.seated(p: Plan, q: Seat, f: Frame) -> Plan {
-    let world = life.World { wide: f.wide, high: f.high }
-    for one in p.world.sprites {
-        let (x, y) = q.on(one.x, one.y)
-        world.sprites.push(life.Sprite { x, y, lift: q.lift, size: one.size * q.size, flat: false, ..one })
-    }
-    let figures: Vec<life.Figure> = []
-    for one in p.figures {
-        let (x, y) = q.on(one.x, one.y)
-        figures.push(life.Figure { x, y, to_x: x, to_y: y, lift: q.lift, to_lift: q.lift, size: one.size * q.size, ..one })
-    }
-    Plan { world, bodies: [], open: q.on(p.open.0, p.open.1), figures }
-}
-
-/// Where a room's picture lies: its left, top, right and bottom in the picture's points.
-priv fn room_box(plan: rules.Layout, room: u64) -> (f32, f32, f32, f32) {
-    let px = rooms_sheet().px
-    let cut = room_cut(room_look(plan, room))
-    let (cx, cy) = room_at(plan, room)
-    (cx - cut.foot_x.to_f32() * px, cy - cut.foot_y.to_f32() * px, cx + (cut.w.to_f32() - cut.foot_x.to_f32()) * px, cy + (cut.h.to_f32() - cut.foot_y.to_f32()) * px)
-}
-
 /// Which rooms of the house are seen: all of yours, and those another town's assassin remembers.
-priv fn App.known_rooms(s: App, at: Looking) -> Vec<u64> {
+fn App.known_rooms(s: App, at: Looking) -> Vec<u64> {
     let (plan, seen) = s.rooms_of(at)
     let out: Vec<u64> = []
     if at.town == 0u64 {
@@ -526,70 +417,12 @@ priv fn App.known_rooms(s: App, at: Looking) -> Vec<u64> {
     out
 }
 
-/// The room the eye rests on: where the king is, or the bed.
-priv fn App.open_room(s: App, at: Looking, plan: rules.Layout) -> u64 {
-    let room = plan.bed().0
-    if at.town == 0u64 { for r in s.rooms_of(at).1 { for f in r.faces { if f.who == .King { room = r.room } } } }
-    room
-}
-
-/// Which rooms the camera shows: all known ones, or with more than three the open room and its neighbours; and the room
-/// a door was tapped to, if one was.
-priv fn App.sight_rooms(s: App, at: Looking) -> Vec<u64> {
-    let (plan, _) = s.rooms_of(at)
+/// The room the eye rests on: the one gone to, or where the king is, or the first there is anything known of.
+fn App.room_seen(s: App, at: Looking) -> u64 {
     let known = s.known_rooms(at)
-    if at.room is .Some(room) && known.contains(room) { let one: Vec<u64> = [room]; return one }
-    if known.len() <= 3u64 { return known }
-    let open = s.open_room(at, plan)
-    let out: Vec<u64> = []
-    if known.contains(open) { out.push(open) }
-    for (a, b) in plan.doors() {
-        let other = if a == open { b } else if b == open { a } else { continue }
-        if known.contains(other) && !out.contains(other) { out.push(other) }
-    }
-    if out.len() == 0u64 { return known }
-    out
-}
-
-/// The room a door of the picture leads to, if a point of it is on one.
-priv fn App.door_at(s: App, at: Looking, x: f32, y: f32) -> Option<u64> {
-    let (plan, _) = s.rooms_of(at)
-    for (a, b) in plan.doors() {
-        for (room, other) in [(a, b), (b, a)] {
-            let (px, py) = spot_point(plan, room, plan.doorway(room, other))
-            let dx = x - px
-            let dy = y - py
-            if dx * dx + dy * dy < 30.0 * 30.0 { return .Some(other) }
-        }
-    }
-    .None
-}
-
-/// What the camera shows of an open house: the box round the rooms seen, or the one room a door led to.
-fn App.sight_inside(s: App, at: Looking) -> Sight {
-    let q = s.seat(at)
-    let (plan, _) = s.rooms_of(at)
-    let rooms = s.sight_rooms(at)
-    let first = true
-    let (left, top, right, bottom) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
-    for room in rooms {
-        let (a, b, c, d) = room_box(plan, room)
-        if first { left = a; top = b; right = c; bottom = d; first = false }
-        else {
-            left = std.num.min<f32>(left, a)
-            top = std.num.min<f32>(top, b)
-            right = std.num.max<f32>(right, c)
-            bottom = std.num.max<f32>(bottom, d)
-        }
-    }
-    if first {
-        let (mx, my) = room_at(plan, s.open_room(at, plan))
-        let (x, y) = q.on(mx, my)
-        return Sight { x, y, wide: 1.0, high: 1.0, most: 9.0 }
-    }
-    let (mx, my) = ((left + right) * 0.5, (top + bottom) * 0.5)
-    let (x, y) = q.on(mx, my)
-    Sight { x, y, wide: (right - left) * q.size, high: (bottom - top) * q.size, most: 9.0 }
+    if at.room is .Some(room) && known.contains(room) { return room }
+    for r in s.rooms_of(at).1 { for f in r.faces { if f.who == .King { return r.room } } }
+    if known.len() > 0u64 { known[0u64] } else { 0u64 }
 }
 
 /// How many rows of keys the card at the foot shows.
@@ -620,150 +453,7 @@ priv fn App.inside_rows(s: App, at: Looking) -> u64 {
 }
 
 /// How high the card at the foot stands: its head and a row for each thing done there.
-priv fn App.inside_card_height(s: App, at: Looking) -> f32 { 66.0 + s.inside_rows(at).to_f32() * 64.0 }
-
-/// Sends the eye to the rooms seen, 16 points clear at the sides and centred between the top and the card at the foot.
-fn App.aim_inside(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, at: Looking) {
-    if camera.x.held || camera.y.held || camera.scale.held { return }
-    let (wide, high) = (v.width(), v.height())
-    let sight = s.sight_inside(at)
-    let bottom = std.num.max<f32>(high - e.look.safe.bottom - 8.0 - s.inside_card_height(at), 1.0)
-    let scale = std.num.min<f32>(sight.most, std.num.min<f32>(std.num.max<f32>(wide - 32.0, 1.0) / sight.wide, bottom / sight.high))
-    let lift = s.map.under.surface.lift_at(s.map.frame, sight.x, sight.y)
-    let (x, y) = camera_for(s.map.frame, sight.x, sight.y, lift, scale, camera.turn.to, 0.0, bottom * 0.5 - high * 0.5)
-    v.slide_to(camera.scale, scale, motion.DRIFT)
-    v.slide_to(camera.x, x, motion.DRIFT)
-    v.slide_to(camera.y, y, motion.DRIFT)
-}
-
-/// Where a ray from `cx`, `cy` along `dx`, `dy` meets the edge of the screen.
-priv fn veil_reach(cx: f32, cy: f32, dx: f32, dy: f32, w: f32, h: f32) -> f32 {
-    let t = 100000.0f32
-    if dx > 0.0001 { t = std.num.min<f32>(t, (w - cx) / dx) } else if dx < 0.0 - 0.0001 { t = std.num.min<f32>(t, (0.0 - cx) / dx) }
-    if dy > 0.0001 { t = std.num.min<f32>(t, (h - cy) / dy) } else if dy < 0.0 - 0.0001 { t = std.num.min<f32>(t, (0.0 - cy) / dy) }
-    std.num.max<f32>(t, 0.0)
-}
-
-/// The shadows under the rooms and the ways between rooms that share a door.
-priv fn App.trim(s: App, at: Looking, q: Seat) -> (life.World, life.World) {
-    let (plan, _) = s.rooms_of(at)
-    let frame = s.map.frame
-    let shade = life.World { wide: frame.wide, high: frame.high }
-    let links = life.World { wide: frame.wide, high: frame.high }
-    let pxs = sheet().px
-    let pool = pool_cut()
-    let dim = ui.Color { r: 0.035, g: 0.03, b: 0.03, a: 0.72 }
-    for room in 0..plan.rooms().len() {
-        let (cx, cy) = room_at(plan, room)
-        let (x, y) = q.on(cx, cy)
-        let (wide, deep) = room_floor(room_look(plan, room))
-        let size = (wide + deep) * SLANT * q.size / (pool.w.to_f32() * pxs) * 1.08
-        shade.sprites.push(life.Sprite { cut: pool, x, y, lift: q.lift, size, flat: true, glows: true, tint: dim })
-    }
-    let line = life.Cut { x: 3730u16, y: 4u16, w: 58u16, h: 2u16, foot_x: 29i16, foot_y: 1i16 }
-    let pxm = marks_sheet().px
-    let warm = ui.Color { r: 0.98, g: 0.78, b: 0.42, a: 0.78 }
-    for (a, b) in plan.doors() {
-        let pa = spot_point(plan, a, plan.doorway(a, b))
-        let pb = spot_point(plan, b, plan.doorway(b, a))
-        let (ax, ay) = q.on(pa.0, pa.1)
-        let (bx, by) = q.on(pb.0, pb.1)
-        let (dx, dy) = (bx - ax, by - ay)
-        let len = std.f32.sqrt(dx * dx + dy * dy)
-        if len < 1.0 { continue }
-        let angle = std.f32.atan2(dy, dx)
-        let stair = room_stair(plan.rooms()[a]) || room_stair(plan.rooms()[b])
-        if stair {
-            let n = std.num.clamp<u64>((len / std.num.max<f32>(26.0 * q.size, 4.0)).to_u64(), 3u64, 8u64)
-            let size = 36.0 * q.size / (line.w.to_f32() * pxm)
-            for i in 0..n {
-                let t = (i.to_f32() + 0.5) / n.to_f32()
-                links.sprites.push(life.Sprite { cut: line, x: ax + dx * t, y: ay + dy * t, lift: q.lift, size, flat: true, glows: true, turn: (angle + 1.5707963) / 6.2831853, tint: warm })
-            }
-        } else {
-            let size = len / (line.w.to_f32() * pxm)
-            links.sprites.push(life.Sprite { cut: line, x: (ax + bx) * 0.5, y: (ay + by) * 0.5, lift: q.lift, size, flat: true, glows: true, turn: angle / 6.2831853, tint: warm })
-        }
-    }
-    (shade, links)
-}
-
-priv fn room_stair(r: rules.Room) -> bool { match r { .Loft | .Cellar | .Stair => true, _ => false } }
-
-/// A house that is looked into: its rooms lie on the land where it stood, under the land's own camera, and all round it goes
-/// on, a little darker. Whoever goes away from it, or so far up that it is small, has left it.
-fn App.inside_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, at: Looking, camera: ui.Zoom) {
-    let q = s.seat(at)
-    let plan = s.plan_of(at).seated(q, s.map.frame)
-    let sight = s.sight_inside(at)
-    let zoom = std.num.max<f32>(camera.scale.x, 0.001)
-    let f = s.map.frame
-    let r = life.Round.of(camera.turn.x)
-    let lift = s.map.under.surface.lift_at(f, sight.x, sight.y)
-    let (ax, ay) = r.on((sight.x - f.wide / 2.0) * zoom + camera.x.x, (sight.y - f.high / 2.0) * zoom + camera.y.x / life.DEEP)
-    let (cx, cy) = (v.width() / 2.0 + ax, v.height() / 2.0 + ay - lift * zoom)
-    let clear = std.f32.sqrt(sight.wide * sight.wide + sight.high * sight.high) * 0.5 * zoom + 26.0
-    let taper = std.num.max<f32>(80.0, clear * 0.55)
-    let veil = v.live("veil${s.openings}", 0.0, motion.DRIFT)
-    v.slide_to(veil, 1.0, motion.DRIFT)
-    let (vw, vh) = (v.width(), v.height())
-    v.stack("veil", ui.Box.fill()) { mut v =>
-        v.follow(veil, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 0.55, opacity: 0.0 }, ui.Stop { at: 1.0 }])
-        v.canvas_static("shade", ui.Size { w: vw, h: vh }) { mut g =>
-            let (r0, r1) = (clear, clear + taper)
-            let dim = ui.Color.from_rgb(0x07060Au32, 0.45)
-            let none = ui.Color.from_rgb(0x07060Au32, 0.0)
-            let n = 24u64
-            for i in 0..n {
-                let a0 = i.to_f32() / n.to_f32() * 6.2831853
-                let a1 = (i + 1u64).to_f32() / n.to_f32() * 6.2831853
-                let (c0, s0) = (std.f32.cos(a0), std.f32.sin(a0))
-                let (c1, s1) = (std.f32.cos(a1), std.f32.sin(a1))
-                let (in0, in1) = (ui.canvas.Pt.new(cx + c0 * r0, cy + s0 * r0), ui.canvas.Pt.new(cx + c1 * r0, cy + s1 * r0))
-                let (out0, out1) = (ui.canvas.Pt.new(cx + c0 * r1, cy + s0 * r1), ui.canvas.Pt.new(cx + c1 * r1, cy + s1 * r1))
-                g.tri(in0, in1, out0, none, none, dim, 0u32)
-                g.tri(in1, out1, out0, none, dim, dim, 0u32)
-                let t0 = std.num.max<f32>(veil_reach(cx, cy, c0, s0, vw, vh), r1)
-                let t1 = std.num.max<f32>(veil_reach(cx, cy, c1, s1, vw, vh), r1)
-                let (e0, e1) = (ui.canvas.Pt.new(cx + c0 * t0, cy + s0 * t0), ui.canvas.Pt.new(cx + c1 * t1, cy + s1 * t1))
-                g.tri(out0, out1, e0, dim, dim, dim, 0u32)
-                g.tri(out1, e1, e0, dim, dim, dim, 0u32)
-            }
-        }
-    }
-    let (shade, links) = s.trim(at, q)
-    if shade.sprites.len() > 0u64 { let _ = life.sprites(mut v, "shade", ui.Box.fill(), sheet(), shade, camera, life.Sky {}, life.Lamps {}, true) }
-    if links.sprites.len() > 0u64 { let _ = life.sprites(mut v, "links", ui.Box.fill(), marks_sheet(), links, camera, life.Sky {}, life.Lamps {}, true) }
-    v.stack("rooms${at.tx}x${at.ty}", ui.Box.fill()) { mut v =>
-        if s.opening && !e.look.calm {
-            let _ = life.sprites(mut v, "out", ui.Box.fill(), rooms_sheet(), slid_out(plan, gone_since(mut v, OPENINGS + s.openings)), camera, life.Sky {}, life.Lamps {}, true)
-        } else {
-            if life.sprites(mut v, "in", ui.Box.fill(), rooms_sheet(), plan.world, camera, life.Sky {}, life.Lamps {}, true) is .Some(t) { v.answer(.Inside(.Tap(t))) }
-            let figs: Vec<life.Figure> = []
-            if s.arriving is .Some(a) {
-                let elapsed = std.num.max<f32>((v.now() - a.since).to_f32(), 0.0)
-                let cast: rules.Cast = if a.who == .King { .King } else { .Assassin }
-                let shape = model_of(cast)
-                for one in plan.figures {
-                    let dx = one.x - a.next.0
-                    let dy = one.y - a.next.1
-                    if one.shape == shape && dx * dx + dy * dy < 16.0 { continue }
-                    figs.push(one)
-                }
-                figs.push(walker(q, a, elapsed))
-            } else {
-                for one in plan.figures { figs.push(one) }
-            }
-            if figs.len() > 0u64 { life.figures(mut v, "people", ui.Box.fill(), s.shapes, figs, plan.world.wide, plan.world.high, camera, candle(), true) }
-        }
-    }
-    if s.opening || s.arriving is .Some(_) || s.look is .Some(_) || camera.x.held || camera.y.held || camera.scale.held { return }
-    let k = std.num.max<f32>(camera.scale.to, 0.001)
-    let fits = std.num.min<f32>(v.width() / sight.wide, v.height() * 0.55 / sight.high)
-    let (mx, my) = (s.map.frame.wide / 2.0 - camera.x.to / k, s.map.frame.high / 2.0 - camera.y.to / k / life.DEEP)
-    let far = std.f32.abs(mx - sight.x) > (v.width() / k + 700.0 * q.size) * 0.5 || std.f32.abs(my - sight.y) > (v.height() / k + 1400.0 * q.size) * 0.5
-    if k < fits * 0.45 || far { v.answer(.Inside(.Out)) }
-}
+fn App.inside_card_height(s: App, at: Looking) -> f32 { 66.0 + s.inside_rows(at).to_f32() * 64.0 }
 
 /// The card at the foot of a house: a picture, its title and line, a fold key, a key that leaves, and what is done there.
 priv fn App.inside_frame(s: App, mut v: ui.View<Msg>, e: vein.Env, picture: str, title: str, detail: str, said: str, body: |mut ui.View<Msg>| -> ()) {

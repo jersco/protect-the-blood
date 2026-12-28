@@ -31,13 +31,19 @@ GRAIN = ('sprouts', 'wheat', 'wheat_green')
 FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hexfire', 'hexcore')
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
          'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury',
-         'sanctum')
+         'sanctum', 'gloom')
 # How many triangles, near and from far.
 MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220),
         'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (1350, 90),
         'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140),
         'smelter': (3000, 240), 'smithy': (3000, 240), 'orchard': (4500, 340), 'piggery': (3000, 240), 'bakery': (3000, 240),
-        'granary': (3000, 240), 'market': (4500, 360), 'armoury': (3000, 240), 'sanctum': (5200, 420)}
+        'granary': (3000, 240), 'market': (4500, 360), 'armoury': (3000, 240), 'sanctum': (5200, 420),
+        'gloom': (1600, 220)}
+# The gloom shapes, each to its own room: gibbet oak, stocks, shrine, charnel wall, cairn, lantern post, headstones,
+# charm tree, plague mound, barricade, chapel end, bone heap.
+GLOOM = {'gloom.0': (900, 130), 'gloom.1': (320, 70), 'gloom.2': (720, 120), 'gloom.3': (1600, 210), 'gloom.4': (900, 110),
+         'gloom.5': (400, 60), 'gloom.6': (420, 80), 'gloom.7': (1000, 130), 'gloom.8': (760, 100), 'gloom.9': (780, 110),
+         'gloom.10': (1600, 230), 'gloom.11': (1450, 190)}
 SIDE = 256          # of a texture, in pixels
 ROUND = 32          # from how many sides it is looked at
 FINE = 72.0         # pixels to a tile then
@@ -290,7 +296,7 @@ def one(job):
         part[used] = int(np.clip(pos[used, 1].min() / top, 0, 1) * 255) * 128 + (k * 53 + 11) % 128
     most = shown(pos, tri)
     out = []
-    near, far = MOST[kind]
+    near, far = GLOOM.get(thing_name, MOST[kind])
     if kind == 'hall' and thing_name == 'hall.1':
         near = 7000
     for level, room in enumerate((near, far)):
@@ -352,7 +358,7 @@ def picture(names, folder):
     return Image.fromarray(art), across, down
 
 
-THINGS = {t.name: t for t in roster.buildings(solid=True) + roster.wild() if t.name.split('.')[0] in KINDS}
+THINGS = {t.name: t for t in roster.buildings(solid=True) + roster.wild() + roster.gloom() if t.name.split('.')[0] in KINDS}
 # The same shape as another, in another stone.
 SAME = {'hall_sand.%d' % a: 'hall.%d' % a for a in roster.AGES}
 # What each kind that solid.py brought after the others adds to the table of shapes: its look and its cloth, by age.

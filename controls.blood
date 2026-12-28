@@ -495,6 +495,7 @@ priv fn App.realm_sheet(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.section(mut v, e, "sound", "Sound", "") { mut v =>
                 vein.toggle(mut v, e, "music", "Music", s.kept.music, { on => .MusicOn(on) })
             }
+            vein.section(mut v, e, "built", "This game", "") { mut v => vein.row(mut v, e, "built", vein.Row { title: "Built", value: MADE_AT }) }
             if s.mouse {
                 vein.section(mut v, e, "mouse", "Dragging with the mouse", if s.kept.drags { "Hold Shift to choose many." } else { "Drag with the right button to move the land." }) { mut v =>
                     vein.picker(mut v, e, "drags", ["Chooses", "Moves the land"], if s.kept.drags { 1u64 } else { 0u64 }, { i => .MouseDrags(i == 1u64) })
@@ -568,8 +569,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
                 v.keep("opened", move opened)
                 if s.watching is .Some(watch) {
                     if sight(s.kept.world, watch, s.map.frame) is .Some(at) { s.aim(mut v, camera, at) }
-                } else if s.arriving is .Some(a) { s.aim_arrive(mut v, camera, a)
-                } else if s.look is .Some(_) && s.inside is .Some(at) { s.aim_inside(mut v, e, camera, at)
+                } else if s.arriving is .Some(a) && a.phase == 0u64 { s.aim_arrive(mut v, camera, a)
                 } else if s.look is .Some((tx, ty)) {
                     let (px, py) = s.map.frame.place(tx.to_f32(), ty.to_f32())
                     s.aim(mut v, camera, Sight { x: px, y: py, wide: 1.0, high: 1.0, most: if s.look_near > 0.0 { s.look_near } else { least } })
@@ -587,7 +587,6 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
                 if s.watching is .None { s.float_words(mut v, e, camera) }
                 s.frame_box(mut v, camera, across, down)
                 if free && s.inside is .None && s.fray is .None { s.reins(mut v, e, camera) }
-                if s.inside is .Some(at) && s.fray is .None && s.watching is .None { s.inside_screen(mut v, e, at, camera) }
                 if s.inside is .None && s.fray is .None && s.watching is .None {
                     // Under the keys and the corner map, not over them.
                     gloom(mut v, true)
@@ -595,6 +594,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
                     s.minimap(mut v, e, camera)
                     s.tray(mut v, e, camera)
                 }
+                if s.fray is .None && s.watching is .None { s.inside_screen(mut v, e, camera) }
             }
         }
         if s.fray is .Some(f) { s.fray_screen(mut v, f) }
@@ -643,7 +643,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
 /// The land with all that is on it, and what the hand does there. All of it is one door, so that it turns as one.
 priv fn App.land_from_above(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, light: life.Sky, next: Option<life.Sky>, dark: f32, free: bool, calm: bool, q: Quality) {
     let map = s.map.world
-    let (people, faint): (life.World, Vec<(u64, f32)>) = if s.placing is .None && (calm || s.raising.len() + s.felled.len() + s.pokes.len() == 0u64 && s.inside is .None) {
+    let (people, faint): (life.World, Vec<(u64, f32)>) = if s.placing is .None && (calm || s.raising.len() + s.felled.len() + s.pokes.len() == 0u64) {
         (life.World { wide: map.wide, high: map.high, walks: map.walks.clone(), cuts: map.cuts.clone(), bends: map.bends.clone() }, [])
     } else { s.stepped_back(mut v, calm) }
     if !calm { s.poke_faint(mut faint) }
@@ -680,7 +680,7 @@ priv fn App.land_from_above(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, light:
         // The ground is made where it is looked at.
         let from = if s.look is .Some(_) { 0u32 } else { s.map.under.land.from() }
         let seen = life.land_with(mut v, "land", ui.Box.fill(), s.map.under.land.mesh, sheet(), map, s.map.packed, camera
-            life.Show { layers, figures: models, flames: s.flames(), flares: s.flares(), light, next, lamps: s.fight_lamps(s.map.lamps(dark), dark), faint, chosen: s.map_glow(), rate: 60u32, holds: true, from, coarse: s.map.under.land.coarse(camera.scale.x), ..q.show() }
+            life.Show { layers, figures: models, flames: s.flames(), flares: s.flares(), light, next, lamps: s.fight_lamps(s.map.lamps(dark), dark), faint, chosen: s.map_glow(), rate: 60u32, holds: true, from, coarse: s.map.under.land.coarse(camera.scale.x), ahead: s.opened < OPENS, ..q.show() }
             s.shapes, scene.put_person)
         if seen.view is .Some(view) && s.map.lacks(view) { v.answer(.Viewed(view)) }
         if seen.tap is .Some(tap) {
@@ -694,27 +694,19 @@ priv fn App.land_from_above(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, light:
 /// Asks for the land to be turned so many degrees.
 fn App.face(mut s: App, turn: f32) { s.facing = turn; s.faces += 1u64 }
 
-/// Turns the land as was last asked, the short way round. A house that is looked into is seen from the front, and goes
-/// back to it when the fingers are off.
+/// Turns the land as was last asked, the short way round.
 fn App.turned_to(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
-    let kept = v.kept("faced", 3u64)
-    let by = s.spun - kept[2u64]
-    kept[2u64] = s.spun
-    let (first, asked, opened) = (kept[0u64] == 0.0, kept[0u64] != s.faces.to_f32() + 1.0, s.inside is .Some(_) && kept[1u64] == 0.0)
+    let kept = v.kept("faced", 2u64)
+    let by = s.spun - kept[1u64]
+    kept[1u64] = s.spun
+    let (first, asked) = (kept[0u64] == 0.0, kept[0u64] != s.faces.to_f32() + 1.0)
     kept[0u64] = s.faces.to_f32() + 1.0
-    kept[1u64] = if s.inside is .Some(_) { 1.0 } else { 0.0 }
     v.keep("faced", move kept)
-    if camera.turn.held { return }
-    if s.inside is .Some(_) {
-        let round = std.f32.floor(camera.turn.to / 360.0 + 0.5) * 360.0
-        if std.f32.abs(camera.turn.to - round) > 0.01 { v.slide_to(camera.turn, round, motion.SETTLE) }
-        return
-    }
-    if !first && by != 0.0 { v.slide_to(camera.turn, camera.turn.to + by, motion.SETTLE); return }
-    if first || !asked && !opened { return }
-    let to = if opened { 0.0f32 } else { s.facing }
-    let round = std.f32.floor((camera.turn.to - to) / 360.0 + 0.5) * 360.0
-    v.slide_to(camera.turn, round + to, motion.SETTLE)
+    if camera.turn.held || first { return }
+    if by != 0.0 { v.slide_to(camera.turn, camera.turn.to + by, motion.SETTLE); return }
+    if !asked { return }
+    let round = std.f32.floor((camera.turn.to - s.facing) / 360.0 + 0.5) * 360.0
+    v.slide_to(camera.turn, round + s.facing, motion.SETTLE)
 }
 
 /// Which way north is; pressed, the land turns back to it.

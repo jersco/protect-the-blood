@@ -289,13 +289,28 @@ def emblems():
     return out
 
 
+def middled(im):
+    """In a square, its ink in the middle whatever empty room its drawing has round it."""
+    side = max(im.size)
+    l, t, r, b = im.getchannel('A').point(lambda a: 255 * (a > 40)).getbbox()
+    square = Image.new('RGBA', (side, side))
+    square.paste(im, ((side - l - r) // 2, (side - t - b) // 2))
+    return square
+
+
+def lit(im, by):
+    """Lighter by so much: what is dark on the map must not be the weakest in a row of goods."""
+    a = np.asarray(im).astype(float)
+    a[..., :3] = np.clip(a[..., :3] * by, 0, 255)
+    return Image.fromarray(a.astype('uint8'))
+
+
 def save(name, im):
     """In a square of 192 at most, so that a frame round it cuts nothing off."""
     if sys.argv[2:] and name not in sys.argv[2:]:
         return
-    side = max(im.size)
-    square = Image.new('RGBA', (side, side))
-    square.alpha_composite(im, ((side - im.width) // 2, (side - im.height) // 2))
+    square = middled(im)
+    side = square.width
     if side > 192:
         square = square.resize((192, 192), Image.LANCZOS)
     square.save(os.path.join(OUT, name + '.webp'), quality=88, method=6)
@@ -308,7 +323,7 @@ for name, kind in (('house', 'HOUSE'), ('hall', 'HALL'), ('barracks', 'BARRACKS'
 farm = tuple(map(int, re.search(r'farm_cut\(\) -> \w+\.Cut \{ \w+\.Cut \{ ' + NUM, src).groups()))
 save('farm', graded(cut(farm)))
 for name, kind, i in (('wood', 'FELLED_CUTS', 0), ('gold', 'GOLD_CUTS', 3), ('stone', 'STONE_CUTS', 0), ('food', 'BERRY_CUTS', 0)):
-    save(name, graded(cut(table(kind)[i])))
+    save(name, lit(graded(cut(table(kind)[i])), {'wood': 1.4, 'food': 1.7}.get(name, 1)))
 shrine = tuple(map(int, re.search(r'fn shrine_cut\(\) -> \w+\.Cut \{ \w+\.Cut \{ ' + NUM, src).groups()))
 save('shrine', graded(cut(shrine)))
 for name, im in emblems().items():

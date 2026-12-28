@@ -24,6 +24,8 @@ picture compiles nothing.
 - **Siege engines, skeleton:** `python3 engines.py ../assets` makes the ladder, the ram and the tower as one shape in three
   pieces, and `python3 skeleton.py ../assets` what is left of somebody, on the same bones as `folk.py`. `scene/folk` draws
   both with the people.
+- **Letters:** `python3 fonts.py ../assets/fonts` settles both faces: capitals and figures in the middle of their line, and
+  figures as tall as capitals. Their licence allows a changed copy.
 - **Moves:** how people walk, stand on guard, strike and fall is written in `moves/` (`steps.js`, `fights.js`, on the body of
   `rig.js`); `node art/moves/export.mjs`, from the game's folder, writes `../scene/moves.gen.blood`.
 - **The people's cloth:** its folds fell in Blender: `drape/drape.js` lets a coat, a gown, a sleeve, breeches and a cloak drop on

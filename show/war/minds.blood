@@ -170,6 +170,8 @@ fn Field.wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
         if gap < -0.25 { return (0.0 - dx * 0.5, 0.0 - dy * 0.5) }
         return (0.0, 0.0)
     }
+    // The people keep out of reach until they have the heart to go in, and jump back from whoever goes for them.
+    if me.is.who == .Villager && far < reach + SHY + 0.25 && (clock < me.next - 0.5 || s.all[k].foe == me.is.key && s.all[k].does == .Strikes && !s.all[k].struck) { return s.shrinks(i, dx, dy, far - reach) }
     if far > reach + 0.06 {
         // They run at them, the first time as fast as they can.
         let rush: f32 = if s.front(me.is.fight) is .Some(f) && s.fronts[f].charge > 0.0 && clock - s.fronts[f].charge < 2.5 { 1.22 } else { 1.0 }
@@ -177,6 +179,8 @@ fn Field.wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
         return s.bound(i, s.bodies[k].x, s.bodies[k].y, reach - 0.10, me.pace() * rush)
     }
     if clock >= me.next { s.strikes(i, clock); return (0.0, 0.0) }
+    // One of the people gets away again as fast as they can.
+    if me.is.who == .Villager { return s.shrinks(i, dx, dy, far - reach) }
     // On guard: a step to a side, a step back when they are too near.
     let sway = std.f32.sin((clock - std.f64.floor(clock / 628.0) * 628.0).to_f32() * 1.1 + me.seed() * 40.0)
     let back = if far < reach * 0.80 { -0.55f32 } else { 0.0 }
@@ -184,6 +188,18 @@ fn Field.wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
     (dx * back - dy * side, dy * back + dx * side)
 }
 
+/// How far out of reach of a beast one of the people stays who does not strike just now.
+priv const SHY: f32 = 0.42
+/// Back from whoever is that way and `gap` out of reach, stumbling to one side; no farther than they must.
+priv fn Field.shrinks(s: Field, i: u64, dx: f32, dy: f32, gap: f32) -> (f32, f32) {
+    let me = s.all[i]
+    let much = std.num.clamp<f32>((SHY - gap) * 2.6, 0.0, 1.0) * me.pace() * 0.85
+    let side = me.round * (0.16 + 0.35 * much * me.seed())
+    (0.0 - dx * much - dy * side, 0.0 - dy * much + dx * side)
+}
+
+/// How near a rider comes, in tiles, before those who shoot run from them.
+priv const RUNS_FROM: f32 = 1.9
 /// Those who shoot and cast, and all who have a wall between them and the others, keep to their place; when somebody comes
 /// at them in the open they give ground.
 priv fn Field.keeps_off(mut s: Field, i: u64, foe: Option<u64>, far: f32, clock: f64) -> (f32, f32) {
@@ -196,6 +212,15 @@ priv fn Field.keeps_off(mut s: Field, i: u64, foe: Option<u64>, far: f32, clock:
         let near = 99.0f32
         let who = 0u64
         for k in 0..s.all.len() { let o = s.all[k]; if o.is.fight == me.is.fight && o.is.side != me.is.side && o.over == 0.0 && o.closes() { let d = s.off(i, k); if d < near { near = d; who = k } } }
+        // From a horse that comes at them they run, each a little to their own side.
+        if near < RUNS_FROM && s.all[who].rides() && s.all[who].goes() > 0.9 && home < 4.5 {
+            if me.does != .Ready { s.turns_to(i, .Ready, clock) }
+            let (ux, uy) = ((x - s.bodies[who].x) / std.num.max<f32>(near, 0.05), (y - s.bodies[who].y) / std.num.max<f32>(near, 0.05))
+            let side = me.round * (0.3 + 0.5 * me.seed())
+            let k = me.pace() * 1.15 / std.f32.sqrt(1.0 + side * side)
+            s.all[i].next = std.f64.max(me.next, clock + 0.6)
+            return ((ux - uy * side) * k, (uy + ux * side) * k)
+        }
         if near < 0.62 && !busy && clock >= me.next { s.all[i].foe = s.all[who].is.key; s.turns_to(i, .At(.Push), clock); s.all[i].next = clock + 1.3 + s.chance().to_f64() * 0.5; return (0.0, 0.0) }
         if near < 1.5 && home < 2.4 && !busy { let k = me.pace() * 0.85 / std.num.max<f32>(near, 0.05); return ((x - s.bodies[who].x) * k, (y - s.bodies[who].y) * k) }
         if near < 1.5 { return (0.0, 0.0) }
@@ -228,14 +253,16 @@ priv fn Field.rides_at(mut s: Field, i: u64, k: u64, far: f32, clock: f64) -> (f
     let (dx, dy) = ((s.bodies[k].x - x) / std.num.max<f32>(far, 0.01), (s.bodies[k].y - y) / std.num.max<f32>(far, 0.01))
     let ahead = hx * dx + hy * dy
     if !busy && clock >= me.next && far < me.reach() + (if pace > 1.2 { 0.80 } else { 0.25 }) && ahead > 0.45 { s.strikes(i, clock) }
-    if far < me.reach() + 0.15 {
+    // Through those who only shoot they ride without a halt.
+    if far < me.reach() + 0.15 && s.all[k].closes() {
         s.all[i].stuck = me.stuck + MOMENT
         if !busy && me.stuck > 6.5 + 4.0 * me.seed() { s.all[i].stuck = 0.0; s.rides_on(i, clock); return (hx * pace, hy * pace) }
         // Who comes at a gallop goes some way into them before the horse stands.
         let much = heaved(pace, 0.0)
         return (hx * much, hy * much)
     }
-    let much = heaved(pace, me.pace() * std.num.clamp<f32>(ahead + 0.30, 0.14, 1.0) * std.num.clamp<f32>((far - me.reach()) * 1.4 + 0.25, 0.3, 1.0))
+    let slows: f32 = if s.all[k].closes() { std.num.clamp<f32>((far - me.reach()) * 1.4 + 0.25, 0.3, 1.0) } else { 1.0 }
+    let much = heaved(pace, me.pace() * std.num.clamp<f32>(ahead + 0.30, 0.14, 1.0) * slows)
     (hx * much, hy * much)
 }
 /// A moment of a fight, in seconds.

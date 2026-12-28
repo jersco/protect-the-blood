@@ -1,0 +1,285 @@
+/// The king and the assassin in the field, as they are seen: larger than any soldier, with a chain of blows of their own,
+/// and all that such a blow leaves behind. What they are worth and when they rage is in rules/champions.blood.
+///
+/// Each is one of the soldiers of `files.blood` as well, whose picture has no size, so that they march, catch up and are
+/// tapped like everybody else.
+namespace realm
+
+/// How large they are drawn on the land, and how much more while they rage.
+const HEROIC: f32 = SMALL * 1.42
+priv const MADDER: f32 = 1.08
+/// Seconds of a whole chain of blows, and of one in a rage. Each is a part of an hour, as the clock of shaders goes round
+/// in one.
+priv const CHAIN: [f32; 2] = [3.0, 2.5]
+priv const CHAIN_MAD: [f32; 2] = [1.875, 1.5]
+/// Points over the ground of a tile.
+priv const TILE_LONG: f32 = 34.0
+/// Light and blood in sight at once.
+priv const MOST_BLOWS: u64 = 60u64
+
+fn hero_cast(who: rules.Hero) -> rules.Cast { match who { .King => .King, .Assassin => .Assassin } }
+priv fn hero_nth(who: rules.Hero) -> u64 { match who { .King => 0u64, .Assassin => 1u64 } }
+
+/// What is left over whole times of `every`, as a share of it.
+priv fn round_and(clock: f64, every: f32) -> f32 {
+    let t = (clock - std.f64.floor(clock / 3600.0) * 3600.0) / every.to_f64()
+    (t - std.f64.floor(t)).to_f32()
+}
+
+/// A place so deep behind the front of a side, and so far along it.
+priv fn Clash.spot(f: Clash, attacks: bool, deep: f32, along: f32) -> (f32, f32) {
+    let way: f32 = if attacks { 1.0 } else { -1.0 }
+    (f.x + f.dx * deep * way - f.dy * along, f.y + f.dy * deep * way + f.dx * along)
+}
+
+/// A hero of a side, before the first row of it and in the middle; an assassin behind those of the foe who shoot, if there
+/// are any. Tiles, and where they strike.
+priv fn stands_out(f: Clash, attacks: bool, who: rules.Hero, prey: bool, wall: f32) -> ((f32, f32), (f32, f32)) {
+    match who {
+        .King => (f.spot(attacks, 0.34 + wall, 0.0), f.spot(attacks, -0.34, 0.0))
+        .Assassin => if prey { (f.spot(attacks, -1.55, 1.45), f.spot(attacks, -1.45, 0.4)) } else { (f.spot(attacks, 0.32 + wall, 0.95), f.spot(attacks, -0.35, 0.80)) }
+    }
+}
+
+/// How far the others of a side stand back from where its heroes fight.
+fn room_for(t: rules.Troops) -> f32 { if t.heroes() > 0u64 { 0.42 } else { 0.0 } }
+
+/// Puts the heroes of `t` first among the places of its company.
+fn lead(mut r: Ranks, f: Clash, attacks: bool, t: rules.Troops, foe: rules.Troops, map: Frame) {
+    let places: Vec<(f32, f32)> = []
+    for who in rules.heroes() {
+        if t.of(who.unit()) == 0u64 { continue }
+        let (at, to) = stands_out(f, attacks, who, foe.archers + foe.sorcerers() > 0u64, if f.wall && !attacks { 1.3 } else { 0.0 })
+        let (x, y) = map.place(at.0, at.1)
+        let (tx, ty) = map.place(to.0, to.1)
+        places.push((x, y))
+        r.hits.push((tx - x, ty - y))
+    }
+    for p in r.places { places.push(p) }
+    r.places = move places
+}
+
+/// From each place of a company to whom they strike at: the heroes' own, and the others over the gap to the foe.
+fn Ranks.aims(r: Ranks, gap: f32, f: Frame) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = [h for h in r.hits]
+    let rest: Vec<(f32, f32)> = [r.places[k] for k in r.hits.len()..r.places.len()]
+    for a in aims(rest, r.dx, r.dy, gap, f) { out.push(a) }
+    out
+}
+
+/// One of them as they are now: whose, who, where, which way they look and whether they fight.
+@derive(Copy)
+struct Champion { town: u64, who: rules.Hero, x: f32, y: f32, lift: f32, to_x: f32, to_y: f32, to_lift: f32, way: f32, moves: f32, fights: bool, mad: bool, hale: u64 }
+
+/// Seconds a picture of them lasts: the next comes within that.
+priv const LASTS: f32 = 1.1
+
+/// All who are on the map now.
+fn App.in_the_field(s: App) -> Vec<Champion> {
+    let out: Vec<Champion> = []
+    let w = s.kept.world
+    for m in s.map.files.men {
+        let .Some(who) = m.unit.hero() else { continue }
+        let .Some(k) = m.walk else { continue }
+        if k + 1u64 >= s.map.world.walks.len() || m.town >= w.towns.len() { continue }
+        let walk = s.map.world.walks[k + 1u64]
+        let now = life.walker(walk, s.map.world, s.beat - s.map.at, s.beat)
+        let then = life.walker(walk, s.map.world, s.beat - s.map.at + LASTS.to_f64(), s.beat + LASTS.to_f64())
+        let (dx, dy) = (then.x - now.x, then.y - now.y)
+        let far = std.f32.sqrt(dx * dx + 4.0 * dy * dy)
+        let looks = (0.25 - then.cut.x.to_f32() / 65535.0) * 6.2831853
+        let way = if far > 1.5 { life.way(dx, dy) } else if m.casts && (m.aim_x != 0.0 || m.aim_y != 0.0) { life.way(m.aim_x, m.aim_y) } else { looks }
+        out.push(Champion { town: m.town, who, x: now.x, y: now.y, lift: now.lift, to_x: then.x, to_y: then.y, to_lift: then.lift, way, moves: far / LASTS, fights: m.casts && far < 4.0, mad: w.raging(m.town, who), hale: w.hale(m.town, who) })
+    }
+    out
+}
+
+fn Champion.size(c: Champion) -> f32 { model_size(model_of(hero_cast(c.who))) * HEROIC * (if c.mad { MADDER } else { 1.0 }) }
+priv fn Champion.chain(c: Champion) -> f32 { if c.mad { CHAIN_MAD[hero_nth(c.who)] } else { CHAIN[hero_nth(c.who)] } }
+
+/// They as figures. What each did at the last picture is kept with the view, so that one thing passes into the next.
+fn App.champions(s: App, mut v: ui.View<Msg>) -> Vec<life.Figure> {
+    let out: Vec<life.Figure> = []
+    for c in s.in_the_field() {
+        let first = acts_from(hero_cast(c.who))
+        let size = c.size()
+        let metres = c.moves / size
+        // Whoever goes fast runs; a king who walks strides.
+        let runs = metres > 2.0
+        let (act, rate, go): (f32, f32, f32) = if c.fights { (scene.FIGHTS, 1.0 / c.chain(), 0.35) }
+            else if c.moves > 1.0 { if runs { (scene.RUNS, std.num.min<f32>(metres / 2.5, 2.4), 0.9) } else { (scene.STALKS, std.num.min<f32>(metres / 1.15, 1.7), 0.4) } }
+            else { (scene.WAITS, 0.0, 0.0) }
+        let phase = if c.fights { round_and(s.beat, c.chain()) } else { round_and(s.beat * rate.to_f64(), 1.0) }
+        let key = "hero${c.town}.${hero_nth(c.who)}"
+        let clock = (s.beat - std.f64.floor(s.beat / 3600.0) * 3600.0).to_f32()
+        // What it was, what it did before that and how far through, when that changed, which way they looked, and that there is one.
+        let kept = v.kept(key, 7u64)
+        if kept[6u64] == 0.0 { kept[0u64] = act; kept[1u64] = act; kept[3u64] = clock - 9.0; kept[4u64] = c.way; kept[6u64] = 1.0 }
+        if kept[0u64] != act { kept[1u64] = kept[0u64]; kept[2u64] = kept[5u64]; kept[3u64] = clock; kept[0u64] = act }
+        kept[5u64] = phase
+        let gone = std.num.clamp<f32>(clock - kept[3u64], 0.0, 9.0) / life.PASSING
+        let from = kept[4u64]
+        let to = from + life.round_from(from, c.way)
+        kept[4u64] = to
+        let (was_act, was_phase) = (kept[1u64], kept[2u64])
+        v.keep(key, move kept)
+        let g = life.Gait { born: true, act: first + act, was_act: first + was_act, phase, was_phase, rate, go: if c.mad { 0.9 } else { go }, was_go: go, gone, secs: LASTS, way: from, to_way: to }
+        out.push(g.figure(model_of(hero_cast(c.who)), size, (c.x, c.y, c.lift), (c.to_x, c.to_y, c.to_lift), hero_nth(c.who).to_f32() * 0.4 + c.town.to_f32() * 0.13, ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }))
+    }
+    out
+}
+
+priv const STEEL: ui.Color = ui.Color { r: 0.62, g: 0.74, b: 1.0, a: 1.0 }
+priv const CRIMSON: ui.Color = ui.Color { r: 0.95, g: 0.10, b: 0.12, a: 1.0 }
+priv const BLAZE: ui.Color = ui.Color { r: 1.0, g: 0.24, b: 0.05, a: 1.0 }
+const GORE: ui.Color = ui.Color { r: 0.30, g: 0.012, b: 0.012, a: 1.0 }
+
+/// What flies when a blow lands at `x`, `y`, away from `dx`, `dy`.
+fn gush(x: f32, y: f32, lift: f32, dx: f32, dy: f32, size: f32, from: f64, every: f32, seed: f32) -> life.Flare {
+    life.Flare { glare: .Spray, x, y, lift, to_x: x + dx, to_y: y + dy, size, from, every, secs: 0.62, seed, tint: GORE }
+}
+
+/// Ahead of them by a metre of theirs, as the ground is drawn.
+priv fn Champion.ahead(c: Champion) -> (f32, f32) { let size = c.size(); (std.f32.sin(c.way) * size, std.f32.cos(c.way) * size * 0.5) }
+
+/// The way of an edge about a point `ahead` of them and `up`, `reach` wide, all in metres: from `t` of their chain on, `long` of it.
+priv fn Champion.edge(c: Champion, tint: ui.Color, ahead: f32, up: f32, reach: f32, t: f32, long: f32) -> life.Flare {
+    let ((ax, ay), size, every) = (c.ahead(), c.size(), c.chain())
+    life.Flare { glare: .Sweep, x: c.x + ax * ahead, y: c.y + ay * ahead, lift: c.lift + size * up, size: size * reach, from: (t * every).to_f64(), every, secs: long * every / 0.55, seed: t, tint }
+}
+
+/// The blood of whom they strike `ahead` of them at `t` of their chain.
+priv fn Champion.struck(c: Champion, ahead: f32, t: f32, wide: f32) -> life.Flare {
+    let ((ax, ay), size, every) = (c.ahead(), c.size(), c.chain())
+    gush(c.x + ax * ahead, c.y + ay * ahead, c.lift + size * 1.05, ax, ay, size * wide, (t * every).to_f64(), every, t + c.town.to_f32() * 0.17)
+}
+
+/// The ways of their blades through the air, the ground that breaks under a king, the fire of a rage and the blood of
+/// whoever stood before them. All of it goes by the same clock as the blows (scene/figures.part.wgsl).
+fn App.blows(s: App, mut out: Vec<life.Flare>) {
+    let f = s.map.frame
+    let ground = s.map.under.surface
+    for c in s.in_the_field() {
+        if out.len() + 9u64 > MOST_BLOWS { return }
+        let size = c.size()
+        let seed = c.town.to_f32() * 0.17 + hero_nth(c.who).to_f32() * 0.5
+        let (ax, ay) = c.ahead()
+        // In a fight they are mostly a little ahead of where they began.
+        let on: f32 = if !c.fights { 0.0 } else if c.who == .King { 0.30 } else { 0.55 }
+        if c.mad { out.push(life.Flare { glare: .Fury, x: c.x + ax * on, y: c.y + ay * on, lift: c.lift, size: size * 2.1, from: 0.0, every: 3600.0, secs: 3600.0, seed, tint: if c.who == .King { BLAZE } else { CRIMSON } }) }
+        if !c.fights { continue }
+        let every = c.chain()
+        // Ahead of them, as the ground is drawn.
+        let cos = std.f32.cos(c.way)
+        let front = 1.5707963 - c.way
+        let tint = if c.mad { BLAZE } else if c.who == .King { STEEL } else { CRIMSON }
+        match c.who {
+            .King => {
+                out.push(c.edge(tint, 0.10, 1.05, 1.75, 0.075, 0.055).sweep(front + 1.7, -2.7, 0.70, -0.42 * cos))
+                out.push(c.edge(tint, 0.20, 1.00, 1.80, 0.222, 0.058).sweep(front - 1.7, 3.3, 0.50, 0.12 * cos))
+                out.push(c.edge(tint, 0.30, 0.95, 1.90, 0.375, 0.150).sweep(front - 0.4, 6.2831853, 0.50, 0.0))
+                let (x, y) = (c.x + ax * 1.7, c.y + ay * 1.7)
+                out.push(life.Flare { glare: .Shock, x, y, lift: ground.lift_at(f, x, y), size: size * (if c.mad { 3.4 } else { 2.5 }), from: (0.765 * every).to_f64(), every, secs: 0.75, seed, tint: if c.mad { BLAZE } else { ui.Color { r: 1.0, g: 0.62, b: 0.28, a: 1.0 } } })
+                for (ahead, t, wide) in [(1.5f32, 0.115f32, 1.7f32), (1.6f32, 0.262f32, 1.8f32), (1.7f32, 0.78f32, 2.4f32)] { out.push(c.struck(ahead, t, wide)) }
+            }
+            .Assassin => {
+                out.push(c.edge(tint, 0.85, 1.05, 1.15, 0.235, 0.050).sweep(front - 1.6, 3.0, 0.60, 0.30 * cos))
+                out.push(c.edge(tint, 0.90, 1.05, 1.20, 0.375, 0.050).sweep(front - 0.5, 2.6, 0.55, 0.40))
+                out.push(c.edge(tint, 0.90, 1.05, 1.20, 0.375, 0.050).sweep(front + 0.5, -2.6, 0.55, -0.40))
+                out.push(c.edge(tint, 0.95, 0.75, 1.45, 0.440, 0.150).sweep(front, -6.2831853, 0.50, 0.0))
+                for (ahead, t, wide) in [(1.6f32, 0.155f32, 1.5f32), (1.7f32, 0.29f32, 1.4f32), (1.7f32, 0.42f32, 1.6f32)] { out.push(c.struck(ahead, t, wide)) }
+            }
+        }
+    }
+    // Between two lines of soldiers it flies as well, here and there.
+    for m in s.map.files.men {
+        if out.len() >= MOST_BLOWS { return }
+        if !m.casts || m.nth >= 5u64 || !(m.unit is .Spearman | .Rider) || m.secs > 0.0 && s.beat < m.since + m.secs.to_f64() { continue }
+        if m.aim_x * m.aim_x + 4.0 * m.aim_y * m.aim_y > 3600.0 { continue }
+        if s.kept.world.group_at(m.town, m.group) is .Some(i) && s.kept.world.towns[m.town].groups[i].tears() { continue }
+        let .Some(k) = m.walk else { continue }
+        let at = s.map.world.walks[k + 1u64].sprite
+        let odd = rules.mix(m.who, 59u64, 7u64)
+        let every: f32 = [2.0f32, 2.4f32, 3.0f32][odd % 3u64]
+        out.push(gush(at.x + m.aim_x * 0.75, at.y + m.aim_y * 0.75, at.lift + 11.0, m.aim_x, m.aim_y, 13.0 + (odd % 6u64).to_f32(), (odd % 1000u64).to_f64() / 1000.0 * every.to_f64(), every, (odd % 89u64).to_f32() / 89.0))
+    }
+}
+
+/// Over each hero who is hurt or fights, how much of their life is left.
+fn App.hero_bars(s: App, mut out: life.World) {
+    for c in s.in_the_field() {
+        if !c.fights && !c.mad && c.hale >= 100u64 { continue }
+        let lift = c.lift + c.size() * 2.15
+        let n = std.num.min<u64>(c.hale * 12u64 / 100u64, 11u64)
+        let tint = if c.town == s.kept.world.me { ui.Color { r: 0.98, g: 0.76, b: 0.26, a: 1.0 } } else { ui.Color { r: 0.92, g: 0.12, b: 0.10, a: 1.0 } }
+        out.sprites.push(life.Sprite { cut: bar_cut(), x: c.x, y: c.y, ahead: 120.0, lift, size: 1.15, glows: true, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } })
+        out.sprites.push(life.Sprite { cut: LIVES[n], x: c.x, y: c.y + 0.4, ahead: 125.0, lift: lift + 1.0, size: 1.15, glows: true, tint })
+    }
+}
+
+fn hero_low(who: rules.Hero) -> str { match who { .King => "king", .Assassin => "assassin" } }
+
+/// What they are called at each rank.
+fn rank_name(rank: u64) -> str { match rank { 0 => "unproven", 1 => "blooded", 2 => "feared", 3 => "dreaded", 4 => "the terror of the realm", _ => "a legend" } }
+
+/// A line on what one of yours has become: life, rank, and what the next one takes.
+fn App.might_words(s: App, who: rules.Hero) -> str {
+    let m = s.kept.world.might(s.kept.world.me, who)
+    let hale = s.kept.world.hale(s.kept.world.me, who)
+    let name = rank_name(m.rank())
+    let felled = m.kills / 100u64
+    let next = if m.next_rank() is .Some(n) { "$felled felled, the next rank at $n" } else { "$felled felled" }
+    "Rank: $name. $next.${if hale < 100u64 { " $hale% of their life." } else { "" }}"
+}
+
+/// The key that lets a hero go: how long the rage lasts yet, or until there can be another.
+fn App.rage_key(s: App, who: rules.Hero) -> Key {
+    let w = s.kept.world
+    let m = w.might(w.me, who)
+    let words = if m.rage > w.now { wait_words((m.rage - w.now) / s.kept.speed) } else if m.rested > w.now { "in ${wait_words((m.rested - w.now) / s.kept.speed)}" } else { "Rage" }
+    Key { key: "rage${hero_nth(who)}", words, said: "Let your ${hero_low(who)} rage", tap: .Court(.Rage(who)), strong: m.rested <= w.now || m.rage > w.now, picture: if who == .King { "heavy" } else { "knife" } }
+}
+
+/// In the king's sheet: one of the two as a fighter. Out with them and in again, their rage, and what is made for them.
+fn App.fighter_part(s: App, mut v: ui.View<Msg>, e: vein.Env, who: rules.Hero) {
+    let w = s.kept.world
+    let me = w.me
+    let footer = if who == .King { "Worth a company by himself. If he falls he is carried home wounded, and dies of a second fall before that has healed." } else { "Hunts archers, sorcerers and kings, over walls too. If they fall they are away for a day." }
+    vein.section(mut v, e, "fighter${hero_nth(who)}", if who == .King { "In battle" } else { "Your assassin in battle" }, footer) { mut v =>
+        if w.company_of(me, who) is .Some(id) {
+            vein.row(mut v, e, "field", vein.Row { title: if who == .King { "Your king is in the field" } else { "Your assassin is in the field" }, caption: s.might_words(who), picture: .Image(picture_of(unit_picture(who.unit()))), tap: .Some(.Lead(id)) })
+            s.deed_row(mut v, e, "rage", "Rage", if who == .King { "Four times the blows and half the hurt, for a short while" } else { "Three times the blows, and nobody can touch them, for a short while" }, if who == .King { "heavy" } else { "knife" }, .Rage(who))
+        } else {
+            let no = w.refusal(s.land, me, .Court(.Field(who)))
+            vein.row(mut v, e, "field", vein.Row { title: "Take the field", caption: if no is .Some(why) { why_not(why) } else { s.might_words(who) }, picture: .Image(picture_of(if who == .King { "heavy" } else { "knife" })), tap: if no is .None { .Some(.Champion(who)) } else { .None } })
+        }
+        for c in rules.crafts() {
+            if !(c.bearer() == .King && who == .King || c.bearer() == .Assassin && who == .Assassin && c is .Dagger | .Boots) { continue }
+            let made = w.towns[me].craft(c)
+            if made >= rules.TOP_CRAFT { vein.row(mut v, e, c.name(), vein.Row { title: "${c.name()}, step $made", caption: "As good as it gets", picture: .Image(picture_of(craft_picture(c))) }); continue }
+            let no = w.refusal(s.land, me, .Craft(c))
+            vein.row(mut v, e, c.name(), vein.Row { title: "${c.name()}, step ${made + 1u64}", caption: if no is .Some(why) { why_not(why) } else { "${c.gives()}. ${cost_words(c.price(made))}" }, picture: .Image(picture_of(craft_picture(c))), tap: if no is .None { .Some(.Craft(c)) } else { .None } })
+        }
+    }
+}
+
+/// One of the two goes out to fight: they are chosen at once, and the eye goes to them.
+fn App.sends_champion(mut s: App, who: rules.Hero, mut cmds: ui.Cmds<Msg>) {
+    if s.ask(.Court(.Field(who))) is .Some(no) { s.refusal = why_not(no); return }
+    s.dirty = true
+    if s.kept.world.company_of(s.kept.world.me, who) is .Some(id) { s.lead_company(id, mut cmds) }
+}
+
+/// Chooses a company of yours and looks at it.
+fn App.lead_company(mut s: App, id: u64, mut cmds: ui.Cmds<Msg>) {
+    let me = s.kept.world.me
+    let .Some(i) = s.kept.world.group_at(me, id) else { return }
+    let at = (s.kept.world.towns[me].groups[i].tx, s.kept.world.towns[me].groups[i].ty)
+    s.panel = .Closed
+    s.picked = .None
+    s.chosen = [id]
+    s.only = .None
+    s.few = .None
+    s.refusal = ""
+    s.go_to(at, 2.4, mut cmds)
+}

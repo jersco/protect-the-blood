@@ -133,6 +133,9 @@ priv fn World.joins(w: World, k: u64, town: u64, i: u64) -> bool {
     false
 }
 
+/// How far off, in tiles, a company that stands idle still goes to the help of its own.
+priv const RALLIES: u64 = 3u64
+
 /// Starts or joins the fight that a group's being where it is brings about.
 fn World.meet(mut w: World, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
@@ -186,6 +189,20 @@ priv fn World.clash(mut w: World, a: u64, i: u64, b: u64, j: u64) {
     let k = w.open(att, def, w.towns[def].groups[di].tx, w.towns[def].groups[di].ty, false, shrine)
     w.enter(k, att, ai)
     w.enter(k, def, di)
+    w.rally(k)
+}
+
+/// Nobody looks on: companies of either side that stand about where the two have met go in with them.
+priv fn World.rally(mut w: World, k: u64) {
+    let b = w.battles[k].clone()
+    if b.assault { return }
+    for t in [b.attacker, b.defender] {
+        for i in 0..w.towns[t].groups.len() {
+            let g = w.towns[t].groups[i]
+            if g.battle != 0u64 || g.beaten || g.fled == b.id || g.next > 0u64 || g.is_up() || g.tears() { continue }
+            if steps_apart(g.tx, g.ty, b.tx, b.ty) <= RALLIES { w.enter(k, t, i) }
+        }
+    }
 }
 
 /// Takes the fallen of a side out of its groups.
@@ -199,6 +216,10 @@ priv fn World.lose(mut w: World, town: u64, battle: u64, fallen: Troops) {
         still = still.less(gone)
     }
     w.soldiers_lost(town, fallen.total())
+    if fallen.heroes() > 0u64 && w.battle_at(battle) is .Some(k) {
+        let b = w.battles[k]
+        w.heroes_fall(town, fallen, (b.tx, b.ty), .Army, .Some(if b.attacker == town { b.defender } else { b.attacker }), b.began)
+    }
 }
 
 /// A group called out of a fight takes one blow from the other side as it goes.
@@ -206,18 +227,26 @@ fn World.withdraw(mut w: World, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
     let .Some(k) = w.battle_at(w.towns[town].groups[i].battle) else { w.towns[town].groups[i].battle = 0u64; return }
     let (att, def) = w.sides(k)
-    let fallen = parting(if w.battles[k].attacker == town { def } else { att }, w.towns[town].groups[i].troops)
+    let going = w.towns[town].groups[i].troops
+    let sore = unhurt()
+    w.brings(town, going, mut sore)
+    let fallen = parting(if w.battles[k].attacker == town { def } else { att }, going, mut sore)
+    w.takes_away(town, going, mut sore)
     w.towns[town].settle(w.now)
     w.towns[town].groups[i].troops = w.towns[town].groups[i].troops.less(fallen)
     w.soldiers_lost(town, fallen.total())
     w.towns[town].groups[i].fled = w.towns[town].groups[i].battle
     w.towns[town].groups[i].battle = 0u64
-    if w.towns[town].groups[i].troops.total() == 0u64 { w.destroyed(town, id, w.battles[k].defender, w.battles[k].began) }
+    let gone = w.towns[town].groups[i].troops.total() == 0u64
+    if fallen.heroes() > 0u64 {
+        let b = w.battles[k]
+        w.heroes_fall(town, fallen, (b.tx, b.ty), .Army, .Some(if b.attacker == town { b.defender } else { b.attacker }), b.began)
+    }
+    if gone { w.destroyed(town, id) }
 }
 
-/// A group to the last of them: the king who rode with it walks home alone.
-priv fn World.destroyed(mut w: World, town: u64, id: u64, by: u64, warned: u64) {
-    let led = w.led(town, id)
+/// A group to the last of them.
+priv fn World.destroyed(mut w: World, town: u64, id: u64) {
     if w.group_at(town, id) is .Some(i) { let _ = (try w.towns[town].groups.remove(i)).ok() }
     // Who was after it stands where they are.
     for t in 0..w.towns.len() {
@@ -227,10 +256,6 @@ priv fn World.destroyed(mut w: World, town: u64, id: u64, by: u64, warned: u64) 
             w.towns[t].groups[j].way = []
             w.towns[t].groups[j].next = 0u64
         }
-    }
-    if led {
-        let road = std.num.max<u64>(w.towns[town].steps(w.towns[by].tx, w.towns[by].ty), 1u64) * PACE
-        w.unhorsed(town, by, road, warned)
     }
 }
 
@@ -243,11 +268,19 @@ fn World.fight_on(mut w: World, land: Land, id: u64) {
     let (att, def) = w.sides(k)
     if att.total() == 0u64 || def.total() == 0u64 && w.battles[k].wall == 0u64 { w.finish(land, k); return }
     let (attacker, defender) = (w.battles[k].attacker, w.battles[k].defender)
-    let led = false
-    for g in w.towns[attacker].groups { if g.battle == id && w.led(attacker, g.id) { led = true } }
+    if w.battles[k].rounds.len() < 3u64 { w.rally(k) }
+    w.by_themselves(attacker, att)
+    w.by_themselves(defender, def)
+    let (ours, theirs) = (w.arms(attacker), w.arms(defender))
     let att_sore = w.battles[k].attackers_sore.clone()
     let def_sore = w.battles[k].defenders_sore.clone()
-    let round = w.exchange(att, def, w.battles[k].wall, mut att_sore, mut def_sore, led, if w.battles[k].assault { w.towns[defender].bows() + w.towns[defender].bows_up() / 2u64 } else { 0u64 }, w.towns[attacker].arms(), w.towns[defender].arms(), w.battles[k].fallen())
+    w.brings(attacker, att, mut att_sore)
+    w.brings(defender, def, mut def_sore)
+    let round = w.exchange(att, def, w.battles[k].wall, mut att_sore, mut def_sore, if w.battles[k].assault { w.towns[defender].bows() + w.towns[defender].bows_up() / 2u64 } else { 0u64 }, ours, theirs, w.battles[k].fallen())
+    w.takes_away(attacker, att, mut att_sore)
+    w.takes_away(defender, def, mut def_sore)
+    w.earns(attacker, att, ours, round.defenders_lost.total())
+    w.earns(defender, def, theirs, round.attackers_lost.total())
     w.battles[k].attackers_sore = att_sore
     w.battles[k].defenders_sore = def_sore
     w.lose(attacker, id, round.attackers_lost)
@@ -261,7 +294,7 @@ fn World.fight_on(mut w: World, land: Land, id: u64) {
     }
     let (left, standing) = w.sides(k)
     // Who has lost two in three gives it up.
-    if left.total() == 0u64 || standing.total() == 0u64 && round.wall == 0u64 || left.total() * 3u64 <= w.battles[k].came.total()
+    if left.total() == 0u64 || standing.total() == 0u64 && round.wall == 0u64 || left.force() * 3u64 <= w.battles[k].came.force()
         || w.battles[k].rounds.len() >= ROUNDS {
         w.finish(land, k)
     } else { w.battles[k].next = w.now + ROUND }
@@ -303,7 +336,7 @@ priv fn World.finish(mut w: World, land: Land, k: u64) {
         let .Some(i) = w.group_at(t, id) else { continue }
         w.towns[t].groups[i].battle = 0u64
         if w.towns[t].groups[i].troops.total() == 0u64 {
-            w.destroyed(t, id, if t == attacker { defender } else { attacker }, began)
+            w.destroyed(t, id)
         } else if t == attacker && (assault || !won) && !(won && w.towns[t].groups[i].goal is .Raze(_, _, _)) {
             // A raid goes home, won or lost, and who was beaten fights nobody on the way.
             if !carried { w.towns[t].groups[i].load = taken; carried = true }

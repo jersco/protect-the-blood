@@ -121,7 +121,96 @@ fn arm(first: i32, swing: f32, away: f32, fold: f32, twist: f32, wrist: vec3<f32
     turn[first + 2] = vec3<f32>(wrist.x, wrist.y * side, wrist.z * side);
 }
 
-// What the assassin does: 0 waits, 1 steals along, 2 runs, 3 strikes, 4 falls back, 5 dies, 6 leaps.
+// A chain of blows: one pose after another, each reached at its time, and the first again at the end. What a blow drives
+// through is short, what it is drawn back for and held in is long.
+struct Key {
+    when: f32,
+    body: vec4<f32>,  // how far the hips are raised, how the chest leans, which way it is wound, how far ahead they have gone
+    right: vec4<f32>, // the arms: swung forward, away from the side, folded, twisted
+    left: vec4<f32>,
+    feet: vec4<f32>,  // the left foot ahead and up, the right one ahead and up
+}
+
+// The king: down from the right, back from the left, once round himself, and up and down on them with all he weighs.
+fn king_key(i: i32) -> Key {
+    switch (i) {
+        case 1: { return Key(0.07, vec4<f32>(-0.02, -0.22, -0.55, -0.06), vec4<f32>(2.60, 0.45, 1.30, 0.0), vec4<f32>(0.95, 0.55, 0.75, 0.2), vec4<f32>(0.16, 0.0, -0.20, 0.0)); }
+        case 2: { return Key(0.13, vec4<f32>(-0.13, 0.46, 0.85, 0.16), vec4<f32>(0.80, -0.30, 0.10, -0.3), vec4<f32>(-0.55, 0.60, 0.70, 0.0), vec4<f32>(0.42, 0.0, -0.24, 0.0)); }
+        case 3: { return Key(0.22, vec4<f32>(-0.09, 0.28, 1.05, 0.14), vec4<f32>(0.95, -0.65, 0.75, 0.6), vec4<f32>(-0.45, 0.70, 0.60, 0.0), vec4<f32>(0.40, 0.0, -0.20, 0.0)); }
+        case 4: { return Key(0.28, vec4<f32>(-0.10, 0.12, -0.95, 0.24), vec4<f32>(1.30, 1.45, 0.08, 0.5), vec4<f32>(0.50, 0.75, 0.90, 0.0), vec4<f32>(0.14, 0.0, 0.16, 0.0)); }
+        case 5: { return Key(0.38, vec4<f32>(-0.14, 0.20, -0.75, 0.24), vec4<f32>(1.05, 1.35, 0.25, 0.4), vec4<f32>(0.70, 0.95, 0.50, 0.0), vec4<f32>(0.18, 0.0, 0.05, 0.0)); }
+        case 6: { return Key(0.52, vec4<f32>(-0.12, 0.10, 0.20, 0.34), vec4<f32>(1.35, 1.25, 0.05, 0.2), vec4<f32>(0.90, 1.10, 0.30, 0.0), vec4<f32>(0.24, 0.0, -0.14, 0.0)); }
+        case 7: { return Key(0.60, vec4<f32>(-0.20, 0.30, -0.25, 0.30), vec4<f32>(1.90, 0.55, 1.10, 0.0), vec4<f32>(1.40, 0.45, 0.90, 0.0), vec4<f32>(0.22, 0.0, -0.18, 0.0)); }
+        case 8: { return Key(0.70, vec4<f32>(0.52, -0.34, -0.20, 0.44), vec4<f32>(3.05, 0.20, 0.95, 0.0), vec4<f32>(2.75, 0.10, 0.95, 0.0), vec4<f32>(0.30, 0.50, -0.30, 0.42)); }
+        case 9: { return Key(0.77, vec4<f32>(-0.30, 0.78, 0.15, 0.56), vec4<f32>(0.85, -0.05, 0.05, -0.1), vec4<f32>(0.95, -0.20, 0.45, 0.0), vec4<f32>(0.46, 0.0, -0.36, 0.0)); }
+        case 10: { return Key(0.87, vec4<f32>(-0.26, 0.66, 0.12, 0.52), vec4<f32>(0.80, 0.02, 0.12, -0.1), vec4<f32>(0.70, 0.10, 0.60, 0.0), vec4<f32>(0.44, 0.0, -0.34, 0.0)); }
+        default: { return Key(1.0, vec4<f32>(-0.04, 0.06, -0.25, 0.0), vec4<f32>(0.75, 0.40, 1.15, 0.1), vec4<f32>(0.35, 0.40, 0.75, 0.0), vec4<f32>(0.15, 0.0, -0.17, 0.0)); }
+    }
+}
+
+// The assassin: in with the right, across with the left, both open, low round, and away over their own head.
+fn assassin_key(i: i32) -> Key {
+    switch (i) {
+        case 1: { return Key(0.09, vec4<f32>(-0.22, 0.70, -0.45, 0.10), vec4<f32>(-0.90, 0.45, 0.70, 0.0), vec4<f32>(-0.80, 0.50, 0.40, 0.0), vec4<f32>(0.42, 0.06, -0.55, 0.10)); }
+        case 2: { return Key(0.16, vec4<f32>(-0.18, 0.40, 1.25, 0.72), vec4<f32>(1.50, 0.20, 0.10, -0.9), vec4<f32>(-0.75, 0.70, 1.00, 0.2), vec4<f32>(0.46, 0.0, -0.34, 0.0)); }
+        case 3: { return Key(0.23, vec4<f32>(-0.16, 0.30, 1.05, 0.74), vec4<f32>(1.10, 0.35, 0.80, -0.5), vec4<f32>(0.90, 1.30, 1.30, 0.6), vec4<f32>(0.42, 0.0, -0.28, 0.0)); }
+        case 4: { return Key(0.29, vec4<f32>(-0.18, 0.36, -1.20, 0.84), vec4<f32>(-0.40, 0.70, 1.20, 0.2), vec4<f32>(1.35, -0.35, 0.12, -0.7), vec4<f32>(0.10, 0.0, 0.34, 0.0)); }
+        case 5: { return Key(0.37, vec4<f32>(-0.26, 0.55, 0.0, 0.86), vec4<f32>(1.15, -0.60, 1.10, 0.4), vec4<f32>(1.15, -0.60, 1.10, 0.4), vec4<f32>(0.24, 0.0, -0.12, 0.0)); }
+        case 6: { return Key(0.43, vec4<f32>(-0.14, 0.05, 0.0, 0.94), vec4<f32>(1.10, 1.45, 0.06, -0.3), vec4<f32>(1.10, 1.45, 0.06, -0.3), vec4<f32>(0.36, 0.0, -0.30, 0.0)); }
+        case 7: { return Key(0.60, vec4<f32>(-0.34, 0.25, 0.10, 0.96), vec4<f32>(1.15, 1.25, 0.05, 0.0), vec4<f32>(-0.60, 1.05, 0.10, 0.0), vec4<f32>(0.34, 0.0, -0.40, 0.0)); }
+        case 8: { return Key(0.68, vec4<f32>(-0.36, 0.40, 0.0, 0.88), vec4<f32>(0.50, 0.60, 0.70, 0.0), vec4<f32>(0.50, 0.60, 0.70, 0.0), vec4<f32>(0.16, 0.0, -0.16, 0.0)); }
+        case 9: { return Key(0.79, vec4<f32>(0.62, 0.35, 0.0, 0.40), vec4<f32>(0.90, 0.50, 1.30, 0.0), vec4<f32>(0.90, 0.50, 1.30, 0.0), vec4<f32>(0.20, 0.62, 0.12, 0.66)); }
+        case 10: { return Key(0.89, vec4<f32>(-0.34, 0.55, 0.0, -0.06), vec4<f32>(-0.30, 0.90, 0.40, 0.0), vec4<f32>(0.40, 0.70, 0.60, 0.0), vec4<f32>(0.28, 0.0, -0.26, 0.0)); }
+        default: { return Key(1.0, vec4<f32>(-0.06, 0.16, -0.32, 0.0), vec4<f32>(-0.10, 0.45, 0.60, 0.3), vec4<f32>(0.30, 0.36, 0.70, 0.1), vec4<f32>(0.15, 0.0, -0.17, 0.0)); }
+    }
+}
+fn key_of(i: i32) -> Key { if (king) { return king_key(i); } return assassin_key(i); }
+
+fn pose_chain(at: f32, seed: f32) {
+    let t = fract(at);
+    var i = 1;
+    for (; i < 11; i++) { if (t < key_of(i).when) { break; } }
+    let b = key_of(i); var a = key_of(i - 1);
+    if (i == 1) { a.when = 0.0; }
+    // A blow goes off as if it were let go, and all else flows.
+    let u = clamp((t - a.when) / max(b.when - a.when, 0.001), 0.0, 1.0);
+    let quick = b.when - a.when < 0.075;
+    let k = select(ease(u), 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u), quick);
+    let body = mix(a.body, b.body, k); let ra = mix(a.right, b.right, k); let la = mix(a.left, b.left, k); let feet = mix(a.feet, b.feet, k);
+    // Once round: the king between his fifth and sixth, the assassin low down between the sixth and the seventh.
+    var round_ = 0.0; var over_ = 0.0;
+    if (king) { if (t > 0.36 && t < 0.54) { round_ = -TAU * over(0.36, 0.54, t); } }
+    else {
+        if (t > 0.42 && t < 0.62) { round_ = TAU * over(0.42, 0.62, t); }
+        if (t > 0.69 && t < 0.88) { over_ = -TAU * over(0.69, 0.88, t); }
+    }
+    root = vec3<f32>(0.0, body.x, body.w);
+    turn[HIP] = vec3<f32>(body.y * 0.4 + over_, body.z * 0.45 + round_, 0.0);
+    turn[CHEST] = vec3<f32>(body.y, body.z * 0.55, 0.0);
+    turn[HEAD] = vec3<f32>(-body.y * 0.9 - 0.10, -body.z * 0.80, 0.0);
+    // In the air the legs go with the body; on the ground its feet are where they are.
+    if (abs(over_) > 0.01) {
+        let tuck = sin(3.14159 * over(0.69, 0.88, t));
+        turn[LEG] = vec3<f32>(-1.5 * tuck, 0.0, 0.08); turn[LEG + 1] = vec3<f32>(2.0 * tuck, 0.0, 0.0);
+        turn[LEG + 3] = vec3<f32>(-1.2 * tuck, 0.0, -0.08); turn[LEG + 4] = vec3<f32>(1.8 * tuck, 0.0, 0.0);
+    } else {
+        leg(LEG, vec3<f32>(feet.x + body.w, max(feet.y, 0.0), 0.4 * feet.y), 0.10);
+        leg(LEG + 3, vec3<f32>(feet.z + body.w, max(feet.w, 0.0), 0.6 * feet.w), -0.14);
+    }
+    let breath = 0.015 * sin(door.time * 3.0 + seed * 7.0);
+    arm(ARM, la.x, la.y + breath, la.z, la.w, vec3<f32>(0.15, 0.0, 0.0)); arm(ARM + 3, ra.x, ra.y + breath, ra.z, ra.w, vec3<f32>(0.15, 0.0, 0.0));
+}
+
+// 7: the whole chain round and round. 8, 9, 10: one blow out of it, landing at 0.40 as a plain one does.
+fn in_chain(what: i32, t: f32) -> f32 {
+    if (what == 7) { return t; }
+    var part = select(vec3<f32>(0.0, 0.16, 0.23), vec3<f32>(0.0, 0.12, 0.20), king);
+    if (what == 9) { part = select(vec3<f32>(0.24, 0.29, 0.36), vec3<f32>(0.20, 0.28, 0.36), king); }
+    if (what == 10) { part = select(vec3<f32>(0.37, 0.50, 0.66), vec3<f32>(0.61, 0.77, 0.94), king); }
+    return select(mix(part.y, part.z, clamp((t - 0.4) / 0.6, 0.0, 1.0)), mix(part.x, part.y, clamp(t / 0.4, 0.0, 1.0)), t < 0.4);
+}
+
+// What the assassin does: 0 waits, 1 steals along, 2 runs, 3 strikes, 4 falls back, 5 dies, 6 leaps, 7 to 10 fights on and on (`in_chain`).
 fn pose_assassin(how: vec4<f32>) {
     let what = i32(how.x + 0.5); let t = how.y; let a = t * TAU; let breath = sin(door.time * 1.9 + how.w * 7.0);
     if (what == 5) {
@@ -295,8 +384,8 @@ fn pose_beast(how: vec4<f32>) {
 }
 
 // Whoever dies as the assassin does is posed as him first.
-fn pose(how: vec4<f32>) { if (beast) { pose_beast(how); } else if (king) { pose_king(how); } else { pose_assassin(how); } }
-fn once(act: f32) -> bool { return i32(act) % 100 > 2; }
+fn pose(how: vec4<f32>) { if (!beast && how.x < 299.0 && i32(how.x + 0.5) % 100 > 6) { pose_chain(in_chain(i32(how.x + 0.5) % 100, how.y), how.w); } else if (beast) { pose_beast(how); } else if (king) { pose_king(how); } else { pose_assassin(how); } }
+fn once(act: f32) -> bool { let what = i32(act + 0.5) % 100; return what > 2 && what != 7; }
 
 @vertex fn vs(f: Figure, shape: Corner, @builtin(vertex_index) nth: u32) -> Out {
     let c = shape; let c_p = c.p.xyz * 5.0 - 2.0;

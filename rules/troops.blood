@@ -78,17 +78,17 @@ pub fn Town.holds(t: Town, g: Group) -> bool {
     }
 }
 
-/// The soldiers at home.
+/// The soldiers at home, without a king or an assassin who stands among them.
 pub fn Town.garrison(t: Town) -> Troops {
     let all = Troops {}
     for g in t.groups { if t.holds(g) { all = all.and(g.troops) } }
-    all
+    all.common()
 }
 
 /// Everyone who eats as a soldier: those of every group, and those inside the king's house.
 pub fn Town.armed(t: Town) -> u64 {
     let n = t.drafted
-    for g in t.groups { n += g.troops.total() }
+    for g in t.groups { n += g.troops.common().total() }
     n
 }
 
@@ -150,7 +150,7 @@ fn World.muster(mut w: World, town: u64, troops: Troops) {
 }
 
 /// Takes `troops` out of those at home, those by the hall first. The caller has seen that they are there.
-priv fn World.take_home(mut w: World, town: u64, troops: Troops) {
+fn World.take_home(mut w: World, town: u64, troops: Troops) {
     let wanted = troops
     for hall in [true, false] {
         for i in 0..w.towns[town].groups.len() {
@@ -264,7 +264,7 @@ fn World.send(mut w: World, land: Land, town: u64, from: Source, troops: Troops,
 }
 
 /// Gives a whole group a new goal, from wherever it is. Out of a fight it takes a blow as it goes.
-priv fn World.head(mut w: World, land: Land, town: u64, id: u64, goal: Goal) {
+fn World.head(mut w: World, land: Land, town: u64, id: u64, goal: Goal) {
     if w.group_at(town, id) is .Some(i) && w.towns[town].groups[i].battle != 0u64 { w.withdraw(town, id) }
     let .Some(i) = w.group_at(town, id) else { return }
     w.towns[town].groups[i].goal = goal
@@ -339,8 +339,8 @@ fn World.tiles(w: World, land: Land, from: (u64, u64), to: (u64, u64)) -> Option
 pub fn World.step_secs(_w: World, land: Land, _town: u64, a: (u64, u64), b: (u64, u64), troops: Troops) -> u64 {
     // In tenths of a tile, with what a climb or a ford adds.
     let far = (if a.0 != b.0 && a.1 != b.1 { 14u64 } else { 10u64 }) + land.toll([a, b])
-    // As fast as the slowest of them: only riders alone go faster.
-    let pace = if troops.riders == troops.total() { PACE * 2u64 / 3u64 } else { PACE }
+    // As fast as the slowest of them: only riders and heroes go faster.
+    let pace = if troops.riders + troops.heroes() == troops.total() { PACE * 2u64 / 3u64 } else { PACE }
     far * pace / 10u64
 }
 
@@ -475,7 +475,6 @@ fn World.settle_in(mut w: World, town: u64, id: u64) {
     match w.towns[town].groups[i].goal {
         .Home => {
             if at != (w.towns[town].tx, w.towns[town].ty) { return }
-            let led = w.led(town, id)
             w.towns[town].groups[i].beaten = false
             if w.towns[town].groups[i].been_out {
                 let (soldiers, load) = (w.towns[town].groups[i].troops.total(), w.towns[town].groups[i].load)
@@ -484,8 +483,11 @@ fn World.settle_in(mut w: World, town: u64, id: u64) {
                 w.towns[town].groups[i].been_out = false
                 w.tell(town, .Returned(soldiers, load.total()))
             }
-            w.join(town, id)
-            if led { w.rode_home(town) }
+            // Those who live in a house go in.
+            let troops = w.towns[town].groups[i].troops
+            w.towns[town].groups[i].troops = troops.common()
+            if troops.common().total() == 0u64 { w.prune(town) } else { w.join(town, id) }
+            w.heroes_home(town, troops)
         }
         .Shrine(k) => {
             if w.shrines[k].holder is .None { w.tell(town, .Holds(k)) }
@@ -497,7 +499,7 @@ fn World.settle_in(mut w: World, town: u64, id: u64) {
             let .Some(j) = w.group_at(t, other) else { return }
             if w.towns[t].groups[j].way.len() > 0u64 { return }
             w.towns[town].groups[i].goal = w.towns[t].groups[j].goal
-            w.join(town, id)
+            w.join(town, id, true)
         }
         .Tile(_, _) | .Wall(_, _) => w.join(town, id)
         // Those they were after are gone: they stand where they are.
@@ -507,17 +509,18 @@ fn World.settle_in(mut w: World, town: u64, id: u64) {
     }
 }
 
-/// Makes one group of this one and another of its town that stands on the same tile with the same goal.
-priv fn World.join(mut w: World, town: u64, id: u64) {
+/// Makes one group of this one and another of its town that stands on the same tile with the same goal. A hero's company
+/// is one with others only when it was `told` to be.
+priv fn World.join(mut w: World, town: u64, id: u64, told: bool = false) {
     let .Some(i) = w.group_at(town, id) else { return }
     let (tx, ty, goal) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, w.towns[town].groups[i].goal)
     if !w.towns[town].groups[i].stands(tx, ty, goal) { return }
     for j in 0..w.towns[town].groups.len() {
         if j == i || !w.towns[town].groups[j].stands(tx, ty, goal) || w.towns[town].groups[j].beaten != w.towns[town].groups[i].beaten { continue }
-        // The group a king rides with keeps its number, and else the older one does.
+        if !told && w.towns[town].groups[i].troops.heroes() + w.towns[town].groups[j].troops.heroes() > 0u64 { continue }
+        // The older one keeps its number.
         let other = w.towns[town].groups[j].id
-        let riding = w.kings[town].riding
-        let (keep, gone) = if other == riding || id != riding && other < id { (j, i) } else { (i, j) }
+        let (keep, gone) = if other < id { (j, i) } else { (i, j) }
         let (kept, left) = (w.towns[town].groups[keep].id, w.towns[town].groups[gone].id)
         w.towns[town].groups[keep].troops = w.towns[town].groups[keep].troops.and(w.towns[town].groups[gone].troops)
         for r in resources() {

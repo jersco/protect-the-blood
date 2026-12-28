@@ -1,0 +1,253 @@
+/// The king and the assassin in the field: each a company's worth of soldiers in one body. They go with a company or
+/// alone wherever soldiers go, grow with what they slay, and now and then let go of themselves for a few rounds. Who
+/// falls out there is carried home: a king wounded, an assassin for a day.
+namespace realm.rules
+
+/// What a hero has become: whom they have felled, in hundredths; what they have been dealt, in hundredths of a life's
+/// point, as it was at `at`; until when they rage, and from when on they may again.
+@derive(Copy, Eq, std.Json)
+pub struct Might { pub kills: u64 = 0, pub sore: u64 = 0, pub at: u64 = 0, pub rage: u64 = 0, pub rested: u64 = 0 }
+
+/// How long a rage lasts, and the rest after it.
+pub const RAGE: u64 = 600u64
+pub const RESTS: u64 = HOUR
+/// The time in which the worst of hurts mends.
+priv const BANDAGED: u64 = 6u64 * HOUR
+/// How many they have felled at each rank.
+priv const RANKS: [u64; 5] = [5u64, 15u64, 35u64, 70u64, 120u64]
+/// How many soldiers each is worth when sides are weighed against each other.
+priv const KING_WORTH: u64 = 15u64
+priv const BLADE_WORTH: u64 = 11u64
+
+pub fn heroes() -> [Hero; 2] { [.King, .Assassin] }
+
+pub fn Hero.unit(h: Hero) -> Unit { match h { .King => .King, .Assassin => .Assassin } }
+pub fn Unit.hero(u: Unit) -> Option<Hero> { match u { .King => .Some(.King), .Assassin => .Some(.Assassin), _ => .None } }
+
+pub fn Troops.heroes(t: Troops) -> u64 { t.kings + t.blades }
+/// Without the heroes among them.
+pub fn Troops.common(t: Troops) -> Troops { Troops { kings: 0u64, blades: 0u64, ..t } }
+/// What they are worth in soldiers.
+pub fn Troops.force(t: Troops) -> u64 { t.total() + t.kings * (KING_WORTH - 1u64) + t.blades * (BLADE_WORTH - 1u64) }
+
+/// The rank that so many felled make.
+pub fn Might.rank(m: Might) -> u64 {
+    let n = 0u64
+    for r in RANKS { if m.kills >= r * 100u64 { n += 1u64 } }
+    n
+}
+/// How many must be felled for the next rank, or none at the top.
+pub fn Might.next_rank(m: Might) -> Option<u64> { let n = m.rank(); if n < RANKS.len() { .Some(RANKS[n]) } else { .None } }
+
+/// What a hero of a town has become; nothing for one there is none of.
+pub fn World.might(w: World, town: u64, who: Hero) -> Might {
+    match who {
+        .King => if town < w.kings.len() { w.kings[town].might } else { Might {} }
+        .Assassin => if w.blade_of(town) is .Some(i) { w.blades[i].might } else { Might {} }
+    }
+}
+
+priv fn World.becomes(mut w: World, town: u64, who: Hero, m: Might) {
+    match who {
+        .King => w.kings[town].might = m
+        .Assassin => if w.blade_of(town) is .Some(i) { w.blades[i].might = m }
+    }
+}
+
+/// What still hurts them now, in hundredths of a life's point.
+priv fn World.aches(w: World, town: u64, who: Hero) -> u64 {
+    let m = w.might(town, who)
+    m.sore.saturating_sub(takes(who.unit()) * 100u64 * w.now.saturating_sub(m.at) / BANDAGED)
+}
+
+/// How much of their life they have left, in hundredths.
+pub fn World.hale(w: World, town: u64, who: Hero) -> u64 { 100u64 - std.num.min<u64>(w.aches(town, who) / takes(who.unit()), 100u64) }
+
+pub fn World.raging(w: World, town: u64, who: Hero) -> bool { w.might(town, who).rage > w.now }
+
+/// The arms of a town with those of its heroes: what they were made, what they have become, and whether they rage.
+pub fn World.arms(w: World, town: u64) -> Arms {
+    let t = w.towns[town]
+    let (king, blade) = (w.might(town, .King), w.might(town, .Assassin))
+    let (mad, wild) = (king.rage > w.now, blade.rage > w.now)
+    Arms {
+        king: (100u64 + 15u64 * t.craft(.Sword)) * (100u64 + 10u64 * king.rank()) / 100u64 * (if mad { 4u64 } else { 1u64 })
+        king_hurt: 10000u64 / (100u64 + 20u64 * t.craft(.Mail)) * (100u64 - 6u64 * king.rank()) / 100u64 / (if mad { 2u64 } else { 1u64 })
+        blade: (100u64 + 15u64 * t.craft(.Dagger)) * (100u64 + 10u64 * blade.rank()) / 100u64 * (if wild { 3u64 } else { 1u64 })
+        // Nobody lays a hand on an assassin who has let go.
+        blade_hurt: if wild { 0u64 } else { (100u64 - 6u64 * blade.rank()) * 100u64 / (100u64 + 8u64 * t.craft(.Boots)) }
+        ..t.arms()
+    }
+}
+
+/// What the heroes of a side bring into a round of what they were dealt before, wherever that was.
+fn World.brings(w: World, town: u64, side: Troops, mut sore: Vec<u64>) {
+    let kinds = soldiery()
+    while sore.len() < kinds.len() { sore.push(0u64) }
+    for k in 0..kinds.len() { if kinds[k].hero() is .Some(who) { sore[k] = if side.of(kinds[k]) > 0u64 { w.aches(town, who) } else { 0u64 } } }
+}
+
+/// What they take out of it.
+fn World.takes_away(mut w: World, town: u64, side: Troops, mut sore: Vec<u64>) {
+    let kinds = soldiery()
+    for k in 0..kinds.len() {
+        let .Some(who) = kinds[k].hero() else { continue }
+        if side.of(kinds[k]) > 0u64 { w.becomes(town, who, Might { sore: sore[k], at: w.now, ..w.might(town, who) }) }
+        sore[k] = 0u64
+    }
+}
+
+/// So many have fallen before a side: its heroes have their share in it, as much as they dealt of it.
+fn World.earns(mut w: World, town: u64, side: Troops, arms: Arms, felled: u64) {
+    if felled == 0u64 || side.heroes() == 0u64 { return }
+    let all = 0u64
+    for u in soldiery() { all += side.of(u) * deals(u) * arms.with(u) }
+    if all == 0u64 { return }
+    for who in heroes() {
+        let u = who.unit()
+        if side.of(u) == 0u64 { continue }
+        let was = w.might(town, who)
+        let m = Might { kills: was.kills + felled * 100u64 * (side.of(u) * deals(u) * arms.with(u)) / all, ..was }
+        w.becomes(town, who, m)
+        if m.rank() > was.rank() { w.tell(town, .Grew(who, m.rank())) }
+    }
+}
+
+/// A hero has fallen in the field, at a tile, by an army of `by` or by what lives in the wilds. Soldiers take them out of
+/// it: the king is wounded and walks home alone, and dies of a second time before that has healed.
+fn World.hero_falls(mut w: World, town: u64, who: Hero, at: (u64, u64), how: How, by: Option<u64>, warned: u64) {
+    w.becomes(town, who, Might { sore: 0u64, rage: 0u64, ..w.might(town, who) })
+    w.tell(town, .Downed(who))
+    let road = std.num.max<u64>(w.towns[town].steps(at.0, at.1), 1u64) * PACE
+    match who {
+        .King => {
+            w.kings[town].riding = 0u64
+            w.kings[town].guard = []
+            w.tell_all(.Attacked(town))
+            if w.kings[town].wounded > w.now { w.slay(town, how, by, warned); return }
+            w.kings[town].wounded = w.now + w.heal_time(town)
+            w.kings[town].moving = w.now + road
+        }
+        .Assassin => if w.blade_of(town) is .Some(i) { w.blades[i].doing = .Returning(w.now + DAY) }
+    }
+}
+
+/// Those of `fallen` who are heroes, taken out of a company at a tile.
+fn World.heroes_fall(mut w: World, town: u64, fallen: Troops, at: (u64, u64), how: How, by: Option<u64>, warned: u64) {
+    for who in heroes() { if fallen.of(who.unit()) > 0u64 { w.hero_falls(town, who, at, how, by, warned) } }
+}
+
+/// They are in no company any more, whatever has become of them.
+fn World.unfield(mut w: World, town: u64, who: Hero) {
+    for i in 0..w.towns[town].groups.len() { w.towns[town].groups[i].troops = w.towns[town].groups[i].troops.with(who.unit(), 0u64) }
+    w.prune(town)
+}
+
+/// The company a hero of a town is with.
+pub fn World.company_of(w: World, town: u64, who: Hero) -> Option<u64> {
+    for g in w.towns[town].groups { if g.troops.of(who.unit()) > 0u64 { return .Some(g.id) } }
+    .None
+}
+
+fn World.field_refusal(w: World, town: u64, deed: Deed) -> Option<Refused> {
+    match deed {
+        .Field(who) => {
+            if w.company_of(town, who) is .Some(_) { return no(.Already) }
+            match who {
+                .King => {
+                    if !w.crowned(town) { return no(.NoKing) }
+                    if w.kings[town].wounded > w.now { return no(.Wounded) }
+                    if w.abroad(town) is .None && (!w.housed(town) || w.kings[town].host != town) || w.hunter(town) is .Some(_) { return no(.Away) }
+                }
+                .Assassin => {
+                    let .Some(i) = w.blade_of(town) else { return no(.NoAssassin) }
+                    if !(w.blades[i].doing is .Ready | .Roaming(_)) { return no(.NotReady) }
+                }
+            }
+            if w.towns[town].groups.len() >= GROUPS { .Some(.Groups) } else { .None }
+        }
+        .Rage(who) => {
+            if w.company_of(town, who) is .None { return no(.NotOut) }
+            if w.might(town, who).rested > w.now { no(.Tired) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+/// A hero steps out as a company of their own, the king with his guard. Answers its number.
+fn World.fields(mut w: World, land: Land, town: u64, who: Hero) -> u64 {
+    let now = w.now
+    let out = w.stray(town, who)
+    let from = match who { .King => w.house_lot(town), .Assassin => w.towns[town].buildings[0u64].lot() }
+    let (tx, ty) = if out is .Some(at) { (at.tx, at.ty) } else { door(land, w.walls(), from) }
+    w.halt(town, who)
+    let troops = Troops {}.with(who.unit(), 1u64)
+    match who {
+        .King => {
+            w.breaks_camp(town)
+            let guard = guard_troops(w.kings[town].guard)
+            w.towns[town].settle(now)
+            w.towns[town].drafted = w.towns[town].drafted.saturating_sub(guard.total())
+            troops = troops.and(guard)
+            w.kings[town].out = .None
+            w.kings[town].moving = 0u64
+            w.kings[town].riding = 1u64
+        }
+        .Assassin => if w.blade_of(town) is .Some(i) { w.blades[i].doing = .Afield }
+    }
+    w.groups_made += 1u64
+    let id = w.groups_made
+    w.towns[town].groups.push(Group { id, troops, tx, ty, goal: .Tile(tx, ty), left: now, been_out: out is .Some(_) })
+    w.towns[town].treads(land.size, tx, ty)
+    id
+}
+
+fn World.field_deed(mut w: World, land: Land, town: u64, deed: Deed) {
+    match deed {
+        .Field(who) => {
+            let id = w.fields(land, town, who)
+            w.meet(town, id)
+            w.rouse(town, id)
+        }
+        .Rage(who) => w.lets_go(town, who)
+        _ => {}
+    }
+}
+
+priv fn World.lets_go(mut w: World, town: u64, who: Hero) {
+    w.becomes(town, who, Might { rage: w.now + RAGE, rested: w.now + RAGE + RESTS, ..w.might(town, who) })
+}
+
+/// In a fight, those whose ruler is not there to say so let go of themselves as soon as they can.
+fn World.by_themselves(mut w: World, town: u64, side: Troops) {
+    if side.heroes() == 0u64 || !(w.towns[town].bot || w.towns[town].away) { return }
+    for who in heroes() { if side.of(who.unit()) > 0u64 && w.might(town, who).rested <= w.now { w.lets_go(town, who) } }
+}
+
+/// Home with a company: the king to his house and his guard to him, the assassin out of sight.
+fn World.heroes_home(mut w: World, town: u64, troops: Troops) {
+    if troops.blades > 0u64 && w.blade_of(town) is .Some(i) { w.blades[i].doing = .Ready }
+    if troops.kings > 0u64 { w.rode_home(town) }
+}
+
+/// A world from before heroes went with companies: the king who rode is among those he rode with.
+fn World.carry_heroes(mut w: World) {
+    for k in 0..w.kings.len() {
+        let id = w.kings[k].riding
+        if id == 0u64 || w.company_of(k, .King) is .Some(_) { continue }
+        if w.group_at(k, id) is .Some(i) { w.towns[k].groups[i].troops = w.towns[k].groups[i].troops.with(.King, 1u64) }
+        w.kings[k].riding = if w.company_of(k, .King) is .Some(_) { 1u64 } else { 0u64 }
+    }
+}
+
+/// A bold ruler of the computer's comes out against whoever is within their ring, and goes in again after it.
+fn World.champion_habit(mut w: World, land: Land, town: u64, danger: bool) {
+    if !w.towns[town].bot || !w.crowned(town) { return }
+    if w.company_of(town, .King) is .Some(id) {
+        let .Some(i) = w.group_at(town, id) else { return }
+        let g = w.towns[town].groups[i]
+        if !danger && g.battle == 0u64 && g.goal is .Tile(_, _) { let _ = w.order(land, town, .Send(.Group(id), g.troops, .Home)) }
+        return
+    }
+    if danger && w.temper(town) != .Careful && w.foe_within(town) is .Some(_) && w.hale(town, .King) > 60u64 { let _ = w.order(land, town, .Court(.Field(.King))) }
+}

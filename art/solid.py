@@ -31,19 +31,31 @@ NOT = ('tuft', 'worn', 'ground_catch', 'reed', 'wheat', 'wheat_green', 'sprouts'
 # Allowed for the farm alone: its grain is grown as shapes.
 GRAIN = ('sprouts', 'wheat', 'wheat_green')
 # Stuffs first used by the farm: they go after the others so that their numbers stay.
-FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hexfire', 'hexcore', 'blood')
+FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hexfire', 'hexcore', 'blood') + ('rock_black', 'char', 'ember', 'ash', 'moor', 'scales')
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
          'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury',
-         'sanctum', 'gloom', 'clutter')
+         'sanctum', 'gloom', 'clutter', 'hearth', 'bench')
 # Of leaves: each is made four times, from near to far, and turned about as it stands, so that no side of it is the sunny one.
 WOODS = ('tree', 'bush', 'berry', 'berry_picked', 'dead')
+# The same of blades: thin, and every one of them meant.
+BLADES = ('grass', 'bloom', 'heather', 'reeds', 'tuft', 'leaf')
 # How many triangles, near and from far.
 MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220),
         'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (1350, 90),
         'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140),
         'smelter': (3000, 240), 'smithy': (3000, 240), 'orchard': (4500, 340), 'piggery': (3000, 240), 'bakery': (3000, 240),
         'granary': (3000, 240), 'market': (4500, 360), 'armoury': (3000, 240), 'sanctum': (5200, 420),
-        'gloom': (1600, 220), 'clutter': (520, 90)}
+        'gloom': (1600, 220), 'clutter': (520, 90), 'hearth': (2600, 260), 'bench': (420, 60)}
+# What lies low and has no large faces: how far its corners may move, in tiles, and the pixels a part of it must show, for the
+# shape between near and far and for the one from afar.
+LOW = {'hearth': ((0.012, 12), (0.028, 30)), 'bench': ((0.012, 12), (0.030, 30)), 'stump': ((0.010, 12), (0.030, 40)),
+       'pit': ((0.014, 12), (0.040, 60)), 'fish': ((0.004, 1), (0.010, 1)), 'banner': ((0.005, 1), (0.011, 1))}
+# How deep what stands on the ground goes into it, in tiles, so that slopes show no gap; and what is so low that its foot would show.
+DEEP, SHALLOW = -0.30, -0.035
+# How far its corners may move from near, where that is not as for all.
+STAYS = {'banner': (0.003, 1)}
+# What is sewn on the town's cloth: it waves with that and has colours of its own.
+SEWN = {'sewn': 'plaster_white', 'edge': 'char', 'hem': 'gilt'}
 # The gloom shapes, each to its own room: gibbet oak, stocks, shrine, charnel wall, cairn, lantern post, headstones,
 # charm tree, plague mound, barricade, chapel end, bone heap.
 GLOOM = {'gloom.0': (900, 130), 'gloom.1': (320, 70), 'gloom.2': (720, 120), 'gloom.3': (1600, 210), 'gloom.4': (900, 110),
@@ -61,8 +73,8 @@ METAL = {'blood', 'glass', 'gilt', 'steel', 'iron', 'gold', 'lead'}
 # Smoke has blackened what is built, to this much of the light it threw back when it was new.
 SOOT = {'dressed': 0.62, 'rough': 0.62, 'trim': 0.58, 'ashlar': 0.66, 'limestone': 0.60, 'fieldstone': 0.70, 'rock_pale': 0.62, 'plaster': 0.62,
         'plaster_white': 0.50, 'plaster_ochre': 0.66, 'plaster_rose': 0.62, 'daub': 0.70, 'tiles': 0.62, 'tiles_dark': 0.70, 'thatch': 0.62,
-        'thatch_old': 0.72, 'hay': 0.62, 'rock': 0.74, 'linen': 0.60, 'cobble': 0.85}
-SHARP = {'window', 'lit', 'fire', 'flame', 'void', 'glass', 'hexglass', 'hexfire', 'hexcore'}
+        'thatch_old': 0.72, 'hay': 0.62, 'rock': 0.74, 'linen': 0.60, 'cobble': 0.85, 'endgrain': 0.30}
+SHARP = {'window', 'lit', 'fire', 'flame', 'void', 'glass', 'hexglass', 'hexfire', 'hexcore', 'ember'}
 
 
 def library():
@@ -169,7 +181,7 @@ def gather(thing, make=None):
         if left_out(thing.name, name):
             continue
         v = np.nan_to_num(v.astype(np.float64))
-        dense = mats.MATERIALS[name]['dense']
+        dense = mats.MATERIALS[SEWN.get(name, name)]['dense']
         p, n, w = v[:, :3], v[:, 3:6], v[:, 6:8] * dense
         marks = np.concatenate(model.tags[name]) if name in model.tags else np.zeros(len(p), np.uint8)
         part = together(p, t)
@@ -275,8 +287,8 @@ def split(pos, nrm, uv, mat, part, tri, whole, room, tag=None):
     return pos, nrm, uv, mat, part, tri, tag
 
 
-def packed(pos, nrm, uv, mat, part, tri, sky, sun, names, tag=None):
-    """Corners and triangles as the shader takes them."""
+def packed(pos, nrm, uv, mat, part, tri, sky, sun, names, tag=None, blades=False):
+    """Corners and triangles as the shader takes them. `blades` bend in the wind far more than the leaves of a tree."""
     # Whole copies of the texture are left out, face by face of what holds together.
     out = np.zeros(len(pos), np.dtype([('p', '<i2', 4), ('n', 'i1', 4), ('uv', '<i2', 2), ('b', 'u1', 4)]))
     out['p'][:, :3] = np.clip(np.round(pos * 4096), -32767, 32767)
@@ -285,15 +297,15 @@ def packed(pos, nrm, uv, mat, part, tri, sky, sun, names, tag=None):
     out['n'][:, :3] = np.round(n * 127)
     out['n'][:, 3] = np.round(np.clip(sky, 0, 1) * 127)
     out['uv'] = np.clip(np.round(uv * 2048), -32767, 32767)
-    out['b'][:, 0] = [names.index(m) for m in mat]
+    out['b'][:, 0] = [names.index(SEWN.get(m, m)) for m in mat]
     crop = {'wheat': 32, 'wheat_green': 64, 'sprouts': 128}
-    flag = {m: (1 if m == 'window' else 2 if m == 'own' else 4 if m in ('fire', 'flame', 'lit', 'hexglass', 'hexfire', 'hexcore') else 8 if m in METAL else 0) | crop.get(m, 0) for m in names}
-    out['b'][:, 2] = [flag[m] for m in mat]
+    flag = {m: (1 if m == 'window' else 2 if m == 'own' else 4 if m in ('fire', 'flame', 'lit', 'hexglass', 'hexfire', 'hexcore', 'ember') else 8 if m in METAL else 0) | crop.get(m, 0) for m in names}
+    out['b'][:, 2] = [10 if m in SEWN else flag[m] for m in mat]
     out['b'][:, 1] = np.round(np.clip(sun / 2.5, 0, 1) * 255)
     # A stalk's random number stays in the last byte; 16 marks a real grain corner (not the dark row inside).
     out['b'][:, 3] = np.zeros(len(pos), np.uint8) if tag is None else np.asarray(tag, np.uint8)
     if tag is not None:
-        out['b'][:, 2] |= np.where(tag > 0, 16, 0).astype(np.uint8)
+        out['b'][:, 2] |= np.where(tag > 0, 24 if blades else 16, 0).astype(np.uint8)
     same, first, back = np.unique(out, return_index=True, return_inverse=True)
     t = back.reshape(-1)[tri]
     t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 2] != t[:, 0])]
@@ -320,7 +332,7 @@ def grown(thing_name, names):
     for level in range(len(woods.LEVELS)):
         pos, nrm, uv, mat, tri, tag = gather(THINGS[thing_name], lambda: WOOD[thing_name](level))
         turned_right(pos, nrm, tri)
-        if level < 2:
+        if level < 2 and thing_name.split('.')[0] not in BLADES:
             tri = tri[shown(pos, tri) >= (2, 8)[level]]
             used, back = np.unique(tri, return_inverse=True)
             pos, nrm, uv, mat, tag, tri = pos[used], nrm[used], uv[used], mat[used], tag[used], back.reshape(-1, 3)
@@ -328,7 +340,7 @@ def grown(thing_name, names):
             lo, hi = pos.min(0), pos.max(0)
         sky, _ = lit(pos, nrm, tri, (pos, tri))
         uv = uv - np.floor(uv.min(0))
-        out.append(packed(pos, nrm, uv, mat, np.zeros(len(pos), np.int64), tri, sky, np.zeros(len(pos)), names, tag))
+        out.append(packed(pos, nrm, uv, mat, np.zeros(len(pos), np.int64), tri, sky, np.zeros(len(pos)), names, tag, thing_name.split('.')[0] in BLADES))
     return thing_name, out, out[0][3], hi[1], max(abs(lo[0]), hi[0], abs(lo[2]), hi[2])
 
 
@@ -342,7 +354,7 @@ def coarse(thing, names, whole):
     pos, nrm, uv, mat, tri, tag = gather(thing, lambda: thing.make(1))
     turned_right(pos, nrm, tri)
     sky, sun = lit(pos, nrm, tri, whole)
-    pos[:, 1] = np.where(pos[:, 1] < 0.012, -0.30, pos[:, 1])
+    pos[:, 1] = np.where(pos[:, 1] < 0.012, DEEP, pos[:, 1])
     return packed(pos, nrm, uv - np.floor(uv.min(0)), mat, np.zeros(len(pos), np.int64), tri, sky, sun, names, tag)
 
 
@@ -372,7 +384,7 @@ def one(job):
         least = 3 if level == 0 else 14
         pick = np.nonzero(most >= least)[0]
         # Every near triangle of a farm is kept: the stalks' thin halves are sub-pixel at the fine scale but real.
-        if (kind == 'farm' or sculpted) and level == 0:
+        if (kind in ('farm', 'banner') or sculpted) and level == 0:
             pick = np.arange(len(tri))
         pick = pick if sculpted else pick[np.argsort(-most[pick])][:int(room * (0.86 if level == 0 else 1.0))]
         t = tri[np.sort(pick)]
@@ -388,22 +400,24 @@ def one(job):
             p, n, w, m, q, t, tg = a + (tag[used],)
         sky, sun = lit(p, n, t, whole)
         # What stands on the ground goes a little into it: slopes show no gap.
-        p[:, 1] = np.where(p[:, 1] < 0.012, -0.30, p[:, 1])
+        p[:, 1] = np.where(p[:, 1] < 0.012, SHALLOW if kind in LOW and kind != 'banner' else DEEP, p[:, 1])
         # Texture places are counted from near nothing for each face.
         for k in np.unique(q):
             at = q == k
             w[at] -= np.floor(w[at].min(0))
         made = packed(p, n, w, m, q, t, sky, sun, names, tg)
-        out.append(fewer.built(thing_name, *made[:2]) if level == 0 else made)
-    middle = fewer.between(thing_name, *out[0][:2])
-    if middle:
+        out.append(fewer.built(thing_name, *made[:2], *STAYS.get(kind, ())) if level == 0 else made)
+    if kind in LOW:
+        # All its faces are small: from afar it is the near one with its corners drawn together, not the few largest faces.
+        out = [out[0], fewer.built(thing_name, *out[0][:2], *LOW[kind][0]), fewer.built(thing_name, *out[0][:2], *LOW[kind][1])]
+    elif middle := fewer.between(thing_name, *out[0][:2]):
         out.insert(1, middle)
     lo, hi = pos.min(0), pos.max(0)
     return thing_name, out, len(tri), hi[1], max(abs(lo[0]), hi[0], abs(lo[2]), hi[2])
 
 
 def stuffs(name):
-    return {m for m, _, _ in THINGS[name].make().meshes() if not left_out(name, m)}
+    return {SEWN.get(m, m) for m, _, _ in THINGS[name].make().meshes() if not left_out(name, m)}
 
 
 def picture(names, folder):
@@ -434,7 +448,7 @@ def picture(names, folder):
     return Image.fromarray(art), across, down
 
 
-THINGS = {t.name: t for t in roster.buildings(solid=True) + roster.wild() + roster.gloom() + roster.clutter() if t.name.split('.')[0] in KINDS}
+THINGS = {t.name: t for t in roster.buildings(solid=True) + roster.wild() + roster.gloom() + roster.clutter() + roster.camp_fire() if t.name.split('.')[0] in KINDS}
 WOOD = {'tree.%d' % i: lambda level, i=i: roster._grown(woods.tree(i, level)) for i in range(10)}
 WOOD.update({'bush.%d' % i: lambda level, i=i: woods.bush(i + 3, 0.17, level) for i in range(3)})
 WOOD.update({'berry.%d' % i: lambda level, i=i: woods.bush(i + 7, 0.24, level, True) for i in range(2)})
@@ -455,7 +469,10 @@ def main():
     known = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sheet.json')
     was = json.load(open(known))['names'] if os.path.exists(known) else []
     base = [m for m in was if not m.endswith('_sand')] if only else []
-    if not set(FRESH) <= set(base):
+    if base:
+        # A new stuff goes after those the other shapes know by their numbers.
+        base += [m for m in FRESH if m not in base]
+    else:
         with ProcessPoolExecutor(6) as pool:
             found = sorted(set().union(*pool.map(stuffs, THINGS)))
         # What the farm first brings goes after the stuffs the other shapes had, so their numbers stay.

@@ -174,6 +174,29 @@ def mottled(tone, seed=11, freq=10, strength=0.35):
     return c, a * 0.5 + b * 0.5, None
 
 
+def charred(seed=97):
+    """Wood that has burned: black, cracked across and along into blocks, their edges grey with ash."""
+    x, y = grid(SIZE)
+    wx, wy = x + (fbm(x, y, 9, seed, 3) - 0.5) * 0.05, y + (fbm(x, y, 9, seed + 1, 3) - 0.5) * 0.05
+    f1, f2, own = cells(wx, wy, 9, 6, seed + 2)
+    split_ = 1 - ramp(f2 - f1, 0.02, 0.20)
+    grain = fbm(x, y, 40, seed + 3, 3, fy=8)
+    c = _base((40, 35, 33)) * (0.65 + 0.7 * grain + 0.25 * own)[..., None]
+    c = mix(c, _c((112, 106, 100)), ramp(f2 - f1, 0.16, 0.30) * (1 - ramp(f2 - f1, 0.30, 0.46)) * ramp(fbm(x, y, 6, seed + 4, 3), 0.44, 0.68) * 0.75)
+    return c * (1 - 0.75 * split_)[..., None], (1 - split_) * 0.7 + grain * 0.3, None
+
+
+def embers(seed=98):
+    """Coals: a black crust, and the fire that shows through its cracks. Its colour is light that it gives."""
+    x, y = grid(SIZE)
+    wx, wy = x + (fbm(x, y, 8, seed, 3) - 0.5) * 0.08, y + (fbm(x, y, 8, seed + 1, 3) - 0.5) * 0.08
+    f1, f2, own = cells(wx, wy, 8, 8, seed + 2)
+    hot = np.clip((1 - ramp(f2 - f1, 0.0, 0.34)) * (0.55 + 0.75 * fbm(x, y, 4, seed + 3, 3)) + ramp(own, 0.62, 1.0) * 0.40 * (0.6 + 0.8 * fbm(x, y, 20, seed + 4, 2)), 0, 1)
+    c = mix(_base((20, 13, 11)), _c((172, 34, 8)), ramp(hot, 0.10, 0.50))
+    c = mix(c, _c((255, 122, 26)), ramp(hot, 0.46, 0.92))
+    return c, 1 - hot, None
+
+
 def leaves(tone, seed=67, many=420, long=0.115):
     """Leaves lying over one another, their tips down the picture, dark between them; it wraps at its edges."""
     g = np.random.default_rng([seed, 9])

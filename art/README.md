@@ -47,6 +47,8 @@ picture compiles nothing.
 - **Only a shape:** the watchtower has no picture in the sheet. `portrait.py` draws the one its panels show from the shape,
   and how high its lookout stands is in `DECKS` in `homes.py` and `deck_of` in `../map.blood`: change both together.
 - **The banners:** `banners.py` paints the banner over a company, its cloth in grey for the town's colour.
+- **The fire before the hall:** `hearth.py` makes its stones and charred logs and the trunks round it. How high one sits there is `SEAT`,
+  which the pose for it in `../scene/doing.blood` goes with: change both together.
 - **The meadows:** `meadow.py` paints tall grass, flowers and heather, blade by blade.
 - **The castle:** `castle.py` is the town's hall in three steps, timber hall, stone hall and keep, in limestone (on the
   map), red sandstone or basalt. `interior.py` is the rooms inside, cut open for the lens: floor, the two far walls,

@@ -119,6 +119,14 @@ MATERIALS = {
     'rock': M((T.mottled, dict(tone=(146, 138, 124), seed=58, freq=7, strength=0.55)), 1.4, bump=1.4),
     'rock_pale': M((T.mottled, dict(tone=(156, 151, 142), seed=59, freq=7, strength=0.45)), 1.4, bump=1.2),
     'rock_brown': M((T.mottled, dict(tone=(130, 112, 90), seed=60, freq=7, strength=0.55)), 1.4, bump=1.4),
+    # the fire before the hall: stone black with soot, burned wood, coals, ash
+    'rock_black': M((T.mottled, dict(tone=(62, 57, 53), seed=101, freq=7, strength=0.6)), 1.4, bump=1.3),
+    'char': M((T.charred, {}), 2.4, bump=1.4),
+    'ember': M((T.embers, {}), 2.2, glow=2.0),
+    'ash': M((T.mottled, dict(tone=(84, 79, 75), seed=102, freq=9, strength=0.9)), 1.6, bump=1.0),
+    # the bells of heather, and the scales of fish
+    'moor': M((T.mottled, dict(tone=(112, 62, 98), seed=103, freq=16, strength=0.5)), 2.0),
+    'scales': M((T.mottled, dict(tone=(76, 92, 104), seed=104, freq=18, strength=0.6)), 2.0, rough=0.35),
     'gold': M((T.mottled, dict(tone=(240, 186, 48), seed=61, freq=14, strength=0.35)), 2.0, rough=0.28),
     'deer': M((T.mottled, dict(tone=(152, 104, 62), seed=81)), 2.0),
     'deer_dark': M((T.mottled, dict(tone=(92, 62, 42), seed=82)), 2.0),

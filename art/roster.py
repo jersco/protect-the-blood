@@ -11,6 +11,7 @@ import castle
 import forge
 import clutter as clutter_art
 import gloom as gloom_art
+import hearth
 import homes
 import larder
 import mountain
@@ -206,6 +207,12 @@ def gloom():
 def clutter():
     """What stands about in a street (`clutter.py`), drawn as shapes only."""
     return [Thing('clutter.%d' % n, lambda n=n: clutter_art.clutter(n), (0.8, 1.2, 0.8, 0.5), baked=True) for n in range(clutter_art.MANY)]
+
+
+def camp_fire():
+    """The fire of a town and the trunks round it: shapes only."""
+    return [Thing('hearth', hearth.hearth, (0.5, 0.6, 0.5, 0.4), baked=True)] + [
+        Thing('bench.%d' % n, lambda n=n: hearth.bench(n), (0.5, 0.6, 0.4, 0.4), baked=True) for n in range(2)]
 
 
 def wild():

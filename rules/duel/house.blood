@@ -1,0 +1,137 @@
+/// How a house becomes the floor of a fight, and who comes into it: its rooms, its doors and those who live there.
+namespace realm.rules
+
+pub fn Duel.king(d: Duel) -> Option<u64> {
+    for i in 1..d.all.len() { if d.all[i].who == .King { return .Some(i) } }
+    .None
+}
+
+/// Whether nobody is left standing of those who live together.
+pub fn Duel.pack_down(d: Duel, pack: u64) -> bool {
+    for b in d.all { if b.pack == pack && b.act != .Fallen { return false } }
+    true
+}
+
+/// They were seen on their way into the house: those who ran after them follow, one after the other, and they are as
+/// badly off as they were in the street.
+pub fn Duel.followed(mut d: Duel, life: i64, by: Vec<(Cast, i64)>) {
+    d.all[0u64].life = std.num.clamp<i64>(life, 1i64, d.all[0u64].most)
+    for k in 0..by.len() {
+        let me = d.all[0u64].clone()
+        let most = prowess(by[k].0).life
+        d.late.push((50u64 + 26u64 * k, Fighter { who: by[k].0, floor: me.floor, x: me.x, z: me.z, life: by[k].1, most, wary: SURE }))
+    }
+}
+
+fn Duel.comes_after(mut d: Duel) {
+    let one = d.late[0u64].1.clone()
+    let _ = (try d.late.remove(0u64)).ok()
+    let i = d.all.len()
+    d.all.push(one)
+    d.cry(i)
+}
+
+/// The floors of a house as a fight has them.
+fn Layout.floors(p: Layout) -> Vec<Floor> {
+    let out: Vec<Floor> = []
+    for room in 0..p.rooms().len() {
+        let wide = p.wide(room)
+        let full: Vec<bool> = Vec.with_capacity<bool>(wide * DEEP)
+        for c in 0..wide * DEEP { full.push(p.ground(room, c) != .Free) }
+        let gaps: Vec<Gap> = []
+        for (a, b) in p.doors() {
+            let other = if a == room { b } else if b == room { a } else { continue }
+            let c = p.doorway(room, other)
+            full[c] = false
+            gaps.push(Gap { to: .Some(other), x: mid(c % wide), z: mid(c / wide) })
+        }
+        for e in entries() {
+            if p.entry(e) != .Some(room) { continue }
+            let c = p.opening(e) ?? 0u64
+            full[c] = false
+            gaps.push(Gap { to: .None, x: mid(c % wide), z: mid(c / wide) })
+        }
+        // A corner that things wall in is as good as full.
+        if gaps.len() > 0u64 {
+            let met: Vec<bool> = Vec.filled<bool>(full.len(), false)
+            let line: Vec<u64> = [(gaps[0u64].z / CELL).to_u64() * wide + (gaps[0u64].x / CELL).to_u64()]
+            met[line[0u64]] = true
+            let at = 0u64
+            while at < line.len() {
+                let c = line[at]
+                at += 1u64
+                let beside: Vec<u64> = []
+                if c % wide > 0u64 { beside.push(c - 1u64) }
+                if c % wide + 1u64 < wide { beside.push(c + 1u64) }
+                if c >= wide { beside.push(c - wide) }
+                if c + wide < full.len() { beside.push(c + wide) }
+                for n in beside { if !met[n] && !full[n] { met[n] = true; line.push(n) } }
+            }
+            for c in 0..full.len() { if !met[c] { full[c] = true } }
+        }
+        out.push(Floor { wide, deep: DEEP, full, gaps })
+    }
+    out
+}
+
+/// The fight a try on a house begins, from everybody who is in it. `awake` when they are looking out for one, `weak`
+/// for a king who is wounded already.
+pub fn duel_in(plan: Layout, rooms: Vec<RoomView>, aim: Aim, awake: bool, weak: bool, hidden: bool, seed: u64) -> Duel {
+    let floors = plan.floors()
+    let all: Vec<Fighter> = []
+    let start = plan.entry(aim.entry) ?? 0u64
+    let at = plan.opening(aim.entry) ?? 0u64
+    let wide = plan.wide(start)
+    let (x, z) = (mid(at % wide), mid(at / wide))
+    let assassin = prowess(.Assassin).life
+    all.push(Fighter { who: .Assassin, floor: start, x, z, life: assassin, most: assassin, sneaks: true })
+    let waiting = 0u64
+    for r in rooms {
+        let wide = plan.wide(r.room)
+        for f in r.faces {
+            let who: Cast = match f.who { .King => .King, .Double => .Double, .Servant => .Servant, .Guard(u) => .Guard(u), .Nobody => continue }
+            // Those with no place of their own stand about the front door.
+            let (x, z) = if f.place == ANY {
+                let at = plan.opening(.Door) ?? 0u64
+                waiting += 1u64
+                floors[r.room].near(mid(at % wide) + (waiting % 3u64).to_i64() * 70i64 - 70i64, mid(at / wide) + 60i64 + (waiting / 3u64).to_i64() * 70i64)
+            } else { (mid(f.place % wide), mid(f.place / wide)) }
+            let most = prowess(who).life
+            let abed = plan.ground(r.room, f.place) == .Bed
+            let one = Fighter { who, floor: r.room, x, z, most, life: if weak && who == .King { most / 2i64 } else { most }, act: if abed && !awake { .Sleep } else { .Stand }, wary: if awake { SURE / 2i64 } else { 0i64 } }
+            all.push(one)
+        }
+    }
+    let to = plan.wide(aim.spot.room)
+    let place = if plan.ground(aim.spot.room, aim.spot.place) == .Out { 0u64 } else { aim.spot.place }
+    let d = Duel { floors, all, hidden, seed, mark: (aim.spot.room, mid(place % to), mid(place / to)) }
+    // Each looks to the middle of the floor, or to the door if they stand there.
+    for i in 1..d.all.len() {
+        let f = d.all[i].floor
+        let (mx, mz) = (d.floors[f].wide.to_i64() * CELL / 2i64, d.floors[f].deep.to_i64() * CELL / 2i64)
+        d.turn_to(i, mx, mz)
+    }
+    d
+}
+
+/// The house's own assassin joins its defence: on the floor from which the most doors are watched, but for the one that
+/// is broken into. Gives their place in the fight.
+pub fn Duel.watch(mut d: Duel) -> u64 {
+    let king = if d.king() is .Some(k) { d.all[k].floor } else { d.mark.0 }
+    let best = king
+    let most = 0u64
+    for f in 0..d.floors.len() {
+        let many = d.floors[f].gaps.len() + (if f == king { 1u64 } else { 0u64 })
+        if f != d.all[0u64].floor && many > most { most = many; best = f }
+    }
+    let (x, z) = d.floors[best].near(d.floors[best].wide.to_i64() * CELL / 2i64, d.floors[best].deep.to_i64() * CELL * 2i64 / 3i64)
+    let life = prowess(.Assassin).life
+    d.all.push(Fighter { who: .Assassin, floor: best, x, z, life, most: life, pack: WARDEN })
+    d.all.len() - 1u64
+}
+
+/// The house's own assassin in a fight, if they have a part in it.
+pub fn Duel.warden(d: Duel) -> Option<u64> {
+    for i in 1..d.all.len() { if d.all[i].pack == WARDEN { return .Some(i) } }
+    .None
+}

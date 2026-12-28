@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from folk import (ALWAYS, CHEST, CLOAK, CLOTH, FLESH, FUR, HAND, HEAD, HIDE, HIPS, LARM, LEATHER, LFORE, MAIN, METAL, ONE, OTHER, RARM, RAW, RFORE, SKIRT, STEEL, STRANDS, TOOL, TOWN, WOOD, WRAPPED, Folk, bends,
+from folk import (ALWAYS, CHEST, CLOAK, CLOTH, FLESH, FUR, HAND, HEAD, HIDE, HIP, HIPS, LARM, LEATHER, LFORE, MAIN, METAL, ONE, OTHER, RARM, RAW, RFORE, SKIRT, STEEL, STRANDS, TOOL, TOWN, WOOD, WRAPPED, Folk, bends, blouse,
                   body, over, sleeves, trunk)
 from life import V, rgb, step
 
@@ -29,31 +29,31 @@ def torn(k, seed, deep):
 
 
 def robe(f):
-    f.tube(trunk(.530, .826, .016), 14, ROBE, HIPS, MAIN, CLOTH, bend=bends, shut=(False, False))
-    n, m = (28, 7) if f.near else (12, 4)
+    f.tube(blouse(.474, .826, .018), 20, ROBE, HIPS, MAIN, CLOTH, bend=bends, shut=(False, False), folds='coat', deep=1.1, shade=24)
+    n, m = (32, 8) if f.near else (12, 4)
     a = np.linspace(0, 2 * np.pi, n + 1)
     tear = torn(n + 1, 3, .055)
     tear[-1] = tear[0]
     g, flow, tone = np.zeros((m, n + 1, 3)), np.zeros((m, n + 1)), np.ones((m, n + 1))
     for i, s in enumerate(np.linspace(0, 1, m)):
-        fold = 1 + (.085 * s * np.cos(a * 7) if f.near else 0)
-        y = .550 + (.022 + tear - .550) * s
-        g[i] = np.stack([np.cos(a) * (.070 + .085 * s ** .9) * fold - .006 * s, y, np.sin(a) * (.092 + .070 * s ** .9) * fold], 1)
+        fold = 1 + ((.11 * s ** .8 * np.cos(a * 7 + .6 * np.sin(a * 2)) + .04 * s * np.cos(a * 13)) if f.near else 0)
+        y = HIP[1] + .010 + (.022 + tear - HIP[1] - .010) * s
+        g[i] = np.stack([np.cos(a) * (.086 + .080 * s ** .9) * fold - .006 * s, y, np.sin(a) * (.106 + .070 * s ** .9) * fold], 1)
         flow[i] = s
-        tone[i] = 1 - .30 * s * (np.cos(a * 7) < 0)
+        tone[i] = (1 - .20 * s ** .6 * (1 - np.cos(a * 7 + .6 * np.sin(a * 2)))) * (1 - .4 * s ** 5)
     f.sheet(g, ROBE, SKIRT, MAIN, CLOTH, tone, flow=flow, toward=(0, .3, 0))
     # A broad belt with a buckle, and the ends of it.
-    f.tube([(x, y, z, p, q) for x, y, z, p, q in trunk(.536, .584, .031)], 14, ROBE, HIPS, HIDE, LEATHER, dense=1, shut=(False, False), bend=bends)
-    f.orb((.090, .560, 0), (.008, .020, .018), ROBE, HIPS, RAW, METAL, sides=8, rows=5, tone=GILT)
+    f.tube([(x, y, z, p, q) for x, y, z, p, q in trunk(.532, .586, .036)], 14, ROBE, HIPS, HIDE, LEATHER, dense=1, shut=(False, False), bend=bends)
+    f.orb((.098, .560, 0), (.008, .022, .020), ROBE, HIPS, RAW, METAL, sides=8, rows=5, tone=GILT)
 
 
 def wide_sleeves(f):
     """Narrow at the shoulder, and a hand's breadth of cloth hangs from the wrist."""
     for z, arm, fore in ((1, RARM, RFORE), (-1, LARM, LFORE)):
         turn = lambda p: (fore, step(.652, .602, p[:, 1]))
-        f.tube([(0, .806, z * .088, .028, .024), (0, .784, z * .109, .038, .034), (0, .705, z * .108, .036, .033), (-.002, .640, z * .106, .036, .033), (-.008, .590, z * .106, .044, .036), (-.020, .530, z * .106, .060, .040), (-.030, .492, z * .106, .070, .044)],
-               11, SLEEVES, arm, MAIN, CLOTH, shut=(False, False), bend=turn, thin=True, tone=lambda p, s: 1 - .22 * s)
-        f.tube([(-.029, .502, z * .106, .071, .045), (-.031, .486, z * .106, .072, .046)], 11, SLEEVES, fore, OTHER, CLOTH, shut=(False, False), dense=1, thin=True)
+        f.tube([(0, .808, z * .086, .030, .026), (0, .786, z * .110, .044, .038), (0, .705, z * .109, .042, .038), (-.002, .640, z * .107, .042, .038), (-.008, .590, z * .106, .050, .041), (-.020, .530, z * .106, .066, .045), (-.030, .486, z * .106, .078, .049)],
+               12, SLEEVES, arm, MAIN, CLOTH, shut=(False, False), bend=turn, thin=True, folds='sleeve', shade=20, tone=lambda p, s: 1 - .22 * s)
+        f.tube([(-.029, .498, z * .106, .078, .049), (-.031, .480, z * .106, .080, .051)], 11, SLEEVES, fore, OTHER, CLOTH, shut=(False, False), dense=1, thin=True)
 
 
 def cowl(f):
@@ -63,8 +63,8 @@ def cowl(f):
     # The hem of it, rolled, round the opening.
     a = np.linspace(-2.35, 2.35, 15 if f.near else 7)
     f.tube([(.078 + .012 * np.cos(x), .944 + .092 * np.cos(x), .066 * np.sin(x), .010, .009) for x in a], 6, COWL, HEAD, OTHER, CLOTH, .82, dense=1)
-    f.tube([(.006, .888, 0, .058, .058), (.000, .856, 0, .066, .082), (-.004, .812, 0, .088, .134), (-.006, .760, 0, .104, .158), (-.006, .712, 0, .112, .168)], 16, COWL, CHEST, OTHER, CLOTH, shut=(False, False), thin=True,
-           wave=lambda a, s: 1 + .05 * s * np.cos(a * 8), bend=lambda p: (HEAD, step(.85, .89, p[:, 1])))
+    f.tube([(.006, .888, 0, .062, .062), (.000, .856, 0, .072, .092), (-.004, .812, 0, .098, .148), (-.006, .760, 0, .114, .174), (-.006, .700, 0, .122, .184)], 20, COWL, CHEST, OTHER, CLOTH, shut=(False, False), thin=True,
+           torn=.034, tone=lambda p, s: 1 - .24 * s * (np.cos(np.arctan2(p[:, 2], p[:, 0]) * 8) < -.2) - .25 * s ** 4, wave=lambda a, s: 1 + .07 * s * np.cos(a * 8), bend=lambda p: (HEAD, step(.85, .89, p[:, 1])))
 
 
 def dark(f):
@@ -82,7 +82,7 @@ def tatters(f, piece, dye, stuff, low, wide, deep, seed):
     for i, s in enumerate(np.linspace(0, 1, m)):
         for j in range(n):
             a = np.pi + (j / (n - 1) * 2 - 1) * (1.95 - .45 * s)
-            r = np.interp(s, [0, .12, .3, 1], [.056, .124, .146, wide])
+            r = np.interp(s, [0, .12, .3, 1], [.060, .136, .162, wide])
             fold = 1 + .085 * s * np.cos(a * 9)
             y = np.interp(s, [0, .12, .3, 1], [.846, .812, .700, low + tear[j]])
             g[i, j] = (np.cos(a) * r * (.64 + .30 * s) * fold - .006 - .050 * s, y, np.sin(a) * r * 1.04 * fold)
@@ -95,11 +95,11 @@ def stole(f):
     """Their town's colour, down the front to the knees and over the shoulders."""
     m = 8 if f.near else 4
     for z in (1, -1):
-        g = V([[(.086 + .070 * max(s - .42, 0) + .004, .800 - .560 * s, z * (.030 + .018 * s) + w * .021) for w in (-1, 1)] for s in np.linspace(0, 1, m)])
+        g = V([[(.104 + .090 * max(s - .42, 0) + .012 * np.sin(np.clip(s / .4, 0, 1) * np.pi), .806 - .566 * s, z * (.034 + .020 * s) + w * .024) for w in (-1, 1)] for s in np.linspace(0, 1, m)])
         up = g[:, 0, 1] > .53
         f.sheet(g, STOLE, SKIRT, TOWN, CLOTH, flow=np.repeat(np.linspace(0, 1, m)[:, None], 2, 1), bone2=CHEST, w=np.repeat(up[:, None], 2, 1) * 1.0, toward=(-1, .5, 0))
-        f.orb((.128, .236, z * .048), (.006, .010, .022), STOLE, SKIRT, RAW, METAL, sides=6, rows=4, tone=GILT)
-    f.tube([(.004, .800, 0, .084, .122), (.002, .824, 0, .074, .094), (.004, .846, 0, .060, .066)], 14, STOLE, CHEST, TOWN, CLOTH, .9, shut=(False, False), dense=1)
+        f.orb((.160, .236, z * .054), (.006, .010, .022), STOLE, SKIRT, RAW, METAL, sides=6, rows=4, tone=GILT)
+    f.tube([(.004, .800, 0, .096, .142), (.002, .824, 0, .086, .112), (.004, .848, 0, .066, .076)], 14, STOLE, CHEST, TOWN, CLOTH, .9, shut=(False, False), dense=1)
 
 
 def skull(f, at, r, piece, bone, look=(1.0, 0, 0), jaw=True):
@@ -184,19 +184,19 @@ def signs(f):
         horn(f, [(.010, .990, s * .058), (-.020, 1.040, s * .108), (-.060, 1.050, s * .150), (-.085, 1.000, s * .172), (-.060, .945, s * .176), (-.015, .930, s * .164)], .026, HORNS, HEAD, rgb(58, 46, 42))
     # The shield: an iron collar, plates on the shoulders that stand up, a plate on the chest, all with runes.
     for z, arm in ((1, RARM), (-1, LARM)):
-        for i, (y, w, r) in enumerate(((.812, .118, .072), (.782, .130, .062), (.752, .134, .052))):
+        for i, (y, w, r) in enumerate(((.820, .126, .086), (.784, .140, .074), (.750, .144, .062))):
             f.orb((-.002, y, z * w), (r, .040, r * .92), PLATES, arm, STEEL, RUNED if i == 0 else METAL, sides=12, rows=8, tone=1 - .08 * i, bone2=CHEST, w=.45, shape=lambda d: np.where(d[:, 1] > -.3, 1.0, .72), up=(0, 1, z * .55))
         horn(f, [(-.004, .842, z * .130), (-.012, .905, z * .158), (-.020, .975, z * .166)], .020, PLATES, CHEST, IRON * 1.5, METAL)
-    f.tube([(.004, .600, 0, .078, .086), (.012, .660, 0, .092, .102), (.016, .720, 0, .102, .116), (.006, .780, 0, .092, .108), (-.002, .812, 0, .076, .092)], 16, PLATES, HIPS, STEEL, RUNED, bend=bends, shut=(False, False), wave=lambda a, s: 1 + .12 * np.maximum(np.cos(a), 0) ** 6)
-    f.tube([(-.004, .812, 0, .082, .096), (-.012, .860, 0, .088, .098), (-.026, .915, 0, .106, .112)], 14, PLATES, CHEST, STEEL, METAL, .9, dense=1, shut=(False, False), thin=True)
+    f.tube([(.004, .600, 0, .092, .106), (.013, .660, 0, .110, .124), (.019, .720, 0, .122, .142), (.008, .780, 0, .108, .136), (-.002, .814, 0, .086, .112)], 16, PLATES, HIPS, STEEL, RUNED, bend=bends, shut=(False, False), wave=lambda a, s: 1 + .12 * np.maximum(np.cos(a), 0) ** 6)
+    f.tube([(-.004, .812, 0, .092, .116), (-.012, .862, 0, .096, .110), (-.028, .920, 0, .116, .124)], 14, PLATES, CHEST, STEEL, METAL, .9, dense=1, shut=(False, False), thin=True)
     # The dead: a stag's antlers, a collar of bones and heads at the belt.
     for s in (1, -1):
         antler(f, V([-.004, 1.005, s * .034]), s, 1.05, ANTLERS, HEAD)
     k = 11 if f.near else 6
     for a in np.linspace(-1.5, 1.5, k):
-        horn(f, [(np.cos(a) * .086, .800, np.sin(a) * .128), (np.cos(a) * .106, .752, np.sin(a) * .146), (np.cos(a) * .104, .690 - .02 * np.cos(a * 5), np.sin(a) * .146)], .0085, BONES, CHEST, BONE * .85)
+        horn(f, [(np.cos(a) * .100, .800, np.sin(a) * .146), (np.cos(a) * .126, .752, np.sin(a) * .176), (np.cos(a) * .126, .686 - .02 * np.cos(a * 5), np.sin(a) * .180)], .0085, BONES, CHEST, BONE * .85)
     for a in (.9, -.9, 2.4):
-        skull(f, (np.cos(a) * .104, .500, np.sin(a) * .124), .027, BONES, HIPS, jaw=False)
+        skull(f, (np.cos(a) * .116, .500, np.sin(a) * .136), .031, BONES, HIPS, jaw=False)
     # The healer: a sun of gilt behind the head.
     k = 24 if f.near else 12
     a = np.linspace(0, 2 * np.pi, k + 1)
@@ -205,17 +205,17 @@ def signs(f):
         far = .200 if i % 2 == 0 else .168
         f.tube([(-.082, .975 + np.cos(q) * .124, np.sin(q) * .124, .004, .013), (-.082, .975 + np.cos(q) * far, np.sin(q) * far, .001, .001)], 4, SUN, HEAD, RAW, METAL, GILT, dense=1, front=(1.0, 0, 0))
     # A book on a chain at the hip.
-    b = V([[(.050 + u * .055, .470 + v * .036, -.128 - .010 * u) for u in (-.5, .5)] for v in (-1, 1)])
+    b = V([[(.050 + u * .060, .470 + v * .040, -.146 - .010 * u) for u in (-.5, .5)] for v in (-1, 1)])
     f.sheet(b, BOOK, HIPS, HIDE, LEATHER, thick=.026, toward=(0, .47, 0))
     # A fur about the shoulders.
-    f.tube([(.000, .846, 0, .072, .084), (-.004, .815, 0, .100, .140), (-.006, .775, 0, .108, .160), (-.006, .745, 0, .098, .152)], 15, MANTLE, CHEST, RAW, FUR, rgb(58, 52, 50), dense=1, shut=(False, False), wave=lambda a, s: 1 + .05 * np.sin(a * 11 + s * 9))
+    f.tube([(.000, .850, 0, .078, .092), (-.004, .817, 0, .112, .158), (-.006, .775, 0, .122, .182), (-.006, .738, 0, .108, .172)], 15, MANTLE, CHEST, RAW, FUR, rgb(58, 52, 50), dense=1, shut=(False, False), wave=lambda a, s: 1 + .05 * np.sin(a * 11 + s * 9))
     # What gathers in the left hand when they cast: a kernel, and the air about it.
     x, y, z = HAND
     f.orb((x + .030, y - .030, -z), .024, POWER, LFORE, CRAFT, LIGHT, sides=9, rows=7)
 
 
 def mage(f):
-    body(f)
+    body(f, gloved=True)
     robe(f)
     wide_sleeves(f)
     cowl(f)

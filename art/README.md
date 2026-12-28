@@ -26,6 +26,10 @@ picture compiles nothing.
   both with the people.
 - **Moves:** how people walk, stand on guard, strike and fall is written in `moves/` (`steps.js`, `fights.js`, on the body of
   `rig.js`); `node art/moves/export.mjs`, from the game's folder, writes `../scene/moves.gen.blood`.
+- **The people's cloth:** its folds fell in Blender: `drape/drape.js` lets a coat, a gown, a sleeve, breeches and a cloak drop on
+  the body of `drape/spec.py`, and `python3 drapes.py FOLDER` keeps how they lie in `folds.npz`, which `folk.py` reads. The
+  numbers `HEADS, HANDS, FEET, LIMBS, RAGGED` at its top say how large those parts are drawn and how torn a hem is; the head's
+  is also in `face_at` of `scene/folk.part.wgsl`. `ROOM` in `fewer.py` is how many triangles people may have from farther off.
 - **The people's corners:** after `folk.py`, `heavies.py` or `mages.py` changed them, the forge's copies must follow:
   `node workshop/forge/store.mjs` (see Adaptions below).
 - **Sculptures and dead trees:** `sculpt.film` carves the weeping saint, the gargoyle, the hand, the drowned cathedral, the

@@ -10,6 +10,7 @@ import sys
 
 import numpy as np
 
+import drapes
 from life import V, fine, normals, rgb, step
 
 ONE = 16384.0
@@ -24,6 +25,9 @@ FLESH, CLOTH, LEATHER, METAL, MAIL, WOOD, STRANDS, STRAW, QUILT, FUR = range(10)
 HIP, KNEE, ANKLE = V([0, .490, .042]), V([0, .2625, .042]), V([0, .035, .042])
 SHOULDER, ELBOW, HAND = V([0, .782, .106]), V([0, .627, .106]), V([0, .462, .106])
 NECK = V([0, .845, 0])
+# Seen from above and from afar a body has to be stouter than life to have any weight: heads, hands, feet and limbs are so
+# many times as large as they would be. `folk.part.wgsl` finds the face by HEADS and CHIN (`face_at`).
+HEADS, CHIN, HANDS, FEET, LIMBS, RAGGED = 1.10, .880, 1.12, 1.10, 1.04, 1.30
 ALWAYS = 31
 
 
@@ -51,8 +55,11 @@ class Folk:
         self.t.append(t + self.n)
         self.n += k
 
-    def tube(self, rings, sides, piece, bone, dye, stuff, tone=1.0, shut=(True, True), dense=2, bend=None, wave=None, flow=0.0, thin=False, front=(1.0, 0, 0)):
-        """Rings (x, y, z, half its depth, half its width) along a line. `bend(p)` gives the second bone and its share."""
+    def tube(self, rings, sides, piece, bone, dye, stuff, tone=1.0, shut=(True, True), dense=2, bend=None, wave=None, flow=0.0, thin=False, front=(1.0, 0, 0), folds=None, deep=1.0, torn=0.0, shade=9.0):
+        """Rings (x, y, z, half its depth, half its width) along a line. `bend(p)` gives the second bone and its share.
+
+        `folds` names a table of `drapes.py` for what hangs up and down; they are `deep` times as deep as they fell and darker
+        inside. The last ring is `torn` off so far, here more and there less."""
         path = V(rings, float)
         path = fine(path, dense if self.near else 1)
         if not self.near and len(path) > 5:
@@ -91,6 +98,18 @@ class Folk:
                 t.append((n, i * sides + e, i * sides + j) if sign < 0 else (n, i * sides + j, i * sides + e))
             n += 1
         p, mid, s = np.concatenate(pts), np.concatenate(mid), np.concatenate(s)
+        if folds:
+            o = p - mid
+            a = np.arctan2(o[:, 2], o[:, 0])
+            out = drapes.off(folds, a, p[:, 1], sides, abs(c[0, 1] - c[-1, 1]) / max(m - 1, 1), mid[:, 2].mean() < -.01) * deep
+            r = np.hypot(o[:, 0], o[:, 2])
+            p[:, [0, 2]] += (o[:, [0, 2]] / np.maximum(r, 1e-6)[:, None]) * np.maximum(out, -.3 * r)[:, None]
+            base = tone
+            inside = np.clip(1 + shade * out, .62, 1.18)
+            tone = lambda q, w: (np.asarray(base(q, w) if callable(base) else base) * (inside if np.ndim(base(q, w) if callable(base) else base) < 2 else inside[:, None]))
+        if torn:
+            a = np.arctan2(p[:, 2] - mid[:, 2], p[:, 0] - mid[:, 0])
+            p[:, 1] += RAGGED * torn * s ** 5 * (.5 + .28 * np.sin(a * 5 + 1.3) + .30 * np.sin(a * 11 + .4) + .22 * np.sin(a * 3 + 4))
         b2, w = (None, 0.0) if bend is None else bend(p)
         tone = tone(p, s) if callable(tone) else tone
         flow = flow(p, s) if callable(flow) else flow
@@ -154,6 +173,8 @@ class Folk:
         piece = np.concatenate([np.full(len(r[0]), r[6]) for r in self.rows])
         stuff = np.concatenate([np.full(len(r[0]), r[8]) for r in self.rows])
         t = np.concatenate(self.t)
+        much = np.where(b1 == HEAD, 1 - w, 0) + np.where(b2 == HEAD, w, 0)
+        p = p + (p - [0, CHIN, 0]) * ((HEADS - 1) * much)[:, None]
         k = 4
         out = np.zeros(len(p) + k, np.dtype([('p', '<i2', 4), ('n', 'i1', 4), ('c', 'u1', 4), ('b', 'u1', 4), ('d', 'u1', 4)]))
         # The shadow under them.
@@ -163,7 +184,7 @@ class Folk:
         out['p'][k:, :3] = np.round(np.clip(p, -1.99, 1.99) * ONE)
         out['p'][k:, 3] = np.round(np.clip(flow, 0, 1.9) * ONE)
         # The sky is less open under an arm, between the legs, on what looks down.
-        open_ = .62 + .38 * step(-.8, .6, n[:, 1])
+        open_ = (.62 + .38 * step(-.8, .6, n[:, 1])) * hidden(p, n, b1)
         out['n'][k:, :3] = np.round(n * 127)
         out['n'][k:, 3] = np.round(open_ * 127)
         out['c'][k:, :3] = np.round(np.clip(c, 0, 1.99) * 127.5)
@@ -171,6 +192,21 @@ class Folk:
         out['b'][k:, 0], out['b'][k:, 1], out['b'][k:, 2], out['b'][k:, 3] = b1, b2, np.round(np.clip(w, 0, 1) * 255), piece
         out['d'][k:, 0], out['d'][k:, 1] = dye, stuff
         return out, np.concatenate([[(0, 2, 1), (0, 3, 2)], t + k]).astype('<u2')
+
+
+def hidden(p, n, bone):
+    """How much of the sky a place keeps that others of the same body stand before: between the legs, under the arms, under
+    the chin and where the thighs go up under a coat."""
+    k = np.ones(len(p))
+    side = np.abs(p[:, 2])
+    leg = (bone >= RTHIGH) & (bone <= LFOOT)
+    k *= np.where(leg, 1 - .45 * step(.030, -.02, side - .042 + .02) * step(.10, .45, p[:, 1]) - .35 * step(.33, .46, p[:, 1]), 1)
+    arm = (bone >= RARM) & (bone <= LFORE)
+    k *= np.where(arm, 1 - .50 * step(.2, -.8, n[:, 2] * np.sign(p[:, 2])) * step(.54, .72, p[:, 1]), 1)
+    trunk_ = (bone == HIPS) | (bone == CHEST)
+    k *= np.where(trunk_, 1 - .42 * step(.4, .95, np.abs(n[:, 2])) * step(.56, .70, p[:, 1]) * step(.80, .76, p[:, 1]), 1)
+    k *= np.where((bone == HEAD) | trunk_, 1 - .45 * step(.905, .870, p[:, 1]) * step(.815, .845, p[:, 1]), 1)
+    return np.maximum(k, .30)
 
 
 def both(f):
@@ -184,8 +220,8 @@ def joint(bone2, y, soft):
     return lambda p: (bone2, step(y + soft, y - soft, p[:, 1]))
 
 
-# How deep and how wide a trunk is at its heights.
-TRUNK = [(.470, .000, .046, .060), (.505, -.004, .058, .082), (.545, -.002, .053, .075), (.595, .002, .047, .064), (.655, .006, .056, .076), (.715, .008, .063, .092), (.765, .002, .058, .098), (.800, -.004, .044, .074), (.825, -.004, .032, .038)]
+# How deep and how wide a trunk is at its heights: hips, a waist drawn in by the belt, ribs, and shoulders with some weight.
+TRUNK = [(.470, .000, .055, .073), (.505, -.004, .065, .086), (.545, -.002, .056, .077), (.595, .003, .055, .073), (.655, .009, .067, .089), (.715, .012, .075, .105), (.765, .003, .070, .111), (.800, -.005, .053, .087), (.825, -.004, .035, .042)]
 
 
 def trunk(low, high, more, lift=0.0):
@@ -200,28 +236,60 @@ def bends(p):
     return CHEST, step(.50, .62, p[:, 1])
 
 
-def body(f, shoulders=True):
-    """What everybody is under their clothes."""
-    f.tube(trunk(.470, .825, 0) + [(.000, .850, 0, .029, .030), (.006, .880, 0, .029, .031)], 12, ALWAYS, HIPS, OTHER, CLOTH, bend=bends, tone=lambda p, s: np.where(p[:, 1] > .80, 1.0, .9))
+def body(f, gloved=False):
+    """What everybody is under their clothes: breeches of wool that hang over the boots, and bare arms, or gloves."""
+    # Well inside of what is worn over it, or it comes through where corners were taken out.
+    f.tube(trunk(.470, .825, -.014 if f.near else -.028) + [(.000, .850, 0, .034, .035), (.006, .880, 0, .034, .036)], 12, ALWAYS, HIPS, OTHER, CLOTH, bend=bends, tone=lambda p, s: np.where(p[:, 1] > .80, .9, .8))
+    m, h = LIMBS, HANDS
 
     def side(z, thigh, shin, foot, arm, fore):
-        q = lambda r: [(x, y, z * w, a, b) for x, y, w, a, b in r]
-        f.tube(q([(0, .500, .040, .046, .044), (.004, .430, .043, .049, .043), (.004, .345, .043, .040, .036), (.004, .275, .042, .034, .031), (-.002, .245, .042, .033, .030), (-.012, .190, .042, .036, .032), (-.006, .110, .042, .026, .024), (0, .045, .042, .021, .020)]), 9, ALWAYS, thigh, HOSE, CLOTH, bend=joint(shin, .262, .03))
-        # The arm, bare to whatever sleeve lies over it, and its hand with a thumb.
-        f.tube(q([(0, .800, .094, .024, .020), (0, .775, .108, .032, .028), (0, .700, .107, .028, .026), (0, .635, .106, .024, .023), (0, .600, .106, .026, .024), (.002, .540, .106, .022, .020), (.004, .496, .106, .0165, .015)]), 8, ALWAYS, arm, SKIN, FLESH, bend=joint(fore, .627, .025), shut=(True, False))
-        f.tube(q([(.003, .500, .106, .0165, .0145), (.006, .478, .106, .022, .0135), (.010, .455, .105, .0225, .0145), (.014, .434, .103, .016, .013)]), 7, ALWAYS, fore, SKIN, FLESH)
-        if f.near:
-            f.tube(q([(.016, .482, .101, .008, .008), (.030, .462, .096, .0085, .008), (.030, .444, .094, .006, .006)]), 5, ALWAYS, fore, SKIN, FLESH, dense=1)
-        # A shoe of soft leather.
-        f.tube(q([(-.030, .010, .042, .016, .019), (-.022, .014, .042, .026, .023), (.012, .010, .043, .024, .025), (.050, .002, .046, .017, .026), (.076, -.004, .047, .010, .018)]), 8, ALWAYS, foot, HIDE, LEATHER, front=(0, 1.0, 0), dense=1)
-        f.tube(q([(-.002, .030, .042, .026, .025), (-.002, .075, .042, .028, .027), (-.004, .110, .042, .031, .029)]), 8, ALWAYS, shin, HIDE, LEATHER, shut=(False, False), dense=1, thin=False)
+        q = lambda r, k=1.0: [(x, y, z * w, a * k, b * k) for x, y, w, a, b in r]
+        f.tube(q([(0, .505, .041, .054, .046), (.004, .430, .044, .056, .047), (.005, .345, .044, .050, .043), (.007, .275, .043, .045, .040), (-.002, .230, .043, .049, .043), (-.006, .188, .043, .049, .043), (-.005, .158, .043, .034, .031)], m), 14, ALWAYS, thigh, HOSE, CLOTH, bend=joint(shin, .262, .03), folds='breech', deep=1.5, shade=22)
+        f.tube(q([(0, .800, .094, .026, .022), (0, .775, .108, .036, .031), (0, .700, .107, .033, .030), (0, .635, .106, .027, .026), (0, .600, .106, .031, .028), (.002, .540, .106, .026, .023), (.004, .496, .106, .019, .017)], m), 9, ALWAYS, arm, SKIN, FLESH, bend=joint(fore, .627, .025), shut=(True, False))
+        hand(f, z, fore, gloved)
+        # A boot: its turned down top, a shaft that sags at the ankle, a foot that is broad before, and a sole under it.
+        boot = lambda p, s: .80 - .16 * np.sin(p[:, 1] * 260) * (p[:, 1] < .10)
+        f.tube(q([(-.004, .172, .042, .044, .041), (-.004, .150, .042, .046, .043), (-.004, .143, .042, .040, .037), (-.004, .110, .042, .037, .034), (-.003, .070, .042, .033, .031), (-.002, .030, .042, .036, .032)], m), 11, ALWAYS, shin, HIDE, LEATHER, boot, shut=(False, False), dense=1)
+        l = FEET
+        f.tube([(x * l, y, z * w, a, b * l) for x, y, w, a, b in ((-.042, .006, .042, .018, .018), (-.032, .010, .042, .029, .027), (.000, .014, .042, .034, .030), (.036, .001, .045, .021, .033), (.068, -.006, .048, .015, .031), (.092, -.010, .049, .010, .018))], 10, ALWAYS, foot, HIDE, LEATHER, front=(0, 1.0, 0), dense=1, tone=lambda p, s: np.where(p[:, 1] < -.009, .36, .62))
     both(side)
-    # The head: a brow, cheeks and a jaw that narrows to the chin.
-    f.orb((.010, .935, 0), (.066, .080, .0585), ALWAYS, HEAD, SKIN, FLESH, sides=14, rows=12, shape=skull)
+    # The head: brow and sockets, cheekbones over hollow cheeks, a jaw that narrows to the chin.
+    f.orb((.010, .935, 0), (.066, .080, .0585), ALWAYS, HEAD, SKIN, FLESH, sides=20, rows=17, shape=lambda d: skull(d) * planes(d)[:, None], tone=lambda p, d: 1 + 2.6 * (planes(d) - 1))
+    f.tube([(.062, .957, 0, .006, .007), (.079, .934, 0, .010, .010), (.080, .919, 0, .010, .0135), (.068, .911, 0, .004, .010)], 6, ALWAYS, HEAD, SKIN, FLESH, dense=1)
     if f.near:
-        f.tube([(.066, .952, 0, .004, .006), (.081, .930, 0, .009, .009), (.079, .918, 0, .008, .012), (.070, .913, 0, .004, .009)], 6, ALWAYS, HEAD, SKIN, FLESH, dense=1)
         for z in (1, -1):
-            f.orb((.006, .934, z * .058), (.013, .019, .007), ALWAYS, HEAD, SKIN, FLESH, sides=6, rows=5, tone=.92)
+            f.orb((.002, .934, z * .058), (.013, .020, .008), ALWAYS, HEAD, SKIN, FLESH, sides=6, rows=5, tone=.86)
+
+
+def hand(f, z, fore, gloved):
+    """A fist about whatever it holds: a broad back, four fingers that fold round before it, a thumb across them."""
+    dye, stuff, h = (HIDE, LEATHER, HANDS * 1.08) if gloved else (SKIN, FLESH, HANDS)
+    x, y, w = HAND[0], HAND[1], z * HAND[2]
+    k = .74 if gloved else 1.0
+
+    def fist(d):
+        box = 1 / np.maximum(np.maximum(np.abs(d[:, 0]), np.abs(d[:, 1])), np.maximum(np.abs(d[:, 2]), .60)) ** .62
+        # The gaps between the fingers, which lie one over the other and close before the palm.
+        gaps = 1 - .13 * (np.cos(d[:, 1] * 3 * np.pi) < -.35) * step(.0, .4, d[:, 0])
+        return box * gaps
+    if f.near:
+        f.orb((x + .007, y, w), (.0225 * h, .0265 * h, .0185 * h), ALWAYS, fore, dye, stuff, sides=12, rows=11, shape=fist, tone=lambda p, d: k * (1 - .42 * (np.cos(d[:, 1] * 3 * np.pi) < -.35) * step(.0, .4, d[:, 0])))
+        f.tube([(x - .004, y + .020, w - z * .012, .009 * h, .009 * h), (x + .016, y + .022, w - z * .018, .0095 * h, .009 * h), (x + .032, y + .012, w - z * .010, .008 * h, .0075 * h)], 6, ALWAYS, fore, dye, stuff, k, dense=1)
+    else:
+        f.orb((x + .007, y, w), (.026 * h, .029 * h, .021 * h), ALWAYS, fore, dye, stuff, sides=12, rows=8, tone=k)
+    if gloved:
+        # A cuff that stands off, over the sleeve.
+        f.tube([(.004, .484, w, .021, .019), (.004, .510, w, .029, .027), (.002, .556, w, .038, .035)], 10, ALWAYS, fore, HIDE, LEATHER, .82, shut=(False, False), dense=1, thin=True)
+    else:
+        f.tube([(.004, .506, w, .0185, .017), (.004, .482, w, .0195, .016)], 8, ALWAYS, fore, dye, stuff, dense=1, shut=(False, False))
+
+
+def planes(d):
+    """The planes of a face, as a share of how far out it lies: for what looks ahead."""
+    y, z = d[:, 1], np.abs(d[:, 2])
+    at = lambda a, b, r, s: np.exp(-((y - a) / r) ** 2 - ((z - b) / s) ** 2)
+    k = .055 * at(.24, .20, .10, .34) - .105 * at(.07, .37, .10, .17) + .050 * at(-.13, .55, .13, .18) - .065 * at(-.42, .50, .17, .17) + .075 * at(-.80, .0, .16, .26) - .040 * at(-.52, .0, .06, .24) + .030 * at(-.42, .0, .10, .20)
+    return 1 + k * step(.15, .45, d[:, 0])
 
 
 def skull(d):
@@ -246,92 +314,133 @@ HAIRED = lambda d: step(.02, .10, np.maximum(d[:, 1] * .95 - d[:, 0] * .70 + .06
 WRAPPED = lambda d: 1 - step(.52, .70, d[:, 0]) * step(.62, .48, d[:, 1])
 
 
-def skirt(f, piece, dye, stuff, top, hem, more, flare, folds, tone=1.0, sides=16, slit=False):
-    """From the belt down, in folds, and following the legs."""
+def skirt(f, piece, dye, stuff, top, hem, more, flare, folds, tone=1.0, sides=24, torn=.030):
+    """From the hips down, in the folds it fell in, torn at its hem, and following the legs. `folds` is how deep they are. What
+    hangs on the legs is level with their joints at the top (`hung` in folk.part.wgsl), so all above HIP is the trunk's."""
+    top = min(top, HIP[1] + .010)
     (cx, _, _, a, b) = trunk(top, top + .02, more)[0]
-    rows = [(cx * (1 - s), top + (hem - top) * s, 0, a + (.018 + flare) * s ** .8, b + flare * .75 * s ** .8) for s in np.linspace(0, 1, 6 if f.near else 4)]
-    wave = lambda x, s: 1 + folds * s * np.cos(x * (sides / 2)) if f.near else 1.0
-    f.tube(rows, sides, piece, SKIRT, dye, stuff, shut=(False, False), dense=1, wave=wave, thin=True, flow=lambda p, s: s,
-           tone=lambda p, s: np.asarray(tone) * (1 - .22 * s * (np.cos(np.arctan2(p[:, 2], p[:, 0]) * (sides / 2)) < 0)))
+    rows = [(cx * (1 - s), top + (hem - top) * s, 0, a + (.012 + flare) * s ** .8, b + flare * .75 * s ** .8) for s in np.linspace(0, 1, (9 if hem < .2 else 7) if f.near else 5)]
+    # A long one has room for the deep folds, a short one for those of a coat.
+    f.tube(rows, sides, piece, SKIRT, dye, stuff, shut=(False, False), dense=1, thin=True, flow=lambda p, s: s, torn=torn, tone=lambda p, s: np.asarray(tone) * (1 - .30 * step(.75, 1, s)),
+           folds='gown' if hem < .2 else 'coat', deep=folds * 1.7, shade=15)
 
 
-def sleeves(f, piece, dye, stuff, more, to, tone=1.0, cuff=0.0):
-    """To the elbow (`to` .60), or to the wrist (.50)."""
+def sleeves(f, piece, dye, stuff, more, to, tone=1.0, cuff=0.0, folds=.8):
+    """To the elbow (`to` .60), or to the wrist (.50), where it is gathered into a cuff."""
     def side(z, thigh, shin, foot, arm, fore):
-        rings = [(0, .806, .088, .026, .022), (0, .784, .109, .034, .030), (0, .705, .108, .030, .028), (0, .640, .106, .026, .025), (0, .600, .106, .028, .026), (.002, .545, .106, .024, .022), (.004, .505, .106, .020, .019)]
-        r = [(x, y, z * w, a + more, b + more) for x, y, w, a, b in rings if y >= to - .001]
+        rings = [(0, .808, .086, .028, .024), (0, .786, .109, .040, .034), (0, .705, .109, .037, .034), (0, .640, .107, .033, .031), (0, .600, .107, .036, .033), (.002, .545, .106, .034, .031), (.004, .520, .106, .024, .022), (.004, .505, .106, .025, .023)]
+        r = [(x, y, z * w, (a + more) * LIMBS, (b + more) * LIMBS) for x, y, w, a, b in rings if y >= to - .001]
         x, y, w, a, b = r[-1]
         r[-1] = (x, y, w, a + cuff, b + cuff)
-        f.tube(r, 9, piece, arm, dye, stuff, tone, shut=(True, False), bend=joint(fore, .627, .025), thin=cuff > 0)
+        f.tube(r, 12, piece, arm, dye, stuff, tone, shut=(True, False), bend=joint(fore, .627, .025), thin=cuff > 0, folds='sleeve' if folds else None, deep=folds * 1.35, shade=20)
+        if to > .58:
+            # Rolled up: a thick wad of it over the elbow.
+            f.tube([(0, to + .030, z * .107, .040 + more, .037 + more), (0, to + .012, z * .107, .046 + more, .043 + more), (0, to - .006, z * .107, .040 + more, .037 + more)], 10, piece, arm, dye, stuff, np.asarray(tone) * .9, shut=(False, False), dense=1, bend=joint(fore, .627, .025))
     both(side)
 
 
-def cloak(f, piece, dye, low, stuff=CLOTH, tone=1.0, wide=.150):
+def cloak(f, piece, dye, low, stuff=CLOTH, tone=1.0, wide=.150, torn=.045):
+    """Round the shoulders and down the back to the height `low`, clear of the arms, in the folds a hanging one fell in
+    (`drapes.hanging`); worn away in points at its hem."""
     # Cloth has to bend: enough rows and folds for that even from farther off.
-    m, n = (10, 15) if f.near else (8, 11)
-    g, flow, shade = np.zeros((m, n, 3)), np.zeros((m, n)), np.ones((m, n))
-    for i in range(m):
-        s = i / (m - 1)
-        for j in range(n):
-            a = np.pi + (j / (n - 1) * 2 - 1) * (1.95 - .55 * s)
-            r = np.interp(s, [0, .12, .3, 1], [.050, .110, .128, wide])
-            fold = 1 + .075 * s * np.cos(a * 9) if f.near else 1
-            y = np.interp(s, [0, .12, .3, 1], [.842, .806, .700, low])
-            g[i, j] = (np.cos(a) * r * (.62 + .25 * s) * fold - .004 - .035 * s, y, np.sin(a) * r * 1.04 * fold)
-            flow[i, j] = s
-            shade[i, j] = tone * (1 - .22 * s * (np.cos(a * 9) < 0))
-    f.sheet(g, piece, CLOAK, dye, stuff, shade, flow=flow, toward=(.02, .6, 0))
+    m, n = (13, 23) if f.near else (8, 11)
+    _, deep = drapes.hanging(m, n)
+    s, u = np.linspace(0, 1, m)[:, None] * np.ones(n), np.linspace(-1, 1, n) * np.ones((m, 1))
+    a = np.pi + u * np.interp(s, [0, .12, .35, 1], [2.0, 1.85, 1.35, 1.22])
+    r = np.interp(s, [0, .07, .14, .32, .6, 1], [.056, .118, .158, .172, .180, wide])
+    # Few and wide at the shoulders, more toward the hem.
+    fold = np.cos(a * 7 + .5) * .6 + np.cos(a * 11) * .4 * s + .5 * deep
+    r = r * (1 + .13 * step(.08, .9, s) * fold)
+    y = np.interp(s, [0, .07, .14, .32, 1], [.848, .830, .802, .690, low])
+    y[-1] += RAGGED * torn * (.5 + .5 * np.sin(np.arange(n) * 2.4 + 1) * np.cos(np.arange(n) * 1.1)) * (.4 + .6 * (np.arange(n) % 2))
+    g = np.stack([np.cos(a) * r * np.interp(s, [0, .14, .32, 1], [.80, .78, .90, .94]) - .008 - .030 * s, y, np.sin(a) * r * 1.02], 2)
+    f.sheet(g, piece, CLOAK, dye, stuff, tone * np.clip(1 + .30 * step(.05, .5, s) * fold, .55, 1.2) * (1 - .30 * step(.7, 1, s)), flow=s, toward=(.02, .6, 0))
+
+
+def bearded(d):
+    """Over jaw and lip, thin toward the ears, and open at the mouth."""
+    y, z = d[:, 1], np.abs(d[:, 2])
+    lip = np.exp(-((y + .36) / .07) ** 2 - (z / .30) ** 2)
+    mouth = np.exp(-((y + .50) / .055) ** 2 - (z / .24) ** 2)
+    return np.clip(step(-.24, -.42, y + .22 * step(.35, .85, z)) * step(-.15, .15, d[:, 0]) + lip * (d[:, 0] > 0), 0, 1) * (1 - .9 * mouth)
 
 
 def hood(f, piece, dye, tone=1.0, cape=True):
-    f.orb((.002, .938, 0), (.066, .080, .0585), piece, HEAD, dye, CLOTH, sides=14, rows=11, tone=tone,
-          shape=lambda d: over(WRAPPED, .30 + .35 * step(-.1, -1, d[:, 0]) * step(.0, .6, d[:, 1]))(d))
+    """Deep before the face and drawn out to a tail that falls down the back; its cape lies on the shoulders in folds."""
+    f.orb((.004, .940, 0), (.066, .080, .0585), piece, HEAD, dye, CLOTH, sides=16, rows=13, tone=lambda p, d: tone * (1 - .55 * step(.42, .62, d[:, 0]) * step(.66, .5, d[:, 1])),
+          shape=lambda d: over(WRAPPED, .32 + .10 * step(.1, .5, d[:, 0]) + .45 * step(-.1, -1, d[:, 0]) * step(.0, .6, d[:, 1]) + .16 * step(.5, .95, d[:, 1]))(d))
+    f.tube([(-.070, .985, 0, .040, .036), (-.108, .955, 0, .028, .026), (-.122, .890, 0, .019, .018), (-.126, .815, 0, .012, .012), (-.122, .760, 0, .004, .004)], 7, piece, HEAD, dye, CLOTH, tone=lambda p, s: tone * (1 - .25 * s))
     if cape:
-        f.tube([(.004, .872, 0, .050, .050), (.000, .846, 0, .058, .072), (-.002, .808, 0, .078, .122), (-.002, .765, 0, .088, .142), (0, .728, 0, .092, .148)], 14, piece, CHEST, dye, CLOTH, tone, shut=(False, False), thin=True, wave=lambda a, s: 1 + .03 * s * np.cos(a * 7), bend=lambda p: (HEAD, step(.84, .875, p[:, 1])))
+        f.tube([(.004, .872, 0, .054, .054), (.000, .846, 0, .064, .080), (-.002, .808, 0, .088, .134), (-.002, .765, 0, .100, .160), (0, .716, 0, .104, .166)], 18, piece, CHEST, dye, CLOTH, tone=lambda p, s: tone * (1 - .32 * step(.7, 1, s) - .16 * (np.cos(np.arctan2(p[:, 2], p[:, 0]) * 7) < -.2) * s), shut=(False, False), thin=True, torn=.030,
+               wave=lambda a, s: 1 + .06 * s * np.cos(a * 7), bend=lambda p: (HEAD, step(.84, .875, p[:, 1])))
 
 
-def brimmed(f, piece, dye, stuff, brim, crown, high, droop=.0, tone=1.0, peak=1.0):
-    """A hat: its crown and a brim round it."""
+def brimmed(f, piece, dye, stuff, brim, crown, high, droop=.0, tone=1.0, peak=1.0, worn=0.0):
+    """A hat: its crown and a brim round it, that has been sat on where it is `worn`."""
     y = .968
-    f.tube([(.004, y - .004, 0, .073, .066), (.003, y + high * .55, 0, .070 * crown, .063 * crown), (.000, y + high, 0, .046 * crown * peak, .042 * crown * peak)], 12, piece, HEAD, dye, stuff, tone, shut=(False, True))
-    n = 14 if f.near else 8
+    f.tube([(.004, y - .004, 0, .076, .069), (.003, y + high * .55, 0, .071 * crown, .064 * crown), (-.004 - worn, y + high, 0, .046 * crown * peak, .042 * crown * peak)], 14, piece, HEAD, dye, stuff, tone, shut=(False, True))
+    f.tube([(.004, y - .002, 0, .078, .071), (.004, y + .012, 0, .077, .070)], 14, piece, HEAD, dye, stuff, np.asarray(tone) * .55, dense=1, shut=(False, False))
+    n = 18 if f.near else 9
     a = 2 * np.pi * np.arange(n + 1) / n
-    g = V([[(np.cos(x) * r * 1.04 + .004, h, np.sin(x) * r) for x in a] for r, h in ((.060, y + .004), ((.066 + brim) * .5 + .01, y - droop * .35), (.066 + brim, y - droop))])
-    f.sheet(g, piece, HEAD, dye, stuff, tone, thick=.007, toward=(0, y - .5, 0))
+    sag = lambda x: worn * (.9 * np.cos(x * 2 + .6) + .7 * np.sin(x * 3) + .4 * np.cos(x))
+    g = V([[(np.cos(x) * r * 1.04 + .004, h + sag(x) * k, np.sin(x) * r) for x in a] for r, h, k in ((.060, y + .004, 0), ((.066 + brim) * .5 + .01, y - droop * .35, .4), (.066 + brim, y - droop, 1))])
+    f.sheet(g, piece, HEAD, dye, stuff, np.asarray(tone), thick=.008, toward=(0, y - .5, 0))
 
 
-def belt(f, piece, more, buckle=True, tone=1.0):
-    f.tube([(x, y, z, a, b) for x, y, z, a, b in trunk(.540, .566, more)], 14, piece, HIPS, HIDE, LEATHER, tone, dense=1, shut=(False, False), bend=bends)
-    if buckle and f.near:
-        f.orb((.053 + more, .553, 0), (.006, .013, .011), piece, HIPS, RAW, METAL, sides=6, rows=4, tone=rgb(150, 122, 70))
+def belt(f, piece, more, buckle=True, tone=.62, pouch=True):
+    """Of leather, drawn so tight that the cloth stands out over and under it, with its end hanging and a pouch on it."""
+    f.tube([(x, y, z, a, b) for x, y, z, a, b in trunk(.536, .570, more)], 16, piece, HIPS, HIDE, LEATHER, tone, dense=1, shut=(False, False), bend=bends)
+    if buckle:
+        f.orb((.056 + more, .553, .006), (.007, .017, .015), piece, HIPS, RAW, METAL, sides=6, rows=4, tone=rgb(150, 122, 70))
+    if f.near:
+        f.tube([(.058 + more, .548, -.018, .004, .009), (.066 + more, .510, -.022, .004, .009), (.068 + more, .462, -.020, .003, .008)], 5, piece, SKIRT, HIDE, LEATHER, tone, dense=1)
+    if pouch:
+        f.orb((.020, .522, .088 + more), (.030, .034, .018), piece, HIPS, HIDE, LEATHER, sides=8, rows=6, tone=lambda p, d: tone * (1.35 - .5 * (d[:, 1] > .1)), shape=lambda d: 1 / np.maximum(np.abs(d[:, 0]), np.maximum(np.abs(d[:, 1]), .6)) ** .5)
 
 
 # The pieces of those who work. The numbers are the bits of a record's `wears`.
 TUNIC, GOWN, APRON, JERKIN, HOOD, STRAW_HAT, COIF, FELT_HAT, SHORN, LONG, SCARF, BEARD, SHAWL, SLEEVES, ROLLED, SATCHEL, AXE, HOE, HAMMER, PICK, LOG, SACK, BASKET, BUN, FULL_BEARD, SASH, MUG, LADLE, BROOM, TRAY = range(30)
-STEELY, PALE, BROWN = rgb(150, 154, 162), rgb(196, 170, 126), rgb(120, 84, 52)
+STEELY, BROWN = rgb(128, 132, 140), rgb(92, 66, 44)
+
+
+def blouse(low, high, more):
+    """A trunk whose cloth hangs over the belt."""
+    return [(x, y, z, a + .011 * np.exp(-((y - .592) / .020) ** 2), b + .011 * np.exp(-((y - .592) / .020) ** 2)) for x, y, z, a, b in fine(V(trunk(low, high, more)), 2)]
 
 
 def worker(f):
     body(f)
     # A tunic to the middle of the thigh; a gown to the ankle.
-    for piece, hem, flare, folds in ((TUNIC, .335, .042, .045), (GOWN, .070, .085, .055)):
-        f.tube(trunk(.530, .815, .010), 14, piece, HIPS, MAIN, CLOTH, bend=bends, shut=(False, False))
-        skirt(f, piece, MAIN, CLOTH, .545, hem, .012, flare, folds)
-    belt(f, TUNIC, .015)
-    belt(f, GOWN, .014, tone=.8)
-    f.tube([(x, y, z, a, b) for x, y, z, a, b in trunk(.532, .572, .017)], 14, SASH, HIPS, TOWN, CLOTH, dense=1, shut=(False, False), bend=bends)
-    sleeves(f, SLEEVES, MAIN, CLOTH, .005, .505, cuff=.004)
-    sleeves(f, ROLLED, MAIN, CLOTH, .006, .600, cuff=.006)
+    for piece, hem, flare, folds in ((TUNIC, .310, .016, .95), (GOWN, .070, .070, .80)):
+        f.tube(blouse(.474, .815, .012), 20, piece, HIPS, MAIN, CLOTH, bend=bends, shut=(False, False), folds='coat', deep=1.0, shade=11)
+        skirt(f, piece, MAIN, CLOTH, .552, hem, .014, flare, folds)
+    # The neck of a shirt under it.
+    f.tube([(.002, .812, 0, .052, .062), (.004, .838, 0, .044, .046), (.006, .852, 0, .041, .042)], 12, TUNIC, CHEST, OTHER, CLOTH, 1.1, shut=(False, False), dense=1)
+    belt(f, TUNIC, .017)
+    belt(f, GOWN, .016, tone=.55, pouch=False)
+    f.tube([(x, y, z, a, b) for x, y, z, a, b in trunk(.528, .578, .021)], 16, SASH, HIPS, TOWN, CLOTH, shut=(False, False), bend=bends, wave=lambda a, s: 1 + .05 * np.sin(s * 14 + a * 2))
+    # Its ends hang at the side.
+    for x, low in ((.010, .400), (.034, .430)):
+        f.tube([(x, .555, -.098, .012, .008), (x + .004, .500, -.112, .013, .006), (x + .010, low, -.118, .017, .004)], 6, SASH, SKIRT, TOWN, CLOTH, tone=lambda p, s: 1 - .3 * s, flow=lambda p, s: s, dense=1)
+    sleeves(f, SLEEVES, MAIN, CLOTH, .004, .505, cuff=.003)
+    sleeves(f, ROLLED, MAIN, CLOTH, .005, .600, cuff=.004)
     # A vest of leather, open before the chest.
-    f.tube(trunk(.505, .808, .016), 14, JERKIN, HIPS, HIDE, LEATHER, bend=bends, shut=(False, False), tone=lambda p, s: 1 - .45 * (np.abs(p[:, 2]) < .012) * (p[:, 0] > 0))
-    # An apron hangs before the legs.
-    m = 7 if f.near else 4
-    g = V([[(.052 + .020 * s + .024 * np.cos(z * 1.3), .575 - .335 * s, z * (.062 + .020 * s)) for z in np.linspace(-1, 1, m)] for s in np.linspace(0, 1, m)])
-    f.sheet(g, APRON, SKIRT, OTHER, CLOTH, 1.12, flow=np.linspace(0, 1, m)[:, None] * np.ones(m), toward=(-1, .5, 0))
-    f.tube(trunk(.560, .580, .017), 12, APRON, HIPS, OTHER, CLOTH, 1.05, dense=1, shut=(False, False), bend=bends)
+    f.tube(trunk(.470, .806, .024), 18, JERKIN, HIPS, HIDE, LEATHER, bend=bends, shut=(False, False), thin=True, tone=lambda p, s: .92 - .55 * (np.abs(p[:, 2]) < .014) * (p[:, 0] > 0), folds='coat', deep=.25)
+    for z in (1, -1):
+        f.tube([(.000, .806, z * .100, .050, .020), (.000, .794, z * .118, .052, .016), (.000, .776, z * .128, .044, .010)], 9, JERKIN, CHEST, HIDE, LEATHER, .78, dense=1)
+    # An apron: before the belly on the hips, and from there on it hangs before the legs.
+    m = 9 if f.near else 5
+    u = np.linspace(-1, 1, m)
+    tone = lambda s: [1.02 * (1 - .24 * (.3 + .7 * s) * (np.cos(z * 9) < 0) - .35 * s ** 3) for z in u]
+    g = V([[(np.cos(z * 1.02) * (a + .004) + x, y, np.sin(z * 1.02) * (b + .004)) for z in u] for x, y, _, a, b in trunk(.486, .580, .026)[::-1]])
+    f.sheet(g, APRON, HIPS, OTHER, CLOTH, V([tone(0)] * len(g)), toward=(-1, .5, 0))
+    s_ = np.linspace(0, 1, m)
+    g = V([[(.050 + .046 * np.cos(z * 1.02) + .050 * s ** .7 + .009 * s ** .6 * np.cos(z * 9), HIP[1] + .010 - (.262 + .014 * np.cos(z * 8)) * s, np.sin(z * 1.02) * .108 + z * .012 * s) for z in u] for s in s_])
+    f.sheet(g, APRON, SKIRT, OTHER, CLOTH, V([tone(s) for s in s_]), flow=s_[:, None] * np.ones(m), toward=(-1, .5, 0))
+    f.tube(trunk(.566, .584, .024), 14, APRON, HIPS, OTHER, CLOTH, .8, dense=1, shut=(False, False), bend=bends)
     hood(f, HOOD, TOWN)
-    brimmed(f, STRAW_HAT, RAW, STRAW, .082, 1.0, .050, .016, rgb(176, 146, 88))
-    brimmed(f, FELT_HAT, HIDE, CLOTH, .034, .95, .066, -.012, 1.25, .72)
+    brimmed(f, STRAW_HAT, RAW, STRAW, .070, 1.0, .062, .026, rgb(142, 114, 68), .80, worn=.012)
+    brimmed(f, FELT_HAT, HIDE, CLOTH, .042, 1.0, .082, .004, 1.0, .62, worn=.010)
     f.orb((.010, .938, 0), (.066, .080, .0585), COIF, HEAD, OTHER, CLOTH, sides=14, rows=10, tone=1.2, shape=over(lambda d: step(-.02, .06, d[:, 1] * .9 - d[:, 0] * .62 + .22) * step(-.75, -.55, d[:, 1]), .09))
     # Hair: cropped, to the shoulders, in a knot; a cloth about the head; beards.
     f.orb((.008, .938, 0), (.066, .080, .0585), SHORN, HEAD, HAIR, STRANDS, sides=14, rows=10, shape=over(HAIRED, .085))
@@ -341,11 +450,11 @@ def worker(f):
     f.orb((-.068, .972, 0), (.026, .026, .028), BUN, HEAD, HAIR, STRANDS, sides=8, rows=6, tone=.9)
     f.orb((.006, .938, 0), (.066, .080, .0585), SCARF, HEAD, TOWN, CLOTH, sides=14, rows=10, shape=over(lambda d: 1 - step(.50, .66, d[:, 0]) * step(.70, .55, d[:, 1]), .13))
     f.tube([(-.040, .900, 0, .034, .050), (-.050, .860, 0, .026, .058), (-.060, .810, 0, .010, .036)], 8, SCARF, HEAD, TOWN, CLOTH, .9)
-    chin = lambda d: step(-.02, -.22, d[:, 1] + .10 * step(.7, .95, d[:, 0])) * step(-.15, .15, d[:, 0])
+    chin = bearded
     f.orb((.012, .935, 0), (.066, .080, .0585), BEARD, HEAD, HAIR, STRANDS, sides=14, rows=12, shape=over(chin, .10))
-    f.orb((.012, .935, 0), (.066, .080, .0585), FULL_BEARD, HEAD, HAIR, STRANDS, sides=14, rows=12, shape=over(chin, .16))
-    f.tube([(.052, .892, 0, .028, .040), (.060, .862, 0, .022, .034), (.056, .820, 0, .010, .016)], 8, FULL_BEARD, HEAD, HAIR, STRANDS, tone=lambda p, s: 1 - .15 * s)
-    cloak(f, SHAWL, OTHER, .470, tone=.95, wide=.150)
+    f.orb((.012, .935, 0), (.066, .080, .0585), FULL_BEARD, HEAD, HAIR, STRANDS, sides=14, rows=12, shape=over(chin, .20))
+    f.tube([(.052, .892, 0, .030, .044), (.064, .862, 0, .026, .040), (.066, .825, 0, .017, .026), (.062, .790, 0, .005, .008)], 9, FULL_BEARD, HEAD, HAIR, STRANDS, tone=lambda p, s: 1 - .15 * s)
+    cloak(f, SHAWL, OTHER, .400, tone=.85, wide=.185)
     # A bag at the side, on a strap across the chest.
     f.orb((-.010, .500, -.110), (.040, .042, .020), SATCHEL, HIPS, HIDE, LEATHER, sides=8, rows=6, shape=lambda d: 1 / np.maximum(np.abs(d[:, 0]), np.maximum(np.abs(d[:, 1]), .55)) ** .55)
     if f.near:
@@ -407,51 +516,53 @@ def household(f, at):
 
 
 def fighter(f):
-    body(f)
+    body(f, gloved=True)
     # A padded coat with a skirt.
-    f.tube(trunk(.530, .822, .013), 14, GAMBESON, HIPS, OTHER, QUILT, bend=bends, shut=(False, False))
-    skirt(f, GAMBESON, OTHER, QUILT, .545, .365, .013, .024, .022)
-    sleeves(f, GAMBESON, OTHER, QUILT, .007, .505, cuff=.002)
+    f.tube(blouse(.474, .822, .015), 18, GAMBESON, HIPS, OTHER, QUILT, bend=bends, shut=(False, False), folds='coat', deep=.25, tone=.92)
+    skirt(f, GAMBESON, OTHER, QUILT, .552, .345, .015, .016, .40, .92)
+    sleeves(f, GAMBESON, OTHER, QUILT, .006, .505, .92, cuff=.002, folds=.6)
+    # A collar that stands.
+    f.tube([(.000, .806, 0, .060, .074), (.002, .838, 0, .050, .054), (.004, .858, 0, .050, .052)], 12, GAMBESON, CHEST, OTHER, QUILT, .8, shut=(False, False), dense=1, thin=True)
     # Mail over it, to the knee, slit to ride.
-    f.tube(trunk(.530, .826, .018), 14, HAUBERK, HIPS, STEEL, MAIL, .62, bend=bends, shut=(False, False))
-    skirt(f, HAUBERK, STEEL, MAIL, .545, .325, .024, .040, .022, .62)
-    sleeves(f, MAIL_SLEEVES, STEEL, MAIL, .011, .600, .62, cuff=.003)
+    f.tube(blouse(.474, .826, .021), 18, HAUBERK, HIPS, STEEL, MAIL, .62, bend=bends, shut=(False, False), folds='coat', deep=.25)
+    skirt(f, HAUBERK, STEEL, MAIL, .552, .305, .024, .026, .45, .62, torn=.022)
+    sleeves(f, MAIL_SLEEVES, STEEL, MAIL, .012, .585, .62, cuff=.006, folds=.4)
     # The town's colour over that, without sleeves.
-    f.tube(trunk(.530, .812, .024), 14, TABARD, HIPS, TOWN, CLOTH, bend=bends, shut=(False, False))
-    m = 8 if f.near else 4
+    f.tube(blouse(.490, .812, .036), 22, TABARD, HIPS, TOWN, CLOTH, bend=bends, shut=(False, False), folds='coat', deep=.6, shade=16)
+    m = 11 if f.near else 4
     for way, low in ((1, .270), (-1, .290)):
-        g = V([[(way * (.078 + .052 * s ** .8 + .012 * np.cos(z * 1.4) + .006 * s * np.cos(z * 7)), .552 + (low - .552) * s, z * (.066 + .020 * s)) for z in np.linspace(-1, 1, m)] for s in np.linspace(0, 1, m)])
-        f.sheet(g, TABARD, SKIRT, TOWN, CLOTH, flow=np.linspace(0, 1, m)[:, None] * np.ones(m), toward=(-way, .5, 0))
-    for piece, more in ((GAMBESON, .019), (HAUBERK, .024), (TABARD, .030)):
+        g = V([[(way * (.098 + .072 * s ** .6 + .012 * np.cos(z * 1.4) + .009 * s ** .7 * np.cos(z * 8)), HIP[1] + .010 + (low + RAGGED * .022 * abs(np.sin(z * 7 + way)) - HIP[1] - .010) * s, z * (.076 + .026 * s)) for z in np.linspace(-1, 1, m)] for s in np.linspace(0, 1, m)])
+        f.sheet(g, TABARD, SKIRT, TOWN, CLOTH, V([[(1 - .26 * s * (np.cos(z * 8) < 0)) * (1 - .40 * s ** 4) for z in np.linspace(-1, 1, m)] for s in np.linspace(0, 1, m)]), flow=np.linspace(0, 1, m)[:, None] * np.ones(m), toward=(-way, .5, 0))
+    for piece, more in ((GAMBESON, .021), (HAUBERK, .027), (TABARD, .042)):
         belt(f, piece, more)
     # A breastplate that follows the chest: a ridge down its middle, narrow at the waist, a rolled edge.
-    ridge = lambda a, s: 1 + .10 * np.maximum(np.cos(a), 0) ** 6
-    f.tube([(.004, .556, 0, .072, .088), (.004, .585, 0, .070, .082), (.010, .640, 0, .083, .096), (.014, .700, 0, .092, .110), (.008, .752, 0, .086, .110), (.000, .790, 0, .070, .086), (-.002, .806, 0, .058, .066)], 16, PLATE, HIPS, STEEL, METAL, bend=bends, shut=(False, False), wave=ridge)
-    for i, (y, a) in enumerate(((.548, .088), (.522, .098), (.496, .107))):
-        f.tube([(.002, y + .016, 0, a - .006, a + .010), (.002, y - .014, 0, a, a + .017)], 14, PLATE, HIPS, STEEL, METAL, .92 - .04 * i, dense=1, shut=(False, False), thin=True)
+    ridge = lambda a, s: 1 + .11 * np.maximum(np.cos(a), 0) ** 6
+    f.tube([(.004, .556, 0, .102, .120), (.002, .585, 0, .100, .114), (.006, .640, 0, .119, .130), (.010, .700, 0, .130, .148), (.004, .755, 0, .120, .149), (-.002, .794, 0, .096, .122), (-.002, .812, 0, .076, .092)], 20, PLATE, HIPS, STEEL, METAL, .74, bend=bends, shut=(False, False), wave=ridge)
+    for i, (y, a) in enumerate(((.548, .110), (.522, .121), (.496, .131))):
+        f.tube([(.002, y + .016, 0, a - .006, a + .010), (.002, y - .014, 0, a, a + .017)], 14, PLATE, HIPS, STEEL, METAL, .72 - .04 * i, dense=1, shut=(False, False), thin=True)
 
     def side(z, thigh, shin, foot, arm, fore):
         # Three small plates, one over the other, that follow the arm.
-        for i, (y, r) in enumerate(((.786, .047), (.762, .044), (.738, .040))):
-            f.orb((-.001, y, z * (.106 + .004 * i)), (r, .034, r * .92), PAULDRONS, arm, STEEL, METAL, sides=11, rows=7, tone=1 - .05 * i, shape=lambda d: np.where(d[:, 1] > -.35, 1.0, .74), up=(0, 1, z * .55))
-        f.tube([(.002, .606, z * .106, .031, .029), (.002, .570, z * .106, .031, .028), (.004, .515, z * .106, .024, .022)], 9, BRACERS, fore, HIDE, LEATHER, shut=(False, False))
-        f.orb((-.006, .627, z * .110), (.034, .026, .031), BRACERS, arm, STEEL, METAL, sides=8, rows=6, bone2=fore, w=.5)
-        f.tube([(.004, .262, z * .042, .043, .040), (-.004, .215, z * .042, .046, .041), (-.006, .150, z * .042, .038, .035), (-.002, .085, z * .042, .031, .030)], 10, GREAVES, shin, STEEL, METAL, .95, shut=(False, False), wave=lambda a, s: 1 + .08 * np.maximum(np.cos(a), 0) ** 4)
-        f.orb((.018, .264, z * .042), (.030, .032, .036), GREAVES, thigh, STEEL, METAL, sides=8, rows=6, bone2=shin, w=.5)
+        for i, (y, r) in enumerate(((.794, .060), (.766, .056), (.738, .050))):
+            f.orb((-.001, y, z * (.106 + .004 * i)), (r, .034, r * .92), PAULDRONS, arm, STEEL, METAL, sides=11, rows=7, tone=.80 - .04 * i, shape=lambda d: np.where(d[:, 1] > -.35, 1.0, .74), up=(0, 1, z * .55))
+        f.tube([(.002, .606, z * .106, .050, .047), (.002, .570, z * .106, .050, .047), (.003, .535, z * .106, .043, .041), (.004, .508, z * .106, .036, .034)], 12, BRACERS, fore, HIDE, LEATHER, .8, shut=(False, False))
+        f.orb((-.006, .627, z * .110), (.050, .034, .046), BRACERS, arm, STEEL, METAL, tone=.7, sides=8, rows=6, bone2=fore, w=.5)
+        f.tube([(.004, .262, z * .042, .053, .048), (-.004, .215, z * .042, .055, .048), (-.006, .150, z * .042, .050, .046), (-.002, .075, z * .042, .039, .036)], 12, GREAVES, shin, STEEL, METAL, .72, shut=(False, False), wave=lambda a, s: 1 + .08 * np.maximum(np.cos(a), 0) ** 4)
+        f.orb((.020, .266, z * .043), (.040, .040, .043), GREAVES, thigh, STEEL, METAL, tone=.78, sides=8, rows=6, bone2=shin, w=.5)
         # A pelt on the shoulders.
-        f.orb((-.010, .800, z * .085), (.060, .036, .058), FURS, CHEST, RAW, FUR, sides=11, rows=7, tone=rgb(92, 74, 60), shape=lambda d: 1 + .10 * np.sin(d[:, 0] * 13 + d[:, 2] * 17), up=(0, 1, z * .5))
+        f.orb((-.010, .802, z * .088), (.080, .046, .072), FURS, CHEST, RAW, FUR, sides=11, rows=7, tone=rgb(92, 74, 60), shape=lambda d: 1 + .10 * np.sin(d[:, 0] * 13 + d[:, 2] * 17), up=(0, 1, z * .5))
     both(side)
-    f.orb((-.034, .822, 0), (.046, .030, .060), FURS, CHEST, RAW, FUR, sides=11, rows=7, tone=rgb(80, 64, 52), shape=lambda d: 1 + .10 * np.sin(d[:, 0] * 13 + d[:, 2] * 17))
-    f.tube([(.000, .812, 0, .060, .074), (.002, .838, 0, .046, .050), (.004, .866, 0, .044, .044)], 12, GORGET, CHEST, STEEL, METAL, .95, shut=(False, False))
+    f.orb((-.036, .828, 0), (.062, .038, .076), FURS, CHEST, RAW, FUR, sides=11, rows=7, tone=rgb(80, 64, 52), shape=lambda d: 1 + .10 * np.sin(d[:, 0] * 13 + d[:, 2] * 17))
+    f.tube([(.000, .808, 0, .074, .094), (.002, .838, 0, .056, .060), (.004, .868, 0, .054, .054)], 14, GORGET, CHEST, STEEL, METAL, .95, shut=(False, False))
     # Mail that hangs from the helmet about face and neck.
     f.orb((.006, .937, 0), (.066, .080, .0585), AVENTAIL, HEAD, STEEL, MAIL, sides=14, rows=11, tone=.60, shape=over(WRAPPED, .13))
-    f.tube([(.004, .885, 0, .050, .050), (.000, .850, 0, .058, .066), (-.002, .812, 0, .076, .108), (0, .778, 0, .086, .128)], 14, AVENTAIL, CHEST, STEEL, MAIL, .60, shut=(False, False), thin=True, bend=lambda p: (HEAD, step(.835, .88, p[:, 1])))
+    f.tube([(.004, .885, 0, .055, .055), (.000, .850, 0, .066, .078), (-.002, .812, 0, .092, .134), (0, .766, 0, .106, .160)], 18, AVENTAIL, CHEST, STEEL, MAIL, .60, shut=(False, False), thin=True, torn=.016, wave=lambda a, s: 1 + .03 * s * np.cos(a * 9), bend=lambda p: (HEAD, step(.835, .88, p[:, 1])))
     # Helmets: round with a bar before the nose; a brim like a pot's; one drawn to a point; a closed one.
-    f.orb((.006, .944, 0), (.066, .080, .0585), NASAL, HEAD, STEEL, METAL, sides=14, rows=10, shape=lambda d: over(lambda e: step(-.02, .03, e[:, 1]), .16 + .26 * step(.75, 1, d[:, 1]))(d))
+    f.orb((.006, .944, 0), (.066, .080, .0585), NASAL, HEAD, STEEL, METAL, sides=14, rows=10, tone=.80, shape=lambda d: over(lambda e: step(-.02, .03, e[:, 1]), .16 + .26 * step(.75, 1, d[:, 1]))(d))
     f.tube([(.004, .940, 0, .077, .070), (.004, .953, 0, .078, .071)], 14, NASAL, HEAD, RAW, METAL, rgb(140, 116, 74), dense=1, shut=(False, False), thin=True)
     f.tube([(.080, .950, 0, .004, .009), (.089, .925, 0, .004, .009), (.088, .905, 0, .004, .011)], 5, NASAL, HEAD, STEEL, METAL, .9, dense=1)
-    brimmed(f, KETTLE, STEEL, METAL, .044, 1.06, .060, .014, 1.0, .62)
-    f.orb((.004, .944, 0), (.066, .080, .0585), BASCINET, HEAD, STEEL, METAL, sides=14, rows=11, shape=lambda d: over(lambda e: 1 - step(.50, .62, e[:, 0]) * step(.42, .30, e[:, 1]), .17 + .42 * step(.72, 1, d[:, 1]))(d))
+    brimmed(f, KETTLE, STEEL, METAL, .056, 1.06, .066, .026, .74, .62, worn=.002)
+    f.orb((.004, .944, 0), (.066, .080, .0585), BASCINET, HEAD, STEEL, METAL, sides=14, rows=11, tone=.80, shape=lambda d: over(lambda e: 1 - step(.50, .62, e[:, 0]) * step(.42, .30, e[:, 1]), .17 + .42 * step(.72, 1, d[:, 1]))(d))
     f.tube([(.000, .876, 0, .070, .062), (.004, .905, 0, .079, .066), (.004, .960, 0, .080, .069), (.002, .996, 0, .074, .065), (0, 1.018, 0, .048, .044)], 14, GREAT_HELM, HEAD, STEEL, METAL, shut=(False, True), dense=1, wave=lambda a, s: 1 + .10 * np.maximum(np.cos(a), 0) ** 5,
            tone=1.0)
     f.tube([(.052, .950, -.050, .004, .004), (.092, .950, 0, .004, .0045), (.052, .950, .050, .004, .004)], 4, GREAT_HELM, HEAD, RAW, LEATHER, rgb(10, 9, 12), dense=1)
@@ -460,9 +571,9 @@ def fighter(f):
     f.tube([(.018, 1.020, 0, .006, .006), (-.004, 1.062, 0, .016, .010), (-.052, 1.060, 0, .020, .013), (-.092, 1.005, 0, .017, .012), (-.104, .940, 0, .006, .005)], 7, PLUME, HEAD, TOWN, STRANDS)
     hood(f, HOODED, TOWN, .92)
     f.orb((.008, .938, 0), (.066, .080, .0585), HAIR_UNDER, HEAD, HAIR, STRANDS, sides=14, rows=10, shape=over(HAIRED, .085))
-    chin = lambda d: step(-.02, -.22, d[:, 1] + .10 * step(.7, .95, d[:, 0])) * step(-.15, .15, d[:, 0])
+    chin = bearded
     f.orb((.012, .935, 0), (.066, .080, .0585), STUBBLE, HEAD, HAIR, STRANDS, sides=14, rows=12, shape=over(chin, .09))
-    cloak(f, SOLDIERS_CLOAK, TOWN, .150, tone=.9, wide=.185)
+    cloak(f, SOLDIERS_CLOAK, TOWN, .150, tone=1.0, wide=.215)
     arms(f)
 
 
@@ -480,7 +591,7 @@ def arms(f):
     g = V([[at(.90 - .085 * b * (1 - .55 * a), -.008 - .20 * a, .012 * np.sin(a * 6)) for b in (0, .5, 1)] for a in np.linspace(0, 1, n)])
     f.sheet(g, LANCE, TOOL, TOWN, CLOTH, thick=.003, toward=(0, 0, -9))
     # A sword in its sheath at the left hip.
-    a, b = V([.030, .560, -.092]), V([-.150, .270, -.128])
+    a, b = V([.034, .560, -.118]), V([-.150, .270, -.160])
     d = (b - a) / np.linalg.norm(b - a)
     f.tube([(*a, .014, .006), (*(a + d * .30), .011, .005), (*b, .006, .004)], 6, SWORD, HIPS, HIDE, LEATHER, .8, dense=1)
     f.rod(a - d * .085, a, .0075, SWORD, HIPS, HIDE, LEATHER, .7)
@@ -521,7 +632,7 @@ def arms(f):
     f.tube([(x + u, y + w, -z, .0045 + .006 * (1 - abs(w) / .36), .0045 + .005 * (1 - abs(w) / .36)) for u, w in bow], 6, BOW_, BOW, RAW, WOOD, BROWN * 1.1)
     f.tube([(x - .075, y + .345, -z, .0017, .0017), (x - .075, y, -z, .0017, .0017), (x - .075, y - .345, -z, .0017, .0017)], 4, BOW_, STRING, RAW, CLOTH, rgb(200, 190, 160), dense=1, flow=lambda p, s: (np.abs(p[:, 1] - y) < .02) * 1.0)
     # The quiver on the back, with its arrows.
-    a, b = V([-.078, .600, -.040]), V([-.098, .815, .062])
+    a, b = V([-.112, .600, -.044]), V([-.128, .830, .070])
     d = (b - a) / np.linalg.norm(b - a)
     f.tube([(*a, .022, .022), (*((a + b) / 2), .027, .027), (*b, .030, .030)], 9, QUIVER, CHEST, HIDE, LEATHER, dense=1, shut=(True, False), thin=True)
     r = np.random.default_rng(5)

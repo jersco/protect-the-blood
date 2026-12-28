@@ -22,6 +22,8 @@ WOODS = ('tree', 'bush', 'berry', 'berry_picked')
 # How far anything may move: in tiles for what is built; in heights of a person for people, who are seen up to 100 pixels high
 # with `.1` and up to 45 with `.2`.
 BUILT, PEOPLE = 0.0045, (0.005, 0.011)
+# How many triangles at most a chest of people's pieces may have in `.1` and `.2`: two hundred of them are seen at once.
+ROOM = {'worker': (2830, 2030), 'fighter': (3680, 2620), 'heavy': (4500, 3200), 'mage': (5190, 3610)}
 # A part of a building of which so few pixels show, at 72 to a tile, is left out.
 SPECK = 9
 CLOAK = 17
@@ -120,6 +122,9 @@ def person(name):
     cloth = a['b'][t[:, 0], 0] == CLOAK
     for level, most in enumerate(PEOPLE):
         s = np.concatenate([collapse(what, kind, t[~cloth], most), t[cloth]]) if level == 0 else collapse(what, kind, t, most)
+        while len(s) + 2 > ROOM.get(one, (1e9, 1e9))[level]:
+            most *= 1.04
+            s = np.concatenate([collapse(what, kind, t[~cloth], most), t[cloth]]) if level == 0 else collapse(what, kind, t, most)
         # The four corners of the shadow stay the first.
         b, s = compact(a, np.concatenate([[(0, 2, 1), (0, 3, 2)], s]))
         out.append((b, s))

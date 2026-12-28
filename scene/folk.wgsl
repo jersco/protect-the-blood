@@ -14,111 +14,150 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
     if (numbers.how.w < 0.5) { return vec4<f32>(v.c, 1.0) * cover; }
     if (what == 10) { return vec4<f32>(as_seen(v.c * (3.2 + 5.0 * max(dot(normalize(v.n.xyz), to_eye()), 0.0))), 1.0) * cover; }
     let p = v.own.xyz;
-    let near_ = 1.0 - smoothstep(0.004, 0.016, fine);
+    let near_ = 1.0 - smoothstep(0.004, 0.012, fine);
     let some = 1.0 - smoothstep(0.012, 0.05, fine);
+    let sun = to_sun();
+    let eye = to_eye();
+    let half_ = normalize(sun + eye);
     var own = v.c;
-    var shine = 0.03;
     var n = normalize(v.n.xyz);
-    if (what == 0) {
-        own *= 0.92 + 0.16 * grain(p * 30.0);
-        shine = 0.10;
-        if (some > 0.0 && p.y > 0.86 && p.x > 0.02 && p.y < 1.0) {
-            // A face, for whoever comes that near.
-            let e = vec2<f32>((abs(p.z) - 0.0235) / 0.0105, (p.y - 0.942) / 0.0062);
-            let r = dot(e, e);
-            let i = vec2<f32>((abs(p.z) - 0.0235) / 0.0050, (p.y - 0.942) / 0.0062);
-            let sharp_ = clamp(fine * 60.0, 0.12, 0.9);
-            own = mix(own, vec3<f32>(0.55, 0.52, 0.47), (1.0 - smoothstep(1.0 - sharp_, 1.0 + sharp_, r)) * some);
-            own = mix(own, vec3<f32>(0.018, 0.014, 0.012), (1.0 - smoothstep(1.0 - sharp_, 1.0 + sharp_, dot(i, i))) * some);
-            // Under the brow, beside the nose and under the lip it is darker.
-            own *= 1.0 - 0.42 * (1.0 - smoothstep(0.2, 1.0, length(vec2<f32>((abs(p.z) - 0.024) / 0.022, (p.y - 0.944) / 0.016)))) * some;
-            let brow = (1.0 - smoothstep(0.5, 1.0, abs(p.y - 0.958 + abs(abs(p.z) - 0.022) * 0.20) / 0.0050)) * (1.0 - smoothstep(0.7, 1.0, abs(abs(p.z) - 0.024) / 0.016));
-            own *= 1.0 - 0.72 * brow * some;
-            let mouth = (1.0 - smoothstep(0.4, 1.0, abs(p.y - 0.8985) / 0.0036)) * (1.0 - smoothstep(0.7, 1.0, abs(p.z) / 0.019));
-            own = mix(own, own * vec3<f32>(0.50, 0.30, 0.30), mouth * some);
-            own *= mix(vec3<f32>(1.0), vec3<f32>(1.12, 0.88, 0.84), (1.0 - smoothstep(0.3, 1.0, length(vec2<f32>((abs(p.z) - 0.034) / 0.018, (p.y - 0.918) / 0.016)))) * some);
+    // How far light creeps round it, how much it shines and how narrowly, how much of the sky it mirrors, and its nap.
+    var creeps = 0.10;
+    var shine = 0.0;
+    var narrow = 14.0;
+    var mirrors = 0.0;
+    var nap = 0.05;
+    var glints = 0.0;
+    if (what == 1 || what == 8) {
+        // Wool and linen: dull, soft where the light ends, paler along its edge.
+        let q = vec3<f32>(p.x * 27.0, p.y * 10.0, p.z * 27.0);
+        let g = grain(q);
+        own *= 0.74 + 0.46 * g;
+        if (near_ > 0.0) { own *= 1.0 + 0.055 * sin(p.y * 1300.0) * sin((p.x + p.z) * 1300.0) * near_; }
+        // Mended here and there with what there was.
+        let k = fract(v.own.w * 61.7);
+        let patch_ = max(abs(atan2(p.z, p.x) * 0.10 - (k - 0.5) * 0.44), abs(p.y - 0.30 - 0.38 * fract(k * 9.1)) * 0.85) - 0.022;
+        if (what == 1 && some > 0.0 && abs(p.z) < 0.16) {
+            let on = (1.0 - smoothstep(0.0, 0.003, patch_)) * step(0.52, fract(k * 5.3)) * step(p.y, 0.70);
+            own = mix(own, own * mix(vec3<f32>(0.50, 0.46, 0.44), vec3<f32>(1.45, 1.35, 1.15), step(0.5, fract(k * 3.7))), on * some * 0.75);
+            own *= 1.0 - 0.45 * some * (1.0 - smoothstep(0.0015, 0.0045, abs(patch_ + 0.002))) * step(0.52, fract(k * 5.3)) * step(p.y, 0.70);
         }
-    } else if (what == 1 || what == 8) {
-        if (near_ > 0.0) {
-            let weave = sin(p.y * 900.0) * sin((p.x + p.z) * 900.0);
-            own *= 1.0 + 0.10 * weave * near_;
-        }
-        own *= 0.88 + 0.22 * grain(vec3<f32>(p.x * 26.0, p.y * 6.0, p.z * 26.0));
-        // Worn and dirty toward the hem.
-        own *= mix(0.72, 1.0, smoothstep(0.05, 0.42, p.y)) * (0.90 + 0.18 * grain(p * 70.0));
+        // Mud climbs from the hem, in tongues.
+        let mud = smoothstep(0.34, 0.03, p.y + 0.16 * (g - 0.5));
+        own = mix(own, vec3<f32>(0.030, 0.023, 0.016) + own * 0.22, mud * 0.80);
         if (what == 8 && some > 0.0) {
-            // Quilted in long seams.
+            // Quilted in long seams, each roll of it round.
             let a = atan2(p.z, p.x) * 11.0;
-            let seam = abs(sin(a));
-            own *= mix(1.0, 0.52 + 0.55 * smoothstep(0.0, 0.42, seam), some);
+            let roll = abs(sin(a));
+            own *= mix(1.0, 0.46 + 0.62 * smoothstep(0.0, 0.55, roll), some);
+        }
+        if (some > 0.0) {
+            n = normalize(n + vec3<f32>(grain(q + vec3<f32>(0.6, 0.0, 0.0)) - g, grain(q + vec3<f32>(0.0, 0.0, 0.6)) - g, grain(q + vec3<f32>(0.0, 0.6, 0.0)) - g) * 0.60 * some);
+        }
+        creeps = 0.26;
+        nap = 0.16;
+    } else if (what == 0) {
+        let g = grain(p * 34.0);
+        own *= 0.84 + 0.26 * g;
+        creeps = 0.30;
+        shine = 0.10;
+        narrow = 18.0;
+        let f = face_at(p);
+        if (some > 0.0 && f.y > 0.86 && f.x > 0.02 && f.y < 1.0 && abs(p.z) < 0.09) {
+            // A face: the eyes lie deep, and only a little of them catches the light.
+            let side = abs(f.z);
+            let sharp_ = clamp(fine * 60.0, 0.15, 0.9);
+            let e = vec2<f32>((side - 0.0240) / 0.0092, (f.y - 0.9400) / 0.0046);
+            let i = vec2<f32>((side - 0.0240) / 0.0046, (f.y - 0.9405) / 0.0050);
+            own *= 1.0 - 0.58 * (1.0 - smoothstep(0.15, 1.0, length(vec2<f32>((side - 0.024) / 0.021, (f.y - 0.944) / 0.017)))) * some;
+            own = mix(own, vec3<f32>(0.12, 0.10, 0.085), (1.0 - smoothstep(1.0 - sharp_, 1.0 + sharp_, dot(e, e))) * some * near_);
+            own = mix(own, vec3<f32>(0.012, 0.009, 0.008), (1.0 - smoothstep(1.0 - sharp_, 1.0 + sharp_, dot(i, i))) * some);
+            let brow = (1.0 - smoothstep(0.4, 1.0, abs(f.y - 0.9555 + abs(side - 0.018) * 0.24) / 0.0058)) * (1.0 - smoothstep(0.7, 1.0, abs(side - 0.024) / 0.017));
+            own *= 1.0 - 0.74 * brow * some;
+            let mouth = (1.0 - smoothstep(0.3, 1.0, abs(f.y - 0.8985) / 0.0034)) * (1.0 - smoothstep(0.6, 1.0, side / 0.018));
+            own = mix(own, own * vec3<f32>(0.40, 0.24, 0.24), mouth * some);
+            // Weathered: red over the cheekbones and the nose, hollow under them.
+            own *= mix(vec3<f32>(1.0), vec3<f32>(1.10, 0.84, 0.78), (1.0 - smoothstep(0.3, 1.0, length(vec2<f32>((side - 0.030) / 0.022, (f.y - 0.922) / 0.015)))) * some);
+            own *= 1.0 - 0.30 * (1.0 - smoothstep(0.2, 1.0, length(vec2<f32>((side - 0.036) / 0.016, (f.y - 0.900) / 0.018)))) * some;
         }
     } else if (what == 2) {
-        own *= 0.58 + 0.72 * grain(p * 46.0);
-        own *= 0.88 + 0.22 * grain(p * 190.0);
-        shine = 0.22;
+        // Leather: greasy where it is handled, scuffed pale, black in its creases.
+        let g = grain(p * 44.0);
+        own *= 0.80 + 0.26 * g;
+        own = mix(own, own * 1.35 + 0.004, smoothstep(0.66, 0.90, grain(vec3<f32>(p.x * 90.0, p.y * 60.0, p.z * 90.0))) * 0.5);
+        n = normalize(n + (vec3<f32>(grain(p * 44.0 + vec3<f32>(0.5, 0.0, 0.0)), grain(p * 44.0 + vec3<f32>(0.0, 0.0, 0.5)), g) - vec3<f32>(g, g, 0.5)) * 0.30 * some);
+        shine = 0.12 + 0.26 * g;
+        narrow = 11.0;
+        nap = 0.03;
     } else if (what == 3) {
-        own *= 0.70 + 0.42 * grain(p * 58.0);
-        // Scratches, and rust in the corners.
-        if (near_ > 0.0) { own *= 1.0 + 0.30 * (grain(vec3<f32>(p.x * 60.0, p.y * 420.0, p.z * 60.0)) - 0.5) * near_; }
-        own = mix(own, own * vec3<f32>(0.80, 0.56, 0.38), smoothstep(0.60, 0.82, grain(p * 27.0 + v.own.w * 40.0)) * 0.55);
-        shine = 1.0;
+        // Plate: beaten by hand and dented since, dark, mirroring a grey sky; brown where nobody wipes it.
+        let g = grain(p * 24.0 + v.own.w * 30.0);
+        n = normalize(n + (vec3<f32>(grain(p * 24.0 + v.own.w * 30.0 + vec3<f32>(0.7, 0.0, 0.0)), grain(p * 24.0 + v.own.w * 30.0 + vec3<f32>(0.0, 0.0, 0.7)), g) - vec3<f32>(g, g, 0.5)) * 0.26 * some);
+        own *= 0.70 + 0.24 * grain(p * 62.0);
+        if (near_ > 0.0) { own *= 1.0 + 0.45 * (grain(vec3<f32>(p.x * 90.0 + p.y * 160.0, p.y * 260.0, p.z * 90.0)) - 0.5) * near_; }
+        own = mix(own, own * vec3<f32>(0.74, 0.46, 0.28), smoothstep(0.64, 0.90, g) * 0.34);
+        shine = 1.25;
+        narrow = 46.0;
+        mirrors = 0.85;
+        nap = 0.10;
     } else if (what == 4) {
-        // Rings, with dark between them.
+        // Mail: dark, and a thousand rings of which now this one glints and now that.
         if (near_ > 0.0) {
-            let q = vec2<f32>(atan2(p.z, p.x) * 0.10 + (p.x + p.z) * 0.15, p.y) * 250.0;
+            let q = vec2<f32>(atan2(p.z, p.x) * 0.10 + (p.x + p.z) * 0.15, p.y) * 300.0;
             let ring = abs(sin(q.y * 1.5)) * abs(sin(q.x * 1.1 + floor(q.y * 0.4775) * 1.5708));
-            own *= mix(0.86, 0.42 + 1.05 * ring, near_);
+            own *= mix(0.80, 0.26 + 1.25 * ring, near_);
         } else {
-            own *= 0.86;
+            own *= 0.80;
         }
-        own *= 0.76 + 0.40 * grain(p * 40.0);
-        shine = 0.55;
+        own *= 0.62 + 0.55 * grain(p * 36.0);
+        let cell = floor(p * mix(62.0, 150.0, near_));
+        let tilt = vec3<f32>(speck(cell), speck(cell + 17.0), speck(cell + 41.0)) - 0.5;
+        glints = pow(max(dot(normalize(n + tilt * 1.15), half_), 0.0), 30.0) * mix(0.55, 1.4, near_);
+        shine = 0.30;
+        narrow = 9.0;
+        mirrors = 0.22;
     } else if (what == 5) {
-        own *= 0.60 + 0.72 * grain(vec3<f32>(p.x * 110.0, p.y * 16.0, p.z * 110.0));
-        shine = 0.08;
+        own *= 0.52 + 0.80 * grain(vec3<f32>(p.x * 110.0, p.y * 16.0, p.z * 110.0));
+        shine = 0.05;
     } else if (what == 6) {
         if (some > 0.0) {
             let lock = grain(vec3<f32>(p.x * 130.0, p.y * 24.0, p.z * 130.0)) * 0.65 + grain(vec3<f32>(p.x * 330.0, p.y * 40.0, p.z * 330.0)) * 0.35;
-            own *= mix(1.0, 0.45 + 1.05 * lock, some);
+            own *= mix(1.0, 0.36 + 1.15 * lock, some);
         }
-        shine = 0.20;
+        shine = 0.14;
+        narrow = 20.0;
     } else if (what == 7) {
         if (near_ > 0.0) {
             let a = atan2(p.z, p.x);
-            own *= 1.0 + 0.45 * sin(a * 60.0) * sin(length(p.xz) * 700.0 + p.y * 500.0) * near_;
+            own *= 1.0 + 0.30 * sin(a * 44.0 + 9.0 * length(p.xz)) * near_;
         }
-        own *= 0.76 + 0.42 * grain(p * 52.0);
+        own *= (0.58 + 0.50 * grain(p * 52.0)) * (0.66 + 0.50 * grain(vec3<f32>(length(p.xz) * 230.0, p.y * 190.0, 3.0)));
     } else if (what == 9) {
-        own *= 0.40 + 1.10 * grain(p * vec3<f32>(150.0, 60.0, 150.0));
+        own *= 0.34 + 1.20 * grain(p * vec3<f32>(150.0, 60.0, 150.0));
+        nap = 0.20;
     }
     if (what == 14) { own *= 0.62 + 0.62 * grain(vec3<f32>(p.x * 90.0, p.y * 40.0, p.z * 90.0)); shine = 0.12; }
-    // Cloth and hide give a little where the light falls on them.
-    if (some > 0.0 && (what == 1 || what == 2 || what == 8)) {
-        let q = vec3<f32>(p.x * 30.0, p.y * 11.0, p.z * 30.0);
-        let g = grain(q);
-        n = normalize(n + vec3<f32>(grain(q + vec3<f32>(0.6, 0.0, 0.0)) - g, grain(q + vec3<f32>(0.0, 0.0, 0.6)) - g, grain(q + vec3<f32>(0.0, 0.6, 0.0)) - g) * 0.45 * some);
-    }
     let open = clamp(v.n.w, 0.0, 1.0);
-    let sun = to_sun();
-    let face = max(dot(n, sun) * 0.92 + 0.08, 0.0);
-    let bright = numbers.sun.rgb * v.sun * face;
-    let around = numbers.sky.rgb * (0.50 + 0.50 * n.z) * open * 1.15 + numbers.ground.rgb * (0.35 + 0.65 * (1.0 - n.z)) * (0.25 + 0.75 * open);
-    let eye = to_eye();
+    let face = max((dot(n, sun) + creeps) / (1.0 + creeps), 0.0) * mix(0.55, 1.0, open);
+    var bright = numbers.sun.rgb * v.sun * face;
+    // Blood is under skin: where the light ends it goes red.
+    if (what == 0) { bright *= mix(vec3<f32>(1.12, 0.84, 0.74), vec3<f32>(1.0), smoothstep(0.05, 0.55, face)); }
+    let around = numbers.sky.rgb * (0.42 + 0.58 * n.z) * open * 1.20 + numbers.ground.rgb * (0.35 + 0.65 * (1.0 - n.z)) * (0.15 + 0.85 * open) * 0.85;
     let away = 1.0 - max(dot(n, eye), 0.0);
     let edge = away * away * away;
-    var light = own * (bright + around + v.lamp * (0.40 + 0.60 * open));
-    let half_ = normalize(sun + eye);
-    let gloss = pow(max(dot(n, half_), 0.0), mix(14.0, 60.0, min(shine, 1.0))) * shine;
-    light += numbers.sun.rgb * v.sun * gloss * mix(vec3<f32>(0.35), own * 2.2 + 0.10, step(0.5, shine));
-    if (shine > 0.5) {
-        // Metal shows the sky above and the ground below.
+    var light = own * (bright + around + v.lamp * (0.40 + 0.60 * open)) * (1.0 - 0.55 * mirrors);
+    let gloss = pow(max(dot(n, half_), 0.0), narrow) * shine + glints;
+    light += numbers.sun.rgb * v.sun * open * gloss * mix(vec3<f32>(0.22) + own * 0.5, own * 2.6 + 0.08, step(0.2, mirrors));
+    if (mirrors > 0.0) {
+        // Metal shows the sky above, the dark of the land's edge, and the ground below.
         let back = reflect(-eye, n);
-        light += own * mix(numbers.ground.rgb * 0.5, numbers.sky.rgb * 1.6 + numbers.sun.rgb * v.sun * 0.25, smoothstep(-0.25, 0.75, back.z)) * shine * 0.55;
+        let seen = mix(numbers.ground.rgb * 0.45, numbers.sky.rgb * 0.35, smoothstep(-0.35, 0.02, back.z)) + (numbers.sky.rgb * 1.9 + numbers.sun.rgb * v.sun * 0.22) * smoothstep(0.10, 0.70, back.z);
+        light += own * seen * mirrors * 1.15 * open;
         let nz = max(n.z * 0.4 + 0.6, 0.0);
         let nz2 = nz * nz;
-        light += v.lamp * own * (nz2 * nz2) * 0.6 * shine;
+        light += v.lamp * own * (nz2 * nz2) * 0.6 * mirrors;
     }
-    light += (numbers.sun.rgb * v.sun * 0.06 + numbers.sky.rgb * 0.06) * edge * open;
+    light += (numbers.sun.rgb * v.sun * 0.9 + numbers.sky.rgb) * (own * 2.2 + 0.05) * nap * edge * open;
     if (stuff == 12) {
         // Embers eat their way up from the hem.
         let eaten = grain(vec3<f32>(p.x * 34.0, p.y * 30.0 - door.time * 0.55, p.z * 34.0));

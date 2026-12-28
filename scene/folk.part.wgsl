@@ -419,12 +419,12 @@ fn crafts(which: i32) -> vec3<f32> {
 fn towns(tint: vec3<f32>) -> vec3<f32> {
     // Dyed by hand, and worn: no cloth is as bright as a banner.
     let grey = dot(tint, vec3<f32>(0.30, 0.55, 0.15));
-    return mix(vec3<f32>(grey) * vec3<f32>(1.08, 1.0, 0.88), tint, 0.82) * 0.80 + 0.015;
+    return mix(vec3<f32>(grey) * vec3<f32>(1.08, 1.0, 0.88), tint, 0.78) * 0.78 + 0.014;
 }
 fn chosen(which: f32, tint: vec3<f32>) -> vec3<f32> {
     let i = i32(which * 255.0 + 0.5);
     if (i == 0) { return towns(tint); }
-    return dye(i) * 0.80;
+    return dye(i) * 0.86;
 }
 fn dyed(what: u32, s: Person, seed: f32) -> vec3<f32> {
     if (what == 0u) { return vec3<f32>(1.0); }
@@ -445,13 +445,13 @@ fn dyed(what: u32, s: Person, seed: f32) -> vec3<f32> {
     }
     if (what == 5u) {
         let k = fract(seed * 5.1);
-        return select(select(vec3<f32>(0.28, 0.28, 0.31), vec3<f32>(0.36, 0.38, 0.29), k > 0.75), vec3<f32>(0.42, 0.35, 0.28), k < 0.45);
+        return select(select(vec3<f32>(0.21, 0.21, 0.24), vec3<f32>(0.27, 0.28, 0.21), k > 0.75), vec3<f32>(0.31, 0.25, 0.20), k < 0.45);
     }
-    if (what == 6u) { return mix(vec3<f32>(0.30, 0.20, 0.14), vec3<f32>(0.50, 0.34, 0.21), fract(seed * 3.9)); }
+    if (what == 6u) { return mix(vec3<f32>(0.22, 0.165, 0.13), vec3<f32>(0.42, 0.295, 0.195), fract(seed * 3.9)); }
     if (what == 7u) {
         let k = fract(seed * 9.1);
         // Bright, blackened, or gone brown.
-        return select(select(vec3<f32>(0.46, 0.47, 0.50), vec3<f32>(0.30, 0.31, 0.34), k > 0.50), vec3<f32>(0.42, 0.37, 0.32), k > 0.85);
+        return select(select(vec3<f32>(0.45, 0.46, 0.49), vec3<f32>(0.32, 0.33, 0.37), k > 0.50), vec3<f32>(0.41, 0.36, 0.31), k > 0.85);
     }
     if (what == 8u) { return towns(s.tint.rgb); }
     let k = fract(seed * 17.3);
@@ -605,6 +605,13 @@ fn vs(s: Person, shape: Corner) -> Varying {
             p.x += 0.014 * smoothstep(0.0, 0.04, p.x) * smoothstep(0.655, 0.715, p.y) * (1.0 - smoothstep(0.725, 0.79, p.y));
         }
     }
+    else if (b >= 3u && b < 13u) {
+        // Whoever is heavy has the limbs for it.
+        let right = (b % 2u) == 1u;
+        let c = select(0.106, 0.042, b < 9u) * select(-1.0, 1.0, right);
+        let stout = (0.93 + 0.17 * s.own.w) * select(1.0, 0.92, woman);
+        p = vec3<f32>(p.x * select(stout, 1.0, b == 7u || b == 8u), p.y, c + (p.z - c) * stout);
+    }
     let bare = shape.d.y == 14u;
     let rot = s.was.z;
     // Cut in two, the trunk ends at the cut.
@@ -697,5 +704,8 @@ fn grain(p: vec3<f32>) -> f32 {
     let b = mix(mix(speck(i + vec3<f32>(0.0, 0.0, 1.0)), speck(i + vec3<f32>(1.0, 0.0, 1.0)), u.x), mix(speck(i + vec3<f32>(0.0, 1.0, 1.0)), speck(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
     return mix(a, b, u.z);
 }
+
+// Heads are made larger than life about the chin (`HEADS` and `CHIN` of folk.py): where a place of one would be otherwise.
+fn face_at(p: vec3<f32>) -> vec3<f32> { return vec3<f32>(p.x, p.y - 0.880, p.z) / 1.10 + vec3<f32>(0.0, 0.880, 0.0); }
 
 // How it is on something round when the eye comes near: what it is made of, and how much of it shines.

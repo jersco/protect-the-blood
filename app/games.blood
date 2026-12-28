@@ -1,0 +1,215 @@
+/// The realms of your own, as many as you like. One of them is played, and `App.save` keeps it; every other lies in a
+/// folder of its own, just as it was left, with the chapters of its tale (`realm.room.Tale`) beside it. What touches files
+/// goes one step after another: nothing is let go of before it is written down.
+namespace realm
+
+/// One of them, as a list shows it.
+@derive(std.Json)
+pub struct Game {
+    pub id: u64
+    pub name: str = ""
+    pub kings: u64 = 0, pub level: u64 = 1, pub people: u64 = 0
+    /// The world's second it has come to, and the wall clock when it was last played.
+    pub now: u64 = 0, pub last: f64 = 0.0
+    /// Whether it is over, and then whether you won it.
+    pub over: Option<bool> = .None
+    /// The first seconds of its chapters that lie in files.
+    pub chapters: Vec<u64> = []
+}
+
+@derive(std.Json)
+pub struct Games { pub all: Vec<Game> = [], pub here: u64 = 0, pub made: u64 = 0 }
+
+pub enum GamesMsg {
+    /// The page with all of them.
+    Show,
+    /// Its keys shown under it, or put away; and its name.
+    Unfold(u64), Name(str)
+    Continue(u64), New, Copy
+    /// Asked whether it may go for good, and told so.
+    Ask(u64), Remove(u64)
+    /// The tale from its first day; the rest of these is what may be done while it is watched (looking_back.blood).
+    Watch, Slide(f32), Settled(u64), Fight, PlayOn, Enough
+    /// A file was read or written, by the number of its call.
+    File(u64, files.Event)
+}
+
+/// What is wanted once the realm that is played lies in its file.
+enum Next { Nothing, Continue(u64), New, Copy, PlayOn }
+
+/// What the hands are full of; nothing of it is saved.
+pub struct Shelf {
+    unfolded: u64 = 0
+    asks: u64 = 0
+    /// Why the last thing that was wanted did not come about, and what was done.
+    pub why: str = ""
+    next: Next = .Nothing
+    /// The calls that are under way: for `next`, for a chapter that is closed, and for one to be watched.
+    call: u64 = 0
+    page: u64 = 0
+    reads: u64 = 0
+    /// While you look back: the second that is wanted, how often the slider moved, whether the next fight is looked for,
+    /// and what you had left open in the realm itself.
+    wants: u64 = 0
+    slid: u64 = 0
+    hunts: bool = false
+    pub place: Option<Place> = .None
+}
+
+priv fn folder_of(id: u64) -> str { "realms/$id" }
+priv fn realm_file(id: u64) -> str { "realms/$id/realm.json" }
+fn chapter_file(id: u64, at: u64) -> str { "realms/$id/chapter-$at.json" }
+
+fn Games.place_of(g: Games, id: u64) -> Option<u64> { for k in 0..g.all.len() { if g.all[k].id == id { return .Some(k) } }; .None }
+
+/// The list with the realm that is played as it is now.
+pub fn App.games_now(s: App) -> Games {
+    let games = s.kept.games.clone()
+    let .Some(k) = games.place_of(games.here) else { return games }
+    let w = s.play.own_room().world
+    let town = w.towns[w.me]
+    games.all[k].kings = w.towns.len()
+    games.all[k].level = town.level
+    games.all[k].people = town.villagers
+    games.all[k].now = w.now
+    games.all[k].last = s.there_at
+    games.all[k].over = if w.over() { .Some(w.wins(w.me)) } else { .None }
+    games
+}
+
+/// The realm on the screen gets a place in the list, and its tale begins if it has none.
+fn App.lists_realm(mut s: App) {
+    let town = s.play.own_room().world
+    let name = town.towns[town.me].name.clone()
+    let same = 0u64
+    for g in s.kept.games.all { if g.name == name || g.name.starts_with("$name ") { same += 1u64 } }
+    s.kept.games.made += 1u64
+    s.kept.games.here = s.kept.games.made
+    s.kept.games.all.push(Game { id: s.kept.games.made, name: if same == 0u64 { name } else { "$name ${same + 1u64}" } })
+    s.dirty = true
+}
+
+/// The game was opened. Each time a new chapter begins: what a later version of the rules decides otherwise is right again from here.
+fn App.games_begin(mut s: App) {
+    if s.kept.games.place_of(s.kept.games.here) is .None { s.lists_realm() }
+    s.play.turns_page()
+}
+
+/// Looks after the files, once a step.
+fn App.games_tick(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.shelf.page != 0u64 || s.play.with_friends() { return }
+    if s.play.tale.shut.len() > 0u64 {
+        let c = s.play.tale.shut[0u64]
+        s.shelf.page = files.write_text(mut cmds, chapter_file(s.kept.games.here, c.at), std.json.encode(c))
+        return
+    }
+    if s.shelf.next is .Nothing || s.shelf.call != 0u64 { return }
+    s.shelf.call = files.write_text(mut cmds, realm_file(s.kept.games.here), s.save())
+}
+
+/// The realm that is played is put into its file, and then comes `next`.
+priv fn App.puts_away(mut s: App, move next: Next, mut cmds: ui.Cmds<Msg>) {
+    if s.shelf.next is .Nothing { s.shelf.next = next; s.shelf.why = ""; s.games_tick(mut cmds) }
+}
+
+fn App.on_games(mut s: App, move what: GamesMsg, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Show => { s.sheets.panel = .Realm; s.sheets.realm_tab = 3u64 }
+        .Unfold(id) => { s.shelf.unfolded = if s.shelf.unfolded == id { 0u64 } else { id }; s.shelf.asks = 0u64 }
+        .Name(name) => if s.kept.games.place_of(s.kept.games.here) is .Some(k) { s.kept.games.all[k].name = name.clone(); s.dirty = true }
+        .Continue(id) => if id == s.kept.games.here { s.sheets.panel = .Closed; if s.play.paused { s.update(.Pause(false), mut cmds) } } else { s.puts_away(.Continue(id), mut cmds) }
+        .New => s.puts_away(.New, mut cmds)
+        .Copy => s.puts_away(.Copy, mut cmds)
+        .PlayOn => s.puts_away(.PlayOn, mut cmds)
+        .Ask(id) => s.shelf.asks = id
+        .Remove(id) => if id != s.kept.games.here {
+            let _ = files.remove(mut cmds, folder_of(id))
+            s.kept.games.all.retain({ g => g.id != id })
+            s.shelf.asks = 0u64
+            s.dirty = true
+        }
+        .File(id, e) => s.on_file(id, e, wall, mut cmds)
+        .Watch => s.watch_from(s.first_second(), wall, mut cmds)
+        .Slide(share) => s.slides(share, mut cmds)
+        .Settled(n) => if n == s.shelf.slid && s.play.looks_back() { s.watch_from(s.shelf.wants, wall, mut cmds) }
+        .Fight => { s.shelf.hunts = true; s.hunts_on(wall, mut cmds) }
+        .Enough => s.stops_looking_back(mut cmds)
+    }
+}
+
+priv fn App.on_file(mut s: App, id: u64, move e: files.Event, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if id == s.shelf.page {
+        s.shelf.page = 0u64
+        // One that could not be written is tried again with the next step.
+        if e is .Done(_) && s.play.tale.shut.len() > 0u64 {
+            let at = s.play.tale.shut[0u64].at
+            let _ = try s.play.tale.shut.remove(0u64)
+            if s.kept.games.place_of(s.kept.games.here) is .Some(k) { s.kept.games.all[k].chapters.push(at) }
+            s.dirty = true
+        }
+        return
+    }
+    if id == s.shelf.reads { s.shelf.reads = 0u64; s.opens_chapter(e, wall, mut cmds); return }
+    if id != s.shelf.call { return }
+    s.shelf.call = 0u64
+    let next = std.mem.replace(mut s.shelf.next, .Nothing)
+    match e {
+        .Text { path: _, text } => if next is .Continue(id) { s.goes_on_with(id, text, wall, mut cmds) }
+        .Failed(why) => s.shelf.why = "That did not work: ${why.words}"
+        _ => s.is_put_away(move next, wall, mut cmds)
+    }
+}
+
+/// The realm that was played lies in its file: now for what was wanted.
+priv fn App.is_put_away(mut s: App, move next: Next, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    let here = s.kept.games.here
+    s.kept.games = s.games_now()
+    match next {
+        .Nothing => {}
+        .Continue(id) => { s.shelf.call = files.read_text(mut cmds, realm_file(id)); s.shelf.next = .Continue(id) }
+        .New => {
+            let seed = rules.next_seed(s.play.room.world.seed, s.sheets.crowd)
+            s.begin(seed, s.sheets.crowd, wall)
+            s.lists_realm()
+            s.go_home(mut cmds)
+        }
+        .Copy => if s.kept.games.place_of(here) is .Some(k) {
+            s.kept.games.made += 1u64
+            let id = s.kept.games.made
+            let day = s.kept.games.all[k].now / rules.DAY + 1u64
+            let copy = Game { id, name: "${s.kept.games.all[k].name}, day $day", ..s.kept.games.all[k].clone() }
+            s.kept.games.all.push(copy)
+            let _ = files.copy(mut cmds, folder_of(here), folder_of(id))
+            s.shelf.why = "Saved. You can go on from this moment whenever you like."
+            s.dirty = true
+        }
+        .PlayOn => {
+            s.play.takes_over()
+            s.shelf.place = .None
+            s.kept.place = Place {}
+            s.waited = false
+            s.lists_realm()
+            s.let_go()
+            s.play.holds(thousandths(wall))
+            s.go_home(mut cmds)
+        }
+    }
+}
+
+/// Another realm of yours comes onto the screen as it was left. The settings are this device's, whatever was written with it.
+priv fn App.goes_on_with(mut s: App, id: u64, text: str, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    let .Some((play, kept)) = read_realm(text) else { s.shelf.why = "This realm could not be read."; return }
+    play.guest = std.mem.replace(mut s.play.guest, realm.room.Guest {})
+    play.away_goes_on = s.kept.settings.away_goes_on
+    play.room.world.light_fires(play.land)
+    s.play = play
+    s.play.turns_page()
+    s.kept.place = kept.place
+    s.kept.games.here = id
+    s.eye.rests = s.kept.place.eye
+    s.waited = false
+    s.back = false
+    s.let_go()
+    s.play.pauses(false)
+    s.play.holds(thousandths(wall))
+}

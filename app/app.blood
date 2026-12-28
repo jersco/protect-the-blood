@@ -17,7 +17,7 @@ pub enum Msg {
     Open(Panel), Sheet(vein.SheetTap), BuildOn(u64, u64), Shelf(u64), RealmTab(u64), OpenAt(Panel, u64)
     /// Building: from the board, walls, and clearing land.
     Board(Board), Masonry(Masonry), Section(SectionMsg), Clear(ClearMsg)
-    Speed(u64), Pause(bool), Whole(bool), Over
+    Speed(u64), Pause(bool), Whole(bool)
     Visit(rules.Place), Muster(Share), March(rules.Place), Recall(u64)
     /// Those chosen on the map.
     Troops(TroopsMsg)
@@ -41,11 +41,11 @@ pub enum Msg {
     /// Where the camera looks, when the ground there is still to be made.
     Viewed(life.MeshView)
     /// What happened while you were away has been read; the season's end has; a new map.
-    Welcomed, Shut, NewSeason
+    Welcomed, Shut
     /// A way over water or rock; a notice of what was made or found is put away; the arms looked at on the racks.
     Cross(CrossMsg), Heard(u64), Racking(rules.Arm)
-    /// How many kings the next land is for; whether this realm is to be left for it.
-    Crowd(u64), Leave(bool)
+    /// How many kings the next land is for; the realms of your own, and looking back at one (games.blood).
+    Crowd(u64), Games(GamesMsg)
     /// What is done while a house is looked into, and which road the king or the assassin takes.
     Inside(Inside), Woods(bool)
     /// A hero of yours is to take the field; and a company to be chosen and looked at.
@@ -114,9 +114,8 @@ pub struct Sheets {
     muster: Share = .Usual
     deal: Deal = Deal {}
     racking: rules.Arm = .Spear
-    /// How many kings the next land is for, and whether you have been asked if this realm may go for it.
+    /// How many kings the next land is for.
     pub crowd: u64 = rules.TOWNS
-    pub leaving: bool = false
 }
 
 /// What is played by hand, or watched, in place of everything else.
@@ -197,6 +196,7 @@ pub struct App {
     metered: bool = false
     /// The line to a server and the realm of friends (friends.blood), and what is heard.
     pub far: Far = Far {}
+    pub shelf: Shelf = Shelf {}
     music: Music = Music {}
     calls: Calls = Calls {}
     noises: Noises = Noises {}
@@ -238,6 +238,10 @@ impl ui.App<Msg> for App {
         if ev.kind == ui.EV_AWAY { s.hidden = (ev.mods & 1u32) == 1u32; if s.hidden { s.leaves_off() } else { s.back = true } }
     }
     fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        if id == s.shelf.call || id == s.shelf.page || id == s.shelf.reads {
+            let r = native.Reply.read(id, bytes)
+            if files.heard(mut r) is .Some(e) { return .Some(.Games(.File(id, e))) }
+        }
         let r = native.Reply.read(id, bytes)
         if sound.heard(mut r) is .Some(e) {
             return match e {
@@ -606,8 +610,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let was_has = s.town_has()
     let heard_before = s.hears()
     match msg {
-        .Start => if !s.ticking { s.ticking = true; s.friends_begin(wall); cmds.after(s.period(), .Step); cmds.after(std.time.millis(500i64), .Noise(.Listen)); s.asks_when_left(mut cmds) }
-        .Step => { cmds.after(s.period(), .Step); if s.eye.opened < OPENS { s.eye.opened += 1u64 }; s.music_tick(wall, mut cmds); s.friends_tick(wall, mut cmds); s.keeps(wall) }
+        .Start => if !s.ticking { s.ticking = true; s.games_begin(); s.friends_begin(wall); cmds.after(s.period(), .Step); cmds.after(std.time.millis(500i64), .Noise(.Listen)); s.asks_when_left(mut cmds) }
+        .Step => { cmds.after(s.period(), .Step); if s.eye.opened < OPENS { s.eye.opened += 1u64 }; s.music_tick(wall, mut cmds); s.friends_tick(wall, mut cmds); s.games_tick(mut cmds); s.looks_on(wall, mut cmds); s.keeps(wall) }
         .Tapped(tap) => s.on_tap(tap, mut cmds)
         .Troops(what) => { s.on_troops(what); if what is .All { s.look_company(mut cmds) } }
         .Fireside => { s.go_to(s.play.room.world.towns[s.play.room.world.me].fire(), 1.8, mut cmds); s.hand.picked = .Some(s.what_fire()) }
@@ -637,7 +641,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Racking(a) => s.sheets.racking = a
         .Cross(what) => s.on_cross(what)
         .Heard(at) => s.heard = std.num.max<u64>(s.heard, at)
-        .RealmTab(i) => { s.sheets.realm_tab = std.num.min<u64>(i, 2u64); if i == 1u64 { s.on_friends(.Look, wall, mut cmds) } }
+        .RealmTab(i) => { s.sheets.realm_tab = std.num.min<u64>(i, 3u64); if i == 1u64 { s.on_friends(.Look, wall, mut cmds) } }
         .Hush => { s.kept.place.hush = s.play.room.world.now + rules.DAY; s.dirty = true }
         .Visit(at) => { s.sheets.panel = .Visit(at); s.hand.picked = .None }
         .Muster(share) => s.sheets.muster = share
@@ -678,10 +682,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Woods(on) => s.house.woods = on
         .Fray(what) => s.on_fray(what, mut cmds)
         .Roam(what) => s.on_roam(what, mut cmds)
-        .Over => { s.begin(s.play.room.world.seed, s.play.room.world.towns.len(), cmds.now()); s.go_home(mut cmds); restarted = true }
-        .NewSeason => { s.begin(rules.next_seed(s.play.room.world.seed, s.sheets.crowd), s.sheets.crowd, cmds.now()); s.go_home(mut cmds); restarted = true }
         .Crowd(i) => s.sheets.crowd = CROWDS[std.num.min<u64>(i, CROWDS.len() - 1u64)]
-        .Leave(on) => s.sheets.leaving = on
+        .Games(what) => { let was = s.kept.games.here; s.on_games(what.clone(), wall, mut cmds); restarted = was != s.kept.games.here || s.play.looks_back() }
         .Town(what) => s.on_town(what, wall)
         .Order(o) => { let _ = s.give(o) }
         .Decide(o) => if s.give(o) { s.sheets.panel = .Closed }

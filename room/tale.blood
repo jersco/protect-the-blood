@@ -1,0 +1,166 @@
+/// The tale of a realm: how it began and every deed in it since, so that it can be watched again, or be gone on with from
+/// any moment of it. The rules have no chance of their own, so the world and the deeds are all there is to write down. It
+/// is told in chapters of a day at most: each begins with the whole world, so that whoever wants to see the ninth day does
+/// not have to live through eight, and what later rules would decide otherwise is put right with the next.
+namespace realm.room
+
+/// The world as it was at the second `at`, packed, and what was done from then on up to `to`.
+@derive(std.Json)
+pub struct Chapter { pub at: u64 = 0, pub to: u64 = 0, pub world: str = "", pub deeds: Vec<Deed> = [] }
+
+/// The chapter being written, and those that are closed and still to be put away by whoever keeps the realm.
+@derive(std.Json)
+pub struct Tale { pub open: Chapter = Chapter {}, pub shut: Vec<Chapter> = [] }
+
+/// A world as few letters: a tenth of what it is as JSON.
+pub fn packed_world(w: realm.rules.World) -> str {
+    let small = std.compress.deflate.deflate(std.bytes.of_str(std.json.encode(w)).view_of())
+    std.enc.base64_str(small.view_of(), .Standard)
+}
+
+priv fn unpacked_world(s: str) -> Option<realm.rules.World> {
+    let small: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard)
+    let bytes: Option<Vec<u8>> = try std.compress.deflate.inflate((small ?? []).view_of(), std.compress.deflate.Options.default())
+    let words: Option<str> = try std.text.from_utf8(bytes ?? [])
+    let world: Option<realm.rules.World> = try std.json.decode<realm.rules.World>(words ?? "")
+    world
+}
+
+fn chapter_from(w: realm.rules.World) -> Chapter { Chapter { at: w.now, to: w.now, world: packed_world(w) } }
+
+/// A tale begins, or goes on with a page of its own.
+pub fn tale_from(w: realm.rules.World) -> Tale { Tale { open: chapter_from(w) } }
+
+fn Tale.notes(mut t: Tale, move d: Deed) { if t.open.world != "" { t.open.deeds.push(d) } }
+
+/// The chapter ends here, and the next begins. One in which no time went by is written over.
+pub fn Tale.turns(mut t: Tale, w: realm.rules.World) {
+    let done = std.mem.replace(mut t.open, chapter_from(w))
+    if done.world == "" || done.at >= w.now { return }
+    done.to = w.now
+    t.shut.push(done)
+}
+
+/// Whether the chapter has gone on for its day. Nobody waits for it in the middle of a fight.
+fn Tale.is_full(t: Tale, r: Room) -> bool { t.open.world != "" && r.world.now >= t.open.at + realm.rules.DAY && !r.fighting() }
+
+/// The realm as it is now, as a chapter to be watched: the one being written is not closed for that.
+pub fn Tale.so_far(t: Tale, now: u64) -> Chapter { Chapter { to: now, ..t.open.clone() } }
+
+/// A chapter that is being watched: which it is, how many of its deeds are done, and the world and land of the player that
+/// wait meanwhile.
+pub struct Reel {
+    pub chapter: Chapter
+    next: u64 = 0
+    /// The player's own realm.
+    room: Room
+    land: realm.rules.Land
+}
+
+/// So many seconds of the world are gone through at once: a bridge that is finished lies on the land before anybody goes over it.
+priv const STRIDE: u64 = 600u64
+
+/// A chapter comes before the player at its first second, in place of the realm or of the chapter before it. False when it cannot be read.
+pub fn Play.watches(mut p: Play, move chapter: Chapter, wall: u64) -> bool {
+    let .Some(world) = unpacked_world(chapter.world) else { return false }
+    let room = room_for_one(move world, p.speed(), wall)
+    let land = p.land_of(room.world)
+    match std.mem.replace(mut p.reel, .None) {
+        .Some(old) => { p.room = room; p.land = land; p.reel = .Some(Reel { chapter, next: 0u64, ..old }) }
+        .None => {
+            let mine = std.mem.replace(mut p.room, room)
+            let ground = std.mem.replace(mut p.land, land)
+            p.reel = .Some(Reel { chapter, room: mine, land: ground })
+        }
+    }
+    p.paused = false
+    true
+}
+
+/// The land as it began, with the bridges and passes that stand in `w`.
+priv fn Play.land_of(p: Play, w: realm.rules.World) -> realm.rules.Land {
+    let land: Option<realm.rules.Land> = if p.soil is .Some(s) { s.land() } else { .None }
+    let land = land ?? w.ground()
+    let _ = land.lay(w.spans)
+    land
+}
+
+/// Whether the player looks at what was, and not at what is.
+pub fn Play.looks_back(p: Play) -> bool { p.reel is .Some(_) }
+
+/// Whether the second `at` is in the chapter that is watched.
+pub fn Play.seen_chapter(p: Play, at: u64) -> bool { if p.reel is .Some(r) { at >= r.chapter.at && at < r.chapter.to } else { false } }
+
+/// Whether all of the chapter has been seen.
+pub fn Play.chapter_over(p: Play) -> bool { if p.reel is .Some(r) { p.room.world.now >= r.chapter.to } else { false } }
+
+/// Back to the realm as it is. It stands still, as it did.
+pub fn Play.stops_watching(mut p: Play) {
+    let .Some(r) = std.mem.replace(mut p.reel, .None) else { return }
+    p.room = r.room
+    p.land = r.land
+    p.paused = true
+}
+
+/// What is seen now is a realm of the player's own from here on, with a tale that begins today. The one that waited goes:
+/// it was put away before.
+pub fn Play.takes_over(mut p: Play) {
+    p.reel = .None
+    p.tale = tale_from(p.room.world)
+    p.paused = false
+}
+
+/// What was done is done again, up to the second `until` or the end of the chapter.
+fn Play.replays(mut p: Play, until: u64) {
+    let .Some(r) = std.mem.replace(mut p.reel, .None) else { return }
+    let until = std.num.min<u64>(until, r.chapter.to)
+    while r.next < r.chapter.deeds.len() && r.chapter.deeds[r.next].at <= until {
+        p.strides(r.chapter.deeds[r.next].at)
+        p.room.redo(p.land, r.chapter.deeds[r.next])
+        let _ = p.land.lay(p.room.world.spans)
+        r.next += 1u64
+    }
+    p.strides(until)
+    p.reel = .Some(move r)
+}
+
+priv fn Play.strides(mut p: Play, until: u64) {
+    while p.room.world.now < until {
+        let to = std.num.min<u64>(p.room.world.now + STRIDE, until)
+        p.room.world.advance(p.land, to)
+        let _ = p.land.lay(p.room.world.spans)
+    }
+}
+
+/// To the second `at` of the chapter that is watched, there or back.
+pub fn Play.seeks(mut p: Play, at: u64, wall: u64) {
+    let .Some(r) = p.reel else { return }
+    if at < p.room.world.now {
+        let chapter = r.chapter.clone()
+        let still = p.paused
+        if !p.watches(chapter, wall) { return }
+        p.paused = still
+    }
+    p.replays(at)
+    p.room.wall = wall
+}
+
+/// On to the next fight of the player's in this chapter, past the one that is going on. False when there is none left.
+pub fn Play.seeks_fight(mut p: Play, wall: u64) -> bool {
+    let quiet = !p.room.beset()
+    loop {
+        if p.chapter_over() { p.room.wall = wall; return false }
+        p.replays(p.room.world.now + STRIDE)
+        let fights = p.room.beset()
+        if quiet && fights { p.room.wall = wall; return true }
+        if !fights { quiet = true }
+    }
+}
+
+/// Whether the player of this match fights: with a neighbour, or with what came out of the wilds.
+fn Room.beset(r: Room) -> bool {
+    let me = r.world.me
+    for b in r.world.battles { if b.attacker == me || b.defender == me { return true } }
+    for h in r.world.hordes { if h.town == me && h.fighting > 0u64 { return true } }
+    false
+}

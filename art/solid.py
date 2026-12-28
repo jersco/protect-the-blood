@@ -4,7 +4,7 @@ sheet is drawn from.
     python3 solid.py WORK ASSETS TABLE_BLOOD [--only PREFIX]
 
 Of each model only what can be seen from the game's height is kept, first what shows most; each corner knows how open the
-sky over it is and how high the sun must stand to reach it. `scene/solids.wgsl` draws them."""
+sky over it is and how high the sun must stand to reach it. Life's `shapes.wgsl` draws them."""
 import ctypes
 import json
 import os

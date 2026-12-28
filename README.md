@@ -26,13 +26,17 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 
 ## Where things are
 
+[ARCHITECTURE.md](ARCHITECTURE.md) says how it hangs together, and [GLOSSARY.md](GLOSSARY.md) what its words mean.
+
 - `rules/`: the game itself, with no screen, clock or network
-- `*.blood` beside this file: the app that shows it and is played with
-- `scene/`: what the game adds to Life's land: its people, beasts, heroes and houses, with their shaders
+- `room/`: one match, played alone on a phone or by friends on a server
+- `show/`: a world as pictures: ground, houses, people, fights; `scene/` has their shaders
+- `app/`: the screens and everything one can touch
+- `host/`, `line/`: the server for friends: [FRIENDS.md](FRIENDS.md)
 - `art/`: what makes every picture and every model. All of it is our own
 - `trials/`: plays whole worlds by itself and tells day by day how they go: `notes/trials.md`; `raiding/` tells one town's nights in words
 - `workshop/`: a studio beside the running game, for its light, its shaders and its land: `notes/workshop.md`
-- `notes/`: how each part works; `PLAN.md`, `KING.md` and `COURT.md` say what it is to become
+- `notes/`: how each part works; `PLAN.md`, `KING.md` and `COURT.md` say what it was planned as
 
 ## Music
 
@@ -40,7 +44,7 @@ All of it is our own: written as notes in `art/music/songs.mjs` (a piece for eac
 `art/music/cues.mjs` (the short calls), and played by the strings, choir, horns, drums, bells and lutes of
 [bloodshot](https://github.com/anomalyco/bloodshot), which works every sound out and has no recordings. The one old tune in
 it is the "Dies irae", from the 13th century. `sh art/music/score.sh WORK [NAME …]` plays it into `assets/music` and
-`assets/calls`; `music.blood` says when a piece is played, `calls.blood` when a call is.
+`assets/calls`; `app/sound/music.blood` says when a piece is played, `calls.blood` beside it when a call is.
 
 | Played | Pieces |
 |---|---|

@@ -7,14 +7,14 @@ has taken. The last king alive wins. It works; it runs on one computer of ours a
 
 ```
 app (iPhone, web)                         server
-  realm        the screen                   realm.host   who is there, matches awake, SQLite
-  realm.room   Guest: a player's side       realm.room   Room: one match, its seats and its clock
-  realm.rules  the same rules               realm.rules  the same rules
-        ───────────── one web socket (realm.line) ─────────────
+  app/         the screen                   host/    who is there, matches awake, SQLite
+  room/        Play and Guest: one side     room/    Room: one match, its seats and its clock
+  rules/       the same rules               rules/   the same rules
+        ───────────── one web socket (line/) ─────────────
 ```
 
-All of it is Blood, the server too: one program of 7 MB. `realm.line` is the port (files and web sockets) and knows
-nothing of this game.
+All of it is Blood, the server too: one program of 7 MB. `line/` is the port (files and web sockets) and knows
+nothing of this game. A realm of your own is the same `Room` on your own device ([ARCHITECTURE.md](ARCHITECTURE.md)).
 
 - **The server decides.** The app carries out an order at once so that nothing waits, sends it along, and takes the
   server's word when it comes. A match played over again from its orders is the same match, to the last figure.

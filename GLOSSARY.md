@@ -1,0 +1,96 @@
+# Protect the Blood
+
+The words of the game and its code, each for one thing.
+
+## The world
+
+**World**: everything that is so in one realm at one second.
+_Avoid_: state, game state
+
+**Realm**: what players call a world and the season played in it.
+_Avoid_: server, map
+
+**Land**: the ground a world stands on, made from its seed and never changed; what has changed since is in the world's patches.
+_Avoid_: map, terrain
+
+**Tile**: one square of the land.
+_Avoid_: cell
+
+**Town**: a king's houses, people, stores and wall. Every town has a king.
+_Avoid_: base, city, player
+
+**Hall**: the first building of a town, where its king lives at the start.
+
+**Lot**: the tiles a building stands on.
+_Avoid_: footprint
+
+**Shrine**: a place on the land that gives something to whoever holds it.
+
+## People
+
+**Villager**: somebody who gathers or builds, or waits at the fire for work.
+_Avoid_: worker, citizen, peon
+
+**Crew**: the villagers at work on one site.
+
+**Company**: soldiers who stand and go together. In the code a `Group`.
+_Avoid_: squad, unit
+
+**Heroes**: a town's king and its assassin.
+
+**Assassin**: the one who is sent by night. Never "blade" where a player can read it.
+
+**Double**: somebody who looks like the king and dies in his place.
+
+**Neighbour**: a town led by the computer.
+_Avoid_: bot, AI, enemy (where a player can read it)
+
+**Steward**: the computer in the town of a player who is away. A steward defends and never attacks.
+
+**Caller**: somebody who comes to the gate and waits for an answer: a trader, a herald, a monk.
+_Avoid_: event, visitor (in rules)
+
+## Danger
+
+**Lair**: where beasts or outlaws live, out on the land. Seen from near by it is a **den**.
+
+**Horde**: those who come out of a lair on one night.
+
+**Omen**: word in the afternoon of who will come at dusk.
+
+**Battle**: soldiers against soldiers, in rounds the rules throw dice for.
+_Avoid_: fight (for that)
+
+**Duel**: a fight between single fighters, beat by beat, that can be played by hand.
+
+**Truce**: hours in which nobody may attack a town that lost much while its ruler was away.
+
+## Time and playing
+
+**Order**: anything a town can be told to do. It is refused for a reason or carried out.
+_Avoid_: command, action
+
+**Wall clock**: the time where the player is; the world has seconds of its own.
+
+**Tempo**: how fast a world's seconds go by.
+
+**Beat**: a twentieth of a second of a duel.
+
+**Room**: one match with its seats and its clock, on the server or on one's own device.
+_Avoid_: lobby, session
+
+**Seat**: the place of one player in a room.
+
+**Guest**: a player's side of the talk with a server.
+_Avoid_: client
+
+**Play**: a realm as a player has it before them, whoever keeps it.
+
+## On the screen
+
+**Card**: what lies at the foot of the screen, about one thing. There is one at a time.
+
+**Sheet**: a page that lies over the land: Build, People, Realm, King.
+_Avoid_: menu, modal
+
+**Look**: the shape a building was given out of the several there are for its kind.

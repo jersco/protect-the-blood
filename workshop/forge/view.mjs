@@ -150,7 +150,7 @@ export class Wall {
 }
 
 const byte = (x) => Math.round(Math.min(Math.max(x, 0), 1) * 255)
-/** A building's record (`Solid` in scene/solids.part.wgsl). */
+/** A building's record (`Solid` in Life's shapes.part.wgsl). */
 export function solidRecord(own) {
     const out = new ArrayBuffer(56), f = new Float32Array(out), b = new Uint8Array(out)
     f.set([0, 0, 0, 1])

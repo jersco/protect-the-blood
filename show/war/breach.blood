@@ -15,17 +15,25 @@ priv const WORLDS: u64 = 2u64
 priv const STILL_BY: f32 = 5.0
 /// Points of the picture upward to a metre, where a metre across is `ACROSS_M`.
 priv const UP_M: f32 = ACROSS_M * 0.8660254
+/// How many stakes a section of palisade is.
+priv const STAKES: u64 = 9u64
 /// A block of masonry, along the wall, across it and up, and a log of a timber house, in metres.
 priv const ASHLAR: osmosis.Vec3 = osmosis.Vec3 { x: 0.76, y: 0.44, z: 0.5 }
 priv const BALK: osmosis.Vec3 = osmosis.Vec3 { x: 2.1, y: 0.26, z: 0.30 }
 
+/// What a block is of, as it is seen: masonry, a slab of a roof, daub from between timbers, a beam or a stake.
+@derive(Copy, Eq)
+priv enum Shown { Ashlar, Slab, Daub, Timber }
 /// A block that goes when so many seconds have passed: one of a wall that stands in the world, or one that comes into it then.
 @derive(Copy)
-priv struct Loose { piece: u64, after: f32, v: osmosis.Vec3, w: osmosis.Vec3, out: bool = false, comes: Option<Comes> = .None }
+priv struct Loose { piece: u64, after: f32, v: osmosis.Vec3, w: osmosis.Vec3, out: bool = false, look: Shown = .Ashlar, comes: Option<Comes> = .None }
 @derive(Copy)
 priv struct Comes { at: osmosis.Vec3, size: osmosis.Vec3, turn: osmosis.Quat, wood: bool }
 /// Something that comes down, since when, and its blocks.
-priv struct Fall { x: f32, y: f32, at: f64, pale: bool, blocks: Vec<Loose> }
+priv struct Fall { x: f32, y: f32, at: f64, pale: bool, blocks: Vec<Loose>, stumps: Vec<Stub> = [] }
+/// What is left of a stake that snapped: it stands where it was driven in, a little crooked, in metres.
+@derive(Copy)
+priv struct Stub { x: f32, y: f32, high: f32, seed: f32, lean: (f32, f32) }
 /// One world of blocks and all that comes down in it.
 struct Ruin { world: osmosis.World, falls: Vec<Fall> = [], many: u64 = 0, last: f64 = 0.0 }
 
@@ -100,13 +108,26 @@ priv fn Ruin.takes(mut r: Ruin, g: Gives, mut dice: Gore, clock: f64) {
     let f = Fall { x: b.x, y: b.y, at: clock, pale: b.stone(), blocks: [] }
     if !house && !b.stone() {
         let along_y = b.what is .Wall(n) && (n % 5u64 == 1u64 || n % 5u64 == 4u64)
-        for k in 0..9u64 {
+        for k in 0..STAKES {
             let o = (k.to_f32() - 4.0) * 0.34
-            let lean = 0.8 + 1.3 * dice.chance()
-            let v = osmosis.Vec3.new(g.dx * lean * top * 0.5 + dice.either() * 0.2, g.dy * lean * top * 0.5 + dice.either() * 0.2, 0.2)
-            // A stake stands on its end: its long axis is turned upright.
-            let stake = Comes { at: osmosis.Vec3.new(mx + (if along_y { 0.0 } else { o }), my + (if along_y { o } else { 0.0 }), top * 0.5 + 0.02), size: osmosis.Vec3.new(top, 0.27, 0.27), turn: osmosis.Quat { x: 0.0, y: -0.7071068, z: 0.0, w: 0.7071068 }, wood: true }
-            f.blocks.push(Loose { piece: 0u64, after: CRACKS + 0.16 * dice.chance(), v, w: osmosis.Vec3.new(0.0 - g.dy * lean, g.dx * lean, dice.either() * 0.5), comes: .Some(stake) })
+            // One in three goes the other way, and none quite as its neighbour does.
+            let lean = (0.7 + 1.5 * dice.chance()) * (if dice.chance() < 0.3 { -1.0 } else { 1.0 })
+            let (ax, ay): (f32, f32) = if along_y { (0.0, 1.0) } else { (1.0, 0.0) }
+            let aside = dice.either() * 1.1
+            // Most of them snap, some low and some high: what is under that stays in the ground.
+            let snaps = if dice.chance() < 0.7 { top * (0.10 + 0.32 * dice.chance()) } else { 0.0 }
+            let long = top - snaps
+            let after = CRACKS + 0.5 * dice.chance() * dice.chance()
+            let v = osmosis.Vec3.new(g.dx * lean * long * 0.5 + ax * aside, g.dy * lean * long * 0.5 + ay * aside, 0.2 + 0.5 * dice.chance())
+            let w = osmosis.Vec3.new(0.0 - g.dy * lean, g.dx * lean, dice.either() * 2.4)
+            f.blocks.push(Loose { piece: 0u64, after, v, w, look: .Timber, comes: .Some(on_end(mx + ax * o, my + ay * o, snaps, long)) })
+            if snaps > 0.0 { f.stumps.push(Stub { x: mx + ax * o, y: my + ay * o, high: snaps, seed: dice.chance(), lean: (dice.either() * 0.10, dice.either() * 0.10) }) }
+        }
+        // The planks of its walk.
+        for _ in 0..4u64 {
+            let at = osmosis.Vec3.new(mx + dice.either() * 1.0, my + dice.either() * 1.0, top * 0.5)
+            let way = osmosis.Vec3.new(dice.either(), dice.either() + 0.01, 0.0)
+            f.blocks.push(Loose { piece: 0u64, after: CRACKS + 0.3 * dice.chance(), v: osmosis.Vec3.new(dice.either(), dice.either(), 0.0), w: osmosis.Vec3.new(dice.either() * 2.0, dice.either() * 2.0, dice.either()), look: .Timber, comes: .Some(Comes { at, size: osmosis.Vec3.new(1.2 + 0.8 * dice.chance(), 0.30, 0.09), turn: osmosis.Quat.facing(way), wood: true }) })
         }
         r.keeps(move f, clock)
         return
@@ -140,24 +161,27 @@ priv fn Ruin.takes(mut r: Ruin, g: Gives, mut dice: Gore, clock: f64) {
             let out = if house { (if dice.chance() < 0.33 { -1.0 } else { 1.0 }) * (1.3 + 1.3 * dice.chance()) } else { 0.6 * dice.either() }
             let press = (1.9 + 1.7 * dice.chance()) * (0.8 + 0.35 * up) * (if dice.chance() < 0.2 { -0.8 } else { 1.0 })
             let v = osmosis.Vec3.new(g.dx * press + ox * out + dice.either() * 0.4, g.dy * press + oy * out + dice.either() * 0.4, 0.5 * dice.chance())
-            f.blocks.push(Loose { piece: i, after: b.lets_go(at.z) + 0.05 * dice.chance(), v, w: osmosis.Vec3.new(dice.either() * 2.0, dice.either() * 2.0, dice.either()) })
+            f.blocks.push(Loose { piece: i, after: b.lets_go(at.z) + 0.05 * dice.chance(), v, w: osmosis.Vec3.new(dice.either() * 2.0, dice.either() * 2.0, dice.either()), look: if !b.stone() { .Timber } else if house && up > 0.18 && dice.chance() < 0.6 { .Daub } else { .Ashlar } })
         }
     }
     if house { f.roof(b, mut dice, eaves, top, first == 0u64) }
     r.keeps(move f, clock)
 }
+/// A stake of a palisade on its end, its long axis turned upright, from `foot` metres on.
+priv fn on_end(x: f32, y: f32, foot: f32, long: f32) -> Comes { Comes { at: osmosis.Vec3.new(x, y, foot + long * 0.5 + 0.02), size: osmosis.Vec3.new(long, 0.27, 0.27), turn: osmosis.Quat { x: 0.0, y: -0.7071068, z: 0.0, w: 0.7071068 }, wood: true } }
+
 /// The beams of a roof, and the slabs that lay on them if it was of stone, which come into the world as they fall.
 priv fn Fall.roof(mut f: Fall, b: Battered, mut dice: Gore, eaves: f32, top: f32, much: bool) {
     let (hx, hy) = (b.half_x * TILE_M, b.half_y * TILE_M)
     let long = std.num.min<f32>(std.num.min<f32>(hx, hy) * 1.5, 4.2)
     let beams = if much { 8u64 } else { 5u64 }
-    for n in 0..beams + (if b.stone() { beams } else { 0u64 }) {
+    for n in 0..beams + (if b.stone() { beams * 2u64 } else { 0u64 }) {
         let wood = n < beams
         let z = eaves + 0.3 + (top - eaves) * 0.7 * dice.chance()
         let at = osmosis.Vec3.new(b.x * TILE_M + dice.either() * hx * 0.7, b.y * TILE_M + dice.either() * hy * 0.7, z)
         let way = osmosis.Vec3.new(dice.either(), dice.either() + 0.01, 0.0)
-        let size = if wood { osmosis.Vec3.new(long * (0.6 + 0.4 * dice.chance()), 0.22, 0.24) } else { osmosis.Vec3.new(0.75, 0.6, 0.13) }
-        f.blocks.push(Loose { piece: 0u64, after: CRACKS + 0.22 * dice.chance(), v: osmosis.Vec3.new(dice.either() * 1.2, dice.either() * 1.2, 0.0), w: osmosis.Vec3.new(dice.either() * 2.0, dice.either() * 2.0, dice.either()), comes: .Some(Comes { at, size, turn: osmosis.Quat.facing(way), wood }) })
+        let size = if wood { osmosis.Vec3.new(long * (0.6 + 0.4 * dice.chance()), 0.22, 0.24) } else { osmosis.Vec3.new(0.5 + 0.4 * dice.chance(), 0.5, 0.10) }
+        f.blocks.push(Loose { piece: 0u64, after: CRACKS + 0.22 * dice.chance(), v: osmosis.Vec3.new(dice.either() * 1.2, dice.either() * 1.2, 0.0), w: osmosis.Vec3.new(dice.either() * 2.0, dice.either() * 2.0, dice.either()), look: if wood { .Timber } else { .Slab }, comes: .Some(Comes { at, size, turn: osmosis.Quat.facing(way), wood }) })
     }
 }
 priv fn Ruin.keeps(mut r: Ruin, move f: Fall, clock: f64) { r.many += f.blocks.len(); r.last = clock; r.falls.push(move f) }
@@ -196,23 +220,34 @@ fn Field.put_ruins(s: Field, mut live: life.Live, f: Frame, ground: Surface, clo
             let age = (clock - fall.at).to_f32()
             for l in fall.blocks {
                 if !l.out || l.piece >= pieces.len() { continue }
-                put_block(mut live, f, ground, pieces[l.piece], age)
+                put_block(mut live, f, ground, pieces[l.piece], l.look, age)
+            }
+            for p in fall.stumps {
+                if age < CRACKS { continue }
+                put_piece(mut live, f, ground, osmosis.Vec3.new(p.x, p.y, p.high * 0.5), osmosis.Quat { x: p.lean.0, y: -0.7071068, z: p.lean.1, w: 0.7071068 }, osmosis.Vec3.new(p.high * 0.5, 0.135, 0.135), .Timber, p.seed, 1.0, age)
             }
         }
         // And the chips that sprang off them.
-        for p in pieces { if p.kind == .Chip { put_block(mut live, f, ground, p, 0.0) } }
+        for p in pieces { if p.kind == .Chip { put_block(mut live, f, ground, p, if p.material == .Wood { .Timber } else { .Ashlar }, 0.0) } }
     }
 }
-priv fn put_block(mut live: life.Live, f: Frame, ground: Surface, p: osmosis.Piece, age: f32) {
-    let (x, y) = f.place(p.at.x / TILE_M, p.at.y / TILE_M)
-    if !in_view(live.view, x, y) { return }
+priv fn put_block(mut live: life.Live, f: Frame, ground: Surface, p: osmosis.Piece, look: Shown, age: f32) {
     let seed = fraction(p.number.to_f32() * 0.6180339)
+    // No two stones of a wall are of one size: a shape in the world is seen a little larger or a good deal smaller.
+    let k = if look == .Ashlar || look == .Daub { 0.76 + 0.40 * fraction(seed * 13.7) } else { 1.08 }
+    put_piece(mut live, f, ground, p.at, p.turn, osmosis.Vec3.new(p.half.x * k, p.half.y * k, p.half.z * k), look, seed, p.fade, age)
+}
+/// A piece of what fell, with half its size in metres; `age` seconds after it did.
+priv fn put_piece(mut live: life.Live, f: Frame, ground: Surface, at: osmosis.Vec3, turn: osmosis.Quat, half: osmosis.Vec3, look: Shown, seed: f32, there: f32, age: f32) {
+    let (x, y) = f.place(at.x / TILE_M, at.y / TILE_M)
+    if !in_view(live.view, x, y) { return }
     // The ground closes over them, over one sooner than over another.
     let sunk = std.num.clamp<f32>((age - LIES_IN - 0.9 * seed) / GOES_UNDER, 0.0, 1.0)
     if sunk >= 1.0 { return }
     let under = sunk * sunk * (3.0 - 2.0 * sunk) * 2.2
-    let wood = p.material == .Wood
-    let shade = 0.86 + 0.28 * fraction(seed * 7.3)
-    let tint = if wood { ui.Color { r: 0.32 * shade, g: 0.26 * shade, b: 0.20 * shade, a: 1.0 } } else { ui.Color { r: 0.43 * shade, g: 0.415 * shade, b: 0.39 * shade, a: 1.0 } }
-    live.chunks.push(life.Chunk { x, y, lift: ground.lift_at(f, x, y), high: (p.at.z - under) * UP_M, turn: (p.turn.x, p.turn.y, p.turn.z, p.turn.w), half: (p.half.x * ACROSS_M * 1.08, p.half.y * ACROSS_M * 1.08, p.half.z * ACROSS_M * 1.08), of: if wood { .Timber } else { .Stone }, tint, seed, there: p.fade })
+    let shade = 0.66 + 0.50 * fraction(seed * 7.3)
+    // Some of the stones are browner than others.
+    let warm = 0.10 * fraction(seed * 3.9)
+    let (r, g, b): (f32, f32, f32) = match look { .Ashlar => (0.43, 0.42 - 0.3 * warm, 0.40 - warm), .Slab => (0.21, 0.205, 0.215), .Daub => (0.41, 0.355, 0.275), .Timber => (0.32, 0.26, 0.20) }
+    live.chunks.push(life.Chunk { x, y, lift: ground.lift_at(f, x, y), high: (at.z - under) * UP_M, turn: (turn.x, turn.y, turn.z, turn.w), half: (half.x * ACROSS_M, half.y * ACROSS_M, half.z * ACROSS_M), of: if look == .Timber { .Timber } else { .Stone }, tint: ui.Color { r: r * shade, g: g * shade, b: b * shade, a: 1.0 }, seed, there })
 }

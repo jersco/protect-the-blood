@@ -2,9 +2,10 @@
 namespace realm
 
 /// The buildings being placed: a row from the lot whose lowest tile is `from` to the one at `to`; one when the same.
-/// `moving` is the number of one of your finished buildings being put somewhere else, if one is.
+/// `moving` is the number of one of your finished buildings being put somewhere else, if one is; `turn` the quarters all of
+/// them are turned.
 @derive(Copy)
-pub struct Placing { pub kind: rules.Kind, pub from: (u64, u64), pub to: (u64, u64), pub moving: Option<u64> = .None }
+pub struct Placing { pub kind: rules.Kind, pub from: (u64, u64), pub to: (u64, u64), pub moving: Option<u64> = .None, pub turn: u64 = 0 }
 
 /// What is done with the board.
 pub enum Board {
@@ -20,6 +21,8 @@ pub enum Board {
     Move(Placing)
     /// A tile further on, by the arrow keys.
     Nudge(i64, i64)
+    /// A quarter turn, to the right as the eye sees it.
+    Turn
     /// One more beside the last.
     More
     /// To the nearest lot that will do.
@@ -43,7 +46,7 @@ fn Placing.spots(p: Placing) -> Vec<(u64, u64)> { p.kind.row(p.from, p.to) }
 
 fn Placing.lots(p: Placing) -> Vec<rules.Lot> {
     let out: Vec<rules.Lot> = []
-    for at in p.spots() { out.push(p.kind.lot(at.0, at.1)) }
+    for at in p.spots() { out.push(rules.Lot { front: p.turn, ..p.kind.lot(at.0, at.1) }) }
     out
 }
 
@@ -66,7 +69,7 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
         .Take(kind) => {
             // A plot asked for on the map stays where it was; one from the tray goes near where the eye is.
             let at = if s.hand.plot is .Some((tx, ty)) { kind.around(tx, ty) } else { s.take_plot(kind) }
-            s.hand.placing = .Some(Placing { kind, from: at, to: at })
+            s.hand.placing = .Some(Placing { kind, from: at, to: at, turn: s.builds.turn })
             s.sheets.panel = .Closed
             s.hand.picked = .None
             s.builds.stamped = []
@@ -90,7 +93,7 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
             if k < town.buildings.len() {
                 let b = town.buildings[k]
                 if b.ready == 0u64 && b.kind != .Hall {
-                    s.hand.placing = .Some(Placing { kind: b.kind, from: (b.tx, b.ty), to: (b.tx, b.ty), moving: .Some(k) })
+                    s.hand.placing = .Some(Placing { kind: b.kind, from: (b.tx, b.ty), to: (b.tx, b.ty), moving: .Some(k), turn: b.turn })
                     s.sheets.panel = .Closed
                     s.hand.picked = .None
                     s.hand.plot = .Some((b.tx, b.ty))
@@ -105,7 +108,7 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
         .Unhand => s.hand.lifting = false
         .Fetch(kind, at) => {
             s.on_board(.Take(kind), mut cmds)
-            s.hand.placing = .Some(Placing { kind, from: at, to: at })
+            s.hand.placing = .Some(Placing { kind, from: at, to: at, turn: s.builds.turn })
             s.hand.plot = .Some(at)
             s.hand.fetching = true
         }
@@ -115,15 +118,22 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
             let pulled = s.hand.fetching
             s.hand.fetching = false
             if s.hand.placing is .Some(p) {
+                let to = Placing { turn: p.turn, ..to }
                 s.hand.placing = .Some(to)
                 // Held and let go where it was: it waits to be told where.
-                let same = if to.moving is .Some(k) && k < s.play.room.world.towns[s.play.room.world.me].buildings.len() { let b = s.play.room.world.towns[s.play.room.world.me].buildings[k]; b.tx == to.from.0 && b.ty == to.from.1 } else { false }
+                let same = if to.moving is .Some(k) && k < s.play.room.world.towns[s.play.room.world.me].buildings.len() { let b = s.play.room.world.towns[s.play.room.world.me].buildings[k]; b.tx == to.from.0 && b.ty == to.from.1 && b.turn == to.turn } else { false }
                 if !same { s.put_down(to, mut cmds, pulled) }
                 // The tray is back for the next one.
                 if pulled && s.hand.placing is .None { s.sheets.panel = .Build }
             }
         }
-        .Move(to) => if s.hand.placing is .Some(_) { s.hand.placing = .Some(to) }
+        .Move(to) => if s.hand.placing is .Some(p) { s.hand.placing = .Some(Placing { turn: p.turn, ..to }) }
+        .Turn => if s.hand.placing is .Some(p) {
+            let turn = (p.turn + 1u64) % 4u64
+            s.hand.placing = .Some(Placing { turn, ..p })
+            // The next one looks the same way.
+            if p.moving is .None { s.builds.turn = turn }
+        }
         .Nudge(dx, dy) => if s.hand.placing is .Some(p) {
             let at = show.shifted(s.map.frame.size, p.from, dx, dy)
             s.hand.placing = .Some(Placing { from: at, to: at, ..p })
@@ -133,7 +143,7 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
             s.hand.placing = .Some(Placing { from: at, to: at, ..p })
         }
         .Build => if s.hand.placing is .Some(p) { s.put_down(p, mut cmds) }
-        .Put(p) => if s.hand.placing is .Some(_) { s.hand.placing = .Some(p); s.put_down(p, mut cmds) }
+        .Put(to) => if s.hand.placing is .Some(p) { let to = Placing { turn: p.turn, ..to }; s.hand.placing = .Some(to); s.put_down(to, mut cmds) }
         .Leave => { s.hand.placing = .None; s.builds.stamped = []; s.hand.lifting = false; s.hand.fetching = false; s.builds.note = ""; s.hand.plot = .None }
         .Ask(tx, ty) => s.hand.asking = .Some((tx, ty))
         .Answer(on) => {
@@ -192,6 +202,7 @@ priv fn App.put_down(mut s: App, p: Placing, mut cmds: ui.Cmds<Msg>, pulled: boo
         let at = p.from
         let trees = s.trees_on(p.lots())
         if s.give(.Move(k, at.0, at.1)) {
+            let _ = s.give(.Turn(at.0, at.1, p.turn))
             s.builds.waves = p.lots()
             s.builds.begun += 1u64
             s.hand.placing = .None
@@ -208,7 +219,7 @@ priv fn App.put_down(mut s: App, p: Placing, mut cmds: ui.Cmds<Msg>, pulled: boo
     }
     let built: Vec<(u64, u64)> = []
     let trees = s.trees_on(p.lots())
-    for at in p.spots() { if s.give(.Build(p.kind, at.0, at.1)) { built.push(at) } }
+    for at in p.spots() { if s.give(.Build(p.kind, at.0, at.1)) { built.push(at); if p.turn > 0u64 { let _ = s.give(.Turn(at.0, at.1, p.turn)) } } }
     if built.len() == 0u64 { s.builds.shakes += 1u64; return }
     s.remember(p.kind)
     s.builds.begun += 1u64

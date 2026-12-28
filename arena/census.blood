@@ -1,0 +1,72 @@
+/// `blood run --release realm.arena.main -- census MINUTES`: lets a settled town run without a screen and counts everybody
+/// who stands in something solid, people and beasts apart, ten times a second.
+namespace realm.arena
+
+priv const DAYS: u64 = 12u64
+priv const SEED: u64 = 66u64
+
+priv struct Count { looked: u64 = 0, inside: u64 = 0 }
+
+priv fn Count.see(mut c: Count, inside: bool) {
+    c.looked += 1u64
+    if inside { c.inside += 1u64 }
+}
+
+priv fn Count.words(c: Count) -> str { "${c.inside} of ${c.looked} (${c.inside * 100000u64 / std.num.max<u64>(c.looked, 1u64)} in 100000)" }
+
+/// Whether a person stands in water, a wall, a house or a thing: gates and fields are theirs to walk through, and a
+/// doorstep is not yet in the house.
+priv fn person_in(l: realm.rules.Land, w: realm.rules.World, solid: realm.show.Solid, x: f32, y: f32) -> bool {
+    let deep = for (dx, dy) in [(-0.1f32, -0.1f32), (0.1f32, -0.1f32), (-0.1f32, 0.1f32), (0.1f32, 0.1f32)] {
+        let (tx, ty) = (std.f32.floor(x + dx + 0.5).to_u64(), std.f32.floor(y + dy + 0.5).to_u64())
+        if l.walkable(tx, ty) && !w.walled(tx, ty) { break false }
+    } else { true }
+    if deep { return true }
+    let (tx, ty) = (std.f32.floor(x + 0.5).to_u64(), std.f32.floor(y + 0.5).to_u64())
+    // Brushing past a trunk or a stone is not standing in it.
+    solid.post_on(tx, ty) is .Some(p) && (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y) < 0.6 * p.thick * p.thick
+}
+
+priv fn census(minutes: u64) -> str {
+    let land = realm.rules.land_for(SEED, 10u64, realm.rules.by_hand(SEED, 10u64))
+    let w = realm.rules.new_world(land)
+    let me = w.me
+    w.towns[me].bot = true
+    w.advance(land, DAYS * realm.rules.DAY)
+    w.towns[me].bot = false
+    let start = w.now
+    let map = realm.show.draw_map(land, realm.show.Ground.new(land), w, realm.show.Show { all: true })
+    let roaming = realm.show.Roaming {}
+    let solid = realm.show.solid_of(land, w, map.frame)
+    roaming.meet(realm.show.grazers(land, w, map.seen), solid)
+    let (folk, beasts) = (Count {}, Count {})
+    for tick in 0..minutes * 600u64 {
+        let clock = tick.to_f64() / 10.0
+        if tick % 100u64 == 0u64 && tick > 0u64 {
+            w.advance(land, start + tick / 10u64)
+            let was = map.whereabouts(clock)
+            let roll = map.roll.again()
+            let old = map.hand_over()
+            map = realm.show.redraw(land, realm.show.Ground.new(land), w, realm.show.Show { all: true, roll, was, clock }, move old)
+            solid = realm.show.solid_of(land, w, map.frame)
+            roaming.meet(realm.show.grazers(land, w, map.seen), solid)
+        }
+        let frights: Vec<realm.show.Fright> = []
+        for walk in map.world.walks {
+            let one = life.walker(walk, map.world, clock - map.at, clock)
+            let (x, y) = map.frame.at(one.x, one.y)
+            frights.push(realm.show.Fright { x, y, near: 1.3 })
+            // Whoever is indoors is not seen.
+            if one.cut.w == 0u16 && one.cut.figure == 0u8 || walk.sprite.size == 0.0 { continue }
+            // Those who man a wall stand high on it.
+            if one.lift - map.under.surface.lift_at(map.frame, one.x, one.y) > 6.0 { continue }
+            folk.see(person_in(land, w, solid, x, y))
+        }
+        roaming.frights = move frights
+        roaming.goes_on(clock, { _x, _y => true })
+        // The first seconds everybody is still on the way out of where they started.
+        if tick < 100u64 { continue }
+        for (_, x, y, _, _) in roaming.all() { beasts.see(solid.holds(x, y)) }
+    }
+    "people in something solid: ${folk.words()}\nbeasts in something solid: ${beasts.words()}\n"
+}

@@ -1,13 +1,15 @@
-/// Several companies sent as one body. They go at the pace of the slowest; first they take their places beside and behind
-/// each other, and they keep them on the way: shields and points in front, swords behind them, then bows and sorcerers,
-/// riders at both ends of the first line, engines last. Where the way is too narrow for two they go through one after the
-/// other. Whoever gives the order asks `World.drawn_up` for what to tell each of them.
+/// Several companies sent as one body. They set out at once and close up on the way: shields and points in front, swords
+/// behind them, then bows and sorcerers, riders at both ends of the first line, engines last, shoulder to shoulder and
+/// each line at the heels of the one before. Who has farther to go takes longer steps and who is ahead shorter ones, so
+/// that they come to the end together. Where the way is too narrow for two they go through one after the other. Handfuls
+/// of a kind that stand near each other become one company first: `World.mates`. Whoever gives the order asks
+/// `World.drawn_up` for what to tell each of them.
 namespace realm.rules
 
 /// How one company keeps with those it was sent with.
 @derive(Copy, Eq, std.Json)
 pub struct Keep {
-    /// The stride of the slowest of them, as `Troops.stride`.
+    /// How long it takes for a tile so as to arrive with the others, as `Troops.stride`.
     pub pace: u64 = 0
     /// The way they are to look once they are there, as `Group.face`.
     pub face: u64 = 0
@@ -24,10 +26,15 @@ priv const FACES: [(i64, i64); 4] = [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), 
 /// The step a company looks along, in tiles; none when nobody told it.
 pub fn Group.looks(g: Group) -> Option<(i64, i64)> { if g.face == 0u64 || g.face > 4u64 { .None } else { .Some(FACES[g.face - 1u64]) } }
 
-/// The middles of two companies beside each other, and of two lines, are so many tiles apart.
-priv const APART: i64 = 2i64
-/// No line has more companies than this.
-priv const ABREAST: u64 = 5u64
+/// No line is wider than so many tiles.
+priv const BROAD: u64 = 8u64
+/// From so many on foot on a company is two tiles wide, and one with fewer is one.
+pub const WIDE_FROM: u64 = 13u64
+/// Nobody goes so much slower than the slowest of them would, in quarters, for others to catch up.
+priv const DAWDLES: u64 = 5u64
+/// A handful is so many at most, and joins others of its kind up to so many together.
+priv const HANDFUL: u64 = 8u64
+priv const FULL: u64 = 24u64
 /// From here to there it must be so far that it is worth to take their places first.
 priv const FAR: u64 = 9u64
 /// Nobody waits longer for others.
@@ -46,12 +53,55 @@ priv fn Troops.line(t: Troops) -> u64 {
     best
 }
 
-/// How many tiles of road a company takes up from its first to its last, with the room it leaves behind it.
-priv fn Troops.length(t: Troops) -> u64 { (if t.total() <= 8u64 { 2u64 } else { 3u64 }) + 2u64 * std.num.min<u64>(t.engines(), 3u64) }
+/// How many tiles a company is wide where it stands in its ranks.
+priv fn Troops.wide(t: Troops) -> u64 {
+    let (riders, foot) = (t.mounted(), t.total() - t.mounted() - t.engines())
+    if foot == 0u64 { return if riders <= 3u64 { 1u64 } else { 2u64 } }
+    (if foot >= WIDE_FROM { 2u64 } else { 1u64 }) + (if riders > 0u64 { 1u64 + riders / 8u64 } else { 0u64 })
+}
+
+/// And how many from its first to its last.
+priv fn Troops.deep(t: Troops) -> u64 {
+    let riders = t.mounted()
+    (if riders < t.total() - t.engines() || riders <= 3u64 { 1u64 } else if riders <= 12u64 { 2u64 } else { 3u64 }) + 2u64 * std.num.min<u64>(t.engines(), 3u64)
+}
+
+/// Which of these companies of a town go over into which other before they are sent: a handful into the largest of its own
+/// line that is near and has room. Nobody out of a fight, no hero and nothing that is pushed.
+pub fn World.mates(w: World, town: u64, ids: Vec<u64>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let all: Vec<(u64, u64, (u64, u64), u64)> = []
+    for id in ids {
+        let .Some(i) = w.group_at(town, id) else { continue }
+        let g = w.towns[town].groups[i]
+        if g.battle != 0u64 || g.beaten || g.troops.heroes() + g.troops.engines() > 0u64 { continue }
+        all.push((id, g.troops.line(), (g.tx, g.ty), g.troops.total()))
+    }
+    // The smallest first; whoever has taken others in goes nowhere itself.
+    all.sort_by({ a, b => a.3.cmp(b.3) })
+    let gone: Vec<bool> = [false for _ in all]
+    for k in 0..all.len() {
+        if all[k].3 > HANDFUL { break }
+        let (best, most): (Option<u64>, u64) = (.None, 0u64)
+        for j in 0..all.len() {
+            if j == k || gone[j] || all[j].1 != all[k].1 || all[j].3 + all[k].3 > FULL { continue }
+            if steps_apart(all[k].2.0, all[k].2.1, all[j].2.0, all[j].2.1) > FALLS_IN { continue }
+            if all[j].3 > most { most = all[j].3; best = .Some(j) }
+        }
+        let .Some(j) = best else { continue }
+        gone[k] = true
+        all[j] = (all[j].0, all[j].1, all[j].2, all[j].3 + all[k].3)
+        out.push((all[k].0, all[j].0))
+    }
+    out
+}
 
 /// One of them while the lines are drawn up: who, where it is, its line, and how far to the right it is of where all look.
 @derive(Copy)
-priv struct Placed { id: u64, i: u64, at: (u64, u64), line: u64, right: i64, ahead: i64, aside: i64 }
+priv struct Placed { id: u64, i: u64, at: (u64, u64), line: u64, wide: u64, deep: u64, right: i64, ahead: i64, aside: i64 }
+
+/// The way one of them takes: whom, where to, by where, its tiles, and how long that is in tenths of a tile.
+priv struct Trek { id: u64, i: u64, at: (u64, u64), ends: (u64, u64), by: u64, turns: Vec<u64>, legs: u64 }
 
 /// What to tell each of these companies of a town so that they go as one body: whom, where, and how it keeps with the rest.
 pub fn World.drawn_up(w: World, land: Land, town: u64, ids: Vec<u64>, goal: Goal) -> Vec<(u64, Goal, Keep)> {
@@ -68,7 +118,7 @@ pub fn World.drawn_up(w: World, land: Land, town: u64, ids: Vec<u64>, goal: Goal
         sum_x += g.tx * many
         sum_y += g.ty * many
         men += many
-        all.push(Placed { id, i, at: (g.tx, g.ty), line: g.troops.line(), right: 0i64, ahead: 0i64, aside: 0i64 })
+        all.push(Placed { id, i, at: (g.tx, g.ty), line: g.troops.line(), wide: g.troops.wide(), deep: g.troops.deep(), right: 0i64, ahead: 0i64, aside: 0i64 })
     }
     if all.len() == 0u64 { return out }
     let from = (sum_x / men, sum_y / men)
@@ -84,9 +134,9 @@ pub fn World.drawn_up(w: World, land: Land, town: u64, ids: Vec<u64>, goal: Goal
     let far = steps_apart(from.0, from.1, end.0, end.1)
     let taken: Vec<(u64, u64)> = []
     let by_taken: Vec<(u64, u64)> = []
-    let gone: Vec<Passed> = []
     let deep = 0i64
     for p in all { deep = std.num.max<i64>(deep, 0i64 - p.ahead) }
+    let treks: Vec<Trek> = []
     for p in all {
         let ends = end
         if to_ground {
@@ -103,13 +153,42 @@ pub fn World.drawn_up(w: World, land: Land, town: u64, ids: Vec<u64>, goal: Goal
             if on != p.at && w.tiles(land, p.at, on) is .Some(first) && w.tiles(land, on, ends) is .Some(then) && first.len() <= far { by = on.1 * land.size + on.0; turns = then; for t in first { turns.push(t) } }
         }
         if by == STRAIGHT { turns = w.tiles(land, p.at, ends) ?? [] }
-        let g = w.towns[town].groups[p.i]
-        let mine = passes(land, p.at, turns, pace, g.troops.length() * pace)
-        let wait = 0u64
-        if !lone { wait = waits(mine, gone) }
-        for one in mine { gone.push(Passed { at: one.at + wait, ..one }) }
-        out.push((p.id, if to_ground { .Tile(ends.0, ends.1) } else { goal }, Keep { pace: if lone { 0u64 } else { pace }, face: if to_ground { face } else { 0u64 }, wait, by }))
+        treks.push(Trek { id: p.id, i: p.i, at: p.at, ends, by, legs: legs_of(land, p.at, turns), turns })
     }
+    // As long as the one takes who needs longest.
+    let whole = 0u64
+    for t in treks { whole = std.num.max<u64>(whole, t.legs * w.towns[town].groups[t.i].troops.stride()) }
+    let shut = if lone { Vec.filled<bool>(0u64, false) } else { w.shut(land) }
+    let gone: Vec<Passed> = []
+    for t in treks {
+        let g = w.towns[town].groups[t.i]
+        let mine = if t.legs == 0u64 { pace } else { std.num.clamp<u64>(whole / t.legs, g.troops.stride(), std.num.max<u64>(pace * DAWDLES / 4u64, g.troops.stride())) }
+        let wait = 0u64
+        if !lone {
+            let tiles = passes(land, shut, t.at, t.turns, mine, (g.troops.deep() + 1u64) * mine)
+            wait = waits(tiles, gone)
+            for one in tiles { gone.push(Passed { at: one.at + wait, ..one }) }
+        }
+        out.push((t.id, if to_ground { .Tile(t.ends.0, t.ends.1) } else { goal }, Keep { pace: if lone { 0u64 } else { mine }, face: if to_ground { face } else { 0u64 }, wait, by: t.by }))
+    }
+    out
+}
+
+priv fn legs_of(land: Land, at: (u64, u64), way: Vec<u64>) -> u64 {
+    let (from, far) = (at, 0u64)
+    for k in 0..way.len() {
+        let tile = way[way.len() - 1u64 - k]
+        let to = (tile % land.size, tile / land.size)
+        far += land.leg(from, to)
+        from = to
+    }
+    far
+}
+
+/// Where nobody walks: water, rock, and what is built.
+priv fn World.shut(w: World, land: Land) -> Vec<bool> {
+    let out = [!land.walkable(k % land.size, k / land.size) for k in 0u64..(land.size * land.size)]
+    for (x, y) in w.walls() { if x < land.size && y < land.size { out[y * land.size + x] = true } }
     out
 }
 
@@ -143,25 +222,30 @@ priv fn lines(mut all: Vec<Placed>) {
     // Riders go to both ends of the first line; alone, or with engines only, they are it.
     if riders == all.len() || first == 3u64 { for k in 0..all.len() { if all[k].line == RIDERS { all[k].line = 0u64 } }; riders = 0u64 }
     let out: Vec<Placed> = []
-    let ahead = 0i64
+    let (ahead, before) = (0i64, 0u64)
     for line in 0u64..=3u64 {
         let row: Vec<Placed> = [p for p in all if p.line == line]
         if row.len() == 0u64 { continue }
         row.sort_by({ a, b => a.right.cmp(b.right) })
         let flank: Vec<Placed> = if line == first && riders > 0u64 { [p for p in all if p.line == RIDERS] } else { [] }
         flank.sort_by({ a, b => a.right.cmp(b.right) })
-        if line == 3u64 && out.len() > 0u64 { ahead -= 1i64 }
         let from = 0u64
         while from < row.len() {
-            let many = std.num.min<u64>(ABREAST, row.len() - from)
             let whole: Vec<Placed> = []
             let left = if from == 0u64 { flank.len() / 2u64 } else { 0u64 }
             for k in 0..left { whole.push(flank[k]) }
-            for k in from..from + many { whole.push(row[k]) }
-            if from == 0u64 { for k in left..flank.len() { whole.push(flank[k]) } }
-            for k in 0..whole.len() { out.push(Placed { ahead, aside: (2i64 * k.to_i64() - (whole.len() - 1u64).to_i64()) * APART / 2i64, ..whole[k] }) }
-            from += many
-            ahead -= APART
+            let broad = 0u64
+            while from < row.len() && (broad == 0u64 || broad + row[from].wide <= BROAD) { broad += row[from].wide; whole.push(row[from]); from += 1u64 }
+            if out.len() == 0u64 { for k in left..flank.len() { whole.push(flank[k]) } }
+            // Each beside the last with nobody's shoulder in another's, then the middle of them all is the middle.
+            let sides: Vec<u64> = [0u64]
+            for k in 1..whole.len() { sides.push(sides[k - 1u64] + (whole[k - 1u64].wide + whole[k].wide + 1u64) / 2u64) }
+            let half = (sides[sides.len() - 1u64] / 2u64).to_i64()
+            let deep = 1u64
+            for p in whole { if p.line == line { deep = std.num.max<u64>(deep, p.deep) } }
+            if out.len() > 0u64 { ahead -= ((before + deep + 1u64) / 2u64).to_i64() }
+            before = deep
+            for k in 0..whole.len() { out.push(Placed { ahead, aside: sides[k].to_i64() - half, ..whole[k] }) }
         }
     }
     all = out
@@ -198,7 +282,8 @@ priv fn World.same_side(w: World, a: (u64, u64), b: (u64, u64)) -> bool {
 @derive(Copy)
 priv struct Passed { tile: u64, at: u64, long: u64 }
 
-priv fn passes(land: Land, at: (u64, u64), way: Vec<u64>, pace: u64, long: u64) -> Vec<Passed> {
+/// Only the tiles where there is no room for others beside them: on open ground nobody waits.
+priv fn passes(land: Land, shut: Vec<bool>, at: (u64, u64), way: Vec<u64>, pace: u64, long: u64) -> Vec<Passed> {
     let out: Vec<Passed> = Vec.with_capacity<Passed>(way.len())
     let from = at
     let secs = 0u64
@@ -208,9 +293,16 @@ priv fn passes(land: Land, at: (u64, u64), way: Vec<u64>, pace: u64, long: u64) 
         secs += land.leg(from, to) * pace / 10u64
         from = to
         // Where they set out they stand in each other's way as it is.
-        if k > 1u64 { out.push(Passed { tile, at: secs, long }) }
+        if k > 1u64 && tight(land, shut, to) { out.push(Passed { tile, at: secs, long }) }
     }
     out
+}
+
+/// Whether a tile lies in a gap: something is in the way on two sides of it that face each other.
+priv fn tight(land: Land, shut: Vec<bool>, at: (u64, u64)) -> bool {
+    if at.0 == 0u64 || at.1 == 0u64 || at.0 + 1u64 >= land.size || at.1 + 1u64 >= land.size { return true }
+    let k = at.1 * land.size + at.0
+    shut[k - 1u64] && shut[k + 1u64] || shut[k - land.size] && shut[k + land.size]
 }
 
 /// How long one has to wait so that it comes to no tile while another is still on it.

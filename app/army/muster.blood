@@ -1,0 +1,72 @@
+/// How many go when soldiers are sent: the one control for it on every card and sheet that sends them, and what it says
+/// of their chances.
+namespace realm
+
+/// The player's last choice, kept for the next time. `Usual` is what is sensible until there is one: half of those at
+/// home where half should win, else all of them.
+@derive(Copy, Eq)
+pub enum Share { Usual, Few, Half, All, Exact(rules.Troops) }
+
+/// Those at home who go at `goal` as things are chosen now.
+fn App.going(s: App, goal: rules.Goal) -> rules.Troops {
+    let home = s.town().garrison()
+    let all = home.total()
+    match s.sheets.muster {
+        .Usual => s.usual_going(home, goal)
+        .Few => home.taken((all + 3u64) / 4u64)
+        .Half => home.taken((all + 1u64) / 2u64)
+        .All => home
+        // Those chosen by hand who are still at home.
+        .Exact(t) => { let there = t.least(home); if there.total() == 0u64 { s.usual_going(home, goal) } else { there } }
+    }
+}
+
+priv fn App.usual_going(s: App, home: rules.Troops, goal: rules.Goal) -> rules.Troops {
+    let half = home.taken((home.total() + 1u64) / 2u64)
+    match s.world().would_fare(s.world().me, half, goal) { .Some(.Even) | .Some(.Loses) => home, _ => half }
+}
+
+priv fn chance_words(c: rules.Chance) -> str { match c { .Wins => "Should win", .Even => "Even fight", .Loses => "Too few" } }
+
+/// How many of those at home go, and how that looks; − and + about a slider; the usual shares; and each kind by
+/// itself where that was asked for. Nothing where nobody is at home. Returns who goes.
+fn App.muster_rows(s: App, mut v: ui.View<Msg>, e: vein.Env, goal: rules.Goal) -> rules.Troops {
+    let home = s.town().garrison()
+    let going = s.going(goal)
+    let (n, all) = (going.total(), home.total())
+    if all == 0u64 { return going }
+    let mixed = [u for u in rules.soldiery() if home.of(u) > 0u64].len() > 1u64
+    let each = mixed && s.folds.contains(.Kinds)
+    v.col("muster", ui.Box { w: .Fill, gap: e.space(.Near) }) { mut v =>
+        v.row("count", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            vein.span(mut v, e, "many", "$n of ${soldiers_words(all)}", .Headline, .Primary)
+            v.spacer("push", .Fill, .Fixed(1.0))
+            if s.world().would_fare(s.world().me, going, goal) is .Some(c) {
+                vein.span(mut v, e, "chance", chance_words(c), .Headline, match c { .Wins => .Green, .Even => .Orange, .Loses => .Red })
+            }
+        }
+        if all > 1u64 {
+            v.row("slide", ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
+                small_key(mut v, e, "less", "−", "One fewer", .Muster(.Exact(home.taken(n.saturating_sub(1u64)))), false, n <= 1u64)
+                v.col("line", ui.Box { w: .Fill }) { mut v =>
+                    vein.slider(mut v, e, "slider", "Soldiers to send", n.to_f32(), { x => .Muster(.Exact(home.taken((x + 0.5).to_u64()))) }, vein.Range { min: 1.0, max: all.to_f32(), step: 1.0 })
+                }
+                small_key(mut v, e, "more", "+", "One more", .Muster(.Exact(home.taken(n + 1u64))), false, n >= all)
+            }
+            let chosen = s.sheets.muster
+            v.row("shares", ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
+                card_key(mut v, e, Key { key: "few", words: "Few", said: "Send a few", tap: .Muster(.Few), strong: chosen == .Few })
+                card_key(mut v, e, Key { key: "half", words: "Half", said: "Send half", tap: .Muster(.Half), strong: chosen == .Half })
+                card_key(mut v, e, Key { key: "all", words: "All", said: "Send all of them", tap: .Muster(.All), strong: chosen == .All })
+                if mixed { card_key(mut v, e, Key { key: "kinds", words: "By kind", said: "Choose by kind", tap: .Fold(.Kinds), strong: each }) }
+            }
+        }
+        if !each { return }
+        for u in rules.soldiery() {
+            let have = home.of(u)
+            if have == 0u64 { continue }
+            vein.stepper(mut v, e, unit_name(u), "${unit_name(u)}: ${going.of(u)} of $have", going.of(u).to_i64(), { x => .Muster(.Exact(going.with(u, std.num.max<i64>(x, 0i64).to_u64()))) }, vein.StepSpec { min: 0i64, max: have.to_i64(), name: unit_name(u) })
+        }
+    }
+    going
+}

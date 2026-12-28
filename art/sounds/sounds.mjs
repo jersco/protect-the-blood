@@ -31,6 +31,7 @@ const read = async (file) => { const b = await run(['-i', file, '-ac', '1', '-ar
 /** One second-order filter over all of `x`. */
 function filter(x, [b0, b1, b2, a1, a2]) { const y = new Float32Array(x.length); let p = 0, q = 0; for (let i = 0; i < x.length; i++) { const v = x[i], w = b0 * v + p; p = b1 * v - a1 * w + q; q = b2 * v - a2 * w; y[i] = w } return y }
 function highpass(hz) { const w = 2 * Math.PI * hz / RATE, c = Math.cos(w), a = Math.sin(w) / Math.SQRT2, n = 1 + a; return [(1 + c) / 2 / n, -(1 + c) / n, (1 + c) / 2 / n, (-2 * c) / n, (1 - a) / n] }
+function lowpass(hz) { const w = 2 * Math.PI * hz / RATE, c = Math.cos(w), a = Math.sin(w) / Math.SQRT2, n = 1 + a; return [(1 - c) / 2 / n, (1 - c) / n, (1 - c) / 2 / n, (-2 * c) / n, (1 - a) / n] }
 /** As ears weigh it: the low end counts little, what is over 1.5 kHz a little more (after BS.1770). */
 const weighed = (x) => { const low = filter(filter(x, highpass(60)), highpass(150)), high = filter(low, highpass(1500)); return low.map((v, i) => v + 0.45 * high[i]) }
 const top = (x) => db(x.reduce((m, v) => Math.max(m, Math.abs(v)), 0))
@@ -66,7 +67,7 @@ function piece(x, secs, over) {
 /** Louder by `gain`; what would go over the `ceiling` (dB) is bent, not cut. */
 function louder(x, gain, ceiling) { const top = amp(ceiling), knee = top * 0.6; return x.map((v) => { const a = Math.abs(v * gain); return a <= knee ? v * gain : Math.sign(v) * (knee + (top - knee) * Math.tanh((a - knee) / (top - knee))) }) }
 
-const lines = readFileSync(join(here, 'list.txt'), 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('#')).map((l) => { const [name, way, from, many, secs, loud, kbps] = l.trim().split(/\s+/); return { name, way, from: from.split('|'), many: +many, secs: +secs, loud: +loud, kbps: +kbps } })
+const lines = readFileSync(join(here, 'list.txt'), 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('#')).map((l) => { const [name, way, from, many, secs, loud, kbps, dull] = l.trim().split(/\s+/); return { name, way, from: from.split('|'), many: +many, secs: +secs, loud: +loud, kbps: +kbps, dull: +(dull ?? 0) } })
 const has = new Map(JSON.parse(readFileSync(join(pack, 'manifest.json'), 'utf8')).sounds.map((s) => [s.name, s.files]))
 const wav = (f) => { const w = join(pack, f.replace(/\.ogg$/, '.wav')); return existsSync(w) ? w : join(pack, f) }
 mkdirSync(out, { recursive: true })
@@ -85,7 +86,7 @@ async function make(l) {
   let long = 0, size = 0
   const peaks = [], louds = []
   for (const [k, file] of files.entries()) {
-    const raw = filter(await read(wav(file)), highpass(38))
+    const full = filter(await read(wav(file)), highpass(38)), raw = l.dull ? filter(filter(full, lowpass(l.dull)), lowpass(l.dull)) : full
     const cut = l.way === 'hit' ? trimmed(raw, l.secs) : l.way === 'blow' ? trimmed(raw, l.secs, -9) : piece(l.way === 'flow' ? trimmed(raw, l.secs + 1) : raw, l.secs, OVER[l.way])
     const now = l.way === 'bed' ? strength(weighed(cut), 0, cut.length) : loudest(weighed(cut), 0.1)
     const gain = amp((l.way === 'bed' ? BED : LOUD) + l.loud) / Math.max(now, 1e-6), to = join(out, `${l.name}-${k + 1}.m4a`)

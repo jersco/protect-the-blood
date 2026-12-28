@@ -8,6 +8,7 @@ physical sound models; nothing is a recording. This folder brings it into the ga
 `PACK` is the folder with Sinew's `manifest.json` and its sounds. Needs node and ffmpeg; all of it takes some seconds.
 
 - `list.txt` says what each noise is made of, how many variations are taken, how long, how loud and how large it may be.
+  Of several names the first that the pack has is taken: softer sounds are asked for before they are there.
 - The files go into `assets/sounds`, mono AAC: cut to the moment they are heard, and all as loud as each other but for
   what the list adds.
 - `app/sound/noises.gen.blood` is written with them: how many there are and how long. What the pack does not have yet is

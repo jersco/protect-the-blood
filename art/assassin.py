@@ -1,6 +1,7 @@
-"""The assassin: a deep hood, a cloak torn into ribbons, a close suit of dark leather, a red scarf and two curved knives."""
+"""The assassin: a deep hood, a cloak torn into ribbons, a close suit of dark leather with plates of
+black iron on it, a red scarf and two curved knives."""
 import sys
-from paints import *
+from plates import *
 
 HIP, CHEST, HEAD, ARM_L, FORE_L, HAND_L, ARM_R, FORE_R, HAND_R, LEG_L, SHIN_L, FOOT_L, LEG_R, SHIN_R, FOOT_R = range(15); CLOTH = 19
 OTHER = np.array([0, 1, 2, 6, 7, 8, 3, 4, 5, 12, 13, 14, 9, 10, 11, 15, 16, 17, 18, 19], float)
@@ -41,7 +42,7 @@ def strap(y0, sway, ph, wd, out, name, paint, dens=1.4, n=24):
 strap(1.225, .150, .3, .024, .006, 'bandolier', leather(TAN, rims=(.12, .88)))
 strap(1.035, .006, 0, .030, .008, 'belt', leather(TAN, rims=(.12, .88)))
 def buckle(p, n_, w, name, bone=HIP):
-    d = unit(n_); m.add(tube([(p, w, w, d), (p + d * .016, w, w, d), (p + d * .019, w * .72, w * .72, d), (p + d * .010, w * .62, w * .62, d)], 4, side=X, power=6, turn=np.pi / 4), one(bone), steel(base=rgb(88, 88, 96), gold=False), 2.2, name=name, key='buckle', crease=20)
+    d = unit(n_); m.add(tube([(p, w, w, d), (p + d * .016, w, w, d), (p + d * .019, w * .72, w * .72, d), (p + d * .010, w * .62, w * .62, d)], 4, side=X, power=6, turn=np.pi / 4), one(bone), iron(), 2.2, name=name, key='buckle', crease=20)
 buckle(V(0, 1.035, .088), Z, .019, 'buckle')
 # Throwing knives in the bandolier.
 for k, a in enumerate((-.62, -.36, -.10)):
@@ -101,6 +102,13 @@ def bracer(c):
     return col, L, g, s
 m.add(tube([(elbow + d2 * .050, .038, .040), (elbow + d2 * .046, .0425, .0445), (elbow + d2 * .08, .0445, .0465), (elbow + d2 * .14, .043, .045), (elbow + d2 * .205, .037, .040), (elbow + d2 * .236, .037, .040), (elbow + d2 * .241, .032, .035)], 10, power=2.15), one(FORE_L), bracer, 1.6, mirror=True, name='bracer', crease=24)
 at = lambda a, o, f: wrist + ax * a + up_ * o + fw * f
+# Iron on the lean limbs: thorns down the outside of the forearm, a jagged plate on the shin, one with a point on the knee.
+for t in (.095, .140, .185):
+    m.add(thorn(elbow + d2 * t + up_ * .034, elbow + d2 * (t - .045) + up_ * (.098 - .12 * t), .011), one(FORE_L), iron(), 1.2, mirror=True, name='thorn', key='thorn', crease=26)
+shin = np.radians(np.linspace(-80, 80, 7)); half = lambda y, r, z: np.array([V(.084 + np.sin(b) * r, y, z + np.cos(b) * r * 1.12) for b in shin])
+m.add(gnawed([half(.462, .058, .012), half(.420, .066, .008), half(.330, .062, -.004), half(.190, .049, -.010)], (0,), .050, Y, 31), one(SHIN_L), iron(rivets=((.4, 5),)), 1.2, mirror=True, round_=False, flip=True, name='shin', crease=28)
+m.add(gnawed([half(.590, .040, .022), half(.560, .062, .024), half(.520, .064, .026), half(.488, .052, .020)], (0, 3), .022, V(0, 1, .3), 33), lambda i, j, p: (LEG_L, SHIN_L, .5), iron(), 1.2, mirror=True, round_=False, flip=True, name='knee', crease=28)
+m.add(thorn(V(.084, .545, .086), V(.090, .590, .160), .015), lambda i, j, p: (LEG_L, SHIN_L, .5), iron(), 1.2, mirror=True, name='thorn', crease=26)
 GRIP = at(.086, -.020, 0); GLOVE = rgb(38, 30, 32)
 palm = lambda a, w, t, o: (at(a, o, 0), w, t, ax)
 m.add(tube([palm(-.02, .036, .032, 0), palm(.01, .040, .029, .003), palm(.05, .050, .026, .006), palm(.083, .051, .024, .008), palm(.094, .046, .017, .006)], 8, side=fw, power=3.2, turn=np.pi / 8), one(HAND_L), leather(GLOVE, stitch=(.45,)), 1.6, mirror=True, name='palm', crease=30)
@@ -117,16 +125,16 @@ m.add(tube([(q[0], .0155, .0155), (q[1], .0152, .0150), (q[2], .0135, .0130), (q
 def edge_(c):
     P = c['P']; u, v = c['u'], c['v']; s = fbm(P * 40, 91); L = .62 + .5 * s; col = np.broadcast_to(rgb(74, 78, 90), P.shape) * 1.0
     # Ground bright along the cutting edge, dark and etched toward the back.
-    k = step(.16, .06, np.abs(u - .5)); L = mix(L * mix(.62, 1, step(.5, .15, np.abs(u - .5) )), 1.5, k); etch = bands(np.abs(np.sin(c['t'] * 150 + 3 * np.sin(u * 12))), 1, .3) * step(.30, .36, np.abs(u - .5)) * step(.75, .55, v); L = L * (1 - .5 * etch)
-    red = step(.50, .62, v * .75 + .55 * (fbm(P * V(30, 30, 30), 97) - .5) + .10) * step(.95, .5, 0 * v); col = mix(col, np.broadcast_to(rgb(120, 6, 10), P.shape), red[..., None] * .92); L = mix(L, .55 + .5 * s, red); return col, L, np.full(L.shape, .96), np.broadcast_to(rgb(232, 242, 255), P.shape) * 1.0
+    k = step(.16, .06, np.abs(u - .5)); L = mix(L * mix(.62, 1, step(.5, .15, np.abs(u - .5) )), 1.5, k); nick = (k > .5) & (fbm(P * 42, 95) > .62); etch = bands(np.abs(np.sin(c['t'] * 150 + 3 * np.sin(u * 12))), 1, .3) * step(.30, .36, np.abs(u - .5)) * step(.75, .55, v); L = L * (1 - .5 * etch)
+    red = step(.50, .62, v * .75 + .55 * (fbm(P * V(30, 30, 30), 97) - .5) + .10) * step(.95, .5, 0 * v); col = mix(col, np.broadcast_to(rgb(120, 6, 10), P.shape), red[..., None] * .92); L = mix(L, .55 + .5 * s, red); return col, L, np.where(nick, -1.0, .96), np.broadcast_to(rgb(232, 242, 255), P.shape) * 1.0
 bl = []
 for t in np.linspace(0, 1, 9):
     ang_ = t * 1.05; R_ = .44; c0 = GRIP + fw * (.075 + R_ * np.sin(ang_)) + ax * (-R_ * (1 - np.cos(ang_))) ; di = fw * np.cos(ang_) - ax * np.sin(ang_); w = np.interp(t, (0, .1, .45, .8, 1), (.015, .024, .027, .021, .001)); bl.append((c0, w, np.interp(t, (0, 1), (.0060, .0015)), di))
 m.add(tube(bl, 6, side=ax, power=1.2, turn=np.pi / 2), one(HAND_L), edge_, 1.7, mirror=True, name='blade', crease=16)
 sw = lambda z, w, t: (GRIP + fw * z, w, t, fw)
-m.add(tube([(GRIP + fw * .066 + ax * a, w, w * .7, ax) for a, w in ((-.050, .006), (-.040, .011), (0, .015), (.040, .011), (.050, .006))], 6, side=fw), one(HAND_L), steel(base=rgb(88, 88, 96), gold=False), 1.6, mirror=True, name='guard', crease=30)
+m.add(tube([(GRIP + fw * .066 + ax * a, w, w * .7, ax) for a, w in ((-.050, .006), (-.040, .011), (0, .015), (.040, .011), (.050, .006))], 6, side=fw), one(HAND_L), iron(), 1.6, mirror=True, name='guard', crease=30)
 m.add(tube([sw(-.085, .012, .012), sw(-.03, .0148, .0148), sw(.02, .0142, .0142), sw(.062, .0130, .0130)], 6, side=ax), one(HAND_L), leather(rgb(70, 24, 24), rims=(.2, .35, .5, .65, .8)), 1.3, mirror=True, name='grip')
-m.add(tube([sw(-.108, .006, .006), sw(-.102, .016, .015), sw(-.090, .018, .017), sw(-.080, .012, .012)], 6, side=ax), one(HAND_L), steel(base=rgb(88, 88, 96), gold=False), 1.5, mirror=True, name='pommel', crease=25)
+m.add(tube([sw(-.108, .006, .006), sw(-.102, .016, .015), sw(-.090, .018, .017), sw(-.080, .012, .012)], 6, side=ax), one(HAND_L), iron(), 1.5, mirror=True, name='pommel', crease=25)
 
 # --- head: what the hood and the scarf leave of a face
 hy, hz = 1.545, -.005; SKIN = rgb(186, 128, 98)
@@ -181,6 +189,11 @@ def mantle(rows, n, jag, seed, name, k):
     def bones(i, j, p): s_ = ARM_L if p[0] > 0 else ARM_R; return (CHEST, s_, float(k * step(.12, .26, abs(p[0])) * step(1.50, 1.38, p[1])))
     m.add(np.array(g), bones, cl, 1.15, round_=True, name=name, crease=50, edge=.9)
 mantle([(1.520, .082, .090, -.008), (1.496, .120, .108, -.012), (1.462, .172, .124, -.014), (1.405, .206, .142, -.018), (1.325, .216, .160, -.022)], 24, .085, 4, 'mantle', .55)
+# On the shoulders, over the mantle: two small jagged plates, and claws that bend up from them.
+for i, (y, reach, lift) in enumerate(((1.462, .150, .045), (1.425, .165, .010))):
+    m.add(flare(V(.120, y, -.014), X, Z, reach, .95, 1.25, .060, lift, .034, 41 + i, 7, .008), lambda i, j, p: (CHEST, ARM_L, .45), iron(), 1.3, mirror=True, name='plate', crease=26)
+for z, up in ((.045, .095), (-.030, .130), (-.095, .090)):
+    m.add(claw([V(.205, 1.445, z), V(.245, 1.470 + up * .3, z * 1.2), V(.250, 1.460 + up, z * 1.3)], .015, 5), lambda i, j, p: (CHEST, ARM_L, .45), iron(), 1.2, mirror=True, name='claw', key='claw', crease=30)
 RAG = 170    # a strip's corner says how far aside of its middle it lies, in millimetres from this
 LONG = 3.0   # what a whole turn of the cloth's own number is in metres (figures.wgsl, CLOTH_LONG)
 def rag(base, seed, holes=1.0):

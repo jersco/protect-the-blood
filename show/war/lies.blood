@@ -1,0 +1,105 @@
+/// What stops those who are thrown, and what they come to lie on: the houses and walls that stand (`osmosis.Solid`), and the
+/// dead and the rubble that lie there already (`osmosis.Heap`). It is only seen: the rules ask nobody where a body lies.
+namespace realm.show
+
+/// How thick a wall of stone and a palisade with its walk are, in tiles.
+priv const STONE_THICK: f32 = 0.92
+priv const WOOD_THICK: f32 = 0.70
+/// Who is higher than this, in metres, does not lie on the ground.
+priv const OFF_GROUND: f32 = 0.45
+
+/// What stands and what lies there now.
+struct Underfoot { solids: Vec<osmosis.Solid> = [], heap: osmosis.Heap = osmosis.Heap {} }
+
+/// How high it stops anybody, in metres: up to the walk of a wall, and up to the eaves of a house, whose roof slopes.
+/// Nothing does over fields, trees and stalls.
+priv fn Battered.stops_to(b: Battered) -> f32 {
+    let left = 1.0 - 0.6 * seen_gone(b.gone)
+    match b.what {
+        .Wall(_) => (if b.stone() { STONE_WALK } else { WOOD_WALK }) / POINTS_M * left
+        .House(h, _) => match h.kind { .Farm | .Orchard | .Market => 0.0, _ => b.high * HIGH_M * 0.5 * left }
+    }
+}
+
+/// All that stands, as few boxes: sections of wall that go on in a line and are as high are one.
+fn solids_of(stood: Vec<Battered>) -> Vec<osmosis.Solid> {
+    let out: Vec<osmosis.Solid> = []
+    let walls: std.Map<u64, u64> = std.Map.new()
+    for i in 0..stood.len() { if stood[i].what is .Wall(_) { walls.insert(place_key(stood[i].x, stood[i].y), i) } }
+    for b in stood {
+        let high = b.stops_to()
+        if high <= 0.0 { continue }
+        if b.what is .House(_, _) {
+            out.push(osmosis.Solid { at: osmosis.Vec3.new(b.x * TILE_M, b.y * TILE_M, high * 0.5), half: osmosis.Vec3.new(b.half_x * TILE_M, b.half_y * TILE_M, high * 0.5) })
+            continue
+        }
+        let thick = (if b.stone() { STONE_THICK } else { WOOD_THICK }) * TILE_M
+        let alone = true
+        for (dx, dy) in [(1.0f32, 0.0f32), (0.0, 1.0)] {
+            let on = as_high(stood, walls, b.x + dx, b.y + dy, high)
+            let from = as_high(stood, walls, b.x - dx, b.y - dy, high)
+            if on || from { alone = false }
+            if from || !on { continue }
+            let far = 1.0f32
+            while as_high(stood, walls, b.x + dx * (far + 1.0), b.y + dy * (far + 1.0), high) { far += 1.0 }
+            // Half a tile on at either end, up to where the next begins.
+            out.push(osmosis.Solid.between(osmosis.Vec3.new((b.x - dx * 0.5) * TILE_M, (b.y - dy * 0.5) * TILE_M, 0.0), osmosis.Vec3.new((b.x + dx * (far + 0.5)) * TILE_M, (b.y + dy * (far + 0.5)) * TILE_M, 0.0), thick, high))
+        }
+        if alone { out.push(osmosis.Solid { at: osmosis.Vec3.new(b.x * TILE_M, b.y * TILE_M, high * 0.5), half: osmosis.Vec3.new(0.5 * TILE_M, 0.5 * TILE_M, high * 0.5) }) }
+    }
+    out
+}
+priv fn place_key(x: f32, y: f32) -> u64 { (y + 0.5).to_u64() << 32u64 | (x + 0.5).to_u64() }
+/// Whether there is a section of wall there that is about as high.
+priv fn as_high(stood: Vec<Battered>, walls: std.Map<u64, u64>, x: f32, y: f32, high: f32) -> bool {
+    if x < 0.0 || y < 0.0 { return false }
+    let .Some(i) = walls.get_cloned(place_key(x, y)) else { return false }
+    std.f32.abs(stood[i].stops_to() - high) < 0.1
+}
+
+/// Whether it lies up on a wall or a house.
+priv fn on_top(solids: Vec<osmosis.Solid>, p: osmosis.Vec3) -> bool {
+    for s in solids {
+        let (dx, dy) = (std.f32.abs(p.x - s.at.x), std.f32.abs(p.y - s.at.y))
+        let (hx, hy) = if s.along.x > 0.5 { (s.half.x, s.half.y) } else { (s.half.y, s.half.x) }
+        if dx < hx + 0.3 && dy < hy + 0.3 && p.z > s.at.z + s.half.z - 0.1 { return true }
+    }
+    false
+}
+priv fn as_before(a: Vec<osmosis.Solid>, b: Vec<osmosis.Solid>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].at.sub(b[i].at).length() + a[i].half.sub(b[i].half).length() > 0.01 { return false } }
+    true
+}
+
+/// Something may stand there no more, or something new does: then who lay up on it falls on.
+fn Field.stands_anew(mut s: Field) {
+    let now = solids_of(s.stood)
+    if as_before(now, s.under.solids) { return }
+    s.under.solids = move now
+    for n in 0..s.fallen.len() {
+        let body = std.mem.replace(mut s.fallen[n].doll, .None)
+        if body is .Some(d) { let doll = d.clone(); if doll.rests && doll.at[2u64].z > OFF_GROUND { doll.wake() }; s.fallen[n].doll = .Some(move doll) }
+    }
+    for n in 0..s.gore.litter.all.len() { if s.gore.litter.all[n].lies && s.gore.litter.all[n].at.z > OFF_GROUND { s.gore.litter.all[n].lies = false } }
+}
+
+/// Lays the heap anew when somebody has come to lie, is gone or flies up again: first those who lay there first, so that whoever
+/// lay on one who is gone is let down.
+fn Field.heaps_up(mut s: Field, clock: f64) {
+    let many = 0u64
+    for f in s.fallen { if f.doll is .Some(d) && d.rests { many = many * 31u64 % 1000003u64 + f.who.is.key % 997u64 + 1u64 } }
+    for r in s.ruins { many = many * 31u64 % 1000003u64 + r.lie(clock) }
+    if many == s.heaped { return }
+    s.heaped = many
+    s.under.heap.clear()
+    for n in 0..s.ruins.len() { s.ruins[n].lays(mut s.under.heap, clock) }
+    for n in 0..s.fallen.len() {
+        let body = std.mem.replace(mut s.fallen[n].doll, .None)
+        if body is .Some(d) {
+            let doll = d.clone()
+            if doll.rests && !on_top(s.under.solids, doll.at[2u64]) { if s.under.heap.lets_down(doll, s.make) { doll.wake() } else { s.under.heap.lay_doll(doll, s.make) } }
+            s.fallen[n].doll = .Some(move doll)
+        }
+    }
+}

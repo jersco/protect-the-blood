@@ -8,7 +8,7 @@ Rules only. **No screen shows any of it yet.** Design: `KING.md`; its shape: `CO
 - `king.blood` where a king is, guard, wound, death, flight, riding. `court.blood` the one order `.Court(Deed)`.
 - `rooms.blood` the insides of houses (data). `shadow.blood` the assassin, signs. `odds.blood` what a try comes to.
 - `moon.blood` winter, full moon, shrine gifts, crown hill, chronicle. `view.blood` what one player may know.
-- `temper.blood` the neighbours' characters. `stakes.blood` **every number**. `measure/main.blood` balance games.
+- `temper.blood` the neighbours' characters. `stakes.blood` **every number**. Balance: trials.md.
 - Tests: `king_tests`, `shadow_tests`, `moon_tests`, `temper_tests`.
 
 ## What a screen calls
@@ -44,15 +44,7 @@ Full moons days 6,12,17,21,25,28,31,33,35,37,39, one night, a 6-tile square per 
 Two kings left after day 30 are called to the crown hill; a day before the end all are. One comes back. Who stays
 away lives and cannot win.
 
-## How to run the balance games
-On a machine with `vein` done once (it fetches the compiler), from this folder:
-
-    ./.toolchain/blood-0.0.23/blood run --release measure -- 500 4      # worlds, maps
-
-500 worlds take about a minute on 4 cores; 3000 about six. On GitHub:
-a run on GitHub
-(git add first: only what git knows is sent). To find why a number is off, add counters to World for a run and
-take them out again: that is how the double was found to be swallowing blows.
+The numbers below were measured by an older program, before kings were searched for house by house; trials.md has today's.
 
 ## What 3000 realms of ten neighbours gave
 Wins by starting place 9-11% (wanted 5-17). Kings dying by assassin 66% (33-67), army 10, hill 24. Assassins failing at

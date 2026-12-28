@@ -19,8 +19,8 @@ fantasy. Everything below that is ours, to be tried and tuned. Where [PLAN.md](P
 - He may **ride with an army**: his men fight a fifth better, and he can be killed there. Moving him takes time, and he
   can be seen on the road.
 - He has a **guard** you train and feed. They stand where he is. A big guard round a small house gives him away.
-- **No king dies from nothing.** An army that breaks in wounds him first; he may flee by night to another house or to a
-  friend's castle, if a road is open. An assassin has to beat him in a fight, and leaves a sign half a day before it. A
+- **No king dies from nothing.** An army that breaks in has to find him: it searches the hall, then the houses a guard gives
+  away, one for every two soldiers who are left. Found, he is wounded first, and gets away to another house if there is one. An assassin has to beat him in a fight, and leaves a sign half a day before it. A
   wound heals in two days: until then he cannot ride, and comes to a fight with half his strength.
 
 ## The assassin

@@ -49,7 +49,21 @@ pub struct Horde {
     pub folk: u64 = 0
     pub gore: u64 = 0
     pub scattered: bool = false
+    /// Whether it got what it came for.
+    pub sated: bool = false
+    /// How strong each of them is, in hundredths of a common one: the bolder the wilds the more.
+    pub fierce: u64 = 100
 }
+
+/// How fierce werewolves have to be to climb a wall instead of beating on it.
+priv const CLIMBS: u64 = 130u64
+
+/// Whether no wall holds them up.
+pub fn Horde.climbs(h: Horde) -> bool { h.beast == .Wolf && h.fierce >= CLIMBS && h.mood == .Comes }
+
+/// What it takes to fell one of them, and what one deals in a round.
+priv fn Horde.life(h: Horde) -> u64 { h.beast.life() * h.fierce / 100u64 }
+priv fn Horde.deals(h: Horde) -> u64 { h.beast.deals() * h.fierce / 100u64 }
 
 /// The hour at which they set out, and the hour they are gone by.
 pub const DUSK: u64 = 19u64
@@ -60,7 +74,7 @@ priv const BOUTS: u64 = 150u64
 /// Into how many rounds what a side deals in a whole round of a war is spread: a fight is long enough to be seen and helped.
 priv const BLOWS: u64 = 44u64
 /// How far a lair may be for those in it to come, in tiles as a square is measured.
-priv const ROAMS: u64 = 80u64
+const ROAMS: u64 = 80u64
 /// How near soldiers must be to be in it, in the open.
 const CLOSE: u64 = 2u64
 /// How near the hall they come if nobody stops them.
@@ -68,28 +82,21 @@ priv const HEARTH: u64 = 4u64
 /// From how many on they come in two parts, and from which night.
 priv const PARTS: u64 = 6u64
 priv const PARTED: u64 = 2u64
+/// How much stronger each of them is for every step the wilds have grown bolder, in hundredths.
+priv const FIERCER: u64 = 8u64
 /// How often on their way they look about for something better, in tiles, and from how near the wall on.
 priv const PONDER: u64 = 4u64
 priv const SEES: u64 = 12u64
 /// How near the hall those at home meet them, where no wall stands.
 const MEET: u64 = 7u64
 /// The most who come at once.
-pub const HORDE_MOST: u64 = 16u64
+pub const HORDE_MOST: u64 = 30u64
 
 /// What it takes to fell one, and what one deals in a round.
 priv fn Beast.life(b: Beast) -> u64 { match b { .Wolf => 60u64, .Outlaw => 50u64, .Dead => 75u64, .Troll => 520u64 } }
 priv fn Beast.deals(b: Beast) -> u64 { match b { .Wolf => 6u64, .Outlaw => 5u64, .Dead => 5u64, .Troll => 34u64 } }
 /// Seconds to a tile on open land.
 priv fn Beast.pace(b: Beast) -> u64 { match b { .Wolf => PACE * 32u64 / 100u64, .Outlaw => PACE * 55u64 / 100u64, .Dead => PACE * 75u64 / 100u64, .Troll => PACE * 60u64 / 100u64 } }
-
-/// How many set out against a town on a night, counted from its first: more each night, and no more than a town of its size
-/// is worth. Under a full moon it is the wolves where any live, and half as many again.
-pub fn horde_size(b: Beast, night: u64, people: u64, moon: bool) -> u64 {
-    let n = std.num.min<u64>(2u64 + night, 2u64 + people / 6u64)
-    let n = if moon { n * 3u64 / 2u64 + 1u64 } else { n }
-    if b == .Troll { return 1u64 + n / 9u64 }
-    std.num.min<u64>(if b == .Dead { n + 1u64 } else { n }, HORDE_MOST)
-}
 
 pub fn World.horde_at(w: World, id: u64) -> Option<u64> {
     for k in 0..w.hordes.len() { if w.hordes[k].id == id { return .Some(k) } }
@@ -100,6 +107,13 @@ pub fn World.horde_at(w: World, id: u64) -> Option<u64> {
 pub fn World.lair_empty(w: World, lair: u64) -> bool {
     for h in w.hordes { if h.lair == lair && h.mood != .Den { return true } }
     false
+}
+
+/// How many are at a lair now: who lives there, or two in three of those who gather there to come for a town at dusk.
+pub fn World.at_lair(w: World, lair: u64) -> u64 {
+    let many = w.lairs[lair].many
+    for t in w.towns { for o in t.omens { if o.lair == lair { many = std.num.max<u64>(many, (o.many * 2u64 + 2u64) / 3u64) } } }
+    many
 }
 
 /// The next dusk after the last one there was.
@@ -117,10 +131,45 @@ fn World.horde_due(w: World) -> Option<(u64, u64)> {
     best
 }
 
-/// Dusk: against every town of a person one horde sets out.
+/// Dusk: those who were foretold set out.
 fn World.nightfall(mut w: World, land: Land) {
     w.dusk = w.now
-    for t in 0..w.towns.len() { if !w.towns[t].bot && w.crowned(t) && !w.under_truce(t) { let _ = w.stir(land, t) } }
+    for t in 0..w.towns.len() { if !w.towns[t].bot && w.crowned(t) && !w.under_truce(t) { w.come_true(land, t) } }
+    for t in 0..w.towns.len() { w.towns[t].omens = [] }
+}
+
+/// The nearest wolves who can smell somebody who was bitten, and have nothing else in mind tonight.
+priv fn World.scented(w: World, town: u64) -> Option<u64> {
+    let least = 0xFFFFFFFFu64
+    let best: Option<u64> = .None
+    for k in 0..w.lairs.len() {
+        let l = w.lairs[k]
+        let far = w.towns[town].steps(l.tx, l.ty)
+        let busy = for o in w.towns[town].omens { if o.lair == k { break true } } else { false }
+        if busy || l.beast != .Wolf || !l.lives(w.now) || w.lair_empty(k) || far >= least { continue }
+        least = far
+        best = .Some(k)
+    }
+    best
+}
+
+/// Every lair that was foretold for a town sends its own, unless it has been cleared since.
+priv fn World.come_true(mut w: World, land: Land, town: u64) -> bool {
+    let any = false
+    if w.towns[town].scent > 0u64 {
+        if w.scented(town) is .Some(lair) { w.towns[town].omens.push(Band { lair, beast: .Wolf, many: w.towns[town].scent }) }
+        w.towns[town].scent = 0u64
+    }
+    for o in w.towns[town].omens.clone() {
+        if o.lair >= w.lairs.len() || !w.lairs[o.lair].lives(w.now) || w.lair_empty(o.lair) { continue }
+        // Who has the wits for it sends a third ahead to another side.
+        let few = if o.many >= PARTS && w.now / DAY >= PARTED && o.beast.fear() > 0u64 { o.many / 3u64 } else { 0u64 }
+        let .Some(prey) = w.sets_out(land, town, o.lair, o.many - few, .None) else { continue }
+        if few > 0u64 { let _ = w.sets_out(land, town, o.lair, few, .Some(prey)) }
+        w.tell(town, .Stalked(o.beast, o.many))
+        any = true
+    }
+    any
 }
 
 /// A horde that comes for a town under a truce goes for another town of a person, or turns home.
@@ -151,42 +200,15 @@ fn World.send_hordes_off(mut w: World, land: Land, town: u64) {
     }
 }
 
-/// Those of a lair near a town set out for it. Which it is changes from night to night; answers whether any did.
+/// Those who would come for a town tonight set out for it now; answers whether any did.
 pub fn World.stir(mut w: World, land: Land, town: u64) -> bool {
     if w.under_truce(town) {
-        let other: Option<u64> = .None
-        for t in 0..w.towns.len() {
-            if t == town || w.towns[t].bot || !w.crowned(t) || w.under_truce(t) { continue }
-            if other is .None { other = .Some(t) }
-        }
-        let .Some(t) = other else { return false }
-        return w.stir(land, t)
+        for t in 0..w.towns.len() { if t != town && !w.towns[t].bot && w.crowned(t) && !w.under_truce(t) { return w.stir(land, t) } }
+        return false
     }
-    let night = w.now / DAY
-    let moon = moon_up(w.now + 4u64 * HOUR)
     for h in w.hordes { if h.town == town && (h.mood == .Comes || h.mood == .Goes) { return false } }
-    let near: Vec<(u64, u64)> = []
-    for k in 0..w.lairs.len() {
-        let l = w.lairs[k]
-        let far = w.towns[town].steps(l.tx, l.ty)
-        if !l.lives(w.now) || far > ROAMS || w.lair_empty(k) || l.beast == .Troll && night < 4u64 { continue }
-        // The nearest are the likeliest, and the first to come are wolves, as under a full moon.
-        let odd = mix(w.chance() + night * 31u64, k, 97u64) % 40u64
-        near.push((far + odd + (if (moon || night == 0u64) && l.beast != .Wolf { 500u64 } else { 0u64 }), k))
-    }
-    near.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
-    for i in 0..std.num.min<u64>(near.len(), 4u64) {
-        let k = near[i].1
-        let l = w.lairs[k]
-        let many = horde_size(l.beast, night, w.towns[town].people() + w.towns[town].armed(), moon)
-        // Who has the wits for it sends a third ahead to another side.
-        let few = if many >= PARTS && night >= PARTED && l.beast.fear() > 0u64 { many / 3u64 } else { 0u64 }
-        let .Some(prey) = w.sets_out(land, town, k, many - few, .None) else { continue }
-        if few > 0u64 { let _ = w.sets_out(land, town, k, few, .Some(prey)) }
-        w.tell(town, .Stalked(l.beast, many))
-        return true
-    }
-    false
+    w.towns[town].omens = w.brews(town)
+    w.come_true(land, town)
 }
 
 /// So many of a kind set out at once from the nearest lair there is a way from: only for trying things out.
@@ -211,7 +233,7 @@ priv fn World.sets_out(mut w: World, land: Land, town: u64, lair: u64, many: u64
     let way = w.way_in(land, raid, w.before(land, town, prey))
     if way.len() == 0u64 { return .None }
     w.hordes_made += 1u64
-    w.hordes.push(Horde { id: w.hordes_made, beast: l.beast, many, came: many, lair, town, mood: .Comes, tx: l.tx, ty: l.ty, way, prey: .Some(prey), apart })
+    w.hordes.push(Horde { id: w.hordes_made, beast: l.beast, many, came: many, lair, town, mood: .Comes, tx: l.tx, ty: l.ty, way, prey: .Some(prey), apart, fierce: 100u64 + FIERCER * w.towns[town].bold })
     let at = w.hordes.len() - 1u64
     w.stride_on(land, at)
     .Some(prey)
@@ -302,7 +324,7 @@ pub fn World.field(w: World, land: Land, k: u64) -> Option<(u64, u64, bool)> {
         if w.towns[h.town].steps(at.0, at.1) <= MEET || i + 1u64 == n { return .Some((at.0, at.1, false)) }
         let tile = h.way[n - 1u64 - i]
         let to = (tile % land.size, tile / land.size)
-        if w.barred(h.town, to) { return .Some((at.0, at.1, true)) }
+        if !h.climbs() && w.barred(h.town, to) { return .Some((at.0, at.1, true)) }
         at = to
     }
     .None
@@ -361,7 +383,7 @@ priv fn World.looks_about(mut w: World, land: Land, k: u64) {
     if hour >= COCKCROW && hour < 12u64 { w.slinks_off(land, k); return }
     if n > 0u64 {
         let tile = w.hordes[k].way[n - 1u64]
-        if w.barred(town, (tile % land.size, tile / land.size)) { w.falls_to(k, true); return }
+        if !w.hordes[k].climbs() && w.barred(town, (tile % land.size, tile / land.size)) { w.falls_to(k, true); return }
     }
     if w.hordes[k].prey is .Some(_) { if n == 0u64 { w.falls_to(k, false) } else if !w.thinks_again(land, k) { w.stride_on(land, k) }; return }
     if n == 0u64 || there <= HEARTH {
@@ -422,7 +444,7 @@ priv fn World.gnaw(mut w: World, land: Land, k: u64, at: (u64, u64)) {
     if w.towns[town].finished_at(at.0, at.1) is .Some(i) {
         gone = false
         kind = .Some(w.towns[town].buildings[i].kind)
-        if w.batter(land, town, i, w.hordes[k].many * w.hordes[k].beast.deals()) is .Some(kind) {
+        if w.batter(land, town, i, w.hordes[k].many * w.hordes[k].deals()) is .Some(kind) {
             w.hordes[k].razed += 1u64
             w.hordes[k].fell = .Some(kind)
             gone = true
@@ -444,7 +466,7 @@ priv fn World.volley(mut w: World, land: Land, k: u64, secs: u64) -> bool {
     w.loose(town, tx, ty)
     let luck = 80u64 + w.roll(41u64)
     w.hordes[k].hurt += bows * 60u64 * w.hordes[k].beast.arrows() * w.towns[town].arms().bows / 10000u64 * luck / BLOWS * secs / BOUT
-    let one = w.hordes[k].beast.life() * 100u64
+    let one = w.hordes[k].life() * 100u64
     let gone = std.num.min<u64>(w.hordes[k].hurt / one, w.hordes[k].many)
     w.hordes[k].hurt -= gone * one
     w.hordes[k].many -= gone
@@ -502,17 +524,17 @@ priv fn World.horde_round(mut w: World, land: Land, k: u64) {
     // In hundredths of a life's point, a small part of what they deal in a whole round of a war.
     let dealt = ((if left > 0u64 { hands / 2u64 } else { hands }) + shots) * luck / BLOWS
     w.hordes[k].hurt += dealt
-    let one = beast.life() * 100u64
+    let one = w.hordes[k].life() * 100u64
     let gone = std.num.min<u64>(w.hordes[k].hurt / one, w.hordes[k].many)
     w.hordes[k].hurt -= gone * one
     w.earns(town, foes, arms, gone)
-    let blow = w.hordes[k].many * beast.deals() * theirs * 10u64 / BLOWS
+    let blow = w.hordes[k].many * w.hordes[k].deals() * theirs * 10u64 / BLOWS
     let all = foes.total() + folk
     if folk > 0u64 { w.mauled(land, k, folk, blow * folk / all) }
     let hurt = if folk > 0u64 { blow * foes.total() / all } else { blow } * arms.hurt / 100u64 * foes.sheltered() / 100u64
     w.hordes[k].many -= gone
     if left > 0u64 {
-        w.towns[town].hit = w.towns[town].wall_whole() - left.saturating_sub(std.num.max<u64>(blow / 100u64, 1u64))
+        w.towns[town].hit = w.towns[town].wall_whole() - left.saturating_sub(std.num.max<u64>(blow * (if beast == .Troll { 3u64 } else { 1u64 }) / 100u64, 1u64))
         w.towns[town].hit_at = w.now
         // Outlaws have bows of their own.
         if beast == .Outlaw && foes.total() > 0u64 { w.struck(k, foes, hurt / 3u64, arms) }
@@ -569,11 +591,18 @@ priv fn World.routed(mut w: World, land: Land, k: u64) {
         for r in resources() { won = won.with(r, won.of(r) + hoard[r.index()] + w.lairs[lair].loot.of(r)) }
         w.lairs[lair].slain = std.num.max<u64>(w.now, 1u64)
         w.lairs[lair].loot = Goods {}
+        w.nobody_comes_from(lair)
     }
     w.towns[town].gain(won, w.now)
     let folk = w.hordes[k].folk
+    if w.hordes[k].mood != .Den { w.mourns(town, folk + felled, w.hordes[k].razed) }
     w.tell(town, if w.hordes[k].rose > 0u64 { .Stood(beast, came, folk, felled) } else { .Slew(beast, came, felled, won.total()) })
+    // Whoever was sent out against them comes home: nobody is left standing in the wild for the night.
+    let den = w.hordes[k].mood == .Den
+    let (id, tx, ty) = (w.hordes[k].id, w.hordes[k].tx, w.hordes[k].ty)
+    let out: Vec<u64> = [g.id for g in w.towns[town].groups if g.goal == .Horde(id) || den && g.goal is .Tile(x, y) && steps_apart(x, y, tx, ty) <= 1u64]
     w.dispel(land, k)
+    for one in out { if w.group_at(town, one) is .Some(i) { let troops = w.towns[town].groups[i].troops; let _ = w.order(land, town, .Send(.Group(one), troops, .Home)) } }
 }
 
 /// It is no more. Whoever was after it stands where they are.
@@ -592,7 +621,8 @@ priv fn World.dispel(mut w: World, land: Land, k: u64) {
 /// They turn back to where they came from.
 fn World.slinks_off(mut w: World, land: Land, k: u64) {
     // Who never got at anybody is not worth a word.
-    if w.hordes[k].loot.total() == 0u64 && (w.hordes[k].mood != .Stalks || w.hordes[k].fighting > 0u64) { w.tell(w.hordes[k].town, .Fended(w.hordes[k].beast, w.hordes[k].came - w.hordes[k].many, w.hordes[k].felled)) }
+    if !w.hordes[k].sated { w.mourns(w.hordes[k].town, w.hordes[k].folk + w.hordes[k].felled, w.hordes[k].razed) }
+    if !w.hordes[k].sated && (w.hordes[k].mood != .Stalks || w.hordes[k].fighting > 0u64) { w.tell(w.hordes[k].town, .Fended(w.hordes[k].beast, w.hordes[k].came - w.hordes[k].many, w.hordes[k].felled)) }
     w.hordes[k].fighting = 0u64
     w.hordes[k].wall = false
     w.hordes[k].mood = .Goes
@@ -640,6 +670,8 @@ fn World.ravage(mut w: World, land: Land, k: u64, at: Option<Kind>) {
         w.towns[town].stock[r.index()] -= some * PART
     }
     w.hordes[k].loot = loot
+    w.hordes[k].sated = true
+    w.mourns(town, killed + w.hordes[k].felled, w.hordes[k].razed)
     w.tell(town, .Ravaged(beast, killed, loot.total(), w.hordes[k].fell))
     w.slinks_off(land, k)
 }
@@ -684,8 +716,9 @@ fn World.rouse(mut w: World, town: u64, id: u64) {
     for n in 0..w.lairs.len() {
         let l = w.lairs[n]
         if !l.lives(w.now) || steps_apart(tx, ty, l.tx, l.ty) > 1u64 || w.lair_empty(n) { continue }
+        let many = w.at_lair(n)
         w.hordes_made += 1u64
-        w.hordes.push(Horde { id: w.hordes_made, beast: l.beast, many: l.many, came: l.many, lair: n, town, mood: .Den, tx: l.tx, ty: l.ty })
+        w.hordes.push(Horde { id: w.hordes_made, beast: l.beast, many, came: many, lair: n, town, mood: .Den, tx: l.tx, ty: l.ty })
         w.falls_to(w.hordes.len() - 1u64, false)
         return
     }

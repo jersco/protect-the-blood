@@ -228,13 +228,16 @@ priv fn World.try_build(mut w: World, land: Land, town: u64, kind: Kind) -> bool
     w.order(land, town, .Build(kind, tx, ty)) is .None
 }
 
-/// What a town keeps by for each good, and what one hand brings in an hour.
+/// What a small town keeps by for each good, and what one hand brings in an hour.
 priv const BOT_NEED: [u64; 5] = [250u64, 300u64, 250u64, 400u64, 200u64]
 priv const BOT_RATE: [u64; 5] = [24u64, 20u64, 16u64, 10u64, 12u64]
-/// The houses a town builds, and the soldiers it keeps.
-priv const BOT_HOUSES: u64 = 16u64
-priv const BOT_ARMY: u64 = 140u64
-priv const BOT_FOLK: u64 = 130u64
+/// The most houses a town builds, the most soldiers it keeps and the most villagers.
+priv const BOT_HOUSES: u64 = 18u64
+priv const BOT_ARMY: u64 = 170u64
+priv const BOT_FOLK: u64 = 136u64
+
+/// What a town of so many keeps by: a city more than a hamlet, so that there is work in it for everybody.
+priv fn Town.keeps_by(t: Town, r: u64) -> u64 { BOT_NEED[r] * (40u64 + t.villagers) / 40u64 }
 
 priv fn bot_max_price(a: Price, b: Price) -> Price {
     Price {
@@ -249,42 +252,59 @@ priv fn Town.bot_pending(t: Town, k: Kind) -> bool {
 }
 
 /// A town that has all it planned plans for more: it grows with the days.
-priv fn Town.bot_villagers(t: Town) -> u64 { std.num.min<u64>(18u64 + 10u64 * t.level + t.since / DAY * 6u64, BOT_FOLK) }
+priv fn Town.bot_villagers(t: Town) -> u64 { std.num.min<u64>(18u64 + 10u64 * t.level + t.since / DAY * 10u64, BOT_FOLK) }
 
+/// The soldiers it means to have: more each day, and more where gold lies about for them.
 priv fn Town.bot_army(t: Town) -> u64 {
-    let n = 8u64 + 5u64 * t.level + t.since / DAY * 6u64
+    let n = 8u64 + 5u64 * t.level + t.since / DAY * 8u64 + std.num.min<u64>(t.stock[Res.Gold.index()] / PART / 200u64, 40u64)
     std.num.min<u64>(n, BOT_ARMY)
+}
+
+/// How many of a kind a town of this size has: the first of each in the order it needs them, and more as it grows.
+priv fn Town.quota(t: Town, k: Kind) -> u64 {
+    let v = t.villagers
+    match k {
+        .House => BOT_HOUSES
+        .Farm => std.num.min<u64>(1u64 + v / 9u64, 9u64)
+        .LumberCamp => 1u64 + std.num.min<u64>((v + 10u64) / 24u64, 4u64)
+        .Quarry => if v < 9u64 { 0u64 } else { 1u64 + std.num.min<u64>((v + 6u64) / 26u64, 3u64) }
+        .Storehouse => from_size(v, [12u64, 55u64, 95u64])
+        .Barracks => from_size(v, [14u64, 85u64, NOWHERE])
+        .Stable | .Market => if t.level >= 2u64 { 1u64 } else { 0u64 }
+        .Orchard => from_size(v, [10u64, 45u64, 90u64])
+        .Piggery => from_size(v, [18u64, 60u64, 105u64])
+        .Bakery => if t.standing(.Farm) < 2u64 { 0u64 } else { from_size(v, [0u64, 70u64, NOWHERE]) }
+        .Granary => from_size(v, [16u64, 75u64, NOWHERE])
+        .Armoury => if t.standing(.Barracks) > 0u64 && v >= 22u64 { 1u64 } else { 0u64 }
+        .Sanctum => if t.level >= 2u64 && t.soldiers() >= 10u64 { 1u64 } else { 0u64 }
+        // Those have conditions of their own.
+        .Smelter | .Smithy | .Tower | .Hall => 0u64
+    }
+}
+
+/// How many of these sizes a town of `v` has come to.
+priv fn from_size(v: u64, sizes: [u64; 3]) -> u64 {
+    let n = 0u64
+    for s in sizes { if v >= s { n += 1u64 } }
+    n
 }
 
 /// What the town is about to build, train or raise, before its stores are looked at.
 priv fn Town.bot_seems(t: Town, k: Kind) -> bool {
-    if t.bot_pending(k) { return false }
+    if t.bot_pending(k) || t.standing(k) >= t.quota(k) { return false }
     match k {
-        .House => t.people() + 4u64 > t.room() && t.room() < t.bot_villagers() + 8u64 && t.standing(.House) < BOT_HOUSES
-        .Farm => t.places_free(.Food) == 0u64 && t.standing(.Farm) < 6u64
-        .LumberCamp => t.standing(.LumberCamp) == 0u64 || t.places_free(.Wood) == 0u64 && t.standing(.LumberCamp) < 3u64 && t.villagers >= 14u64
-        .Quarry => t.standing(.Quarry) == 0u64 && t.villagers >= 9u64 || t.standing(.Quarry) == 1u64 && t.villagers >= 20u64 && t.places_free(.Stone) == 0u64
-        .Storehouse => t.standing(.Storehouse) == 0u64 && t.villagers >= 12u64
-        .Barracks => t.standing(.Barracks) == 0u64 && t.villagers >= 14u64
-        .Stable => t.standing(.Stable) == 0u64 && t.level >= 2u64
-        .Smelter => false
-        .Smithy => false
-        .Orchard => t.standing(.Orchard) == 0u64 && t.villagers >= 10u64
-        .Piggery => t.standing(.Piggery) == 0u64 && t.villagers >= 18u64
-        .Bakery => t.standing(.Bakery) == 0u64 && t.standing(.Farm) >= 2u64
-        .Granary => t.standing(.Granary) == 0u64 && t.villagers >= 16u64
-        .Market => t.standing(.Market) == 0u64 && t.level >= 2u64
-        .Armoury => t.standing(.Armoury) == 0u64 && t.standing(.Barracks) > 0u64 && t.villagers >= 22u64
-        .Sanctum => t.standing(.Sanctum) == 0u64 && t.level >= 2u64 && t.soldiers() >= 10u64
-        .Tower => false
-        .Hall => false
+        .House => t.people() + 4u64 > t.room() && t.room() < t.bot_villagers() + 8u64
+        .Farm => t.places_free(.Food) == 0u64
+        .LumberCamp => t.standing(k) == 0u64 || t.places_free(.Wood) == 0u64
+        .Quarry => t.standing(k) == 0u64 || t.places_free(.Stone) == 0u64
+        _ => true
     }
 }
 
 /// Whether a neighbour is ready for a smelter: a quarry, a hall of level 2, and two quarry workers' worth of stone.
 priv fn World.wants_smelter(w: World, town: u64) -> bool {
     let t = w.towns[town]
-    !t.bot_pending(.Smelter) && t.standing(.Smelter) == 0u64 && t.level >= 2u64 && t.standing(.Quarry) > 0u64 && t.has(.Stone, w.now) >= 2u64 * STONE_AN_HOUR
+    !t.bot_pending(.Smelter) && t.standing(.Smelter) < 1u64 + t.villagers / 70u64 && t.level >= 2u64 && t.standing(.Quarry) > 0u64 && t.has(.Stone, w.now) >= 2u64 * STONE_AN_HOUR
 }
 
 /// Whether a neighbour is ready for a smithy: a barracks, a hall of level 2, and none yet.
@@ -339,7 +359,7 @@ priv fn World.bot_reserve(w: World, town: u64) -> u64 {
 priv fn World.bot_need(w: World, town: u64) -> [u64; 5] {
     let p = w.bot_dearest(town)
     let out: [u64; 5] = [0u64, 0u64, 0u64, 0u64, 0u64]
-    for r in 0..5u64 { out[r] = std.num.max<u64>(p.of(resources()[r]), BOT_NEED[r]) }
+    for r in 0..5u64 { out[r] = std.num.max<u64>(p.of(resources()[r]), w.towns[town].keeps_by(r)) }
     let reserve = w.bot_reserve(town)
     if reserve > 0u64 { out[1u64] = std.num.max<u64>(out[1u64], reserve + 200u64) }
     out
@@ -349,7 +369,7 @@ priv fn World.bot_need(w: World, town: u64) -> [u64; 5] {
 priv fn World.bot_cap(w: World, town: u64) -> [u64; 5] {
     let p = w.bot_dearest(town)
     let out: [u64; 5] = [0u64, 0u64, 0u64, 0u64, 0u64]
-    for r in 0..5u64 { out[r] = 2u64 * std.num.max<u64>(p.of(resources()[r]), BOT_NEED[r]) }
+    for r in 0..5u64 { out[r] = 2u64 * std.num.max<u64>(p.of(resources()[r]), w.towns[town].keeps_by(r)) }
     out
 }
 
@@ -402,6 +422,9 @@ priv fn World.bot_stone_waits(w: World, town: u64) -> bool {
     stone * need[0u64] <= t.has(.Wood, w.now) * need[2u64]
 }
 
+/// How many a town leaves at the fire for whatever comes.
+priv const SPARE: u64 = 6u64
+
 /// Moves hands away from a good there is too much of to one that is short, and puts whoever is idle to work.
 priv fn World.share_hands(mut w: World, land: Land, town: u64) {
     let now = w.now
@@ -444,7 +467,10 @@ priv fn World.share_hands(mut w: World, land: Land, town: u64) {
             let share = virt[r] * 1000u64 / most
             if pick == 5u64 || share < least { pick = r; least = share }
         }
-        if pick == 5u64 { if plenty { break }; plenty = true; continue }
+        if pick == 5u64 && !plenty { plenty = true; continue }
+        // Nobody sits about: what is over goes to market.
+        if pick == 5u64 && used + SPARE < pool { for r in [0u64, 2u64] { let room = if r == 0u64 { want[0u64] < spots[0u64] } else { spots[2u64] > want[2u64] + want[3u64] }; if room && virt[r] < 4u64 * cap[r] && pick == 5u64 { pick = r } } }
+        if pick == 5u64 { break }
         want[pick] += 1u64
         virt[pick] += BOT_RATE[pick]
         used += 1u64
@@ -459,10 +485,10 @@ priv fn World.share_hands(mut w: World, land: Land, town: u64) {
     }
 }
 
-/// The careful have a tower on every side, the others one.
+/// The careful have a tower on every side, the others one, and each of them more as the town grows.
 priv fn World.wants_tower(w: World, town: u64) -> bool {
     let t = w.towns[town]
-    let most: u64 = if w.temper(town) == .Careful { 3u64 } else { 1u64 }
+    let most = (if w.temper(town) == .Careful { 3u64 } else { 1u64 }) + t.villagers / 45u64
     for b in t.buildings { if b.kind == .Tower && b.ready > 0u64 { return false } }
     t.standing(.Barracks) > 0u64 && t.villagers >= 15u64 && t.standing(.Tower) < most
 }
@@ -470,21 +496,14 @@ priv fn World.wants_tower(w: World, town: u64) -> bool {
 /// Whether the town wants a building now. `cap` is its `bot_cap`, which is asked for once and not for every kind.
 priv fn World.wants(w: World, land: Land, town: u64, k: Kind, cap: [u64; 5]) -> bool {
     let t = w.towns[town]
-    if t.bot_pending(k) { return false }
-    let now = w.now
     match k {
-        .House => t.people() + 4u64 > t.room() && t.room() < t.bot_villagers() + 8u64 && t.standing(.House) < BOT_HOUSES
-        .Farm => t.places_free(.Food) == 0u64 && t.standing(.Farm) < 6u64 && t.has(.Food, now) <= cap[1u64]
-        .LumberCamp => (t.standing(.LumberCamp) == 0u64 || t.places_free(.Wood) == 0u64 && t.standing(.LumberCamp) < 3u64 && t.villagers >= 14u64) && t.has(.Wood, now) <= cap[0u64]
-        .Quarry => t.standing(.Quarry) == 0u64 && t.villagers >= 9u64 || t.standing(.Quarry) == 1u64 && t.villagers >= 20u64 && t.places_free(.Stone) == 0u64 && w.bot_stone_waits(town) && w.bot_rocks(land, town)
-        .Storehouse => t.standing(.Storehouse) == 0u64 && t.villagers >= 12u64
-        .Barracks => t.standing(.Barracks) == 0u64 && t.villagers >= 14u64
-        .Stable => t.standing(.Stable) == 0u64 && t.level >= 2u64
         .Smelter => w.wants_smelter(town)
-        .Orchard | .Piggery | .Bakery | .Granary | .Market | .Armoury | .Sanctum => t.bot_seems(k)
         .Smithy => w.wants_smithy(town)
         .Tower => w.wants_tower(town)
-        .Hall => false
+        .Farm => t.bot_seems(k) && t.has(.Food, w.now) <= cap[1u64]
+        .LumberCamp => t.bot_seems(k) && t.has(.Wood, w.now) <= cap[0u64]
+        .Quarry => t.bot_seems(k) && (t.standing(k) == 0u64 || w.bot_stone_waits(town) && w.bot_rocks(land, town))
+        _ => t.bot_seems(k)
     }
 }
 
@@ -517,14 +536,22 @@ priv fn World.bot_expand(mut w: World, land: Land, town: u64, cramped: bool) {
     }
 }
 
+/// Gold enough for anything.
+priv const RICH: u64 = 12000u64
+
 /// Taxes while the people are glad enough for them, and what there is far too much of goes to market.
 priv fn World.gold_habit(mut w: World, land: Land, town: u64, cap: [u64; 5]) {
     let (mood, tax) = (w.towns[town].mood, w.towns[town].tax)
-    let to: Tax = if mood >= 82u64 { .Fair } else if mood >= 66u64 || mood >= CONTENT + 8u64 && tax == .Low { .Low } else { .None }
+    // Who has more gold than there is to buy lets them keep theirs.
+    let to: Tax = if w.towns[town].has(.Gold, w.now) > RICH { .None } else if mood >= 82u64 || mood >= CONTENT + 8u64 && w.towns[town].pay_ends(w.now, 24u64) { .Fair } else if mood >= 66u64 || mood >= CONTENT + 8u64 && tax == .Low { .Low } else { .None }
     if to != tax { let _ = w.order(land, town, .Tax(to)) }
     if w.towns[town].standing(.Market) == 0u64 { return }
     for r in resources() { if r != .Gold && w.towns[town].keeps_of(r) != .Some(cap[r.index()]) { let _ = w.order(land, town, .Deal(.Keep(r, .Some(cap[r.index()])))) } }
 }
+
+/// One look at a town of a person's as a computer neighbour would take it: who stands in for a player when worlds are
+/// played without one.
+pub fn World.stand_in(mut w: World, land: Land, town: u64) { w.think(land, town) }
 
 fn World.think(mut w: World, land: Land, town: u64) {
     w.share_hands(land, town)
@@ -541,7 +568,8 @@ fn World.think(mut w: World, land: Land, town: u64) {
     w.feed_habit(land, town, cap[1u64])
     w.gold_habit(land, town, cap)
     let reserve = w.bot_reserve(town)
-    let keep = if reserve > 0u64 { reserve } else { 100u64 }
+    // Whoever is given a spear eats no more: a store that will do for half the winter does for that.
+    let keep = if reserve > 0u64 { std.num.max<u64>(reserve / 3u64, 100u64) } else { 100u64 }
     w.racks_habit(land, town)
     w.arming_habit(land, town, keep)
     w.sorcery_habit(land, town)
@@ -585,6 +613,14 @@ priv fn Town.next_soldier(t: Town, gold: u64) -> Unit {
     if all.bows() * 2u64 < all.on_foot() { .Archer } else { .Spearman }
 }
 
+/// No ruler of the computer's outgrows the people who play by far: so many soldiers more than the strongest of them has. Where
+/// nobody plays, there is no such bound.
+priv fn World.no_more_than(w: World) -> u64 {
+    let most: Option<u64> = .None
+    for t in w.towns { if !t.bot { most = .Some(std.num.max<u64>(most ?? 0u64, t.armed())) } }
+    match most { .Some(n) => 16u64 + 4u64 * (w.now / DAY) + n * 5u64 / 4u64, .None => MOST_ARMED }
+}
+
 /// Soldiers as long as there are fewer than the town means to have: one at a time, and a whole band at once where gold
 /// lies about for it, so that a rich town that has lost its army is not weak for long.
 priv fn World.arming_habit(mut w: World, land: Land, town: u64, keep: u64) {
@@ -592,7 +628,7 @@ priv fn World.arming_habit(mut w: World, land: Land, town: u64, keep: u64) {
     let band: u64 = if gold > 5000u64 { 8u64 } else if gold > 1500u64 { 4u64 } else { 1u64 }
     for _ in 0..band {
         let t = w.towns[town]
-        if t.standing(.Barracks) == 0u64 || t.armed() + t.queue.len() >= t.bot_army() || t.villagers <= 12u64 { return }
+        if t.standing(.Barracks) == 0u64 || t.armed() + t.queue.len() >= std.num.min<u64>(t.bot_army(), w.no_more_than()) || t.villagers <= 12u64 { return }
         let unit = t.next_soldier(gold)
         let price = t.train_price(unit)
         let spare = if t.armed() < 10u64 { 100u64 } else { keep }

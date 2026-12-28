@@ -3,8 +3,8 @@
 [KING.md](KING.md) is the design. This is its shape in `rules`: `king.blood` (the king), `court.blood` (the
 orders), `rooms.blood` (the insides of the houses), `shadow.blood`
 (the assassin), `odds.blood` (what a try comes to), `moon.blood` (the chronicle and the end), `view.blood` (what one
-player may know), `temper.blood` (the neighbours), `stakes.blood` (every number). `measure` plays many realms and
-answers the five questions of KING.md: `blood run --release measure -- [worlds] [maps]`.
+player may know), `temper.blood` (the neighbours), `stakes.blood` (every number). `trials` plays whole
+worlds and shows how they go: `notes/trials.md`.
 
 ## Types
 - **King** (private to the rules): where he is (a house, a room and a place in it, or on the road with a party), the

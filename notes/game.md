@@ -16,7 +16,7 @@ The game is this folder (public repo: no private name, path of a Mac or address 
   dice, `parties` carts and reports, `path` ways, `walls` the ring, `lots` footprints, `growth` gathering, `bots`
   neighbours, `season` shrines and the end; `pace` and `stakes` hold the numbers.
 - Land: `land`, `shape`, `water`, `homes`, `stock` (their notes).
-- `measure` plays many realms for balance. `art` draws the sheet (art notes).
+- `trials` plays whole worlds for balance (trials.md). `art` draws the sheet (art notes).
 
 ## How to run
 From this folder, on a Mac through the queue: `vein check`, `vein test rules`,
@@ -68,7 +68,6 @@ Everything on GitHub: a run on GitHub (git add new files first).
 - A chosen group that joins an older one is no longer chosen.
 - Defenders in a clash in the open never give way.
 - Soldiers walk through their own hall's lot when the way starts or ends in it.
-- About 10 realms a second in `measure`; 3/4 of it is `World.seek` and path search.
 - Balance moved when soldiers became groups (200 realms of ten; king.md has 3000 before it): treacherous neighbours win
   74% (bold 9%, careful 18%), and 69% of kings die by assassin (wanted 33-67). All other targets hold. Measure again with
   3000 before tuning `stakes.blood`.

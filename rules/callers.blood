@@ -1,0 +1,183 @@
+/// Who comes to a town's gate and wants an answer: a rival's herald who asks for tribute, a trader, hired swords, people
+/// without a roof, a hunter, a monk. Each waits a few hours, says what it costs, and goes away with a yes or a no. They come
+/// when it is quiet, so that a day between two nights has something in it to decide.
+namespace realm.rules
+
+/// What somebody at the gate offers or asks.
+@derive(Copy, Eq, std.Json)
+pub enum Wish {
+    /// Gold for a ruler, or his soldiers come.
+    Tribute(u64)
+    /// So much of a good for gold.
+    Trader(Res, u64)
+    /// So many soldiers, who stay.
+    Swords(Unit, u64)
+    /// So many people who ask to stay, and the same with one among them who has been bitten: the wolves smell it.
+    Wanderers(u64), Bitten(u64)
+    /// Who leads your men to tonight's lair while it sleeps: only half of them come.
+    Hunter
+    /// A blessing on the gates: the wilds lose heart.
+    Monk
+    /// The people ask for a feast.
+    Feast
+}
+
+/// Somebody at the gate, what a yes costs, and until when they wait.
+@derive(Copy, std.Json)
+pub struct Caller { pub id: u64, pub wish: Wish, pub cost: Goods = Goods {}, pub at: u64, pub until: u64 }
+
+/// A ruler who was paid leaves the town alone until then.
+@derive(Copy, std.Json)
+pub struct Quiet { pub of: u64, pub until: u64 }
+
+/// How long somebody waits, and how long a herald does; how long it is until the next one comes, at least, and the hours in
+/// which anybody goes from door to door.
+pub const WAITS: u64 = 3u64 * HOUR
+pub const HERALD_WAITS: u64 = 5u64 * HOUR
+priv const LULL: u64 = 3u64 * HOUR
+priv const FIRST_CALL: u64 = 5400u64
+priv const DOORS_OPEN: u64 = 7u64
+priv const DOORS_SHUT: u64 = 21u64
+/// How long tribute buys, and how long after one herald the next one comes.
+pub const BOUGHT: u64 = 3u64 * DAY
+priv const HERALDS: u64 = 12u64 * HOUR
+
+/// When something is next due at the gate of a person's town.
+fn Town.gate_due(t: Town) -> u64 {
+    let at = t.next_call
+    for c in t.callers { at = std.num.min<u64>(at, c.until) }
+    at
+}
+
+/// Whose time is up goes; and with nobody there somebody comes.
+fn World.gate_acts(mut w: World, land: Land, town: u64) {
+    let now = w.now
+    for c in w.towns[town].callers.clone() { if c.until <= now { w.sends_away(land, town, c) } }
+    if w.towns[town].next_call > now { return }
+    let first = w.towns[town].next_call == 0u64
+    w.towns[town].next_call = now + (if first { FIRST_CALL } else { HOUR })
+    let hour = hour_of(now)
+    if first || hour < DOORS_OPEN || hour >= DOORS_SHUT || w.towns[town].callers.len() > 0u64 || !w.crowned(town) || w.towns[town].away || w.in_danger(town) { return }
+    let all = w.wishes(town)
+    if all.len() == 0u64 { return }
+    let (wish, cost) = all[w.roll(all.len())]
+    w.knocks(town, wish, cost, WAITS)
+}
+
+pub fn World.knocks(mut w: World, town: u64, wish: Wish, cost: Goods, waits: u64) {
+    w.callers_made += 1u64
+    w.towns[town].callers.push(Caller { id: w.callers_made, wish, cost, at: w.now, until: w.now + waits })
+    w.towns[town].next_call = w.now + waits + LULL + w.roll(3u64) * HOUR
+    w.tell(town, .Knocks(wish))
+}
+
+/// All who could come now with something this town can say yes to.
+priv fn World.wishes(w: World, town: u64) -> Vec<(Wish, Goods)> {
+    let t = w.towns[town]
+    let now = w.now
+    let day = now / DAY
+    let gold = t.has(.Gold, now)
+    let out: Vec<(Wish, Goods)> = []
+    let beds = t.room().saturating_sub(t.people())
+    if beds >= 4u64 && t.idle() < AT_FIRE {
+        let many = std.num.min<u64>(4u64 + mix(w.chance(), now, 41u64) % 6u64, beds)
+        let cost = Goods { food: many * 8u64 }
+        out.push((.Wanderers(many), cost))
+        if day >= 1u64 { out.push((.Bitten(many), cost)) }
+    }
+    // A trader brings what there is least of, for less than a market asks.
+    let least: Res = .Wood
+    for r in [Res.Food, .Stone, .Iron] { if t.has(r, now) < t.has(least, now) { least = r } }
+    let load = std.num.min<u64>(80u64 + 60u64 * day, 800u64)
+    let price = std.num.max<u64>(load * least.fetches() * 3u64 / (LOT * 2u64), 10u64)
+    if gold >= price { out.push((.Trader(least, load), Goods { gold: price })) }
+    let unit: Unit = if day < 2u64 { .Spearman } else { match mix(w.chance(), now, 43u64) % 4u64 { 0u64 => .Swordsman, 1u64 => .Crossbowman, 2u64 => .Pikeman, _ => .Knight } }
+    // A rich town is offered a company.
+    let each = unit_price(unit).gold * 5u64
+    let band = std.num.clamp<u64>(gold / 3u64 / each, 3u64, 20u64)
+    let pay = band * each
+    if gold >= pay && t.armed() + band <= MOST_ARMED { out.push((.Swords(unit, band), Goods { gold: pay })) }
+    let coming = t.beasts_foretold()
+    if coming > 2u64 {
+        out.push((.Hunter, Goods { gold: 15u64 * coming }))
+        out.push((.Hunter, Goods { gold: 15u64 * coming }))
+    }
+    if t.bold >= 3u64 { out.push((.Monk, Goods { stone: 60u64 * t.bold, gold: 30u64 * t.bold })) }
+    if t.mood < 85u64 && t.people() >= 20u64 { out.push((.Feast, Goods { food: t.people() * 3u64, gold: t.people() * 2u64 })) }
+    out
+}
+
+/// How many will come out of the wilds at dusk.
+pub fn Town.beasts_foretold(t: Town) -> u64 {
+    let n = 0u64
+    for o in t.omens { n += o.many }
+    n
+}
+
+pub fn Town.caller(t: Town, id: u64) -> Option<Caller> { for c in t.callers { if c.id == id { return .Some(c) } }; .None }
+
+fn World.answer_refusal(w: World, town: u64, id: u64, yes: bool) -> Option<Refused> {
+    let .Some(c) = w.towns[town].caller(id) else { return .Some(.Gone) }
+    if yes { for r in resources() { if w.towns[town].has(r, w.now) < c.cost.of(r) { return .Some(.Short(r)) } } }
+    .None
+}
+
+fn World.answer(mut w: World, land: Land, town: u64, id: u64, yes: bool) {
+    let .Some(c) = w.towns[town].caller(id) else { return }
+    if !yes { w.sends_away(land, town, c); return }
+    w.lets_go_of(town, id)
+    w.towns[town].settle(w.now)
+    for r in resources() { w.towns[town].stock[r.index()] -= c.cost.of(r) * PART }
+    match c.wish {
+        .Tribute(from) => {
+            w.towns[from].gain(c.cost, w.now)
+            w.towns[town].quiets.push(Quiet { of: from, until: w.now + BOUGHT })
+        }
+        .Trader(r, many) => w.towns[town].gain(Goods {}.with(r, many), w.now)
+        .Swords(unit, many) => w.enlist(town, Troops {}.with(unit, many))
+        .Wanderers(many) => w.takes_in(land, town, many)
+        .Bitten(many) => { w.takes_in(land, town, many); w.towns[town].scent += many / 2u64 + 2u64 }
+        .Hunter => for k in 0..w.towns[town].omens.len() { w.towns[town].omens[k].many = (w.towns[town].omens[k].many + 1u64) / 2u64 }
+        .Monk => w.towns[town].bold = w.towns[town].bold.saturating_sub(3u64)
+        .Feast => w.towns[town].mood = std.num.min<u64>(w.towns[town].mood + 15u64, 100u64)
+    }
+    w.tell(town, .Agreed(c.wish))
+}
+
+priv fn World.takes_in(mut w: World, land: Land, town: u64, many: u64) {
+    w.towns[town].villagers += many
+    w.towns[town].came = w.now
+    w.man_waiting(town)
+    w.fill_places(land, town)
+}
+
+fn World.lets_go_of(mut w: World, town: u64, id: u64) { w.towns[town].callers = [c for c in w.towns[town].callers if c.id != id] }
+
+/// A no, or no answer. Who was cold and hungry is not forgotten by the people; a ruler keeps his word, if he can.
+priv fn World.sends_away(mut w: World, land: Land, town: u64, c: Caller) {
+    w.lets_go_of(town, c.id)
+    if c.wish is .Tribute(_) | .Feast {} else { w.tell(town, .Parted(c.wish)) }
+    match c.wish {
+        .Tribute(from) => w.tell(town, .Defied(from, w.makes_good(land, from, town)))
+        .Wanderers(_) => w.towns[town].mood = w.towns[town].mood.saturating_sub(2u64)
+        .Feast => w.towns[town].mood = w.towns[town].mood.saturating_sub(3u64)
+        _ => {}
+    }
+}
+
+/// Whether a ruler was paid to leave a town alone.
+pub fn World.paid_off(w: World, of: u64, town: u64) -> bool {
+    for q in w.towns[town].quiets { if q.of == of && q.until > w.now { return true } }
+    false
+}
+
+/// Before a ruler of the computer's falls on a person he sends to ask for gold. Says whether he waits for an answer.
+fn World.sends_herald(mut w: World, from: u64, to: u64) -> bool {
+    if w.towns[to].bot || w.at_war(from, to) { return false }
+    if w.towns[to].heralded > 0u64 && w.now < w.towns[to].heralded + HERALDS || w.towns[to].away { return true }
+    w.towns[to].heralded = w.now
+    let has = w.towns[to].has(.Gold, w.now)
+    let gold = std.num.clamp<u64>(has / 40u64 * 10u64, 60u64, 4000u64)
+    w.knocks(to, .Tribute(from), Goods { gold }, HERALD_WAITS)
+    true
+}

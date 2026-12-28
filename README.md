@@ -30,8 +30,7 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 - `*.blood` beside this file: the app that shows it and is played with
 - `scene/`: what the game adds to Life's land: its people, beasts, heroes and houses, with their shaders
 - `art/`: what makes every picture and every model. All of it is our own
-- `measure/`: plays thousands of games between computer neighbours, to see whether they are fair
-- `growing/` and `raiding/`: how towns fare over the days, and what comes for one night after night, told in words
+- `trials/`: plays whole worlds by itself and tells day by day how they go: `notes/trials.md`; `raiding/` tells one town's nights in words
 - `workshop/`: a studio beside the running game, for its light, its shaders and its land: `notes/workshop.md`
 - `notes/`: how each part works; `PLAN.md`, `KING.md` and `COURT.md` say what it is to become
 

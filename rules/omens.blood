@@ -1,0 +1,107 @@
+/// What the wilds have in mind for a town. In the afternoon it shows: who will come at dusk, out of which lair and how many of
+/// them, so that there is time to man a wall, or to go to the lair first. How bold they are goes by how the last nights
+/// went: a town that shrugs them off is thought worth more of them, one that bled is left to lick its wounds.
+namespace realm.rules
+
+/// Some who mean to set out for a town at dusk: the lair they are of, and how many.
+@derive(Copy, std.Json)
+pub struct Band { pub lair: u64, pub beast: Beast, pub many: u64 }
+
+/// The hour at which it shows.
+pub const FORETOLD: u64 = 14u64
+/// How bold they can get.
+pub const BOLDEST: u64 = 10u64
+/// Losses of a night, in hundredths of the town's people and soldiers, up to which it was nothing to them, and from which
+/// it was too much.
+priv const SHRUGGED: u64 = 2u64
+priv const BLED: u64 = 6u64
+/// What a house brought down counts for, in lives.
+priv const HOUSE_LOST: u64 = 6u64
+/// How bold they are when a second lair joins the first, and a third.
+priv const SECOND: u64 = 4u64
+priv const THIRD: u64 = 7u64
+
+/// The next afternoon after the last one it was looked at.
+fn World.omen_due(w: World) -> u64 {
+    // The world begins at ten in the morning.
+    let first = (FORETOLD - 10u64) * HOUR
+    let was = if w.foretold == 0u64 { w.now.saturating_sub(1u64) } else { w.foretold }
+    if was < first { first } else { first + ((was - first) / DAY + 1u64) * DAY }
+}
+
+/// The afternoon: every town of a person hears who will come.
+pub fn World.foretell(mut w: World, land: Land) {
+    w.foretold = w.now
+    for t in 0..w.towns.len() {
+        if w.towns[t].bot || !w.crowned(t) { continue }
+        w.weighs_the_night(t)
+        w.towns[t].omens = w.brews(t)
+        for o in w.towns[t].omens.clone() { let l = w.lairs[o.lair]; w.towns[t].treads(land.size, l.tx, l.ty) }
+        for o in w.towns[t].omens.clone() { w.tell(t, .Foretold(o.beast, o.many)) }
+    }
+}
+
+/// Who meant to set out from a lair that has been cleared does not.
+fn World.nobody_comes_from(mut w: World, lair: u64) {
+    for t in 0..w.towns.len() { if w.towns[t].omens.len() > 0u64 { w.towns[t].omens = [o for o in w.towns[t].omens if o.lair != lair] } }
+    // Nor is there anything left for a hunter to do.
+    for t in 0..w.towns.len() {
+        if w.towns[t].omens.len() > 0u64 { continue }
+        for c in w.towns[t].callers.clone() { if c.wish is .Hunter { w.lets_go_of(t, c.id); w.tell(t, .Parted(.Hunter)) } }
+    }
+}
+
+/// How the night before went, and what the wilds make of it.
+priv fn World.weighs_the_night(mut w: World, town: u64) {
+    let t = w.towns[town]
+    // Whom an army has struck down of late is no sport.
+    let lost = if t.sacked > 0u64 && w.now < t.sacked + DAY { BLED } else { t.grief * 100u64 / std.num.max<u64>(t.people() + t.armed(), 1u64) }
+    let bold = t.bold
+    if w.now > DAY {
+        if lost <= SHRUGGED { bold = std.num.min<u64>(bold + 1u64, BOLDEST) }
+        if lost >= BLED { bold = bold.saturating_sub(2u64) }
+    }
+    w.towns[town].bold = bold
+    w.towns[town].grief = 0u64
+}
+
+/// What a town lost to a horde, for the next afternoon.
+fn World.mourns(mut w: World, town: u64, dead: u64, houses: u64) { w.towns[town].grief += dead + houses * HOUSE_LOST }
+
+/// How many of a kind set out against a town of so many `people` and soldiers on a night, counted from its first: more each
+/// night at first, and the bolder they are the more of them for each soldier there. Under a full moon it is the wolves
+/// where any live, and half as many again.
+pub fn horde_size(b: Beast, night: u64, people: u64, armed: u64, bold: u64, moon: bool) -> u64 {
+    let n = std.num.min<u64>(2u64 + night, 2u64 + (people + armed) / 8u64) + armed * bold / 16u64
+    let n = if moon { n * 3u64 / 2u64 + 1u64 } else { n }
+    if b == .Troll { return std.num.min<u64>(1u64 + n / 9u64, 4u64) }
+    std.num.min<u64>(if b == .Dead { n + 1u64 } else { n }, HORDE_MOST)
+}
+
+/// Who will come for a town tonight. Which lair it is changes from night to night, and the bolder they are the more lairs.
+fn World.brews(w: World, town: u64) -> Vec<Band> {
+    let out: Vec<Band> = []
+    let t = w.towns[town]
+    let night = w.now / DAY
+    let moon = moon_up((night * DAY) + 13u64 * HOUR)
+    let near: Vec<(u64, u64)> = []
+    for k in 0..w.lairs.len() {
+        let l = w.lairs[k]
+        let far = t.steps(l.tx, l.ty)
+        if !l.lives(w.now) || far > ROAMS || w.lair_empty(k) || l.beast == .Troll && night < 4u64 { continue }
+        // The nearest are the likeliest, and the first to come are wolves, as under a full moon.
+        let odd = mix(w.chance() + night * 31u64, k, 97u64) % 40u64
+        near.push((far + odd + (if (moon || night == 0u64) && l.beast != .Wolf { 500u64 } else { 0u64 }), k))
+    }
+    near.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    let lairs = 1u64 + (if t.bold >= SECOND { 1u64 } else { 0u64 }) + (if t.bold >= THIRD || moon && t.bold >= SECOND { 1u64 } else { 0u64 })
+    for (_, k) in near {
+        if out.len() >= lairs { break }
+        let beast = w.lairs[k].beast
+        // Two of a kind at once say nothing new, but under the moon it is wolves and wolves.
+        if !moon && (for o in out { if o.beast == beast { break true } } else { false }) { continue }
+        let many = horde_size(beast, night, t.people(), t.armed(), t.bold, moon)
+        out.push(Band { lair: k, beast, many: std.num.max<u64>(many / (out.len() + 1u64), 1u64) })
+    }
+    out
+}

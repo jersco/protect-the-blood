@@ -2,13 +2,19 @@
 /// corner, the pieces seen through over it, and what stands of them on the map.
 namespace realm
 
-/// The line that is being drawn, from its first tile to its last.
+/// What is put up with a wall: its line, a gate, a watchtower that is a part of it, or nothing, which takes it down.
+@derive(Copy, Eq)
+pub enum Rampart { Wall, Gate, Tower, Nothing }
+
+/// The line that is being drawn, in wood or in stone, from its first tile to its last.
 @derive(Copy)
-pub struct Fencing { pub what: rules.Mason = .Palisade, pub at: Option<((u64, u64), (u64, u64))> = .None, pub set: u64 = 0 }
+pub struct Fencing { pub what: Rampart = .Wall, pub stone: bool = false, pub at: Option<((u64, u64), (u64, u64))> = .None, pub set: u64 = 0 }
 
 pub enum Masonry {
     Open
-    With(rules.Mason)
+    With(Rampart)
+    /// In stone, or in wood.
+    Of(bool)
     /// A tile that is tapped: the first, or the next corner.
     Point(u64, u64)
     /// A finger drawn over the land, from one tile to another.
@@ -17,7 +23,10 @@ pub enum Masonry {
     Leave
 }
 
-priv const MASONS: [rules.Mason; 4] = [.Palisade, .Stone, .Gate, .Nothing]
+priv const PARTS: [Rampart; 4] = [.Wall, .Gate, .Tower, .Nothing]
+
+/// Whether it is one tile and no line.
+priv fn Fencing.single(f: Fencing) -> bool { f.what == .Gate || f.what == .Tower }
 
 fn App.on_masonry(mut s: App, what: Masonry) {
     match what {
@@ -29,29 +38,71 @@ fn App.on_masonry(mut s: App, what: Masonry) {
             s.chosen = []
             s.plot = .None
         }
-        .With(what) => if s.fencing is .Some(f) { s.fencing = .Some(Fencing { what, ..f }) }
-        .Point(x, y) => if s.fencing is .Some(f) {
-            s.fencing = .Some(Fencing { at: if f.at is .Some((from, _)) && f.what != .Gate { .Some((from, (x, y))) } else { .Some(((x, y), (x, y))) }, ..f })
+        .With(what) => if s.fencing is .Some(f) {
+            // A gate or a tower goes where the line was drawn to.
+            let one = Fencing { what, ..f }
+            s.fencing = .Some(Fencing { at: if one.single() && f.at is .Some((_, to)) { .Some((to, to)) } else { f.at }, ..one })
         }
-        .Draw(from, to) => if s.fencing is .Some(f) { s.fencing = .Some(Fencing { at: .Some((from, to)), ..f }) }
+        .Of(stone) => if s.fencing is .Some(f) { s.fencing = .Some(Fencing { stone, ..f }) }
+        .Point(px, py) => if s.fencing is .Some(f) {
+            let (x, y) = s.within(px, py)
+            s.fencing = .Some(Fencing { at: if f.at is .Some((from, _)) && !f.single() { .Some((from, (x, y))) } else { .Some(((x, y), (x, y))) }, ..f })
+        }
+        .Draw(from, to) => if s.fencing is .Some(f) {
+            let (a, b) = (s.within(from.0, from.1), s.within(to.0, to.1))
+            s.fencing = .Some(Fencing { at: .Some((if f.single() { b } else { a }, b)), ..f })
+        }
         .Build => if s.fencing is .Some(f) && f.at is .Some((_, to)) {
-            if s.give(.Fence(f.asked())) { s.fencing = .Some(Fencing { at: if f.what == .Gate || f.what == .Nothing { .None } else { .Some((to, to)) }, set: f.set + 1u64, ..f }) }
+            if s.give(f.order()) { s.fencing = .Some(Fencing { at: if f.what == .Wall { .Some((to, to)) } else { .None }, set: f.set + 1u64, ..f }) }
             else { s.shakes += 1u64 }
         }
         .Leave => s.fencing = .None
     }
 }
 
+/// The nearest tile on which something of a wall may stand: a finger that goes too far off holds the line at the edge.
+priv fn App.within(s: App, x: u64, y: u64) -> (u64, u64) {
+    let t = s.kept.world.towns[0u64]
+    let far = t.reach() - 1u64
+    let most = s.land.size - 1u64
+    (std.num.clamp<u64>(x, t.tx.saturating_sub(far), std.num.min<u64>(t.tx + far, most)), std.num.clamp<u64>(y, t.ty.saturating_sub(far), std.num.min<u64>(t.ty + far, most)))
+}
+
 priv fn Fencing.asked(f: Fencing) -> rules.Fence {
     let (a, b) = f.at ?? ((0u64, 0u64), (0u64, 0u64))
-    rules.Fence { what: f.what, x0: a.0, y0: a.1, x1: b.0, y1: b.1 }
+    rules.Fence { what: match f.what { .Gate => .Gate, .Nothing => .Nothing, _ => .Wall }, stone: f.stone, x0: a.0, y0: a.1, x1: b.0, y1: b.1 }
+}
+
+priv fn Fencing.order(f: Fencing) -> rules.Order {
+    if f.what != .Tower { return .Fence(f.asked()) }
+    let (_, b) = f.at ?? ((0u64, 0u64), (0u64, 0u64))
+    .Build(.Tower, b.0, b.1)
+}
+
+/// What the line comes to; a tower is one tile of it.
+priv fn App.planned(s: App, f: Fencing) -> rules.Drawn {
+    let w = s.kept.world
+    if f.what != .Tower { return w.line_of(s.land, 0u64, f.asked()) }
+    let (_, at) = f.at ?? ((0u64, 0u64), (0u64, 0u64))
+    let fits = w.plot(s.land, 0u64, .Tower, at.0, at.1)
+    rules.Drawn { tiles: [at], laid: [if fits { .Piece } else { .No }], price: rules.building_price(.Tower, 1u64) }
+}
+
+/// Every tile a town's wall goes over: its pieces, its towers and the ring it was built whole.
+priv fn wall_tiles(t: rules.Town) -> Vec<(u64, u64)> {
+    let on = [(p.tx, p.ty) for p in t.pieces]
+    for b in t.buildings { if b.kind == .Tower { on.push((b.tx, b.ty)) } }
+    if t.wall > 0u64 { for at in t.line() { on.push(at) } }
+    on
 }
 
 /// Which picture of wall stands on a tile, by which of its four neighbours the wall goes on to.
-priv fn sort_of(on: Vec<(u64, u64)>, x: u64, y: u64, gate: bool, stone: bool) -> u64 {
+priv fn sort_of(t: rules.Town, on: Vec<(u64, u64)>, x: u64, y: u64, gate: bool, stone: bool) -> u64 {
     let along_x = (if rules.among(on, (x + 1u64, y)) { 1u64 } else { 0u64 }) + (if rules.among(on, (x.saturating_sub(1u64), y)) { 1u64 } else { 0u64 })
     let along_y = (if rules.among(on, (x, y + 1u64)) { 1u64 } else { 0u64 }) + (if rules.among(on, (x, y.saturating_sub(1u64))) { 1u64 } else { 0u64 })
-    let sort = if gate { if along_y > along_x { 4u64 } else { 3u64 } }
+    // A gate that stands alone looks away from the hall.
+    let across = rules.steps_apart(x, 0u64, t.tx, 0u64) > rules.steps_apart(0u64, y, 0u64, t.ty)
+    let sort = if gate { if along_y > along_x || along_y == along_x && across { 4u64 } else { 3u64 } }
         else if along_x == 2u64 && along_y == 0u64 { 0u64 } else if along_y == 2u64 && along_x == 0u64 { 1u64 }
         // A tower where it turns, meets another or ends.
         else { 2u64 }
@@ -60,10 +111,12 @@ priv fn sort_of(on: Vec<(u64, u64)>, x: u64, y: u64, gate: bool, stone: bool) ->
 
 /// What a town has drawn, as it stands; what is still to be set is seen through.
 fn drawn_walls(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: rules.Land, t: rules.Town, i: u64, seen: Vec<u8>, f: Frame) {
-    let on = [(p.tx, p.ty) for p in t.pieces]
+    if t.pieces.len() == 0u64 { return }
+    let on = wall_tiles(t)
     for p in t.pieces {
         if seen[p.ty * l.size + p.tx] == 0u8 { continue }
-        let n = sort_of(on, p.tx, p.ty, p.gate, p.stone && p.up)
+        // Until its stone is laid the palisade is seen that stood there.
+        let n = sort_of(t, on, p.tx, p.ty, p.gate, p.stone && !p.old)
         let (x, y) = f.place(p.tx.to_f32(), p.ty.to_f32())
         let tint = dim(seen[p.ty * l.size + p.tx].to_u64())
         if !p.stands() { tint = ui.Color { a: 0.38, ..tint } } else { cast_shadow(mut shadows, wall_shadow_cut(n), x, y) }
@@ -76,7 +129,7 @@ fn drawn_walls(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: rules.L
 fn App.masonry(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, f: Fencing, mut layers: Vec<life.Layer>) {
     v.key(.Escape, ui.Mods {}, .Masonry(.Leave))
     v.key(.Enter, ui.Mods {}, .Masonry(.Build))
-    let plan: Option<rules.Drawn> = if f.at is .Some(_) { .Some(s.kept.world.line_of(s.land, 0u64, f.asked())) } else { .None }
+    let plan: Option<rules.Drawn> = if f.at is .Some(_) { .Some(s.planned(f)) } else { .None }
     layers.push(life.Layer { sheet: board_sheet(), world: s.lines(f, plan), lit: false })
     layers.push(life.Layer { sheet: sheet(), world: s.pieces_to_be(f, plan), sheer: true, over: true })
 }
@@ -139,13 +192,21 @@ priv fn App.pieces_to_be(s: App, f: Fencing, plan: Option<rules.Drawn>) -> life.
     let map = s.map.frame
     let sprites: Vec<life.Sprite> = []
     if f.what != .Nothing && plan is .Some(p) {
-        let on = [(q.tx, q.ty) for q in s.kept.world.towns[0u64].pieces]
+        let t = s.kept.world.towns[0u64]
+        if f.what == .Tower {
+            let (tx, ty) = p.tiles[0u64]
+            let (x, y) = map.place(tx.to_f32(), ty.to_f32())
+            let look = pieces(rules.Building { kind: .Tower, tx, ty }, t.finish(.Tower, tx, ty), 0u64, 3u64)
+            sprites.push(life.Sprite { cut: look.cut, x, y, tint: if p.laid[0u64] == .No { faded(NO, 0.72) } else { faded(WHITE, 0.8) } })
+            return s.map.under.surface.relief.stand(map.tiles(), life.World { wide: map.wide, high: map.high, sprites })
+        }
+        let on = wall_tiles(t)
         for i in 0..p.tiles.len() { if p.laid[i] == .Piece || p.laid[i] == .Gate { on.push(p.tiles[i]) } }
         for i in 0..p.tiles.len() {
             if p.laid[i] != .Piece && p.laid[i] != .Gate { continue }
             let (tx, ty) = p.tiles[i]
             let (x, y) = map.place(tx.to_f32(), ty.to_f32())
-            sprites.push(life.Sprite { cut: wall_cut(sort_of(on, tx, ty, p.laid[i] == .Gate, f.what == .Stone)), x, y, tint: faded(WHITE, 0.72) })
+            sprites.push(life.Sprite { cut: wall_cut(sort_of(t, on, tx, ty, p.laid[i] == .Gate, f.stone)), x, y, tint: faded(WHITE, 0.72) })
         }
     }
     s.map.under.surface.relief.stand(map.tiles(), life.World { wide: map.wide, high: map.high, sprites })
@@ -160,29 +221,33 @@ fn App.masonry_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fencing) {
     let ready = false
     let no_cell: Option<rules.Refused> = .None
     if f.at is .Some(_) {
-        let plan = w.line_of(s.land, 0u64, f.asked())
+        let plan = s.planned(f)
+        let shy = [l for l in plan.laid if l == .No].len()
         let many = [l for l in plan.laid if l == .Piece || l == .Gate].len()
-        let gated = f.what != .Gate && f.what != .Nothing && [l for l in plan.laid if l == .Gate].len() > 0u64
-        let no = w.refusal(s.land, 0u64, .Fence(f.asked()))
+        let gated = f.what == .Wall && [l for l in plan.laid if l == .Gate].len() > 0u64
+        let no = w.refusal(s.land, 0u64, f.order())
         ready = no is .None
         if no is .Some(why) && refused_cell(why) is .Some(_) { no_cell = no }
         if f.what == .Nothing { detail = if ready { "${pieces_words(many)} to take down. Half of it comes back." } else { "Nothing of yours stands there." } }
+        else if f.what == .Tower { detail = "Sees far and shoots. ${cost_words(plan.price)}"; if no is .Some(why) { detail = "$detail\n${if why == .NoSlots { "${rules.TOWERS} stand already" } else { why_not(why) }}" } }
         else if many == 0u64 { if f.at is .Some((a, b)) && (a.0 != b.0 || a.1 != b.1) { detail = "Nothing can stand there, or it stands already." } }
         else {
             let costs = cost_words(plan.price)
             detail = "${pieces_words(many)} · $costs · ${wait_words(plan.price.secs / s.kept.speed)}"
-            if no is .Some(why) { detail = "$detail\n${why_not(why)}" } else if gated { detail = "$detail\nIt closes round your town, so it gets a gate." }
+            if no is .Some(why) { detail = "$detail\n${why_not(why)}" } else if shy > 0u64 { detail = "$detail\nSomething is in the way of ${pieces_words(shy)}." } else if gated { detail = "$detail\nIt closes round your town, so it gets a gate." }
         }
     }
     slab(mut v, e, "masonry", title, detail) { mut v =>
         let at = 0u64
-        for i in 0..MASONS.len() { if MASONS[i] == f.what { at = i } }
-        vein.picker(mut v, e, "mason", ["Wood", "Stone", "Gate", "Remove"], at, { i => .Masonry(.With(MASONS[i])) })
+        for i in 0..PARTS.len() { if PARTS[i] == f.what { at = i } }
+        vein.picker(mut v, e, "part", ["Wall", "Gate", "Tower", "Remove"], at, { i => .Masonry(.With(PARTS[i])) })
         let go: Msg = match no_cell { .Some(why) => .Refuse(why), .None => .Masonry(.Build) }
-        key_row(mut v, e, "do", [
-            Key { key: "leave", words: "Done", said: "Done", tap: .Masonry(.Leave) },
-            Key { key: "put", words: if f.what == .Nothing { "Take down" } else { "Build" }, said: if f.what == .Nothing { "Take down" } else { "Build" }, tap: go, strong: true, off: !ready && no_cell is .None },
-        ])
+        // What it is made of stands between the two keys, so that the card hides little of the land.
+        v.row("do", ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
+            v.col("left", ui.Box { w: .Fill }) { mut v => key_row(mut v, e, "leaves", [Key { key: "leave", words: "Done", said: "Done", tap: .Masonry(.Leave) }]) }
+            if f.what == .Wall || f.what == .Gate { v.col("stuffs", ui.Box { w: .Fixed(132.0) }) { mut v => vein.picker(mut v, e, "stuff", ["Wood", "Stone"], if f.stone { 1u64 } else { 0u64 }, { i => .Masonry(.Of(i == 1u64)) }) } }
+            v.col("right", ui.Box { w: .Fill }) { mut v => key_row(mut v, e, "puts", [Key { key: "put", words: if f.what == .Nothing { "Take down" } else { "Build" }, said: if f.what == .Nothing { "Take down" } else { "Build" }, tap: go, strong: true, off: !ready && no_cell is .None }]) }
+        }
     }
 }
 

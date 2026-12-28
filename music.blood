@@ -1,0 +1,153 @@
+/// The music under the game: a day, night or battle mood chosen from the world, with tracks playing in turn and fading
+/// from one to the next. The tracks are in `assets/music`, their credits in `assets/licenses/music.txt`.
+namespace realm
+
+/// The mood of the music: by day, by night, or while a fight is going on.
+@derive(Copy, Eq)
+pub enum Mood { Day, Night, Battle }
+
+/// One track and the volume it plays at, evened out from its mean level.
+struct Tune { path: str, volume: f64 }
+
+/// What the music is doing now, kept in `App` and not saved.
+pub struct Music {
+    /// The mood of the track playing.
+    mood: Mood = .Day,
+    /// The next track of each mood, in the order day, night, battle.
+    next: [u64; 3] = [0u64; 3],
+    /// The sound id of the track playing, or 0 for none.
+    id: u64 = 0,
+    /// The wall clock when the track began, and when a fight was last seen.
+    since: f64 = 0.0,
+    battle_at: f64 = -1000.0,
+    /// The old track fading out, and the wall clock when it is silent.
+    out_id: u64 = 0,
+    out_until: f64 = 0.0,
+    /// A browser refused to play before a tap: try again at the next tap.
+    denied: bool = false,
+}
+
+/// How long a track plays before the next of its mood, in seconds of the player's.
+const MUSIC_FOR: f64 = 240.0
+/// How long the old track takes to fade out, and how long battle stays after the last fight.
+const MUSIC_OUT: f64 = 3.0
+const MUSIC_HOLD: f64 = 20.0
+/// How long a new track takes to fade in, and how quickly battle comes in.
+const MUSIC_IN: f64 = 1.5
+const MUSIC_BATTLE_IN: f64 = 0.8
+
+/// Which slot of `Music.next` a mood uses.
+fn music_slot(mood: Mood) -> u64 { match mood { .Day => 0u64, .Night => 1u64, .Battle => 2u64 } }
+
+/// How many tracks a mood has.
+fn music_count(mood: Mood) -> u64 { match mood { .Day => 2u64, .Night => 3u64, .Battle => 3u64 } }
+
+/// One track of a mood, by its place in turn. Volumes even out the tracks' mean levels, from -22.6 to -12.3 dB.
+fn music_tune(mood: Mood, i: u64) -> Tune {
+    match mood {
+        .Day => if i % 2u64 == 0u64 { Tune { path: "asset:music/day-1.m4a", volume: 0.80 } } else { Tune { path: "asset:music/day-2.m4a", volume: 0.50 } }
+        .Night => match i % 3u64 {
+            0u64 => Tune { path: "asset:music/night-1.m4a", volume: 1.00 }
+            1u64 => Tune { path: "asset:music/night-2.m4a", volume: 0.54 }
+            _ => Tune { path: "asset:music/night-3.m4a", volume: 0.80 }
+        }
+        .Battle => match i % 3u64 {
+            0u64 => Tune { path: "asset:music/battle-1.m4a", volume: 0.50 }
+            1u64 => Tune { path: "asset:music/battle-2.m4a", volume: 0.59 }
+            _ => Tune { path: "asset:music/battle-3.m4a", volume: 0.50 }
+        }
+    }
+}
+
+/// Whether one of your fights is going on in sight, or a horde fights at your town.
+fn App.music_fight(s: App) -> bool {
+    let w = s.kept.world
+    for b in w.battles {
+        if (b.attacker == 0u64 || b.defender == 0u64) && s.battle_seen(b) { return true }
+    }
+    for h in w.hordes {
+        if h.town == 0u64 && h.fighting > 0u64 { return true }
+    }
+    for g in w.towns[0u64].groups {
+        if g.tears() && s.map.seen[g.ty * s.land.size + g.tx] > 0u8 { return true }
+    }
+    false
+}
+
+/// The mood the music should be in now.
+fn App.music_want(s: App, wall: f64) -> Mood {
+    if wall - s.music.battle_at < MUSIC_HOLD { return .Battle }
+    let hour = rules.hour_of(s.kept.world.now)
+    if hour >= 19u64 || hour < 5u64 { return .Night }
+    .Day
+}
+
+/// Stops every track at once, as when the app is hidden or music is turned off.
+fn App.music_silence(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.music.id != 0u64 { sound.cancel(mut cmds, s.music.id); s.music.id = 0u64 }
+    if s.music.out_id != 0u64 { sound.cancel(mut cmds, s.music.out_id); s.music.out_id = 0u64 }
+    s.music.denied = false
+    s.music.battle_at = -1000.0
+}
+
+/// Starts the next track of `mood` at volume 0, fading in to its level.
+fn App.music_start(mut s: App, wall: f64, mood: Mood, mut cmds: ui.Cmds<Msg>) {
+    let slot = music_slot(mood)
+    let i = s.music.next[slot]
+    let t = music_tune(mood, i)
+    s.music.next[slot] = (i + 1u64) % music_count(mood)
+    s.music.mood = mood
+    s.music.since = wall
+    s.music.denied = false
+    s.music.id = sound.play(mut cmds, t.path.clone(), 0.0, true)
+    let fade = if mood == .Battle { MUSIC_BATTLE_IN } else { MUSIC_IN }
+    sound.volume(mut cmds, s.music.id, t.volume, fade)
+}
+
+/// Fades the track playing out over three seconds and starts the next of `mood`.
+fn App.music_switch(mut s: App, wall: f64, mood: Mood, mut cmds: ui.Cmds<Msg>) {
+    if s.music.id != 0u64 {
+        sound.volume(mut cmds, s.music.id, 0.0, MUSIC_OUT)
+        if s.music.out_id != 0u64 { sound.cancel(mut cmds, s.music.out_id) }
+        s.music.out_id = s.music.id
+        s.music.out_until = wall + MUSIC_OUT
+        s.music.id = 0u64
+    }
+    s.music_start(wall, mood, mut cmds)
+}
+
+/// Called from the tick once a second: chooses the mood, turns the tracks in order, and cancels what has faded out.
+fn App.music_tick(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.hidden || !s.kept.music {
+        s.music_silence(mut cmds)
+        return
+    }
+    if s.music.out_id != 0u64 && wall >= s.music.out_until {
+        sound.cancel(mut cmds, s.music.out_id)
+        s.music.out_id = 0u64
+    }
+    if s.music_fight() { s.music.battle_at = wall }
+    let want = s.music_want(wall)
+    if s.music.id == 0u64 {
+        if !s.music.denied { s.music_start(wall, want, mut cmds) }
+        return
+    }
+    if want != s.music.mood || wall - s.music.since >= MUSIC_FOR {
+        s.music_switch(wall, want, mut cmds)
+    }
+}
+
+/// A tap on the land is a gesture a browser accepts: try again what it refused to start.
+fn App.music_tap(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if !s.music.denied || s.hidden || !s.kept.music { return }
+    s.music.denied = false
+    let want = s.music_want(wall)
+    s.music_start(wall, want, mut cmds)
+}
+
+/// What a sound answer says about the track playing: it ended or failed, and a refusal waits for a tap.
+fn App.music_hear(mut s: App, id: u64, denied: bool) {
+    if id != s.music.id { return }
+    s.music.id = 0u64
+    s.music.denied = denied
+}

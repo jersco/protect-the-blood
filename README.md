@@ -35,4 +35,20 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 - `workshop/`: a studio beside the running game, for its light, its shaders and its land: `notes/workshop.md`
 - `notes/`: how each part works; `PLAN.md`, `KING.md` and `COURT.md` say what it is to become
 
+## Music
+
+| Mood | Track | Author | Licence | Page |
+|---|---|---|---|---|
+| Day | Angevin | Kevin MacLeod | CC-BY 4.0 | https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1200110 |
+| Day | Medieval: The Bard's Tale | RandomMind | CC0 1.0 | https://opengameart.org/content/medieval-the-bards-tale |
+| Night | Ossuary 6 - Air | Kevin MacLeod | CC-BY 4.0 | https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1500048 |
+| Night | Ancient caverns | congusbongus | CC0 1.0 | https://opengameart.org/content/ancient-caverns-horror-ambient-loop |
+| Night | Cathedral in the forest | congusbongus | CC0 1.0 | https://opengameart.org/content/cathedral-in-the-forest-ambient-loop |
+| Battle | Epic March Loop | Eldritch Grim | CC0 1.0 | https://opengameart.org/content/epic-march-loop |
+| Battle | Medieval: Battle | RandomMind | CC0 1.0 | https://opengameart.org/content/medieval-battle |
+| Battle | Five Armies | Kevin MacLeod | CC-BY 4.0 | https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100875 |
+
+The tracks are AAC conversions of the originals, in `assets/music`. The licence texts and credits are in
+`assets/licenses/music.txt`.
+
 MIT licence. The typefaces have their own, in `assets/licenses`.

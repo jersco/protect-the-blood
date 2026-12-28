@@ -59,23 +59,6 @@ def building(t, b):
         t.one('%s%s_cut' % (b, suffix), name(1, 0) + part)
 
 
-def poses(t):
-    t.add('/// Where a pose\'s pictures begin in a layer, from how many sides it is seen, and its steps.',
-          '@derive(Copy, Eq)', 'pub struct Pose { pub at: u64, pub sides: u64, pub steps: u64 }')
-    block = roster.SIDES * roster.STEPS
-    t.add(*['pub const %s: Pose = Pose { at: %du64, sides: %du64, steps: %du64 }'
-            % (p.upper(), i * block, roster.SIDES, roster.STEPS) for i, p in enumerate(roster.POSES)])
-    t.add('/// Pictures in one layer: body, coat, then hair.',
-          'pub const LAYER: u64 = %du64' % (len(roster.POSES) * block))
-    t.add('pub fn people_cuts(mut cuts: Vec<life.Cut>) {')
-    for layer, suffix in (('man', ''), ('man', '.own'), ('hair', '')):
-        for pose in roster.POSES:
-            for d in range(roster.SIDES):
-                for f in range(roster.STEPS):
-                    t.lines.append('    cuts.push(%s)' % cut(t.places, '%s.%s.%d.%d%s' % (layer, pose, d, f, suffix)))
-    t.lines.append('}')
-
-
 def table(places, wide, high):
     t = Table(places)
     t.lines = ['/// Written by art/pack.py: where each picture is in assets/sheet.webp.', 'namespace realm', '',
@@ -146,5 +129,4 @@ def table(places, wide, high):
     t.one('hall_site_cut', 'site.4.1')
     t.run('rubble_cut', ['rubble.%d' % c for c in (4, 1, 2, 3)], 'What lies round a struck building of `cells` a side.',
           'cells')
-    poses(t)
     return '\n'.join(t.lines) + '\n'

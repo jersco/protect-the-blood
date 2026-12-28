@@ -70,7 +70,134 @@ fn bent(a: vec3<f32>, b: vec3<f32>, one: f32, two: f32, way: vec3<f32>) -> vec3<
     return a + d * (along / long) + side / max(length(side), 0.001) * off;
 }
 
-struct Pose { hips: vec3<f32>, lean: f32, turn: f32, rf: vec3<f32>, lf: vec3<f32>, rh: vec3<f32>, lh: vec3<f32>, tool: vec3<f32>, look: vec2<f32>, shield: f32, moves: f32 }
+struct Pose { hips: vec3<f32>, knee: f32, lean: f32, turn: f32, rf: vec3<f32>, lf: vec3<f32>, rh: vec3<f32>, lh: vec3<f32>, tool: vec3<f32>, look: vec2<f32>, shield: f32, moves: f32 }
+
+// The same for who runs: on the ground for less than half of it, and in the air between two steps.
+fn bound(p: f32, long: f32) -> vec2<f32> {
+    let t = fract(p);
+    if (t < 0.44) { return vec2<f32>(long * (0.5 - t / 0.44), 0.040 * smoothstep(0.26, 0.44, t)); }
+    let s = (t - 0.44) / 0.56;
+    return vec2<f32>(long * (-0.5 + s * s * (3.0 - 2.0 * s)), 0.040 * (1.0 - s) + 0.170 * sin(s * 3.14159) * (1.25 - 0.65 * s));
+}
+
+fn dice(a: f32, b: f32) -> f32 { return fract(sin(a * 12.9898 + b * 78.233) * 43758.5453); }
+
+// Nobody who has nothing to do stands like a post. Every few seconds, each in a time of their own, they put their weight
+// on the other leg, look somewhere else, and now and then do something with their hands: `kind` says who may do what.
+// `x` is which of these stretches of time it is, `y` how far through it they are.
+fn while_of(seed: f32, clock: f32) -> vec2<f32> {
+    let at = clock / (4.5 + 4.0 * fract(seed * 7.7)) + seed * 91.0;
+    return vec2<f32>(floor(at), fract(at));
+}
+// How far they have turned about, in turns.
+fn turned(kind: i32, seed: f32, clock: f32) -> f32 {
+    let far = select(select(0.0, 0.016, kind == 15 || kind == 16), 0.10, kind == 12);
+    if (far == 0.0) { return 0.0; }
+    let w = while_of(seed, clock);
+    return far * 2.0 * mix(dice(w.x, seed + 0.9) - 0.5, dice(w.x + 1.0, seed + 0.9) - 0.5, smoothstep(0.86, 1.0, w.y));
+}
+fn at_rest(from_: Pose, kind: i32, seed: f32, clock: f32) -> Pose {
+    var p = from_;
+    let at = while_of(seed, clock);
+    let next = smoothstep(0.86, 1.0, at.y);
+    let w = smoothstep(0.03, 0.16, at.y) * (1.0 - smoothstep(0.74, 0.88, at.y));
+    let which = dice(at.x, seed);
+    let on = mix(sign(dice(at.x, seed + 0.3) - 0.5), sign(dice(at.x + 1.0, seed + 0.3) - 0.5), next);
+    let sees = mix(dice(at.x, seed + 0.7) - 0.5, dice(at.x + 1.0, seed + 0.7) - 0.5, next);
+    // One leg bears them, the other is a little ahead with its knee slack.
+    p.hips += vec3<f32>(0.0, -0.010 * abs(on), 0.024 * on);
+    p.rf += vec3<f32>(0.040, 0.0, 0.012) * max(-on, 0.0);
+    p.lf += vec3<f32>(0.040, 0.0, -0.012) * max(on, 0.0);
+    // Two small steps as they turn about.
+    let steps = select(0.0, 1.0, kind == 12) * step(0.86, at.y) * (at.y - 0.86) / 0.14;
+    p.rf.y += 0.035 * max(sin(steps * TAU), 0.0);
+    p.lf.y += 0.035 * max(-sin(steps * TAU), 0.0);
+    p.look.x = sees * select(1.5, 1.1, kind != 12);
+    p.turn += sees * 0.22;
+    let quick = sin(clock * 13.0);
+    if (kind == 12) {
+        if (which < 0.10) {
+            // Scratches their head.
+            p.rh = mix(p.rh, vec3<f32>(0.010 + 0.012 * quick, 0.960, 0.070), w);
+            p.look.y += 0.18 * w;
+        } else if (which < 0.18) {
+            // Stretches, as tall as they are.
+            p.rh = mix(p.rh, vec3<f32>(-0.02, 1.120, 0.110), w);
+            p.lh = mix(p.lh, vec3<f32>(-0.02, 1.120, -0.110), w);
+            p.lean -= 0.12 * w;
+            p.look.y -= 0.25 * w;
+        } else if (which < 0.36) {
+            // Folds their arms.
+            p.rh = mix(p.rh, vec3<f32>(0.120, 0.665, -0.045), w);
+            p.lh = mix(p.lh, vec3<f32>(0.105, 0.640, 0.045), w);
+        } else if (which < 0.46) {
+            // Rubs their hands and blows into them.
+            let rub = 0.012 * quick * w;
+            p.rh = mix(p.rh, vec3<f32>(0.120 + rub, 0.800, 0.012), w);
+            p.lh = mix(p.lh, vec3<f32>(0.120 - rub, 0.800, -0.012), w);
+            p.look.y += 0.20 * w;
+        } else if (which < 0.62) {
+            // Tells somebody something, and shows how large it was.
+            let says = 0.5 + 0.5 * sin(clock * 2.6 + seed * 9.0);
+            p.rh = mix(p.rh, vec3<f32>(0.150 + 0.050 * says, 0.660 + 0.110 * says, 0.110 + 0.060 * says), w);
+            p.lh = mix(p.lh, vec3<f32>(0.140, 0.640 + 0.060 * (1.0 - says), -0.110), w);
+        } else if (which < 0.70) {
+            // Bends down to a shoe.
+            p.hips += vec3<f32>(-0.06, -0.150, 0.0) * w;
+            p.lean += 0.72 * w;
+            p.rh = mix(p.rh, vec3<f32>(0.105 + 0.008 * quick, 0.130, -0.030), w);
+            p.lh = mix(p.lh, vec3<f32>(0.105 - 0.008 * quick, 0.130, -0.075), w);
+            p.lf = mix(p.lf, vec3<f32>(0.090, 0.057, -0.055), w);
+        } else if (which < 0.79) {
+            // Kicks a stone about.
+            let kick = max(sin(clock * 3.4), 0.0) * w;
+            p.rf += vec3<f32>(0.120 * kick - 0.03 * w, 0.045 * kick, 0.0);
+            p.look.y += 0.30 * w;
+        } else if (which < 0.90) {
+            p.rh = mix(p.rh, vec3<f32>(0.035, 0.560, 0.105), w);
+            p.lh = mix(p.lh, vec3<f32>(0.035, 0.560, -0.105), w);
+        }
+    } else if (kind == 15) {
+        if (which < 0.20) {
+            // Leans on what they bear.
+            p.lean += 0.10 * w;
+            p.rh = mix(p.rh, vec3<f32>(0.120, 0.760, 0.090), w);
+            p.hips += vec3<f32>(-0.02, -0.008, 0.0) * w;
+        } else if (which < 0.34) {
+            // Knocks it on the ground.
+            p.rh.y += 0.040 * abs(sin(clock * 5.0)) * w;
+        } else if (which < 0.48) {
+            // Stamps the cold out of their feet.
+            p.rf.y += 0.055 * max(sin(clock * 6.0), 0.0) * w;
+            p.lf.y += 0.055 * max(-sin(clock * 6.0), 0.0) * w;
+        } else if (which < 0.62) {
+            // Rolls their shoulders under the mail.
+            p.turn += 0.22 * sin(clock * 2.2) * w;
+            p.lean -= 0.05 * w;
+        } else if (which < 0.72) {
+            // Weighs it in the hand, the point ahead.
+            p.tool = normalize(mix(p.tool, vec3<f32>(0.55, 0.85, 0.0), w));
+            p.rh.x += 0.04 * w;
+        }
+    } else if (kind == 16) {
+        if (which < 0.22) {
+            // Tries the string.
+            p.lh = mix(p.lh, vec3<f32>(0.170, 0.700, -0.060), w);
+            p.rh = mix(p.rh, vec3<f32>(0.120 - 0.030 * max(quick, 0.0), 0.720, 0.020), w);
+        } else if (which < 0.40) {
+            // A hand over the eyes: is that somebody?
+            p.rh = mix(p.rh, vec3<f32>(0.080, 0.985, 0.035), w);
+            p.look.x *= 1.0 + 0.4 * w;
+        } else if (which < 0.54) {
+            // Counts the arrows at their back.
+            p.rh = mix(p.rh, vec3<f32>(-0.050, 0.900, 0.080), w);
+        } else if (which < 0.66) {
+            p.rf.y += 0.050 * max(sin(clock * 6.0), 0.0) * w;
+            p.lf.y += 0.050 * max(-sin(clock * 6.0), 0.0) * w;
+        }
+    }
+    return p;
+}
 
 // How a body stands: x is ahead, y up, z to its right, in its own height. Feet are where the ankles are.
 fn pose_of(kind: i32, t: f32, seed: f32, clock: f32) -> Pose {
@@ -87,14 +214,15 @@ fn pose_of(kind: i32, t: f32, seed: f32, clock: f32) -> Pose {
     p.look = vec2<f32>(0.55 * sin(clock * 0.23 + seed * 90.0) * smoothstep(0.1, 0.6, sin(clock * 0.41 + seed * 33.0)), 0.0);
     p.shield = 0.35;
     p.moves = 0.0;
+    p.knee = 0.0;
     let loaded = kind == 1 || kind == 2;
     if (kind == 0 || loaded || kind == 5 || kind == 7 || kind == 11) {
-        let long = select(0.47, 0.36, loaded);
+        let long = select(0.51, 0.43, loaded);
         let r = stride(t, long);
         let l = stride(t + 0.5, long);
         p.rf = vec3<f32>(r.x, 0.057 + r.y, 0.040);
         p.lf = vec3<f32>(l.x, 0.057 + l.y, -0.040);
-        p.hips = vec3<f32>(0.0, 0.488 + 0.012 * cos(t * 2.0 * TAU + 0.6), 0.010 * sin(t * TAU));
+        p.hips = vec3<f32>(0.0, 0.480 + 0.013 * cos(t * 2.0 * TAU + 0.6), 0.010 * sin(t * TAU));
         p.lean = 0.07;
         // The arms go against the legs, and the shoulders with them.
         let s = cos((t - 0.05) * TAU);
@@ -103,6 +231,35 @@ fn pose_of(kind: i32, t: f32, seed: f32, clock: f32) -> Pose {
         p.lh = vec3<f32>(0.030 + 0.145 * s, 0.505 + 0.040 * abs(s), -0.140);
         p.look = vec2<f32>(0.25 * sin(clock * 0.37 + seed * 90.0), 0.0);
         p.moves = 1.0;
+    }
+    if (kind >= 21 && kind <= 23) {
+        // At a run, as those go who are sent somewhere: the elbows bent, and off the ground between two steps.
+        let r = bound(t, 0.47);
+        let l = bound(t + 0.5, 0.47);
+        p.rf = vec3<f32>(r.x - 0.02, 0.057 + r.y, 0.036);
+        p.lf = vec3<f32>(l.x - 0.02, 0.057 + l.y, -0.036);
+        p.hips = vec3<f32>(0.0, 0.482 - 0.026 * cos((t - 0.22) * 2.0 * TAU), 0.008 * sin(t * TAU));
+        p.lean = 0.17;
+        let s = cos((t - 0.05) * TAU);
+        p.turn = 0.20 * s;
+        p.rh = vec3<f32>(0.075 - 0.150 * s, 0.640 - 0.050 * s, 0.130);
+        p.lh = vec3<f32>(0.075 + 0.150 * s, 0.640 + 0.050 * s, -0.130);
+        p.look = vec2<f32>(0.15 * sin(clock * 0.37 + seed * 90.0), 0.0);
+        p.moves = 1.4;
+        if (kind == 22) { p.rh = vec3<f32>(0.090 - 0.050 * s, 0.610, 0.150); p.lh = vec3<f32>(0.120 + 0.020 * s, 0.650, -0.135); p.tool = normalize(vec3<f32>(0.62, 0.78 + 0.05 * s, 0.03)); p.turn *= 0.5; p.shield = 0.7; }
+        if (kind == 23) { p.lh = vec3<f32>(0.120 + 0.050 * s, 0.600, -0.150); p.tool = normalize(vec3<f32>(0.70, 0.72, 0.0)); }
+    }
+    if (kind == 24) {
+        // On the ground by a fire, the knees up, and now and then the hands held out to it.
+        let warms = smoothstep(0.1, 0.6, sin(clock * 0.33 + seed * 60.0));
+        p.hips = vec3<f32>(-0.09, 0.105 + 0.003 * breath, 0.0);
+        p.knee = 2.4;
+        p.lean = 0.16 + 0.10 * sin(clock * 0.17 + seed * 40.0);
+        p.rf = vec3<f32>(0.215, 0.040, 0.070);
+        p.lf = vec3<f32>(0.235, 0.040, -0.060);
+        p.rh = mix(vec3<f32>(0.150, 0.300, 0.075), vec3<f32>(0.260 + 0.01 * breath, 0.400, 0.060), warms);
+        p.lh = mix(vec3<f32>(0.150, 0.290, -0.065), vec3<f32>(0.260, 0.395 + 0.01 * breath, -0.055), warms);
+        p.look = vec2<f32>(1.3 * sin(clock * 0.21 + seed * 90.0) * smoothstep(0.2, 0.7, sin(clock * 0.37 + seed * 33.0)), 0.10 * warms);
     }
     if (kind == 20) {
         // Running for their life: long strides, bent forward, the arms up and all over the place.
@@ -174,13 +331,9 @@ fn pose_of(kind: i32, t: f32, seed: f32, clock: f32) -> Pose {
         p.look = vec2<f32>(0.0, 0.20);
     }
     if (kind == 12) {
-        // At ease: a hand on the hip, both before the belt, or telling somebody something.
-        if (seed < 0.3) { p.rh = vec3<f32>(0.035, 0.560, 0.105); p.hips.z += 0.012; }
+        // At ease, a hand on the hip or both before the belt.
+        if (seed < 0.3) { p.rh = vec3<f32>(0.035, 0.560, 0.105); }
         else if (seed < 0.55) { p.rh = vec3<f32>(0.115, 0.590, 0.020); p.lh = vec3<f32>(0.110, 0.575, -0.020); }
-        else if (seed < 0.8) {
-            let says = smoothstep(-0.1, 0.4, sin(clock * 0.5 + seed * 50.0));
-            p.rh = mix(p.rh, vec3<f32>(0.17 + 0.03 * sin(clock * 3.1 + seed * 9.0), 0.700 + 0.05 * sin(clock * 4.3), 0.110), says);
-        }
     }
     if (kind == 5) { p.rh = vec3<f32>(0.105 - 0.05 * p.rf.x, 0.600, 0.155); p.lh = vec3<f32>(0.115, 0.625, -0.140); p.tool = normalize(vec3<f32>(0.06, 1.0, 0.02)); p.turn *= 0.4; }
     if (kind == 15) { p.rh = vec3<f32>(0.095, 0.600 + 0.003 * breath, 0.165); p.lh = vec3<f32>(0.100, 0.600, -0.150); p.tool = normalize(vec3<f32>(0.02, 1.0, 0.03)); }
@@ -210,6 +363,7 @@ fn pose_of(kind: i32, t: f32, seed: f32, clock: f32) -> Pose {
         p.rh = vec3<f32>(0.25 - 0.22 * draw, 0.845, 0.010 + 0.045 * draw);
         p.look = vec2<f32>(0.70, 0.0);
     }
+    if (kind == 12 || kind == 15 || kind == 16) { p = at_rest(p, kind, seed, clock); }
     if (kind == 11) { p.rh = vec3<f32>(0.225, 0.545, 0.130); p.lh = vec3<f32>(0.225, 0.545, -0.130); p.lean = 0.24; p.turn = 0.0; }
     if (kind == 13) {
         // Down, one arm out, a knee up.
@@ -302,8 +456,8 @@ fn hung(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, k: Pose, kind: i32, seed
         // What hangs from the belt goes with the knees.
         let rs = k.hips + vec3<f32>(0.0, -0.01, 0.042);
         let ls = k.hips + vec3<f32>(0.0, -0.01, -0.042);
-        let rk = bent(rs, k.rf, 0.2275, 0.2275, vec3<f32>(1.0, 0.0, 0.12));
-        let lk = bent(ls, k.lf, 0.2275, 0.2275, vec3<f32>(1.0, 0.0, -0.12));
+        let rk = bent(rs, k.rf, 0.2275, 0.2275, vec3<f32>(1.0, k.knee, 0.12));
+        let lk = bent(ls, k.lf, 0.2275, 0.2275, vec3<f32>(1.0, k.knee, -0.12));
         let low = clamp((0.500 - p.y) / 0.2375, 0.0, 2.0);
         let r = select(mix(rk, k.rf, low - 1.0), mix(rs, rk, low), low < 1.0);
         let l = select(mix(lk, k.lf, low - 1.0), mix(ls, lk, low), low < 1.0);
@@ -324,7 +478,7 @@ fn hung(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, k: Pose, kind: i32, seed
     if (b < 9u) {
         let hip = k.hips + vec3<f32>(0.0, -0.01, 0.042 * s);
         let foot = select(k.lf, k.rf, right);
-        let knee = bent(hip, foot, 0.2275, 0.2275, vec3<f32>(1.0, 0.0, 0.12 * s));
+        let knee = bent(hip, foot, 0.2275, 0.2275, vec3<f32>(1.0, k.knee, 0.12 * s));
         if (b < 5u) { return on_bone(p, n, vec3<f32>(0.0, 0.490, 0.042 * s), 0.2275, hip, knee); }
         if (b < 7u) { return on_bone(p, n, vec3<f32>(0.0, 0.2625, 0.042 * s), 0.2275, knee, foot); }
         let up = clamp((foot.y - 0.057) * 7.0, 0.0, 0.85) * select(0.0, 1.0, foot.y < 0.3);
@@ -472,7 +626,7 @@ fn vs(s: Person, shape: Corner) -> Varying {
     var out: Varying;
     let kind = i32(s.how.w * 65535.0 + 0.5);
     let seed = s.how.z;
-    let way = s.how.x * TAU;
+    let way = (s.how.x + turned(kind, seed, door.time)) * TAU;
     let t = s.how.y;
     let ahead = vec2<f32>(cos(way), sin(way));
     let piece = shape.b.w;

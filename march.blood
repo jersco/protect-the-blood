@@ -1,16 +1,11 @@
 /// Companies on the march. The rules move a company tile by tile; here all of its way is one line, walked at one pace from
-/// where it set out to the second it arrives, so that nothing starts anew on the way: three abreast, each soldier in a lane
+/// where it set out to the second it arrives, so that nothing starts anew on the way: in rows of four, each soldier in a lane
 /// of their own that turns with the way. Whoever is told to stand or to march takes the place that is nearest to them.
 namespace realm
 
 /// The way of a company as it is drawn: where it ends, from which second of the world to which, and its bends in points of
 /// the map, `lead` of its `whole` length behind where the first of them set out.
 pub struct March { town: u64, group: u64, end: u64, since: u64, due: u64, places: Vec<(f32, f32)>, lead: f32, whole: f32, slow: bool = false }
-
-/// How many of a company go abreast, how far apart they are, and how far each row is behind the one before, in points.
-priv const ABREAST: u64 = 3u64
-priv const SHOULDERS: f32 = 15.0
-priv const BEHIND: f32 = 19.0
 
 /// How long a way is over the ground, which is twice as deep as it is drawn.
 priv fn ground_of(a: (f32, f32), b: (f32, f32)) -> f32 { std.f32.sqrt((b.0 - a.0) * (b.0 - a.0) + 4.0 * (b.1 - a.1) * (b.1 - a.1)) }
@@ -179,26 +174,33 @@ fn march(mut world: life.World, mut walkers: Vec<Walker>, mut files: Files, l: r
     let g = w.towns[t].groups[i]
     let men = ranks(g.troops, std.num.max<u64>(shown(g.troops.total(), SHOWN), 1u64))
     let start = files.first(t, g.id)
-    let long = ((men.len() - 1u64) / ABREAST).to_f32() * BEHIND + 6.0
+    let rows = rows_of(men, ROAD_WIDE)
+    let long = (if rows.len() > 0u64 { rows[rows.len() - 1u64].back } else { 0.0 }) + 6.0
     let m = march_of(files, l, w, t, i, f, long)
     let share = m.share(w.now, 0.0)
-    let lanes: Vec<Vec<(f32, f32)>> = [lane(m.places, (k.to_f32() - 1.0) * SHOULDERS) for k in 0..ABREAST]
+    let lanes: Vec<(f32, Vec<(f32, f32)>)> = []
+    let mine: Vec<u64> = []
     let spots: Vec<(f32, f32)> = []
     let lags: Vec<f32> = []
-    for k in 0..men.len() {
-        let behind = ((k / ABREAST).to_f32() * BEHIND + (k * 5u64 % 7u64).to_f32() * 0.6) / m.whole
-        lags.push(behind)
-        let own = lanes[k % ABREAST]
-        spots.push(way_at(own, std.num.max<f32>(share - behind, 0.0) * length(own)).0)
+    for row in rows {
+        for i in 0..row.many {
+            let aside = in_row(i, row.many, elbow(men[row.first]))
+            let own = lanes.len()
+            for k in 0..lanes.len() { if lanes[k].0 == aside { own = k; break } }
+            if own == lanes.len() { lanes.push((aside, lane(m.places, aside))) }
+            mine.push(own)
+            lags.push(row.back / m.whole)
+            spots.push(way_at(lanes[own].1, std.num.max<f32>(share - row.back / m.whole, 0.0) * length(lanes[own].1)).0)
+        }
     }
     nearest_each(mut files, start, spots)
     let secs = (m.due - m.since).to_f32() / speed.to_f32() / (1.0 - m.lead)
     for k in 0..men.len() {
         let who = files.men[start + k]
         // Nobody walks on a string: each a little beside their lane, wherever they march.
-        let (sx, sy) = (((who.who * 7u64) % 5u64).to_f32() - 2.0, (((who.who * 3u64) % 5u64).to_f32() - 2.0) * 0.5)
+        let (sx, sy) = ((((who.who * 7u64) % 5u64).to_f32() - 2.0) * 0.5, (((who.who * 3u64) % 5u64).to_f32() - 2.0) * 0.25)
         files.men[start + k].walk = .Some(world.walks.len())
-        in_lane(mut world, lanes[k % ABREAST], (sx, sy), standing_pose(men[k]), secs, std.num.max<f32>(share - lags[k], 0.0), man_looks(who))
+        in_lane(mut world, lanes[mine[k]].1, (sx, sy), at_pace(standing_pose(men[k]), m.whole / std.num.max<f32>(secs, 0.01)), secs, std.num.max<f32>(share - lags[k], 0.0), man_looks(who))
         walkers.push(.Company(t, g.id, m.since, m.due, lags[k], m.lead))
     }
     if files.march(t, g.id) is .Some(k) { files.marches[k] = m } else { files.marches.push(m) }
@@ -214,10 +216,11 @@ priv fn in_lane(mut world: life.World, way: Vec<(f32, f32)>, off: (f32, f32), po
     let to = facing(((bx - ax) + 2.0 * (by - ay)).to_i64(), (2.0 * (by - ay) - (bx - ax)).to_i64())
     for layer in 0..3u64 {
         let first = run(layer, pose, to)
+        let haste = run(layer, at_pace(pose, HURRY), to)
         let bend = world.bends.len().to_u32()
         for i in 1..(n - 1u64) { world.bends.push(life.Bend { x: way[i].0 + off.0, y: way[i].1 + off.1, first }) }
         let body = life.Sprite { cut: at_ease(world.cuts[first.to_u64()]), x: way[0u64].0 + off.0, y: way[0u64].1 + off.1, tint: tints[layer], seed: look.seed }
-        world.walks.push(life.Walk { sprite: body, to_x: bx + off.0, to_y: by + off.1, secs, done, first, steps: pose.steps.to_u32(), beat: 0.15, bend, bends: (n - 2u64).to_u32() })
+        world.walks.push(life.Walk { sprite: body, to_x: bx + off.0, to_y: by + off.1, secs, done, first, steps: pose.steps.to_u32(), beat: 0.15, haste, bend, bends: (n - 2u64).to_u32() })
     }
 }
 

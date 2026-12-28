@@ -49,4 +49,4 @@ and the beasts are other figures and are not in it.
 In the game: Dev, then Shape the land. By words: `dab:lake:102:143:7`, `line:mountain:112:150:122:160:5`, `undo`, `bare`;
 the brushes are mountain, level, lake, land, forest and glade. The land is made again from its seed and its strokes, so
 rivers and slopes fit themselves to what was done. Towns keep the land they live on. Strokes that the game is to come with
-are written in `by_hand` of `rules/hand.blood`.
+are written in `by_hand` of `rules/land/hand.blood`.

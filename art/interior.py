@@ -3,7 +3,7 @@ its own hearth and candles. The footprint and the angle are those of the outside
 building shows the same building.
 
 A room's floor is at y 0 and its middle at 0, 0. It reaches `wx` along x and `wz` along z; the far walls stand at -x and
--z. `places` say where a person is who stands at a place of the rules (`Stand` in rules/rooms.blood): by its name
+-z. `places` say where a person is who stands at a place of the rules (`Stand` in rules/court/rooms.blood): by its name
 (x, y, z, way), way 'r' facing +x and 'l' facing +z. `crowned` are the places where a king does something else than stand:
 he lies in the bed ('lie') or sits in the high seat ('sit'). Nobody there may be hidden by what stands before them."""
 from collections import namedtuple
@@ -514,6 +514,6 @@ def _hut_floor():
 
 
 def rooms(stone='lime'):
-    """Every room there is, as rules/rooms.blood names them; `hut` is the one room of a workhouse."""
+    """Every room there is, as rules/court/rooms.blood names them; `hut` is the one room of a workhouse."""
     return [_gate_floor(stone), _hall_floor(stone), _kitchen_floor(stone), _stair_floor(stone), _guard_floor(stone),
             _chamber_floor(stone), _cellar_floor(stone), _room_floor(), _loft_floor(), _hut_floor()]

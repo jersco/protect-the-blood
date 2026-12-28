@@ -34,7 +34,7 @@ picture compiles nothing.
   map), red sandstone or basalt. `interior.py` is the rooms inside, cut open for the lens: floor, the two far walls,
   furniture, and where the king lies or sits. A room is lit by its own hearth and candles, which a shot carries as lamps
   (`job.Shot.lamp`). `rooms.py` draws them with those who stand in them into a sheet of their own,
-  `../assets/rooms.webp` with `../rooms.blood`. Where furniture stands is also written in `rules/rooms.blood`
+  `../assets/rooms.webp` with `../rooms.blood`. Where furniture stands is also written in `rules/court/rooms.blood`
   (`Layout.furniture`), by cells: change both together.
 - **Gothic parts:** `gothic.py` has the pointed windows, doors, roses, spires, pinnacles and buttresses that the buildings
   and rooms share.

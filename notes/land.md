@@ -1,7 +1,7 @@
 # The land
 
 ## Since 2026-12-27 (this holds over all below)
-- ONE map is played and made beautiful: seed 66, ten towns. `rules/hand.blood` shapes it (`by_hand`) and says where its
+- ONE map is played and made beautiful: seed 66, ten towns. `rules/land/hand.blood` shapes it (`by_hand`) and says where its
   shrines stand (`shrines_by_hand`): the Old Tower in the Gate, a pass through the great range; the Hot Springs in the
   Hollow; the Great Tree in a meadow of the northern woods; the Long Cut, a gorge in the south; the Lone Peak and a mere
   by the first village. Other seeds only have to work.
@@ -21,7 +21,7 @@
   pyramids of 4 or 5 faces, great and small ones, with gullies cut in (own filter, after the idea of erosion noise).
   `keep_open`: rock never hides ground that can be walked on; one ridge may hide the next. `Surface.behind` tells what
   is hidden, `Surface.under` finds the nearest ground under a finger. `dark` and `open` are for the light.
-- The studio (`studio.blood`, `rules/hand.blood`): brushes mountain, level, lake, land, forest, glade. By hand:
+- The studio (`studio.blood`, `rules/land/hand.blood`): brushes mountain, level, lake, land, forest, glade. By hand:
   Dev, "Shape the land". By address: `?do=dab:mountain:TX:TY:REACH`, `line:lake:X1:Y1:X2:Y2:REACH`, `undo`, `bare`.
   What is painted is kept with the world (`World.strokes`) and laid before towns are placed, so towns keep fair homes.
   `by_hand(seed, towns)` holds what is painted for good on a seed; empty now.
@@ -31,15 +31,15 @@ Branch `t3/realm-kinds`, commit 38f63a6ab (check ✓, land tests 40/40, app test
 (red dots towns, yellow squares shrines, purple diamond the beast's place).
 
 ## Which files do what
-- `rules/shape.blood`: the five kinds of world (Spine, Neck, Great River, Inner Sea, Isles), coast, mountain
+- `rules/land/shape.blood`: the five kinds of world (Spine, Neck, Great River, Inner Sea, Isles), coast, mountain
   ranges and passes, woods, dry ground; `new_land(seed)` puts it all together.
-- `rules/water.blood`: great river, rivers from a range to the sea, fords (two spits and a shallow lens), lakes,
+- `rules/land/water.blood`: great river, rivers from a range to the sea, fords (two spits and a shallow lens), lakes,
   crossings between isles, small isles off capes.
-- `rules/homes.blood`: where towns stand, what holds them, level ground, fishing ponds, shrine spots, the lair.
-- `rules/land.blood`: `Land` (size, ground, height, items, peaks, sites, shrines, lair), noise, constants.
-- `rules/stock.blood`: trees, veins, bushes, game, fish; the top-up that makes starts fair.
-- `rules/growth.blood`: gathering and growing back (stumps, saplings, herds, new veins). Numbers at its top.
-- `rules/year.blood`, `rules/pace.blood`: the four quarters; walking time, season length, yields.
+- `rules/land/homes.blood`: where towns stand, what holds them, level ground, fishing ponds, shrine spots, the lair.
+- `rules/land/land.blood`: `Land` (size, ground, height, items, peaks, sites, shrines, lair), noise, constants.
+- `rules/land/stock.blood`: trees, veins, bushes, game, fish; the top-up that makes starts fair.
+- `rules/land/growth.blood`: gathering and growing back (stumps, saplings, herds, new veins). Numbers at its top.
+- `rules/land/year.blood`, `rules/world/pace.blood`: the four quarters; walking time, season length, yields.
 - Drawing of the ground is the ground agent's (`ground.blood`); pictures are the art agent's.
 
 ## Rules decided, with numbers
@@ -110,4 +110,4 @@ Branch `t3/realm-kinds`, commit 38f63a6ab (check ✓, land tests 40/40, app test
 
 ## Names
 
-`named_places` in `rules/hand.blood` names the parts of the land shaped by hand; `names.blood` shows them from high up, with the towns that are known and the shrines with what each gives. Only what has been seen is named.
+`named_places` in `rules/land/hand.blood` names the parts of the land shaped by hand; `names.blood` shows them from high up, with the towns that are known and the shrines with what each gives. Only what has been seen is named.

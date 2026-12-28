@@ -79,7 +79,7 @@ moves (`placing.blood`; the board's pieces are `art/board.py`).
 
 **The wall** runs eleven tiles out from the middle of the town, with a gate in each side; towns build inside it and
 villagers walk through the gates. That ring is what the computer's towns put up. A player **draws** theirs
-(`rules/fence.blood`, `ramparts.blood`): lines from corner to corner in wood or stone, up to ten tiles from the hall, a gate
+(`rules/build/fence.blood`, `ramparts.blood`): lines from corner to corner in wood or stone, up to ten tiles from the hall, a gate
 where they want one, any piece taken down again. One gang sets the pieces one after another, beside the builders. Water
 and cliffs close a line as well as a wall does. Only a line that closes round the hall keeps raiders out, and it is as
 strong as its weakest piece; one that would shut the town in is given a gate.

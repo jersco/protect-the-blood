@@ -50,7 +50,7 @@ kill the king yourself"; the strategy from above and the fight from close by in 
   as the king who was woken. Whoever is not there within an hour of the world is played by the computer.
 - Seen from above and close: tap to walk, or hold and lead; tap somebody to strike them. A **leap** gets out from under a
   blow. **Sneaking** is slow and hardly seen.
-- **Skills** (`rules/skills.blood`), each with a rest of its own: a heavy blow for both; the assassin throws a knife and
+- **Skills** (`rules/court/skills.blood`), each with a rest of its own: a heavy blow for both; the assassin throws a knife and
   vanishes, the king raises his shield and calls the guard; both bar doors, and have two draughts, which a blow spills.
 - **Doors** are the way out of a fight. Nobody is hit in the moment they come through one, and whoever is after them
   is held up. Then the door can be barred, which costs them time to break or a way round; or one waits beside it: who comes
@@ -63,7 +63,7 @@ kill the king yourself"; the strategy from above and the fight from close by in 
   out, and the cry goes from room to room. A dead man in sight warns them too. A blow at somebody who knows nothing of
   it counts three times.
 - It ends with the king dead, the assassin down, or the assassin away by a door or window. Guards who fell are gone.
-- The same rules run every fight (`rules/duel.blood`), also those between two towns of the computer: nothing is
+- The same rules run every fight (`rules/court/duel.blood`), also those between two towns of the computer: nothing is
   rolled. Beside it stand the numbers of each fighter (`prowess`).
 - **Practice:** in your own house, as the king or as whoever breaks in, with the guard as it stands. It shows what your
   guard is worth.

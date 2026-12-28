@@ -1,0 +1,122 @@
+/// Soldiers against a building of another town: they go to it, tear it down blow by blow, and carry off a part of what the
+/// town has. Behind a wall that stands they have to break in first; what lies outside it is anybody's.
+namespace realm.rules
+
+/// Seconds of the world between two blows at a building.
+pub const BLOW: u64 = 60u64
+
+/// The town a goal is against.
+pub fn Goal.against(g: Goal) -> Option<u64> { match g { .Town(t) => .Some(t), .Raze(t, _, _) => .Some(t), _ => .None } }
+
+/// The finished building of a town with its corner on this tile.
+pub fn World.building_on(w: World, town: u64, tx: u64, ty: u64) -> Option<u64> {
+    if town >= w.towns.len() { return .None }
+    for k in 0..w.towns[town].buildings.len() { let b = w.towns[town].buildings[k]; if b.tx == tx && b.ty == ty && b.ready == 0u64 { return .Some(k) } }
+    .None
+}
+
+/// Whether a goal has its group storm a town's wall when it comes to this tile, and which town's.
+fn World.storms(w: World, goal: Goal, tx: u64, ty: u64) -> Option<u64> {
+    match goal {
+        .Town(t) => if w.towns[t].steps(tx, ty) <= w.towns[t].ring() { .Some(t) } else { .None }
+        .Raze(t, _, _) => if w.towns[t].wall_left(w.now) > 0u64 && w.towns[t].steps(tx, ty) <= w.towns[t].ring() { .Some(t) } else { .None }
+        _ => .None
+    }
+}
+
+/// What these soldiers do to a building with every blow, in points: iron does more than arrows.
+pub fn Troops.wreck(t: Troops, arms: Arms) -> u64 { std.num.max<u64>(((t.spearmen + t.riders) * 3u64 * arms.spears + t.archers * 2u64 * arms.bows) / 200u64, 1u64) }
+
+/// Whether a group is at the building it is out against.
+pub fn Group.tears(g: Group) -> bool { g.hacks > 0u64 && g.battle == 0u64 }
+
+/// A group that has come to its building begins on it.
+fn World.set_to(mut w: World, town: u64, i: u64) {
+    let .Raze(t, x, y) = w.towns[town].groups[i].goal else { return }
+    if w.building_on(t, x, y) is .None { w.leave_off(town, i); return }
+    if w.towns[town].groups[i].hacks == 0u64 { w.towns[town].groups[i].hacks = w.now + BLOW }
+}
+
+/// It stays where it is, with nothing more to do.
+priv fn World.leave_off(mut w: World, town: u64, i: u64) {
+    w.towns[town].groups[i].hacks = 0u64
+    w.towns[town].groups[i].goal = .Tile(w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
+}
+
+/// The next blow at a building.
+fn World.hack(mut w: World, land: Land, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    w.towns[town].groups[i].hacks = 0u64
+    if w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].way.len() > 0u64 { return }
+    let .Raze(t, x, y) = w.towns[town].groups[i].goal else { return }
+    let .Some(k) = w.building_on(t, x, y) else { w.leave_off(town, i); return }
+    // One that cannot be brought down has a king in it: they see that, and stop.
+    if !w.frail(t, w.towns[t].buildings[k]) { w.leave_off(town, i); w.tell(town, .Barred(t, w.towns[t].buildings[k].kind)); return }
+    w.fall_out(town, t)
+    let points = w.towns[town].groups[i].troops.wreck(w.towns[town].arms())
+    if w.batter(land, t, k, points) is .Some(kind) {
+        let took = w.plunder(t, std.num.max<u64>(w.towns[town].groups[i].troops.carry() / 2u64, 1u64))
+        let load = w.towns[town].groups[i].load
+        for r in resources() { load = load.with(r, load.of(r) + took.of(r)) }
+        w.towns[town].groups[i].load = load
+        w.leave_off(town, i)
+        w.tell(town, .Razed(t, kind, took.total()))
+        w.tell(t, .Burnt(town, kind))
+    } else { w.towns[town].groups[i].hacks = w.now + BLOW }
+    w.shot_at(town, id, BLOW)
+    w.alarm_at(land, town, id)
+    w.meet(town, id)
+}
+
+/// So many soldiers of a town before one of your companies on open land beyond your wall, there and then: only for trying
+/// things out. Answers where.
+pub fn World.clash_now(mut w: World, land: Land, from: u64, troops: Troops) -> (u64, u64) {
+    let t = w.towns[0u64]
+    let (x, y) = (t.tx, t.ty)
+    for off in (t.ring() + 3u64)..60u64 {
+        for (tx, ty) in [(x + off, y), (x, y + off), (x + off, y + 4u64), (x + 4u64, y + off), (x.saturating_sub(off), y), (x, y.saturating_sub(off))] {
+            if tx + 5u64 >= land.size || ty + 5u64 >= land.size || tx < 5u64 || ty < 5u64 { continue }
+            let open = for k in 0..9u64 { if !land.walkable(tx + k % 3u64, ty + k / 3u64) || land.item_at(tx + k % 3u64, ty + k / 3u64) is .Some(_) { break false } } else { true }
+            if !open { continue }
+            for i in 0..w.towns[0u64].groups.len() {
+                w.towns[0u64].groups[i].tx = tx
+                w.towns[0u64].groups[i].ty = ty
+                w.towns[0u64].groups[i].goal = .Tile(tx, ty)
+                w.towns[0u64].groups[i].way = []
+                w.towns[0u64].groups[i].next = 0u64
+            }
+            w.groups_made += 1u64
+            let id = w.groups_made
+            w.towns[from].groups.push(Group { id, troops, tx: tx + 1u64, ty, goal: .Town(0u64) })
+            w.meet(from, id)
+            return (tx, ty)
+        }
+    }
+    (x, y)
+}
+
+/// All your companies at the outermost house of a town whose wall is down, to tear it down: only for trying things out.
+pub fn World.storm_now(mut w: World, land: Land, on: u64) -> Option<(u64, u64)> {
+    let best: Option<u64> = .None
+    for k in 0..w.towns[on].buildings.len() {
+        let b = w.towns[on].buildings[k]
+        if b.kind == .Hall || b.ready > 0u64 || !w.frail(on, b) { continue }
+        if best is .Some(o) { let was = w.towns[on].buildings[o]; if w.towns[on].steps(was.tx, was.ty) >= w.towns[on].steps(b.tx, b.ty) { continue } }
+        best = .Some(k)
+    }
+    let .Some(k) = best else { return .None }
+    let b = w.towns[on].buildings[k]
+    let at = door(land, w.walls(), b.lot())
+    w.towns[on].wall = 0u64
+    let ids: Vec<u64> = [g.id for g in w.towns[0u64].groups]
+    for id in ids {
+        let .Some(i) = w.group_at(0u64, id) else { continue }
+        w.towns[0u64].groups[i].tx = at.0
+        w.towns[0u64].groups[i].ty = at.1
+        w.towns[0u64].groups[i].goal = .Raze(on, b.tx, b.ty)
+        w.towns[0u64].groups[i].way = []
+        w.towns[0u64].groups[i].next = 0u64
+        w.set_to(0u64, i)
+    }
+    .Some(at)
+}

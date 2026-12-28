@@ -7,6 +7,7 @@ from collections import namedtuple
 import numpy as np
 
 import castle
+import forge
 import homes
 import mountain
 import nature
@@ -27,11 +28,12 @@ Thing = namedtuple('Thing', 'name make reach night own baked look', defaults=(Fa
 AGES = (1, 2, 3)
 # The footprints, cells wide and deep, as the rules have them (rules); a test compares.
 CELLS = {'hall': 4, 'barracks': 3, 'stable': 3, 'farm': 3, 'market': 3, 'archery': 3, 'temple': 3, 'shrine': 3,
-         'house': 2, 'camp': 2, 'quarry': 2, 'mine': 2, 'mill': 2, 'store': 2, 'wall': 1, 'gate': 1, 'tower': 1}
+         'house': 2, 'camp': 2, 'quarry': 2, 'mine': 2, 'mill': 2, 'store': 2, 'wall': 1, 'gate': 1, 'tower': 1,
+         'smelter': 2, 'smithy': 2}
 HOUSES = 4
 # Modelled, and left out of the sheet, of which they would take a fifth: the rules do not have them yet, or, as the tower, they
 # are only drawn as shapes.
-LATER = ('temple', 'market', 'archery', 'mine', 'mill', 'tower')
+LATER = ('temple', 'market', 'archery', 'mine', 'mill', 'tower', 'smelter', 'smithy')
 # Mountains for squares of 2, 3 and 4 tiles a side, two each, that overlap into ranges: their summits as
 # (x, z, radius, height) in tiles. One of each larger size has two summits.
 PEAKS = [[(0.0, 0.0, 1.7, 1.55)], [(0.0, 0.0, 1.75, 1.8)],
@@ -144,6 +146,8 @@ def buildings(solid=False):
             out.append(Thing('span.%d' % n, lambda n=n: spans.piece(n), _reach(1, 1.0)))
         for age in AGES:
             out.append(Thing('tower.%d' % age, lambda age=age: _collar(homes.tower(age), 900 + age), _reach(1, 3.2), own=True))
+            out.append(Thing('smelter.%d' % age, lambda age=age: _collar(forge.smelter(age), 1100 + age), _reach(2, 2.4), own=True))
+            out.append(Thing('smithy.%d' % age, lambda age=age: _collar(forge.smithy(age), 1200 + age), _reach(2, 2.1), own=True))
     return out
 
 

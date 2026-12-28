@@ -8,6 +8,7 @@ sky over it is and how high the sun must stand to reach it. `scene/solids.wgsl` 
 import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,11 +30,12 @@ GRAIN = ('sprouts', 'wheat', 'wheat_green')
 # Stuffs first used by the farm: they go after the others so that their numbers stay.
 FRESH = ('furrow',) + GRAIN
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
-         'boulder', 'gold', 'stone', 'span')
+         'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy')
 # How many triangles, near and from far.
 MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220),
         'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (900, 60),
-        'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140)}
+        'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140),
+        'smelter': (3000, 240), 'smithy': (3000, 240)}
 SIDE = 256          # of a texture, in pixels
 ROUND = 32          # from how many sides it is looked at
 FINE = 72.0         # pixels to a tile then
@@ -351,6 +353,38 @@ def picture(names, folder):
 THINGS = {t.name: t for t in roster.buildings(solid=True) + roster.wild() if t.name.split('.')[0] in KINDS}
 # The same shape as another, in another stone.
 SAME = {'hall_sand.%d' % a: 'hall.%d' % a for a in roster.AGES}
+# What each kind that solid.py brought after the others adds to the table of shapes: its look and its cloth, by age.
+ENTRIES = {
+    'smelter': ['        s.shape(smelter_aged_look(age), "solids/smelter.$a")',
+                '        s.cloth(smelter_aged_own(age))'],
+    'smithy': ['        s.shape(smithy_aged_look(age), "solids/smithy.$a")',
+               '        s.cloth(smithy_aged_own(age))'],
+}
+ANCHOR = '        s.cloth(store_aged_own(age))\n'
+
+
+def write_table(path, kinds, stuffs):
+    """Adds the shapes just built to TABLE_BLOOD, leaving every other byte of it as it was; only the count of stuffs
+    is brought up to date."""
+    if not os.path.exists(path):
+        return
+    text = open(path).read()
+    text = re.sub(r'(priv const STUFFS: u32 = )\d+(u32)', lambda m: '%s%du32' % (m.group(1), stuffs), text, count=1)
+    block = ''
+    for kind in ENTRIES:
+        lines = ENTRIES[kind]
+        if kind in kinds or any(line.strip() in text for line in lines):
+            block += '\n'.join(lines) + '\n'
+    if block:
+        for lines in ENTRIES.values():
+            for line in lines:
+                text = text.replace(line + '\n', '')
+        if ANCHOR in text:
+            text = text.replace(ANCHOR, ANCHOR + block, 1)
+        else:
+            text = text.replace('    s.done()\n', block + '    s.done()\n', 1)
+        with open(path, 'w') as f:
+            f.write(text)
 
 
 def main():
@@ -393,6 +427,7 @@ def main():
     with open(os.path.join(work, 'solids.json'), 'w') as f:
         json.dump({'names': names, 'sand': [names.index(m) for m in sand], 'across': across, 'down': down,
                    'shapes': {n: [lv[0][2], lv[0][3], lv[1][2], lv[1][3], h, w] for n, (lv, h, w) in done.items()}}, f, indent=1)
+    write_table(table, [n.split('.')[0] for n in done], len(base))
     print(len(done), 'shapes,', total, 'bytes,', os.path.getsize(os.path.join(assets, 'solids.webp')), 'of pictures;', names)
 
 

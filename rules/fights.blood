@@ -3,7 +3,7 @@
 namespace realm.rules
 
 /// Seconds between two rounds of a fight.
-pub const ROUND: u64 = 150u64
+pub const ROUND: u64 = 100u64
 /// How long two towns are at war after one has struck the other.
 pub const FEUD: u64 = 3u64 * DAY
 
@@ -63,6 +63,7 @@ fn World.fall_out(mut w: World, a: u64, b: u64) {
 priv fn sets_on(goal: Goal, town: u64, id: u64, theirs: Goal) -> bool {
     match goal {
         .Town(t) => t == town
+        .Raze(t, _, _) => t == town
         .Group(t, other) => t == town && other == id
         .Shrine(k) => theirs == .Shrine(k)
         _ => false
@@ -103,6 +104,7 @@ priv fn World.enter(mut w: World, k: u64, town: u64, i: u64) {
     w.towns[town].groups[i].battle = w.battles[k].id
     w.towns[town].groups[i].next = 0u64
     w.towns[town].groups[i].way = []
+    w.towns[town].groups[i].hacks = 0u64
     if town == w.battles[k].attacker { w.battles[k].came = w.battles[k].came.and(troops) }
     else { w.battles[k].stood = w.battles[k].stood.and(troops) }
 }
@@ -118,7 +120,7 @@ priv fn World.joins(w: World, k: u64, town: u64, i: u64) -> bool {
     for t in [attacker, defender] {
         for g in w.towns[t].groups {
             if g.battle != w.battles[k].id || steps_apart(tx, ty, g.tx, g.ty) > 1u64 { continue }
-            if town == defender || t == defender || goal == .Group(town, g.id) || goal == .Town(defender) { return true }
+            if town == defender || t == defender || goal == .Group(town, g.id) || goal.against() == .Some(defender) { return true }
         }
     }
     false
@@ -130,7 +132,7 @@ fn World.meet(mut w: World, town: u64, id: u64) {
     if w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].beaten { return }
     let (tx, ty) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
     // A town come to: its wall, and all who are within it.
-    if w.towns[town].groups[i].goal is .Town(t) && w.towns[t].steps(tx, ty) <= w.towns[t].ring() { w.assault(town, id, t); return }
+    if w.storms(w.towns[town].groups[i].goal, tx, ty) is .Some(t) { w.assault(town, id, t); return }
     for k in 0..w.battles.len() {
         if w.joins(k, town, i) { w.enter(k, town, i); return }
     }
@@ -264,7 +266,10 @@ priv fn World.finish(mut w: World, land: Land, k: u64) {
     let (assault, began) = (w.battles[k].assault, w.battles[k].began)
     let won = att.total() > 0u64 && def.total() == 0u64 && w.battles[k].wall == 0u64
     let taken = Goods {}
-    if won && assault {
+    // Who came for one building goes on to it; who came for the town looks for its king and its stores.
+    let sacks = false
+    for g in w.towns[attacker].groups { if g.battle == battle && !(g.goal is .Raze(_, _, _)) { sacks = true } }
+    if won && assault && sacks {
         // Who broke in looks for the king.
         let left = w.sack(land, defender, attacker, att, began)
         w.lose(attacker, battle, att.less(left))
@@ -275,7 +280,7 @@ priv fn World.finish(mut w: World, land: Land, k: u64) {
     }
     let report = Report { id: 0u64, at: w.now, attacker, defender, shrine: w.battles[k].shrine
         attackers: w.battles[k].came, defenders: w.battles[k].stood, wall_level: w.battles[k].wall_level
-        wall: w.battles[k].wall_was, rounds: w.battles[k].rounds.clone(), taken, won }
+        wall: w.battles[k].wall_was, rounds: told(w.battles[k].rounds), taken, won }
     let number = w.keep(move report)
     w.tell(defender, .Attacked(attacker, number))
     w.tell(attacker, .Raided(defender, number))
@@ -290,7 +295,7 @@ priv fn World.finish(mut w: World, land: Land, k: u64) {
         w.towns[t].groups[i].battle = 0u64
         if w.towns[t].groups[i].troops.total() == 0u64 {
             w.destroyed(t, id, if t == attacker { defender } else { attacker }, began)
-        } else if t == attacker && (assault || !won) {
+        } else if t == attacker && (assault || !won) && !(won && w.towns[t].groups[i].goal is .Raze(_, _, _)) {
             // A raid goes home, won or lost, and who was beaten fights nobody on the way.
             if !carried { w.towns[t].groups[i].load = taken; carried = true }
             w.towns[t].groups[i].goal = .Home

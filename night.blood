@@ -31,7 +31,7 @@ priv fn App.horde_facing(s: App, h: rules.Horde) -> (f32, f32) {
     let to = (t.tx.to_f32(), t.ty.to_f32())
     if h.fighting > 0u64 && !h.wall {
         // Toward the soldiers who came to it, when it is not at the town.
-        if h.mood == .Den || t.steps(h.tx, h.ty) > rules.RING + 2u64 {
+        if h.mood == .Den || t.steps(h.tx, h.ty) > t.ring() + 2u64 {
             to = (h.tx.to_f32() + 0.7, h.ty.to_f32() + 0.7)
             for g in t.groups { if g.troops.total() > 0u64 && rules.steps_apart(g.tx, g.ty, h.tx, h.ty) <= 2u64 && (g.tx, g.ty) != (h.tx, h.ty) { to = (g.tx.to_f32(), g.ty.to_f32()); break } }
         }
@@ -42,7 +42,7 @@ priv fn App.horde_facing(s: App, h: rules.Horde) -> (f32, f32) {
     unit_of(to.0 - h.tx.to_f32(), to.1 - h.ty.to_f32())
 }
 
-priv fn unit_of(x: f32, y: f32) -> (f32, f32) {
+fn unit_of(x: f32, y: f32) -> (f32, f32) {
     let n = std.f32.sqrt(x * x + y * y)
     if n < 0.01 { (0.707, 0.707) } else { (x / n, y / n) }
 }
@@ -158,14 +158,6 @@ fn App.count_fallen(mut s: App, was: Vec<rules.Horde>) {
         let (dx, dy) = s.horde_facing(h)
         let (fx, fy) = s.map.frame.place(h.tx.to_f32(), h.ty.to_f32())
         let (gx, gy) = s.map.frame.place(h.tx.to_f32() + dx, h.ty.to_f32() + dy)
-        // Ours, where the first of their line stood.
-        if s.kept.world.horde_at(h.id) is .Some(k) {
-            for i in h.felled..s.kept.world.hordes[k].felled {
-                let along = ((i * 5u64) % 7u64).to_f32() * 0.4 - 1.2
-                let (x, y) = s.map.frame.place(h.tx.to_f32() + dx * 1.05 - dy * along, h.ty.to_f32() + dy * 1.05 + dx * along)
-                s.downed.push(Downed { who: .Guard(if i % 3u64 == 2u64 { .Archer } else { .Spearman }), x, y, way: life.way(fx - gx, fy - gy), at: now, odd: rules.mix(h.id, i, 43u64) % 1000u64 })
-            }
-        }
         for i in left..h.many {
             let (tx, ty) = s.horde_man(h, i, h.fighting.to_f32() + 1000.0)
             let (x, y) = s.map.frame.place(tx, ty)
@@ -217,6 +209,12 @@ fn App.fight_lamps(s: App, move there: life.Lamps, dark: f32) -> life.Lamps {
         let (x, y) = s.map.frame.place(at.0.to_f32(), at.1.to_f32())
         all.push(life.Lamp { x, y, reach: 180.0, strong: 0.95 })
     }
+    for b in s.kept.world.battles {
+        if !s.battle_seen(b) { continue }
+        let front = front_of(s.kept.world, b)
+        let (x, y) = s.map.frame.place(front.x, front.y)
+        all.push(life.Lamp { x, y, reach: 180.0, strong: 0.95 })
+    }
     for one in there.all { all.push(one) }
     life.Lamps { all, night: there.night }
 }
@@ -233,6 +231,7 @@ fn App.horde_bars(s: App) -> life.World {
         out.sprites.push(life.Sprite { cut: bar_cut(), x, y, ahead: 90.0, lift, glows: true, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } })
         out.sprites.push(life.Sprite { cut: LIVES[n], x, y: y + 0.4, ahead: 95.0, lift: lift + 1.0, glows: true, tint: ui.Color { r: 0.86, g: 0.16, b: 0.12, a: 1.0 } })
     }
+    s.battle_bars(mut out)
     out
 }
 
@@ -255,7 +254,7 @@ fn horde_ranks(w: rules.World, l: rules.Land, town: u64, g: rules.Group, before:
             let .Some((x, y, wall)) = w.field(l, k) else { continue }
             ((x, y), wall, false)
         }
-        let (tx, ty) = if h.mood == .Den || t.steps(at.0, at.1) > rules.RING + 2u64 { if (g.tx, g.ty) == at { (at.0.to_f32() + 0.7, at.1.to_f32() + 0.7) } else { (g.tx.to_f32(), g.ty.to_f32()) } } else { (t.tx.to_f32(), t.ty.to_f32()) }
+        let (tx, ty) = if h.mood == .Den || t.steps(at.0, at.1) > t.ring() + 2u64 { if (g.tx, g.ty) == at { (at.0.to_f32() + 0.7, at.1.to_f32() + 0.7) } else { (g.tx.to_f32(), g.ty.to_f32()) } } else { (t.tx.to_f32(), t.ty.to_f32()) }
         let (dx, dy) = unit_of(tx - at.0.to_f32(), ty - at.1.to_f32())
         let from: f32 = if wall { 2.0 } else { 0.95 }
         let out: Vec<(f32, f32)> = []
@@ -328,14 +327,14 @@ fn App.night_tale(s: App) -> Option<NightTale> {
     let last: Option<rules.News> = .None
     for n in w.news {
         if n.town != 0u64 || n.at <= s.kept.told { continue }
-        if n.what is .Stalked(_, _) | .Fended(_, _, _) | .Slew(_, _, _, _) | .Ravaged(_, _, _, _) { last = .Some(n) }
+        if n.what is .Stalked(_, _) | .Fended(_, _, _) | .Slew(_, _, _, _) | .Ravaged(_, _, _, _) | .Razed(_, _, _) | .Barred(_, _) | .Burnt(_, _) { last = .Some(n) }
     }
     let .Some(n) = last else { return .None }
     // Nobody wants to hear of it for long: only who is still on the way stays until they are met.
     let on_the_way = for h in w.hordes { if h.town == 0u64 && h.mood == .Comes { break true } } else { false }
     if !(on_the_way && n.what is .Stalked(_, _)) && n.at + 3u64 * TOLD_FOR * s.kept.speed < w.now { return .None }
     // What went well is said and goes by itself.
-    if n.what is .Fended(_, _, _) | .Slew(_, _, _, _) && n.at + TOLD_FOR * s.kept.speed < w.now { return .None }
+    if n.what is .Fended(_, _, _) | .Slew(_, _, _, _) | .Razed(_, _, _) | .Barred(_, _) && n.at + TOLD_FOR * s.kept.speed < w.now { return .None }
     let id: Option<u64> = .None
     let there = ""
     let (fights, wall) = (false, false)
@@ -350,6 +349,9 @@ fn App.night_tale(s: App) -> Option<NightTale> {
         .Stalked(b, many) => ("${horde_words(b, many)} in the dark", if id is .None { "Coming for your town." } else if fights { if wall { "They are at your wall." } else { "Your soldiers fight them." } } else if s.kept.world.towns[0u64].armed() == 0u64 && s.kept.world.towns[0u64].wall_left(w.now) == 0u64 { "There in $there, and nobody of yours is armed." } else { "Coming for your town, there in $there." }, true)
         .Fended(_, fell, ours) => ("They turn back", "${counted_fallen(fell)}${if ours > 0u64 { " You lost ${soldiers_words(ours)}." } else { "" }}", false)
         .Slew(b, many, ours, won) => ("${horde_words(b, many)} slain", "${if ours > 0u64 { "You lost ${soldiers_words(ours)}." } else { "Nobody of yours fell." }} ${if won > 0u64 { "$won goods from their lair are yours." } else { "" }}", false)
+        .Razed(them, kind, took) => ("The ${lower(kind)} is down", if took > 0u64 { "Your soldiers carry $took goods out of ${w.towns[them].name}. Send them home with it." } else { "${w.towns[them].name} is poorer by it." }, false)
+        .Barred(them, kind) => ("The ${lower(kind)} holds", "A king of ${w.towns[them].name} is in there, and only an assassin gets to him.", false)
+        .Burnt(by, kind) => ("Your ${lower(kind)} is down", "Soldiers of ${w.towns[by].name} tore it down.", true)
         .Ravaged(_, killed, took, fell) => {
             let lost: Vec<str> = []
             if killed > 0u64 { lost.push(if killed == 1u64 { "A villager is dead" } else { "$killed villagers are dead" }) }

@@ -66,3 +66,6 @@ picture compiles nothing.
 - **A building's foot** is the middle of its footprint; `<name>_cells()` in the table says how many tiles it covers.
 - **The placing board** (`../assets/board.png`) is drawn by `board.py`, apart from the rest: `python3 board.py ../assets/board.png`
   (Pillow).
+- **Adaptions:** `raw.py` hands models and single pieces to the forge (`notes/workshop.md`); `adaptions.json` has the recipes
+  kept there, `bodies/` the corners of the people as `folk.py` made them, `sheet.json` the stuffs of `solids.webp` in their
+  order. `solid.py --only` paints that sheet anew only with `--stuffs`. After a change: `node workshop/forge/store.mjs`.

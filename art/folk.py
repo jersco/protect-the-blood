@@ -717,6 +717,14 @@ def main():
     # A third, for when they are small, and the second without what nobody would miss.
     import fewer
     fewer.people(folder)
+    # As they were made, for the forge, which puts the pieces it changed the shape of into the game's own:
+    # `node workshop/forge/store.mjs`.
+    import shutil
+    bodies = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bodies')
+    os.makedirs(bodies, exist_ok=True)
+    for name in os.listdir(folder):
+        if name.endswith('.v'):
+            shutil.copy(os.path.join(folder, name), bodies)
     if len(sys.argv) > 2:
         picture(sys.argv[2])
 

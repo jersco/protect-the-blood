@@ -495,8 +495,9 @@ def main():
     library()
     things = [n for n in THINGS if n.startswith(only)]
     # Materials by their first use, and those of the red stone in the places of the pale one's.
-    known = os.path.join(work, 'names.json')
-    base = json.load(open(known)) if only and os.path.exists(known) else []
+    known = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sheet.json')
+    was = json.load(open(known))['names'] if os.path.exists(known) else []
+    base = [m for m in was if not m.endswith('_sand')] if only else []
     if not set(FRESH) <= set(base):
         with ProcessPoolExecutor(6) as pool:
             found = sorted(set().union(*pool.map(stuffs, THINGS)))
@@ -505,7 +506,6 @@ def main():
         old = [m for m in found if m not in fresh]
         sand = [m for m in old if m.endswith('_lime')]
         base = sand + [m for m in old if m not in sand] + fresh
-        json.dump(base, open(known, 'w'))
     sand = [m for m in base if m.endswith('_lime')]
     # The pale stone first and the red last, as the shader finds them.
     names = base + [m[:-5] + '_sand' for m in sand]
@@ -523,11 +523,12 @@ def main():
                 with open(os.path.join(folder, '%s.%d.%s' % (name, level, end)), 'wb') as f:
                     f.write(data)
                 total += len(data)
-    art, across, down = picture(names, os.path.join(work, 'textures'))
-    art.save(os.path.join(assets, 'solids.webp'), quality=84, alpha_quality=70, method=6, exact=True)
-    with open(os.path.join(work, 'solids.json'), 'w') as f:
-        json.dump({'names': names, 'sand': [names.index(m) for m in sand], 'across': across, 'down': down,
-                   'shapes': {n: [lv[0][2], lv[0][3], lv[1][2], lv[1][3], h, w] for n, (lv, h, w) in done.items()}}, f, indent=1)
+    # The pictures of the stuffs are painted only when all is, when there is a stuff more, or when they are asked for.
+    if not only or names != was or '--stuffs' in sys.argv:
+        art, across, down = picture(names, os.path.join(work, 'textures'))
+        art.save(os.path.join(assets, 'solids.webp'), quality=84, alpha_quality=70, method=6, exact=True)
+        with open(known, 'w') as f:
+            json.dump({'names': names, 'across': across, 'down': down}, f)
     write_table(table, [n.split('.')[0] for n in done], len(base))
     print(len(done), 'shapes,', total, 'bytes,', os.path.getsize(os.path.join(assets, 'solids.webp')), 'of pictures;', names)
 

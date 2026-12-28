@@ -456,6 +456,128 @@ fn pose_of(kind: i32, t: f32, seed: f32, clock: f32) -> Pose {
     return p;
 }
 
+// How those in armour bear and use their arms: 0 a pike, 1 a crossbow, 2 a sword and a shield, 3 the same on a horse.
+// `act`: 0 they go, 1 they stand, 2 they fight, 3 they run. The legs are those of `pose_of`.
+fn in_harness(from_: Pose, arms: i32, act: i32, t: f32, seed: f32, clock: f32) -> Pose {
+    var p = from_;
+    let s = cos((t - 0.05) * TAU);
+    let breath = sin(clock * 1.5 + seed * 40.0);
+    if (arms == 0) {
+        if (act == 0) {
+            p.tool = normalize(vec3<f32>(-0.16, 1.0, 0.05));
+            p.rh = vec3<f32>(0.115 - 0.020 * s, 0.610, 0.120);
+            p.lh = vec3<f32>(0.030 + 0.145 * s, 0.505 + 0.040 * abs(s), -0.145);
+        } else if (act == 1) {
+            p.tool = normalize(mix(p.tool, vec3<f32>(0.03, 1.0, 0.02), 0.6));
+        } else if (act == 3) {
+            p.tool = normalize(vec3<f32>(0.90, 0.50 + 0.03 * s, 0.0));
+            p.rh = vec3<f32>(-0.010, 0.600, 0.150);
+            p.lh = vec3<f32>(0.215, 0.720, 0.040);
+            p.turn = 0.10;
+        } else {
+            // Levelled in both hands, and thrust in one row with the others.
+            let draw = smoothstep(0.0, 0.40, t) * (1.0 - smoothstep(0.44, 0.54, t));
+            let hit = smoothstep(0.46, 0.56, t) * (1.0 - smoothstep(0.68, 1.0, t));
+            p.lean = 0.16 + 0.16 * hit - 0.05 * draw;
+            p.turn = -0.30 - 0.12 * draw + 0.30 * hit;
+            p.tool = normalize(vec3<f32>(1.0, 0.07 - 0.07 * hit, -0.02));
+            let push = 0.15 * hit - 0.09 * draw;
+            p.rh = vec3<f32>(-0.050 + push, 0.640, 0.120);
+            p.lh = vec3<f32>(0.200 + push, 0.665, 0.070);
+            p.rf = vec3<f32>(-0.19, 0.057, 0.085);
+            p.lf = vec3<f32>(0.17 + 0.05 * hit, 0.057, -0.060);
+        }
+        return p;
+    }
+    if (arms == 1) {
+        if (act != 2) {
+            // Across the chest, the bow up and to the left.
+            p.tool = normalize(vec3<f32>(0.42, 0.62 + 0.03 * s * f32(act != 1), -0.62));
+            p.rh = vec3<f32>(0.085, 0.585 + 0.006 * breath, 0.095);
+            p.lh = p.rh + p.tool * 0.200 + vec3<f32>(0.0, -0.020, -0.010);
+            p.turn *= 0.4;
+            return p;
+        }
+        // The foot in the stirrup and the string drawn with the whole back; up, aimed, loosed, and down again.
+        let down = 1.0 - smoothstep(0.36, 0.50, t) + smoothstep(0.88, 1.0, t);
+        let pull = smoothstep(0.10, 0.32, t) * (1.0 - smoothstep(0.36, 0.44, t));
+        let kick = smoothstep(0.665, 0.69, t) * (1.0 - smoothstep(0.69, 0.84, t));
+        p.lean = mix(-0.02 - 0.07 * kick, 0.62 - 0.44 * pull, down);
+        p.turn = mix(-0.45, 0.0, down);
+        p.hips = vec3<f32>(-0.05 * down, mix(0.485, 0.440 + 0.040 * pull, down), 0.0);
+        p.rf = vec3<f32>(mix(-0.12, 0.090, down), 0.057, mix(0.080, 0.035, down));
+        p.lf = vec3<f32>(mix(0.13, -0.060, down), 0.057, -0.065);
+        p.tool = normalize(mix(vec3<f32>(1.0, 0.03 + 0.12 * kick, -0.03), vec3<f32>(0.18, -1.0, 0.02), down));
+        p.rh = mix(vec3<f32>(0.120 - 0.035 * kick, 0.815 + 0.020 * kick, 0.075), vec3<f32>(0.100, 0.365 + 0.02 * pull, 0.050), down);
+        p.lh = mix(vec3<f32>(0.300 - 0.035 * kick, 0.795 + 0.030 * kick, 0.045), vec3<f32>(0.130, 0.255 + 0.150 * pull, -0.045), down);
+        p.look = vec2<f32>(0.30 * (1.0 - down), 0.25 * down);
+        return p;
+    }
+    let up = select(0.0, p.hips.y - 0.480, arms == 3);
+    if (arms == 2) {
+        if (act == 0) {
+            // The blade over the shoulder.
+            p.tool = normalize(vec3<f32>(-0.62, 0.74, 0.16));
+            p.rh = vec3<f32>(0.105 - 0.030 * s, 0.655, 0.125);
+        } else if (act == 1) {
+            // The point on the ground before them; now and then they lift it and look along the edge.
+            let w = while_of(seed, clock);
+            let lifts = step(dice(w.x, seed), 0.22) * smoothstep(0.04, 0.16, w.y) * (1.0 - smoothstep(0.72, 0.86, w.y));
+            p.tool = normalize(mix(vec3<f32>(0.10, -1.0, -0.02), vec3<f32>(0.40, 0.92, -0.30), smoothstep(0.0, 1.0, lifts)));
+            p.rh = mix(vec3<f32>(0.120, 0.560 + 0.003 * breath, 0.095), vec3<f32>(0.160, 0.700, 0.070), lifts);
+            p.lh = vec3<f32>(0.080, 0.575 + 0.004 * breath, -0.150);
+            p.shield = 0.45;
+        } else if (act == 3) {
+            p.tool = normalize(vec3<f32>(-0.35, 0.55 + 0.10 * s, 0.70));
+            p.rh = vec3<f32>(0.020 - 0.070 * s, 0.690, 0.165);
+            p.lh = vec3<f32>(0.160, 0.690, -0.100);
+            p.shield = 1.15;
+        }
+    } else if (act != 2) {
+        p.tool = normalize(select(vec3<f32>(-0.40, 0.90, 0.16), vec3<f32>(0.10, 1.0, 0.06), act == 1));
+        p.lh = vec3<f32>(0.120, 0.560 + up, -0.175);
+        p.shield = 0.30;
+    }
+    if (act != 2) { return p; }
+    // Three cuts one after the other, each fighter beginning with another: down from behind the head, back across from
+    // the left, and round from the right with the whole body.
+    let q = t * 3.0 + floor(seed * 3.0);
+    let nth = i32(floor(q)) % 3;
+    let c = fract(q);
+    let raise = smoothstep(0.0, 0.40, c);
+    let hit = smoothstep(0.42, 0.58, c);
+    let rest = smoothstep(0.78, 1.0, c);
+    var back = vec3<f32>(-0.55, 0.80, 0.10);
+    var end = vec3<f32>(0.85, -0.45, -0.15);
+    var high = vec3<f32>(0.020, 0.930, 0.120);
+    var low = vec3<f32>(0.250, 0.600, 0.040);
+    var mid = vec3<f32>(0.55, 0.75, 0.0);
+    var spin = 0.35;
+    if (nth == 1) { back = vec3<f32>(-0.10, 0.35, -0.95); end = vec3<f32>(0.35, 0.10, 0.95); high = vec3<f32>(0.150, 0.760, -0.080); low = vec3<f32>(0.190, 0.700, 0.200); mid = vec3<f32>(1.0, 0.25, 0.0); spin = -0.45; }
+    if (nth == 2) { back = vec3<f32>(-0.75, 0.30, 0.65); end = vec3<f32>(0.30, -0.10, -0.95); high = vec3<f32>(-0.040, 0.760, 0.200); low = vec3<f32>(0.230, 0.650, -0.030); mid = vec3<f32>(1.0, 0.05, 0.25); spin = 0.60; }
+    let guard_ = vec3<f32>(0.35, 0.90, 0.15);
+    let from0 = normalize(mix(guard_, back, raise));
+    let cut = mix(mix(from0, mid, min(hit * 2.0, 1.0)), end, max(hit * 2.0 - 1.0, 0.0));
+    p.tool = normalize(mix(cut, guard_, rest));
+    let hand = mix(mix(vec3<f32>(0.140, 0.700, 0.120), high, raise), low, hit);
+    p.rh = mix(hand, vec3<f32>(0.140, 0.700, 0.120), rest) + vec3<f32>(0.0, up, 0.0);
+    let w = hit * (1.0 - rest);
+    p.turn = spin * (w * 1.1 - 0.6 * raise * (1.0 - hit));
+    p.lean = 0.08 + 0.20 * w - 0.10 * raise * (1.0 - hit);
+    p.shield = 1.15;
+    p.lh = mix(vec3<f32>(0.185, 0.690, -0.080), vec3<f32>(0.080, 0.640, -0.160), w) + vec3<f32>(0.0, up, 0.0);
+    if (arms == 2) {
+        p.hips = vec3<f32>(0.05 * w - 0.02 * raise, 0.478 - 0.022 * w, 0.0);
+        p.rf = vec3<f32>(-0.14 + 0.03 * w, 0.057, 0.090);
+        p.lf = vec3<f32>(0.14 + 0.05 * w, 0.057, -0.070);
+    } else {
+        // Leaning out of the saddle after it.
+        p.rh += vec3<f32>(0.040, -0.110 * w, 0.050);
+        p.moves = 1.0;
+    }
+    return p;
+}
+
 // `v` as the shortest turn from `a` to `b` takes it.
 fn swung(v: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
     let c = max(dot(a, b), -0.985);
@@ -714,8 +836,13 @@ fn vs(s: Person, shape: Corner) -> Varying {
     // were raised fight as they did.
     let craft = select(-1, (told - 25) / 3, told >= 25 && told <= 36);
     let dead = told == 37 || told == 38;
+    // Those in armour, four numbers to each kind.
+    let arms = select(-1, (told - 44) / 4, told >= 44 && told <= 59);
+    let act = (told - 44) % 4;
     var kind = told;
     if (craft >= 0) { let does = (told - 25) % 3; kind = select(select(40 + craft, 15, does == 1), 5, does == 0); }
+    if (arms == 3) { kind = select(select(9, 10, act == 2), 19, act == 1); }
+    else if (arms >= 0) { kind = select(select(select(22, 6, act == 2), 15, act == 1), 5, act == 0); }
     if (dead) { kind = select(6, 15, told == 37); }
     let way = (s.how.x + turned(kind, seed, door.time)) * TAU;
     let t = s.how.y;
@@ -774,7 +901,8 @@ fn vs(s: Person, shape: Corner) -> Varying {
         h = borne(b, p, shape.n.xyz, loose, kind, t, seed, door.time);
         if (w > 0.0) { g = borne(shape.b.y, p, shape.n.xyz, loose, kind, t, seed, door.time); }
     } else {
-        let k = pose_of(kind, t, seed, door.time);
+        var k = pose_of(kind, t, seed, door.time);
+        if (arms >= 0) { k = in_harness(k, arms, act, t, seed, door.time); }
         h = hung(b, p, shape.n.xyz, loose, k, kind, seed, door.time, narrow);
         if (w > 0.0) { g = hung(shape.b.y, p, shape.n.xyz, loose, k, kind, seed, door.time, narrow); }
     }

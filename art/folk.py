@@ -681,15 +681,16 @@ def build(name):
 def main():
     folder = os.path.join(sys.argv[1], 'folk')
     os.makedirs(folder, exist_ok=True)
+    from heavies import heavy
     from mages import mage
-    for name, make in SHAPES + [('mage', mage)]:
+    for name, make in SHAPES + [('mage', mage), ('heavy', heavy)]:
         for level, near in enumerate((True, False)):
             f = Folk(near)
             make(f)
             out, t = f.packed()
             out.tofile(os.path.join(folder, f'{name}.{level}.v'))
-            t[:6].tofile(os.path.join(folder, f'{name}.{level}.s.i'))
-            t[6:].tofile(os.path.join(folder, f'{name}.{level}.i'))
+            t[:2].tofile(os.path.join(folder, f'{name}.{level}.s.i'))
+            t[2:].tofile(os.path.join(folder, f'{name}.{level}.i'))
             print(name, level, len(out), len(t))
     if len(sys.argv) > 2:
         picture(sys.argv[2])

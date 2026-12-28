@@ -32,6 +32,7 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 - `room/`: one match, played alone on a phone or by friends on a server
 - `show/`: a world as pictures: ground, houses, people, fights; `scene/` has their shaders
 - `app/`: the screens and everything one can touch
+- `layers/`: a plugin that plays loops on one clock, for the music of a fight; iPhone and web
 - `host/`, `line/`: the server for friends: [FRIENDS.md](FRIENDS.md)
 - `art/`: what makes every picture and every model. All of it is our own
 - `trials/`: plays whole worlds by itself and tells day by day how they go: `notes/trials.md`; `raiding/` tells one town's nights in words
@@ -40,8 +41,8 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 
 ## Music
 
-All of it is our own: written as notes in `art/music/songs.mjs` (a piece for each thing the game is about) and
-`art/music/cues.mjs` (the short calls), and played by the strings, choir, horns, drums, bells and lutes of
+It is our own. The pieces are written as notes in `art/music/songs.mjs` (a piece for each thing the game is about) and
+`art/music/cues.mjs` (the short calls), and are played by the strings, choir, horns, drums, bells and lutes of
 [bloodshot](https://github.com/anomalyco/bloodshot), which works every sound out and has no recordings. The one old tune in
 it is the "Dies irae", from the 13th century. `sh art/music/score.sh WORK [NAME …]` plays it into `assets/music` and
 `assets/calls`; `app/sound/music.blood` says when a piece is played, `calls.blood` beside it when a call is.
@@ -51,10 +52,19 @@ it is the "Dies irae", from the 13th century. `sh art/music/score.sh WORK [NAME 
 | When the game opens | `realm` |
 | Over your town, by the hour and the season | `day-1` `day-2` `winter` `dusk` `night-1` `night-2` |
 | By the place under the eye | `wild` `foreign` (another king's town) `hall` (inside a house) |
-| When they are on their way to you | `threat` |
-| In fights | `battle-1` `battle-2`, `siege` when your own town is stormed |
-| Led by your own hand | `stalk`, `duel` when somebody goes for you |
-| At the end of a king | `requiem` for yours, `crown` for the last alive |
+| Led by your own hand | `stalk` |
+| At the end of a king | `crown` for the last alive |
+
+What is about a foe is Blood Vigil, made with Sinew like the sounds below: eight parts that go round together and are faded
+in and out of each other (`app/sound/vigil.blood`, played by the plugin in `layers/`, brought in by
+`node art/music/layers.mjs FOLDER`). They are fetched when a foe is first seen.
+
+| Played | Parts |
+|---|---|
+| When they are on their way to you | `threat-low`, and as they come nearer `threat-choir`, `threat-drums`, `threat-strings_brass` |
+| In fights | `battle-drums`, and as they grow `battle-strings`, `battle-brass`, `battle-choir`; all of it when a town is stormed |
+| When somebody goes for whoever you lead | `battle-drums` `battle-strings` |
+| At the end of your king | `threat-low` `threat-choir` |
 
 ## Sounds
 

@@ -1,6 +1,7 @@
 /// The music of the game: a piece for each thing it is about. Where the eye is, what comes and who fights says which
 /// is wanted; a piece that is over leaves a silence behind it, and a fight does not wait for one. They are written in
-/// `art/music/songs.mjs` and lie in `assets/music`. The short calls are in calls.blood.
+/// `art/music/songs.mjs` and lie in `assets/music`. What is about a foe is no piece but goes round in layers
+/// (vigil.blood). The short calls are in calls.blood.
 namespace realm
 
 /// What the music is about, the most pressing last.
@@ -38,6 +39,8 @@ pub struct Music {
     ended: bool = false,
     /// A browser refused to play before a tap: try again at the next tap.
     denied: bool = false,
+    /// The music of threat and battle.
+    vigil: Vigil = Vigil {},
 }
 
 /// How long a piece takes to fade out and in, and how much quicker when there is no time to lose.
@@ -57,12 +60,12 @@ const HEARD_FROM: u64 = 4u64
 /// The land seen from so high is no place any more: only the hour counts.
 const TOO_HIGH: f32 = 0.42
 
-/// The pieces of a theme, by their files.
+/// The pieces of a theme, by their files; none of one that is played in layers.
 fn Theme.pieces(t: Theme) -> Vec<str> {
     match t {
         .Realm => ["realm"], .Day => ["day-1", "day-2"], .Winter => ["winter", "day-1"], .Dusk => ["dusk"], .Night => ["night-1", "night-2"]
-        .Wild => ["wild"], .Foreign => ["foreign"], .Hall => ["hall"], .Stalk => ["stalk"], .Threat => ["threat"]
-        .Battle => ["battle-1", "battle-2"], .Siege => ["siege"], .Duel => ["duel"], .Requiem => ["requiem"], .Crown => ["crown"]
+        .Wild => ["wild"], .Foreign => ["foreign"], .Hall => ["hall"], .Stalk => ["stalk"], .Crown => ["crown"]
+        .Threat | .Battle | .Siege | .Duel | .Requiem => []
     }
 }
 
@@ -73,9 +76,9 @@ fn Theme.pressing(t: Theme) -> bool { t is .Threat | .Battle | .Siege | .Duel | 
 /// plays is heard to its end.
 fn Theme.idles(t: Theme) -> bool { t is .Realm | .Day | .Winter | .Dusk | .Night }
 
-/// How loud a theme is played: quiet ones lie under the game, fights stand in it.
+/// How loud a piece is played: quiet ones lie under the game.
 fn Theme.level(t: Theme) -> f64 {
-    match t { .Battle | .Siege | .Duel | .Crown => 0.80, .Threat | .Requiem => 0.75, .Realm => 0.70, .Stalk | .Hall => 0.62, _ => 0.58 }
+    match t { .Crown => 0.80, .Realm => 0.70, .Stalk | .Hall => 0.62, _ => 0.58 }
 }
 
 /// Whether your own town is stormed.
@@ -141,6 +144,7 @@ fn App.theme_now(s: App, wall: f64) -> Theme {
 fn App.music_silence(mut s: App, mut cmds: ui.Cmds<Msg>) {
     if s.music.id != 0u64 { sound.cancel(mut cmds, s.music.id); s.music.id = 0u64 }
     if s.music.out_id != 0u64 { sound.cancel(mut cmds, s.music.out_id); s.music.out_id = 0u64 }
+    s.vigil_stops(mut cmds)
     s.music.denied = false
     s.music.still = 0.0
     s.music.fight_till = 0.0
@@ -157,6 +161,14 @@ fn App.music_begin(mut s: App, wall: f64, theme: Theme, mut cmds: ui.Cmds<Msg>) 
         if s.music.out_id != 0u64 { sound.cancel(mut cmds, s.music.out_id) }
         s.music.out_id = s.music.id
         s.music.out_until = wall + out
+        s.music.id = 0u64
+    }
+    if theme.layered() {
+        s.music.theme = theme
+        s.music.denied = false
+        if theme == .Requiem { s.music.vigil.mourns = wall + VIGIL_TURN }
+        s.vigil_lies(theme, wall, .None, mut cmds)
+        return
     }
     let pieces = theme.pieces()
     let slot = theme.index()
@@ -182,6 +194,7 @@ fn Theme.index(t: Theme) -> u64 {
 fn App.music_under(mut s: App, wall: f64, secs: f64, mut cmds: ui.Cmds<Msg>) {
     if s.music.id != 0u64 { sound.volume(mut cmds, s.music.id, s.music.level * BENEATH, 0.25) }
     s.music.low_until = std.num.max<f64>(s.music.low_until, wall + secs)
+    if s.music.id == 0u64 && s.music.theme.layered() { s.vigil_lies(s.music.theme, wall, .Some(0.25), mut cmds) }
 }
 
 /// Called from the tick, about once a second: what is wanted, and when it is time for it.
@@ -194,12 +207,20 @@ fn App.music_tick(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
     }
     if s.music.denied { return }
     // What ends a king's story is heard to its end.
-    if s.music.id != 0u64 && s.music.theme is .Requiem | .Crown { return }
+    if s.music.id != 0u64 && s.music.theme == .Crown { return }
+    if wall < s.music.vigil.mourns { s.vigil_lies(.Requiem, wall, .None, mut cmds); return }
     if s.at_duel() { s.music.duel_till = wall + DUEL_HOLDS }
     if s.stormed() { s.music.storm_till = wall + FIGHT_HOLDS }
     if s.fight_in_sight() { s.music.fight_till = wall + FIGHT_HOLDS }
     let want = s.theme_now(wall)
     if want != s.music.wants { s.music.wants = want; s.music.wants_from = wall }
+    if want.layered() {
+        if s.music.id != 0u64 || want != s.music.theme { s.music_begin(wall, want, mut cmds) } else { s.vigil_lies(want, wall, .None, mut cmds) }
+        return
+    }
+    // Peace again: the parts go one after the other, and then there is room for a piece.
+    s.vigil_lies(want, wall, .None, mut cmds)
+    if s.music.vigil.fades(wall) { return }
     if s.music.id == 0u64 {
         if wall >= s.music.still || want.pressing() || want != s.music.theme && !want.idles() { s.music_begin(wall, want, mut cmds) }
         return

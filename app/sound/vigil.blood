@@ -1,0 +1,110 @@
+/// The music of threat and battle: Blood Vigil, in eight parts that go round together and are faded in and out as a foe
+/// comes nearer and a fight grows. Which theme is wanted is decided in music.blood; here it is said which parts it has.
+/// They are made in Sinew and brought in by `art/music/layers.mjs`; nothing is fetched before a foe is seen.
+namespace realm
+
+/// Seconds of one turn, of one bar, and of what each file has more at both ends.
+const VIGIL_TURN: f64 = 51.2
+const VIGIL_BAR: f64 = 3.2
+const VIGIL_LEAD: f64 = 0.3
+/// A part that came in stays at least so long: a fight that swells and ebbs is no switch.
+const VIGIL_HOLDS: f64 = 12.8
+/// So long after the last of it the parts are let go.
+const VIGIL_KEPT: f64 = 20.0
+
+/// The parts, in the order of `Vigil`'s lists.
+fn vigil_part(k: u64) -> str {
+    match k { 0u64 => "threat-low", 1u64 => "threat-choir", 2u64 => "threat-drums", 3u64 => "threat-strings_brass", 4u64 => "battle-drums", 5u64 => "battle-strings", 6u64 => "battle-brass", _ => "battle-choir" }
+}
+/// Seconds a part takes to go: the drums first, the choir last.
+fn vigil_goes(k: u64) -> f64 { match k { 2u64 | 4u64 => VIGIL_BAR / 2.0, 0u64 | 3u64 | 5u64 => VIGIL_BAR, 6u64 => VIGIL_BAR * 1.5, _ => VIGIL_BAR * 2.5 } }
+
+/// What of it is heard now, kept in `Music`.
+pub struct Vigil {
+    id: u64 = 0,
+    /// How loud each part was last asked to be, and until when it stays.
+    level: [f64; 8] = [0.0; 8],
+    till: [f64; 8] = [0.0; 8],
+    /// How far off the foe was when first seen.
+    from: u64 = 0,
+    /// Until when a king is mourned; since when nothing of it is wanted.
+    mourns: f64 = 0.0,
+    ended: f64 = 0.0,
+}
+
+/// The themes that are played in layers and not as a piece.
+fn Theme.layered(t: Theme) -> bool { t is .Threat | .Battle | .Siege | .Duel | .Requiem }
+
+/// The parts of a threat, more of them the nearer it is: `far` steps now, of `from` when it was first seen.
+fn threat_parts(far: u64, from: u64) -> [bool; 8] {
+    let left = far.to_f64() / std.num.max<u64>(from, 1u64).to_f64()
+    [true, left < 0.8 || far < 24u64, left < 0.55 || far < 16u64, left < 0.3 || far < 9u64, false, false, false, false]
+}
+/// The parts of a fight of so many; `storm` when it is about a town.
+fn battle_parts(many: u64, storm: bool) -> [bool; 8] { [false, false, false, false, true, many > 10u64 || storm, many > 30u64 || storm, many > 70u64 || storm] }
+
+/// Whether a town is stormed in sight.
+fn App.storm_in_sight(s: App) -> bool { for b in s.world().battles { if b.assault && s.battle_seen(b) { return true } }; false }
+
+/// The parts of a theme as things stand.
+fn App.vigil_parts(mut s: App, theme: Theme) -> [bool; 8] {
+    if theme != .Threat { s.music.vigil.from = 0u64 }
+    match theme {
+        .Threat => {
+            let (tx, ty) = s.danger_place() ?? (0u64, 0u64)
+            let home = s.world().spot(.Town(s.world().me))
+            let far = rules.steps_apart(tx, ty, home.0, home.1)
+            s.music.vigil.from = std.num.max<u64>(s.music.vigil.from, far)
+            threat_parts(far, s.music.vigil.from)
+        }
+        .Battle => battle_parts(s.field.bodies.len(), s.storm_in_sight())
+        .Siege => battle_parts(0u64, true)
+        .Duel => [false, false, false, false, true, true, false, false]
+        .Requiem => [true, true, false, false, false, false, false, false]
+        _ => [false; 8]
+    }
+}
+
+/// The more parts there are, the less each of them: the whole grows, but only a little.
+fn vigil_loud(many: u64) -> f64 { match many { 0u64 | 1u64 => 1.0, 2u64 => 0.80, 3u64 => 0.62, 4u64 => 0.45, _ => 0.36 } }
+
+/// Brings every part to where it should be for `theme`, in `secs` or in its own time. Once a second is enough.
+fn App.vigil_lies(mut s: App, theme: Theme, wall: f64, secs: Option<f64>, mut cmds: ui.Cmds<Msg>) {
+    let wanted = s.vigil_parts(theme)
+    let l = s.music.vigil
+    let fights = l.level[4u64] > 0.0
+    let on = [false; 8]
+    let many = 0u64
+    for k in 0..8u64 {
+        if wanted[k] { l.till[k] = wall + VIGIL_HOLDS }
+        // What belongs to another kind of theme does not wait: threat gives way to battle, and all of it to peace.
+        on[k] = wanted[k] || theme.layered() && l.level[k] > 0.0 && wall < l.till[k] && (k < 4u64) == (theme is .Threat | .Requiem)
+        if on[k] { many += 1u64 }
+    }
+    let loud = vigil_loud(many) * s.noises.leaves * if wall < s.music.low_until { BENEATH } else { 1.0 }
+    let parts: Vec<layers.Part> = []
+    for k in 0..8u64 {
+        let to = if on[k] { loud } else { 0.0 }
+        if to == l.level[k] { continue }
+        // The first blow of a fight is not faded in.
+        let own = if to == 0.0 { vigil_goes(k) } else if k == 4u64 && !fights { 0.3 } else { VIGIL_BAR }
+        parts.push(layers.Part { path: "asset:music/${vigil_part(k)}.m4a", to, secs: secs ?? own })
+        l.level[k] = to
+    }
+    if many > 0u64 { l.ended = 0.0 } else if l.ended == 0.0 { l.ended = wall }
+    if parts.len() > 0u64 {
+        if l.id == 0u64 { l.id = layers.open(mut cmds, move parts, VIGIL_TURN, VIGIL_LEAD) } else { layers.blend(mut cmds, l.id, move parts) }
+    }
+    let over = l.id != 0u64 && l.ended > 0.0 && wall > l.ended + VIGIL_KEPT
+    s.music.vigil = l
+    if over { s.vigil_stops(mut cmds) }
+}
+
+/// All of it is silent at once and let go.
+fn App.vigil_stops(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.music.vigil.id != 0u64 { layers.close(mut cmds, s.music.vigil.id) }
+    s.music.vigil = Vigil {}
+}
+
+/// Whether the last of it still fades, and another piece had better wait.
+fn Vigil.fades(l: Vigil, wall: f64) -> bool { l.id != 0u64 && l.ended > 0.0 && wall < l.ended + VIGIL_BAR * 2.0 }

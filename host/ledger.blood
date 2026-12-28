@@ -1,0 +1,182 @@
+/// What a match owes to the disk: its ledger of deeds and news, the pages handed to the scribe, and putting a quiet
+/// match to sleep and waking it again.
+namespace realm.host
+
+priv const LOGS: u64 = 1000u64
+priv const SAVES: u64 = 30000u64
+priv const AGAIN: u64 = 5000u64
+/// A match nobody is in any more stays awake so long, for those who come right back.
+priv const REST: u64 = 2000u64
+
+/// A match that is awake: what it is.
+struct Match {
+    id: u64
+    invite: str
+    name: str
+    land: realm.rules.Land
+    room: realm.room.Room
+}
+
+/// What is owed to the disk: what was ordered and told since the last page, how much of it is in the journal, and when
+/// the next page is due.
+struct Ledger {
+    /// When its world was last handed to the scribe, and whether that page is still being written.
+    saved: u64 = 0
+    writing: bool = false
+    /// Since then: what was ordered, how much of that is in the journal, and what towns were told.
+    deeds: Vec<realm.room.Deed> = []
+    logged: u64 = 0
+    told: Vec<realm.rules.News> = []
+    /// The last of the world's news that was seen.
+    known: u64 = 0
+    /// Something has happened that players have not been told.
+    stirred: bool = false
+    /// Whether anybody was there the last time it was run.
+    watched: bool = false
+    ended: bool = false
+    /// When players were last told, and the next moment to run it.
+    spoke: u64 = 0
+    due: u64 = 0
+}
+
+/// A match that is awake.
+struct Live { m: Match, l: Ledger }
+
+fn Live.awake(move m: Match, now: u64) -> Live { Live { m, l: Ledger { saved: now, due: now } } }
+
+/// Plays a match on to `now`, and keeps what its towns were told.
+fn Live.run(mut l: Live, now: u64) {
+    if l.m.room.run(l.m.land, now, l.l.watched) { l.l.stirred = true }
+    l.gather()
+}
+
+/// Somebody sits down: which seat is theirs, and whether it is new.
+fn Live.join(mut l: Live, player: u64, name: str) -> Option<(u64, bool)> {
+    let .Some((s, sat)) = l.m.room.join(l.m.land, player, name) else { return .None }
+    let new = sat is .Some(_)
+    if sat is .Some(d) { l.l.deeds.push(d); l.l.stirred = true }
+    .Some((s, new))
+}
+
+fn Live.leave(mut l: Live, player: u64) { if l.m.room.leave(l.m.land, player) is .Some(d) { l.l.deeds.push(d); l.l.stirred = true } }
+
+fn Live.looks(mut l: Live, player: u64, there: bool) {
+    if l.m.room.looks(l.m.land, player, there) is .Some(d) { l.l.deeds.push(d); l.l.stirred = true }
+}
+
+fn Live.order(mut l: Live, seat: u64, device: u64, number: u64, order: realm.rules.Order) -> Option<realm.rules.Refused> {
+    let no: Option<realm.rules.Refused> = match l.m.room.order(l.m.land, seat, device, number, order) {
+        .Done(d) => { l.l.deeds.push(d); l.l.stirred = true; .None }
+        .No(why) => .Some(why)
+        .Late => .Some(.Again)
+    }
+    // New bridges lie on the land from now on.
+    let _ = l.m.land.lay(l.m.room.world.spans)
+    l.gather()
+    no
+}
+
+/// What was told since the last time, for the log. News come in at the end and go out at the front.
+fn Live.gather(mut l: Live) {
+    let news = l.m.room.world.news
+    let first = news.len()
+    while first > 0u64 && mark(news[first - 1u64]) != l.l.known { first -= 1u64 }
+    for i in first..news.len() { l.l.told.push(news[i]) }
+    if news.len() > 0u64 { l.l.known = mark(news[news.len() - 1u64]) }
+}
+priv fn mark(n: realm.rules.News) -> u64 { std.hash.wyhash(std.bytes.of_str(std.json.encode(n)).view_of(), 1u64) }
+
+/// Has a match awake: from its file, played on to now.
+fn Hall.wake(mut h: Hall, id: u64, invite: str, name: str, now: u64) -> Option<u64> needs { std.sys.Fs } {
+    if h.live(id) is .Some(k) { return .Some(k) }
+    let got: Option<(realm.rules.Land, realm.room.Room)> = h.store.load(id) ?? .None
+    let .Some((land, room)) = got else { h.lines.push("match $id could not be read"); return .None }
+    let l = Live.awake(move Match { id, invite: invite.clone(), name: name.clone(), land, room }, now)
+    // What it was told before it slept is in the log already.
+    l.gather()
+    l.l.told = []
+    l.run(now)
+    h.asleep.retain({ a => a.0 != id })
+    h.lives.push(move l)
+    .Some(h.lives.len() - 1u64)
+}
+
+/// Hands each match's page to the scribe when it is time, and notes a finished match.
+fn Hall.pages(mut h: Hall, now: u64) needs { std.sys.Fs } {
+    for k in 0..h.lives.len() {
+        if !h.lives[k].l.writing && now >= h.lives[k].l.saved + SAVES { h.hand_in(k, now) }
+        let w = h.lives[k].m.room.world
+        if w.done && !h.lives[k].l.ended {
+            h.store.ended(h.lives[k].m.id, h.lives[k].m.room.seats, w.winner, w.now / realm.rules.DAY) ?? ()
+            h.lives[k].l.ended = true
+        }
+    }
+}
+
+fn Hall.hand_in(mut h: Hall, k: u64, now: u64) {
+    let deeds = std.mem.replace(mut h.lives[k].l.deeds, [])
+    let told = std.mem.replace(mut h.lives[k].l.told, [])
+    h.jobs.push(.Page(Page { id: h.lives[k].m.id, deeds, told, room: h.lives[k].m.room.clone() }))
+    h.lives[k].l.logged = 0u64
+    h.lives[k].l.writing = true
+    h.lives[k].l.saved = now
+}
+
+/// The orders of this second, of all matches in one.
+fn Hall.journal(mut h: Hall, now: u64) {
+    if now < h.logged + LOGS { return }
+    h.logged = now
+    let some: Vec<(u64, realm.room.Deed)> = []
+    for l in mut h.lives {
+        for i in l.l.logged..l.l.deeds.len() { some.push((l.m.id, l.l.deeds[i].clone())) }
+        l.l.logged = l.l.deeds.len()
+    }
+    if some.len() > 0u64 { h.jobs.push(.Orders(some)) }
+}
+
+/// What the scribe says of a page. A match in which nobody is goes to sleep once all of it is written down.
+pub fn Hall.wrote(mut h: Hall, move what: Wrote, now: u64) needs { std.sys.Fs } {
+    match move what {
+        .Unkept => {
+            h.lines.push("orders could not be written into the journal")
+            for l in mut h.lives { l.l.logged = 0u64 }
+        }
+        .Failed(page) => {
+            // Nothing is lost: it is tried again with whatever came in the meantime.
+            h.lines.push("match ${page.id} could not be written down")
+            let .Some(k) = h.live(page.id) else { return }
+            for i in 0..h.lives[k].l.deeds.len() { page.deeds.push(h.lives[k].l.deeds[i].clone()) }
+            for i in 0..h.lives[k].l.told.len() { page.told.push(h.lives[k].l.told[i]) }
+            h.lives[k].l.deeds = std.mem.replace(mut page.deeds, [])
+            h.lives[k].l.told = std.mem.replace(mut page.told, [])
+            h.lives[k].l.writing = false
+            h.lives[k].l.saved = (now + AGAIN).saturating_sub(SAVES)
+        }
+        .Down { id, wall } => {
+            let .Some(k) = h.live(id) else { return }
+            h.lives[k].l.writing = false
+            if h.lives[k].l.watched || h.watched(id) || h.lives[k].m.room.wall != wall || h.lives[k].l.deeds.len() + h.lives[k].l.told.len() > 0u64 { return }
+            let at = h.lives[k].m.room.wakes(false)
+            h.store.wakes(id, at) ?? ()
+            if !h.lives[k].m.room.world.over() { h.asleep.push((id, at)) }
+            let _: Option<Live> = try h.lives.swap_remove(k)
+        }
+    }
+}
+
+/// Matches in which nobody is are written down, to be let go of.
+fn Hall.put_to_sleep(mut h: Hall, now: u64) {
+    for k in 0..h.lives.len() {
+        if h.lives[k].l.writing || h.lives[k].l.watched || h.watched(h.lives[k].m.id) || now < h.lives[k].l.saved + REST { continue }
+        h.hand_in(k, now)
+    }
+}
+
+/// Looks in on one sleeper, so that nobody who plays waits for all of them. Answers whether one woke.
+fn Hall.wake_one(mut h: Hall, now: u64) -> bool needs { std.sys.Fs } {
+    let up: Option<u64> = .None
+    for (id, at) in h.asleep { if at <= now && up is .None { up = .Some(id) } }
+    let .Some(id) = up else { return false }
+    if h.wake(id, "", "", now) is .None { h.asleep.retain({ a => a.0 != id }) }
+    true
+}

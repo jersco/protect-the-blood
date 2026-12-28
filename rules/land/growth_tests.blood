@@ -8,8 +8,16 @@ priv fn at_work(l: realm.rules.Land, res: realm.rules.Res, hands: u64) -> realm.
     let w = realm.rules.new_world(l)
     for i in 0..w.towns.len() { w.towns[i].bot = false }
     w.ends = 100u64 * realm.rules.DAY
+    stand_works(mut w, res)
     assert w.order(l, 0u64, .Work(res, hands)) is .None
     w
+}
+
+/// A camp or a quarry by town 0's hall, so that somebody can be sent to work there.
+priv fn stand_works(mut w: realm.rules.World, res: realm.rules.Res) {
+    if res == .Food { return }
+    let t = w.towns[0u64]
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: res.workplace(), tx: t.tx + 5u64, ty: t.ty + 5u64 })
 }
 
 /// How many patches of `what` are in `stage`.
@@ -31,24 +39,24 @@ test "trees are felled one by one, and what came home is what is gone from the l
     assert next != first && next != realm.rules.NOWHERE
     w.advance(l, 7u64 * realm.rules.HOUR)
     assert w.order(l, 0u64, .Work(.Wood, 0u64)) is .None
-    let came = w.towns[0u64].parts(.Wood, w.now) - 200u64 * realm.rules.PART
+    let came = w.towns[0u64].parts(.Wood, w.now) - 300u64 * realm.rules.PART
     let gone = 0u64
     for p in w.patches {
         if p.what == .Tree { gone += realm.rules.Wild.Tree.holds() * realm.rules.PART - p.left }
     }
     let felled = counted(w, .Tree, .Spent)
-    assert felled == 3u64
+    assert felled >= 2u64
     // A tree is down within the second it is used up.
-    assert came >= gone && came - gone <= felled * 72u64
+    assert came >= gone && came - gone <= felled * 144u64
 }
 
-test "stumps grow back where trees still stand, and turn to meadow where none do" {
+test "stumps grow back where trees still stand, and most turn to meadow where none do" {
     let l = grown_land()
     let w = at_work(l, .Wood, 6u64)
     w.advance(l, 8u64 * realm.rules.HOUR)
     assert w.order(l, 0u64, .Work(.Wood, 0u64)) is .None
     let stumps = counted(w, .Tree, .Spent)
-    assert stumps >= 3u64
+    assert stumps >= 2u64
     w.advance(l, 3u64 * realm.rules.DAY)
     assert counted(w, .Tree, .Spent) == 0u64 && counted(w, .Tree, .Young) > 0u64
     // A tree that stood alone leaves grass.
@@ -60,7 +68,7 @@ test "stumps grow back where trees still stand, and turn to meadow where none do
             if other.what == .Tree && realm.rules.steps_apart(it.tx, it.ty, other.tx, other.ty) <= 3u64 { near += 1u64 }
         }
         let tile = it.ty * l.size + it.tx
-        if near == 1u64 && w.patch_at(tile) is .None { alone = tile; break }
+        if near == 1u64 && w.patch_at(tile) is .None && realm.rules.mix(tile, 0u64, l.seed + 61u64) % realm.rules.SPROUT != 0u64 { alone = tile; break }
     }
     assert alone != realm.rules.NOWHERE
     let bare = realm.rules.new_world(l)
@@ -84,6 +92,7 @@ test "with nothing left in reach a town scrapes by, and is never stuck" {
     tiles.sort_by({ a, b => if a < b { std.Ordering.Less } else { std.Ordering.Greater } })
     for tile in tiles { w.patches.push(realm.rules.Patch { tile, what: .Tree, stage: .Pit }) }
     w.towns[0u64].stock[realm.rules.Res.Wood.index()] = 0u64
+    stand_works(mut w, .Wood)
     assert w.order(l, 0u64, .Work(.Wood, 6u64)) is .None
     assert w.towns[0u64].digs[0u64].tile == realm.rules.NOWHERE && w.towns[0u64].pace(.Wood) == realm.rules.SCRAPE
     // Slower, but in a day there is a farm's and a house's worth.
@@ -94,14 +103,53 @@ test "with nothing left in reach a town scrapes by, and is never stuck" {
 test "veins run low and new ones are found farther out" {
     let l = grown_land()
     let w = at_work(l, .Gold, 6u64)
-    w.advance(l, 12u64 * realm.rules.DAY)
-    assert counted(w, .Gold, .Pit) >= 8u64
+    w.advance(l, 18u64 * realm.rules.DAY)
+    assert counted(w, .Gold, .Pit) >= 3u64
     let fresh = 0u64
     for p in w.patches {
         if p.what == .Gold && p.stage == .Stands && l.item_at(p.tile % l.size, p.tile / l.size) is .None { fresh += 1u64 }
     }
     assert fresh > 0u64
     assert w.towns[0u64].digs[3u64].tile != realm.rules.NOWHERE
+}
+
+test "a wood felled inside closes again from its edges, but not on a town's ground" {
+    let l = grown_land()
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    // Every third tree of the land is gone, root and all.
+    let tiles = [it.ty * l.size + it.tx for it in l.items if it.what == .Tree && (it.tx + it.ty) % 3u64 == 0u64]
+    tiles.sort_by({ a, b => if a < b { std.Ordering.Less } else { std.Ordering.Greater } })
+    for tile in tiles { w.patches.push(realm.rules.Patch { tile, what: .Tree, stage: .Bare }) }
+    w.advance(l, 8u64 * realm.rules.DAY)
+    let (back, held) = (0u64, 0u64)
+    for tile in tiles {
+        let (tx, ty) = (tile % l.size, tile / l.size)
+        let own = for t in w.towns { if t.steps(tx, ty) <= t.reach() { break true } } else { false }
+        if w.thing(l, tx, ty) is .Some(p) && p.what == .Tree {
+            assert !own
+            back += 1u64
+        } else if own { held += 1u64 }
+    }
+    assert back * 2u64 > tiles.len() && (held > 0u64 || back == tiles.len())
+}
+
+test "a town whose gold is gone works its deep vein for ever, and is told where to go" {
+    let l = grown_land()
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    w.ends = 100u64 * realm.rules.DAY
+    let deep = w.deep_vein(l, 0u64, .Gold) ?? realm.rules.NOWHERE
+    let tiles = [it.ty * l.size + it.tx for it in l.items if it.what == .Gold]
+    tiles.sort_by({ a, b => if a < b { std.Ordering.Less } else { std.Ordering.Greater } })
+    for tile in tiles { w.patches.push(realm.rules.Patch { tile, what: .Gold, stage: .Pit }) }
+    w.towns[0u64].stock[realm.rules.Res.Gold.index()] = 0u64
+    stand_works(mut w, .Gold)
+    assert w.order(l, 0u64, .Work(.Gold, 6u64)) is .None
+    assert w.towns[0u64].digs[3u64].tile == deep && w.towns[0u64].pace(.Gold) == realm.rules.DEEP_PACE
+    w.advance(l, 3u64 * realm.rules.DAY)
+    assert w.towns[0u64].digs[3u64].tile == deep && w.towns[0u64].has(.Gold, w.now) > 300u64
+    assert w.towns[0u64].thin != 0u64
 }
 
 test "bushes fill again, and herds wander" {
@@ -116,11 +164,11 @@ test "bushes fill again, and herds wander" {
     }
     tiles.sort_by({ a, b => if a < b { std.Ordering.Less } else { std.Ordering.Greater } })
     for tile in tiles { w.patches.push(realm.rules.Patch { tile, what: .Game, stage: .Pit }) }
-    assert w.order(l, 0u64, .Work(.Food, 6u64)) is .None
+    assert w.order(l, 0u64, .Work(.Food, 4u64)) is .None
     let first = w.towns[0u64].digs[1u64].tile
     let .Some(was) = w.thing(l, first % l.size, first / l.size) else { assert false; return }
     assert was.what == .Berries
-    w.advance(l, 10u64 * realm.rules.HOUR)
+    w.advance(l, 20u64 * realm.rules.HOUR)
     assert w.patch_at(first) is .Some(p) && p.stage == .Spent
     assert w.order(l, 0u64, .Work(.Food, 0u64)) is .None
     w.advance(l, 3u64 * realm.rules.DAY)

@@ -1,7 +1,7 @@
 /// What is gathered runs out, and grows back. Trees are felled one by one and leave stumps, and saplings come back and
-/// spread from what still stands, or the ground turns to meadow. Bushes and shoals recover, herds wander, veins run low
-/// while new ones are found further out. The land itself never changes: the world keeps only what has become of it, tile
-/// by tile.
+/// spread from what still stands, or the ground turns to meadow that the edge of a wood takes back in time. Bushes and
+/// shoals recover, herds wander, veins run low while new ones are found further out, and each town has a deep vein at
+/// home that never stops giving. The land itself never changes: the world keeps only what has become of it, tile by tile.
 ///
 /// A town's villagers at a resource are at one thing at a time, its dig, and nobody else's town is at the same one. The
 /// dig empties as fast as the store fills; when it is empty they go on to the next nearest. When nothing is left within
@@ -12,8 +12,22 @@ namespace realm.rules
 
 /// How many whole units of its resource a thing holds when it is full.
 pub fn Wild.holds(w: Wild) -> u64 {
-    match w { .Tree => 160u64, .Berries => 300u64, .Game => 450u64, .Fish => 700u64, .Gold => 700u64, .Stone => 800u64 }
+    match w { .Tree => 160u64, .Berries => 300u64, .Game => 450u64, .Fish => 700u64, .Gold => 1000u64, .Stone => 1200u64 }
 }
+
+/// From this many steps from every town's hall ore is rich and a tile of it holds twice as much: what lies out by the
+/// outlaws and between towns is worth the walk and the fight.
+pub const RICH_FROM: u64 = 25u64
+
+/// Whether a tile would hold rich ore.
+pub fn Land.rich(l: Land, what: Wild, tile: u64) -> bool {
+    if what != .Gold && what != .Stone { return false }
+    for s in l.sites { if steps_apart(tile % l.size, tile / l.size, s.tx, s.ty) < RICH_FROM { return false } }
+    true
+}
+
+/// How many whole units a tile of `what` holds there when it is full.
+pub fn Land.holds(l: Land, what: Wild, tile: u64) -> u64 { what.holds() * (if l.rich(what, tile) { 2u64 } else { 1u64 }) }
 
 pub fn Wild.res(w: Wild) -> Res {
     match w { .Tree => .Wood, .Gold => .Gold, .Stone => .Stone, _ => .Food }
@@ -38,6 +52,14 @@ pub const RANGE: u64 = 72u64
 pub const SCRAPE: u64 = 33u64
 /// The saplings the woods sow each day.
 priv const SEEDS: u64 = 48u64
+/// One stump in this many comes up again with nothing standing near, so that a wood felled whole is not gone for good.
+pub const SPROUT: u64 = 6u64
+/// Meadow where a tree stood, beside one that stands, takes seed on one dawn in this many: a wood closes from its edges.
+pub const CREEP: u64 = 4u64
+/// How far from its hall a town's deep vein may lie, and the pace of it, in a hundred: never faster than the longest
+/// walk to rich rock.
+pub const DEEP_WITHIN: u64 = 24u64
+pub const DEEP_PACE: u64 = LEAST
 
 /// The tile of no dig.
 pub const NOWHERE: u64 = 0xFFFFFFFFu64
@@ -144,7 +166,7 @@ fn World.forget(mut w: World, tile: u64) {
 /// Whether a patch says what the land itself has there already, so that keeping it would say nothing.
 priv fn Patch.as_made(p: Patch, land: Land) -> bool {
     let own = land.item_at(p.tile % land.size, p.tile / land.size)
-    let as_made = own is .Some(i) && p.stage == .Stands && land.items[i].what == p.what && p.left == p.what.holds() * PART
+    let as_made = own is .Some(i) && p.stage == .Stands && land.items[i].what == p.what && p.left == land.holds(p.what, p.tile) * PART
     let open = own is .None && p.stage == .Bare
     as_made || open
 }
@@ -195,7 +217,7 @@ priv fn Dawn.thing(g: Dawn, w: World, tx: u64, ty: u64) -> Option<Patch> {
     if g.patch(w, tile) is .Some(p) { return if p.stage == .Bare { .None } else { .Some(p) } }
     let .Some(i) = g.land.item_at(tx, ty) else { return .None }
     let what = g.land.items[i].what
-    .Some(Patch { tile, what, stage: .Stands, left: what.holds() * PART })
+    .Some(Patch { tile, what, stage: .Stands, left: g.land.holds(what, tile) * PART })
 }
 
 priv fn Dawn.put(mut g: Dawn, tile: u64, patch: Patch, keep: bool) {
@@ -229,6 +251,30 @@ priv fn Dawn.wooded(g: Dawn, w: World, tile: u64) -> bool {
         }
     }
     false
+}
+
+/// Whether a tree stands on one of the eight tiles round one, seeing the dawn's changes so far.
+priv fn Dawn.beside_wood(g: Dawn, w: World, tile: u64) -> bool {
+    let (tx, ty) = (tile % g.land.size, tile / g.land.size)
+    for dy in 0..3u64 {
+        for dx in 0..3u64 {
+            if tx + dx < 1u64 || ty + dy < 1u64 { continue }
+            if g.thing(w, tx + dx - 1u64, ty + dy - 1u64) is .Some(p) && p.what == .Tree && p.stage == .Stands { return true }
+        }
+    }
+    false
+}
+
+/// Whether a wood may take a tile back: outside every town's ground, not against a house or a wall, not at a shrine.
+priv fn World.lets_wood(w: World, land: Land, tile: u64) -> bool {
+    if w.in_town_ground(tile, land.size) { return false }
+    let (tx, ty) = (tile % land.size, tile / land.size)
+    for t in w.towns {
+        for b in t.buildings { if b.lot().meets(Lot { x0: tx, y0: ty, x1: tx, y1: ty }, 1u64) { return false } }
+        for p in t.pieces { if steps_apart(p.tx, p.ty, tx, ty) <= 1u64 { return false } }
+    }
+    for s in w.shrines { if far_sq(tx, ty, s.tx, s.ty) <= 8u64 { return false } }
+    true
 }
 
 /// Whether something could come up or be found on a tile, seeing the dawn's changes so far.
@@ -273,7 +319,7 @@ priv fn Dawn.strike(mut g: Dawn, mut w: World, from: u64, what: Wild) {
             if found >= many { return }
             if !g.open_ground(w, tx + k % 2u64, ty + k / 2u64) { continue }
             let tile = (ty + k / 2u64) * g.land.size + tx + k % 2u64
-            let left = what.holds() * PART * w.bounty(g.land, tile) / 100u64
+            let left = g.land.holds(what, tile) * PART * w.bounty(g.land, tile) / 100u64
             g.mark(Patch { tile, what, stage: .Stands, left, since: w.now })
             found += 1u64
         }
@@ -479,6 +525,8 @@ priv fn World.leave(mut w: World, land: Land, town: u64, i: u64) {
     w.towns[town].digs[i] = Dig {}
     if d.tile == NOWHERE { return }
     let .Some(was) = w.thing(land, d.tile % land.size, d.tile / land.size) else { return }
+    // A deep vein is worked with no mark left on it.
+    if was.stage != .Stands { return }
     let stage: Stage = if d.left == 0u64 { .Spent } else { .Stands }
     w.mark(land, Patch { stage, left: d.left, since: w.now, ..was })
 }
@@ -515,14 +563,46 @@ pub fn World.tend(mut w: World, land: Land, town: u64) {
         // Those who found nothing scrape on until something grows back or a new camp stands: looking everywhere again costs too much.
         if w.towns[town].digs[i].tile != NOWHERE || w.towns[town].digs[i].pace == SCRAPE { continue }
         w.towns[town].settle(now)
-        match w.seek(land, town, r) {
-            .Some(tile) => {
-                let .Some(found) = w.thing(land, tile % land.size, tile / land.size) else { continue }
-                w.towns[town].digs[i] = Dig { tile, left: found.left, pace: pace_to(land, w.towns[town], r, tile) }
-            }
-            .None => w.towns[town].digs[i] = Dig { pace: SCRAPE }
+        let found = w.seek(land, town, r)
+        let pace = if found is .Some(tile) { pace_to(land, w.towns[town], r, tile) } else { 0u64 }
+        if pace <= DEEP_PACE && w.deep_dig(land, town, r) is .Some(deep) {
+            w.towns[town].digs[i] = deep
+        } else if found is .Some(tile) {
+            let .Some(thing) = w.thing(land, tile % land.size, tile / land.size) else { continue }
+            w.towns[town].digs[i] = Dig { tile, left: thing.left, pace }
+        } else {
+            w.towns[town].digs[i] = Dig { pace: SCRAPE }
+        }
+        // Somebody goes to a new place: the time to say if little is left by the camps.
+        w.look_ahead(land, town, r)
+    }
+}
+
+/// A town's deep vein of gold or stone: the nearest to its hall that the land made, unless it was built or cleared over.
+/// Worked out, it still gives, slowly, and never stops.
+pub fn World.deep_vein(w: World, land: Land, town: u64, what: Wild) -> Option<u64> {
+    if what != .Gold && what != .Stone { return .None }
+    let t = w.towns[town]
+    let best = NOWHERE
+    let least = 2u64 * DEEP_WITHIN * DEEP_WITHIN + 1u64
+    for it in land.items {
+        if it.what != what || t.steps(it.tx, it.ty) > DEEP_WITHIN { continue }
+        let (tile, d) = (it.ty * land.size + it.tx, far_sq(t.tx, t.ty, it.tx, it.ty))
+        if d < least && !(w.patch_at(tile) is .Some(p) && p.stage == .Bare) {
+            best = tile
+            least = d
         }
     }
+    if best == NOWHERE { .None } else { .Some(best) }
+}
+
+/// The dig at a town's deep vein, once its rich rock is gone and nobody else is at it.
+priv fn World.deep_dig(w: World, land: Land, town: u64, r: Res) -> Option<Dig> {
+    if r != .Gold && r != .Stone || w.towns[town].bases(r).len() == 0u64 { return .None }
+    let what: Wild = if r == .Gold { .Gold } else { .Stone }
+    let .Some(tile) = w.deep_vein(land, town, what) else { return .None }
+    if !(w.patch_at(tile) is .Some(p) && (p.stage == .Spent || p.stage == .Pit)) || w.claimed(tile) { return .None }
+    .Some(Dig { tile, left: what.holds() * PART, pace: DEEP_PACE })
 }
 
 /// A dig is empty: it leaves its mark, and its villagers look for the next.
@@ -543,15 +623,21 @@ fn World.dawn(mut w: World, land: Land) {
         let p = w.patches[idx]
         let age = now.saturating_sub(p.since)
         // Less comes back each year.
-        let full = Patch { stage: .Stands, left: p.what.holds() * PART * w.bounty(land, p.tile) / 100u64, since: now, ..p }
+        let full = Patch { stage: .Stands, left: land.holds(p.what, p.tile) * PART * w.bounty(land, p.tile) / 100u64, since: now, ..p }
         if p.stage == .Young {
             if age >= YOUNG_DAYS * DAY { g.mark(full) }
             continue
         }
+        // What was cleared or built over in a town's own ground, or under a house or wall beyond it, stays as it is.
+        if p.stage == .Bare && p.what == .Tree && age >= STUMP_DAYS * DAY && mix(p.tile, now / DAY, land.seed + 62u64) % CREEP == 0u64
+            && g.beside_wood(w, p.tile) && w.lets_wood(land, p.tile) {
+            g.mark(Patch { stage: .Young, since: now, ..p })
+        }
         if p.stage != .Spent { continue }
         match p.what {
             .Tree => if age >= STUMP_DAYS * DAY {
-                let stage: Stage = if g.wooded(w, p.tile) && !w.in_town_ground(p.tile, land.size) { .Young } else { .Bare }
+                let comes = g.wooded(w, p.tile) || mix(p.tile, p.since, land.seed + 61u64) % SPROUT == 0u64
+                let stage: Stage = if comes && !w.in_town_ground(p.tile, land.size) { .Young } else { .Bare }
                 g.mark(Patch { stage, since: now, ..p })
             }
             .Berries => if age >= BERRY_DAYS * DAY { g.mark(full) }

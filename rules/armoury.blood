@@ -1,0 +1,82 @@
+/// Arms in store. An armoury makes spears, bows and lances one after another while there is wood and iron to spare, and
+/// keeps them on its racks. Who becomes a soldier takes one from there and is ready three times as soon; without one they
+/// wait until it is made for them.
+namespace realm.rules
+
+/// The most of each that hang on the racks, and how many a new armoury makes before it is told otherwise.
+pub const RACK: u64 = 40u64
+priv const AT_FIRST: u64 = 6u64
+/// What it leaves in the stores for building.
+priv const LEAVES: u64 = 100u64
+
+/// One being made, for whom, and when it is done.
+@derive(Copy, Eq, std.Json)
+pub struct Forging { pub unit: Unit, pub since: u64, pub until: u64 }
+
+/// What the arms of a soldier take to make.
+pub fn Unit.arms_price(u: Unit) -> Price {
+    match u {
+        .Spearman => Price { wood: 30u64, secs: 600u64 }
+        .Archer => Price { wood: 45u64, secs: 700u64 }
+        .Rider => Price { wood: 30u64, iron: 10u64, secs: 900u64 }
+        _ => Price { secs: 1u64 }
+    }
+}
+
+priv fn Unit.rack(u: Unit) -> u64 { match u { .Spearman => 0u64, .Archer => 1u64, .Rider => 2u64, _ => 3u64 } }
+
+/// How many arms for a kind of soldier hang on the racks, and how many are wanted there.
+pub fn Town.racked(t: Town, u: Unit) -> u64 { if u.rack() < t.racks.len() { t.racks[u.rack()] } else { 0u64 } }
+pub fn Town.rack_goal(t: Town, u: Unit) -> u64 { if u.rack() < t.goals.len() { t.goals[u.rack()] } else if u == .Rider { 0u64 } else { AT_FIRST } }
+
+/// What one more of a kind costs a town now, and how long it takes: with arms at hand no wood, and a third of the time.
+pub fn Town.train_price(t: Town, u: Unit) -> Price {
+    let p = unit_price(u)
+    if t.racked(u) > 0u64 { Price { wood: 0u64, iron: 0u64, secs: p.secs / 3u64, ..p } } else { p }
+}
+
+fn World.rack_refusal(w: World, town: u64, u: Unit, goal: u64) -> Option<Refused> {
+    if w.towns[town].standing(.Armoury) == 0u64 { return .Some(.Needs(.Armoury)) }
+    if !u.soldier() { return .Some(.Nobody) }
+    if goal > RACK { .Some(.TooMuch) } else { .None }
+}
+
+fn World.rack_up(mut w: World, town: u64, u: Unit, goal: u64) {
+    while w.towns[town].goals.len() < 3u64 { let n = w.towns[town].goals.len(); w.towns[town].goals.push(if n == 2u64 { 0u64 } else { AT_FIRST }) }
+    w.towns[town].goals[u.rack()] = goal
+    w.forge_on(town)
+}
+
+fn Town.take_arms(mut t: Town, u: Unit) { if t.racked(u) > 0u64 { t.racks[u.rack()] -= 1u64 } }
+fn Town.hang_arms(mut t: Town, u: Unit) {
+    while t.racks.len() < 3u64 { t.racks.push(0u64) }
+    t.racks[u.rack()] += 1u64
+}
+
+/// The next is begun, whichever the racks are shortest of against what is wanted, if there is enough for it.
+fn World.forge_on(mut w: World, town: u64) {
+    let t = w.towns[town]
+    if t.forging is .Some(_) || t.standing(.Armoury) == 0u64 { return }
+    let best: Option<Unit> = .None
+    let least = 1000u64
+    for u in [Unit.Spearman, Unit.Archer, Unit.Rider] {
+        let (has, goal) = (t.racked(u), t.rack_goal(u))
+        if has >= goal { continue }
+        let p = u.arms_price()
+        if t.has(.Wood, w.now) < p.wood + LEAVES || t.has(.Iron, w.now) < p.iron { continue }
+        let share = has * 1000u64 / goal
+        if share < least { least = share; best = .Some(u) }
+    }
+    let .Some(u) = best else { return }
+    let p = u.arms_price()
+    let now = w.now
+    w.towns[town].pay(p, now)
+    w.towns[town].forging = .Some(Forging { unit: u, since: now, until: now + p.secs })
+}
+
+fn World.forged(mut w: World, town: u64) {
+    let .Some(f) = w.towns[town].forging else { return }
+    w.towns[town].forging = .None
+    w.towns[town].hang_arms(f.unit)
+    w.forge_on(town)
+}

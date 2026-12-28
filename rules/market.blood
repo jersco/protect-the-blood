@@ -1,0 +1,73 @@
+/// Gold: what the people pay, and what a market gives for what there is too much of. Everybody but the soldiers pays, those
+/// at the fire too, and the more they pay the less they like it; alms go the other way.
+namespace realm.rules
+
+@derive(Copy, Eq, std.Json)
+pub enum Tax { Alms, None, Low, Fair, High, Cruel }
+
+pub fn taxes() -> [Tax; 6] { [.Alms, .None, .Low, .Fair, .High, .Cruel] }
+
+/// What ten people pay in an hour, in gold; below nothing is what they are given.
+pub fn Tax.brings(x: Tax) -> i64 { match x { .Alms => -5i64, .None => 0i64, .Low => 5i64, .Fair => 10i64, .High => 15i64, .Cruel => 20i64 } }
+
+/// What it does to how glad they are at each meal.
+pub fn Tax.pleases(x: Tax) -> i64 { match x { .Alms => 4i64, .None => 1i64, .Low => -1i64, .Fair => -2i64, .High => -4i64, .Cruel => -8i64 } }
+
+/// What the people of a town pay, in parts a second.
+pub fn Town.tithe(t: Town) -> i64 { t.people().to_i64() * t.tax.brings() * PART.to_i64() / (10i64 * HOUR.to_i64()) }
+
+/// What the tax does to them now: alms that cannot be paid please nobody.
+pub fn Town.tax_moves(t: Town, at: u64) -> i64 { if t.tax == .Alms && t.has(.Gold, at) == 0u64 { 0i64 } else { t.tax.pleases() } }
+
+/// Goods are sold and bought by the load.
+pub const LOT: u64 = 20u64
+/// The most of a good that is sold by itself each time its people eat.
+priv const AT_A_TIME: u64 = 5u64
+
+/// The gold a load fetches, and what one costs: twice that.
+pub fn Res.fetches(r: Res) -> u64 { match r { .Wood | .Food => 5u64, .Stone => 8u64, .Iron => 16u64, .Gold => 0u64 } }
+pub fn Res.costs(r: Res) -> u64 { r.fetches() * 2u64 }
+
+/// How much of a good a town keeps before its market sells the rest by itself; none when it never does.
+pub fn Town.keeps_of(t: Town, r: Res) -> Option<u64> { if r.index() < t.keeps.len() && t.keeps[r.index()] != NOWHERE { .Some(t.keeps[r.index()]) } else { .None } }
+
+/// What a town asks of its market: so many loads sold or bought, or all over so much sold from now on.
+@derive(Copy, Eq)
+pub enum Deal { Sell(Res, u64), Buy(Res, u64), Keep(Res, Option<u64>) }
+
+fn World.deal_refusal(w: World, town: u64, d: Deal) -> Option<Refused> {
+    if w.towns[town].standing(.Market) == 0u64 { return .Some(.Needs(.Market)) }
+    match d {
+        .Sell(r, n) => if r == .Gold || n == 0u64 { .Some(.Nobody) } else if n > MUCH { .Some(.TooMuch) } else if w.towns[town].has(r, w.now) < n * LOT { .Some(.Short(r)) } else { .None }
+        .Buy(r, n) => if r == .Gold || n == 0u64 { .Some(.Nobody) } else if n > MUCH { .Some(.TooMuch) } else if w.towns[town].has(.Gold, w.now) < n * r.costs() { .Some(.Short(.Gold)) } else { .None }
+        .Keep(r, _) => if r == .Gold { .Some(.Nobody) } else { .None }
+    }
+}
+
+fn World.deal(mut w: World, town: u64, d: Deal) {
+    w.towns[town].settle(w.now)
+    match d {
+        .Sell(r, n) => {
+            w.towns[town].stock[r.index()] -= n * LOT * PART
+            w.towns[town].stock[Res.Gold.index()] += n * r.fetches() * PART
+        }
+        .Buy(r, n) => {
+            w.towns[town].stock[Res.Gold.index()] -= n * r.costs() * PART
+            w.towns[town].stock[r.index()] += n * LOT * PART
+        }
+        .Keep(r, much) => {
+            while w.towns[town].keeps.len() < resources().len() { w.towns[town].keeps.push(NOWHERE) }
+            w.towns[town].keeps[r.index()] = much ?? NOWHERE
+        }
+    }
+}
+
+/// The market sells by itself what is over what the town keeps.
+fn World.market_day(mut w: World, town: u64) {
+    if w.towns[town].standing(.Market) == 0u64 { return }
+    for r in resources() {
+        let .Some(keep) = w.towns[town].keeps_of(r) else { continue }
+        let n = std.num.min<u64>(w.towns[town].has(r, w.now).saturating_sub(keep) / LOT, AT_A_TIME)
+        if n > 0u64 { w.deal(town, .Sell(r, n)) }
+    }
+}

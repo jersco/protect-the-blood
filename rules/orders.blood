@@ -51,6 +51,13 @@ pub enum Order {
     /// Whoever has this place in the line of those being trained, taken back: whole, or for three quarters when the town
     /// was raided within the last day.
     Untrain(u64)
+    /// What the people pay from now on; what the market sells and buys: see market.blood.
+    Tax(Tax)
+    Deal(Deal)
+    /// So many arms for this soldier on the racks: see armoury.blood.
+    Rack(Unit, u64)
+    /// The place of work whose lowest tile this is put to sleep, or woken: see table.blood.
+    Nod(u64, u64)
     /// The next step of something made better: see craft.blood.
     Craft(Craft)
     /// A bridge, a pass or a ferry over the water or rock at this tile: see spans.blood.
@@ -105,7 +112,7 @@ pub enum Refused {
 }
 
 /// No order names more of anything than this.
-priv const MUCH: u64 = 1000000u64
+const MUCH: u64 = 1000000u64
 
 /// The largest number an order names.
 priv fn Order.most(o: Order) -> u64 {
@@ -222,9 +229,12 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
             if unit == .Villager { return .Some(.Nobody) }
             if unit.soldier() && w.towns[town].armed() + w.towns[town].queue.len() >= MOST_ARMED { return .Some(.Armed) }
             if w.towns[town].idle() == 0u64 { return .Some(.NoHands) }
-            w.towns[town].lacks(unit_price(unit), w.now)
+            w.towns[town].lacks(w.towns[town].train_price(unit), w.now)
         }
-        .Feed(_) => .None
+        .Feed(_) | .Tax(_) => .None
+        .Deal(d) => w.deal_refusal(town, d)
+        .Rack(u, goal) => w.rack_refusal(town, u, goal)
+        .Nod(tx, ty) => if w.towns[town].finished_at(tx, ty) is .Some(k) && w.towns[town].buildings[k].kind.works() is .Some(_) { .None } else { .Some(.Gone) }
         .Wall => {
             if w.towns[town].wall >= TOP_WALL || w.towns[town].walling > 0u64 { return .Some(.Top) }
             if w.busy(town) >= QUEUE { return .Some(.BuildersBusy) }
@@ -323,6 +333,8 @@ priv fn Price.times(p: Price, n: u64) -> Price { Price { wood: p.wood * n, food:
 fn Town.build_needs(t: Town, kind: Kind) -> Option<Refused> {
     match kind {
         .Smelter => if t.level < 1u64 { .Some(.Needs(.Hall)) } else if t.standing(.Quarry) == 0u64 { .Some(.Needs(.Quarry)) } else { .None }
+        .Bakery => if t.standing(.Farm) == 0u64 { .Some(.Needs(.Farm)) } else { .None }
+        .Armoury => if t.standing(.Barracks) == 0u64 { .Some(.Needs(.Barracks)) } else { .None }
         .Smithy => if t.level < 1u64 { .Some(.Needs(.Hall)) } else if t.standing(.Barracks) == 0u64 { .Some(.Needs(.Barracks)) } else { .None }
         _ => .None
     }
@@ -348,6 +360,7 @@ pub fn World.order(mut w: World, land: Land, town: u64, order: Order) -> Option<
             w.towns[town].settle(now)
             while w.towns[town].work.len() <= res.index() { w.towns[town].work.push(0u64) }
             w.towns[town].work[res.index()] = count
+            w.towns[town].want(res, count)
             w.tend(land, town)
             w.man_waiting(town)
         }
@@ -369,17 +382,24 @@ pub fn World.order(mut w: World, land: Land, town: u64, order: Order) -> Option<
             w.towns[town].raising = crew.ends()
         }
         .Train(unit) => {
-            let price = unit_price(unit)
+            let price = w.towns[town].train_price(unit)
+            let armed = w.towns[town].racked(unit) > 0u64
             w.towns[town].pay(price, now)
+            w.towns[town].take_arms(unit)
             w.towns[town].villagers -= 1u64
             // One after another in the same building.
             let from = now
             for q in w.towns[town].queue {
                 if q.unit.trained_at() == unit.trained_at() && q.done > from { from = q.done }
             }
-            w.towns[town].queue.push(Queued { unit, done: from + price.secs })
+            w.towns[town].queue.push(Queued { unit, done: from + price.secs, armed })
+            if armed { w.forge_on(town) }
         }
         .Feed(r) => { w.towns[town].settle(now); w.towns[town].rations = r }
+        .Tax(x) => { w.towns[town].settle(now); w.towns[town].tax = x }
+        .Deal(d) => w.deal(town, d)
+        .Rack(u, goal) => w.rack_up(town, u, goal)
+        .Nod(tx, ty) => { if w.towns[town].finished_at(tx, ty) is .Some(k) { w.nod(land, town, k) } }
         .Wall => {
             let price = wall_price(w.towns[town].wall + 1u64)
             if w.towns[town].wall == 0u64 { w.towns[town].wall_out = w.towns[town].land }
@@ -420,6 +440,7 @@ pub fn World.order(mut w: World, land: Land, town: u64, order: Order) -> Option<
             let price = unit_price(q.unit)
             let quarters: u64 = if w.raided_since(town, now.saturating_sub(DAY)) { 3u64 } else { 4u64 }
             w.towns[town].settle(now)
+            if q.armed { price = Price { wood: 0u64, iron: 0u64, ..price }; w.towns[town].hang_arms(q.unit) }
             for r in resources() { w.towns[town].stock[r.index()] += price.of(r) * PART * quarters / 4u64 }
             w.towns[town].villagers += 1u64
             // Those behind in the same house move up by what was left to do.

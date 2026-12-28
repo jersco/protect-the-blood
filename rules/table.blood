@@ -1,0 +1,161 @@
+/// Where food comes from, and who works where. A town's hands at a good are one gang, and its buildings fill from it in the
+/// order they were built, the ovens as soon as there is wheat for them. A field grows wheat, which is eaten as porridge;
+/// a bakery makes twice as much bread of it. Orchards bear apples and pigs give pork, in winter too. Everything is carried
+/// to the granary or the hall: what stands near one of them loses no time on the way.
+namespace realm.rules
+
+/// What one hand brings in an hour in an orchard and with the pigs, and how much wheat one baker makes twice as much of.
+pub const APPLES_AN_HOUR: u64 = 16u64
+pub const PORK_AN_HOUR: u64 = 22u64
+pub const BAKED_AN_HOUR: u64 = 60u64
+/// Hands in the fields that keep one baker busy.
+priv const FOR_AN_OVEN: u64 = 3u64
+/// So near the granary or the hall nothing is lost on the way; for each tile more so much in a hundred, down to the least.
+pub const NEAR_STORE: u64 = 5u64
+priv const PER_TILE: u64 = 4u64
+priv const HAULED_LEAST: u64 = 60u64
+
+/// How many find work in one building, and at what: a quarry has as many places again for gold.
+pub fn Kind.hands(k: Kind) -> u64 { match k { .Farm => FIELD, .Orchard => 4u64, .Piggery => 3u64, .Bakery => 2u64, .LumberCamp | .Quarry | .Smelter => PLACES, _ => 0u64 } }
+pub fn Kind.works(k: Kind) -> Option<Res> { match k { .Farm | .Orchard | .Piggery | .Bakery => .Some(.Food), .LumberCamp => .Some(.Wood), .Quarry => .Some(.Stone), .Smelter => .Some(.Iron), _ => .None } }
+
+/// Whether somebody could work in a building at a good: it stands, and is not put to sleep.
+pub fn Building.open_for(b: Building, r: Res) -> bool { b.ready == 0u64 && !b.asleep && (b.kind.works() == .Some(r) || r == .Gold && b.kind == .Quarry) }
+
+/// How many find work at a good in its buildings.
+pub fn Town.housed_at(t: Town, r: Res) -> u64 {
+    let n = 0u64
+    for b in t.buildings { if b.open_for(r) { n += b.kind.hands() } }
+    n
+}
+
+/// How many work in each building of a town at a good, in the order of its buildings.
+pub fn Town.staff(t: Town, r: Res) -> Vec<u64> {
+    let out = zeros(t.buildings.len())
+    let left = t.working(r)
+    let (wheat, bakers) = (0u64, 0u64)
+    for k in 0..t.buildings.len() {
+        if left == 0u64 { break }
+        let b = t.buildings[k]
+        if b.kind == .Bakery || !b.open_for(r) { continue }
+        let n = std.num.min<u64>(left, b.kind.hands())
+        out[k] = n
+        left -= n
+        if b.kind != .Farm { continue }
+        wheat += n
+        for o in 0..t.buildings.len() {
+            if t.buildings[o].kind != .Bakery || !t.buildings[o].open_for(r) { continue }
+            let more = std.num.min<u64>(std.num.min<u64>(left, t.buildings[o].kind.hands() - out[o]), ((wheat + FOR_AN_OVEN - 1u64) / FOR_AN_OVEN).saturating_sub(bakers))
+            out[o] += more
+            bakers += more
+            left -= more
+        }
+    }
+    out
+}
+
+/// What is left of the work in a building after the way to where it is carried, in a hundred.
+pub fn Town.hauls(t: Town, b: Building) -> u64 {
+    let (x, y) = b.lot().middle()
+    let least = t.hall().off(x, y)
+    for o in t.buildings { if o.kind == .Granary && o.ready == 0u64 { least = std.num.min<u64>(least, o.lot().off(x, y)) } }
+    std.num.max<u64>(100u64.saturating_sub(least.saturating_sub(NEAR_STORE) * PER_TILE), HAULED_LEAST)
+}
+
+/// What the buildings of a town give to eat, in parts a second: porridge of what wheat is not baked.
+@derive(Copy, Eq)
+pub struct Larder { pub porridge: u64 = 0, pub bread: u64 = 0, pub apples: u64 = 0, pub pork: u64 = 0 }
+
+pub fn Larder.all(l: Larder) -> u64 { l.porridge + l.bread + l.apples + l.pork }
+
+pub fn Town.larder(t: Town) -> Larder {
+    let out = Larder {}
+    if t.working(.Food) == 0u64 { return out }
+    let staff = t.staff(.Food)
+    let (wheat, bakers) = (0u64, 0u64)
+    // Little grows in winter, and less in each than in the last. Pigs do not mind.
+    let lean: u64 = if t.lean > 0u64 { t.lean + 2u64 } else { 1u64 }
+    for k in 0..t.buildings.len() {
+        let n = staff[k]
+        if n == 0u64 { continue }
+        let b = t.buildings[k]
+        match b.kind {
+            .Farm => wheat += n * a_second(FARM_AN_HOUR) * t.tools(.Food) * t.hauls(b) / (10000u64 * lean)
+            .Orchard => out.apples += n * a_second(APPLES_AN_HOUR) * t.hauls(b) / (100u64 * lean)
+            .Piggery => out.pork += n * a_second(PORK_AN_HOUR) * t.hauls(b) / 100u64
+            .Bakery => bakers += n
+            _ => {}
+        }
+    }
+    let baked = std.num.min<u64>(wheat, bakers * a_second(BAKED_AN_HOUR))
+    out.bread = baked * 2u64
+    out.porridge = wheat - baked
+    out
+}
+
+/// Notes which kinds of food came in up to now: see `Town.fare`.
+fn World.served(mut w: World, land: Land, town: u64) {
+    let now = w.now
+    while w.towns[town].fare.len() < 7u64 { w.towns[town].fare.push(0u64) }
+    let t = w.towns[town]
+    let from = t.larder()
+    if t.hands(.Food) > 0u64 && t.digs.len() > 1u64 && t.digs[1u64].tile != NOWHERE && w.thing(land, t.digs[1u64].tile % land.size, t.digs[1u64].tile / land.size) is .Some(p) {
+        match p.what { .Berries => w.towns[town].fare[1u64] = now, .Game => w.towns[town].fare[2u64] = now, .Fish => w.towns[town].fare[3u64] = now, _ => {} }
+    }
+    if from.porridge > 0u64 { w.towns[town].fare[0u64] = now }
+    if from.apples > 0u64 { w.towns[town].fare[4u64] = now }
+    if from.pork > 0u64 { w.towns[town].fare[5u64] = now }
+    if from.bread > 0u64 { w.towns[town].fare[6u64] = now }
+}
+
+// Who goes to work by themselves.
+
+/// How many of those at the fire a new building calls: food first of all.
+priv fn Kind.calls(k: Kind) -> u64 { match k { .LumberCamp | .Quarry | .Smelter => 3u64, _ => k.hands() } }
+
+/// How many a player wants at a good, whoever is lent out or lost meanwhile.
+pub fn Town.wanted(t: Town, r: Res) -> u64 { if r.index() < t.wants.len() { t.wants[r.index()] } else { t.working(r) } }
+
+fn Town.want(mut t: Town, r: Res, n: u64) {
+    while t.wants.len() < resources().len() { t.wants.push(t.working(resources()[t.wants.len()])) }
+    t.wants[r.index()] = n
+}
+
+/// A new place of work stands, or one is woken: it calls for hands.
+fn World.calls_hands(mut w: World, land: Land, town: u64, kind: Kind) {
+    if w.towns[town].bot { return }
+    if kind.works() is .Some(r) {
+        let n = std.num.min<u64>(w.towns[town].wanted(r) + kind.calls(), w.towns[town].places(r))
+        w.towns[town].want(r, n)
+    }
+    w.fill_places(land, town)
+}
+
+/// Those at the fire go where hands are wanted, to eat first. A neighbour of the computer's sees to it itself.
+fn World.fill_places(mut w: World, land: Land, town: u64) {
+    if w.towns[town].bot || w.towns[town].idle() == 0u64 { return }
+    let sent = false
+    for r in [Res.Food, Res.Wood, Res.Stone, Res.Iron, Res.Gold] {
+        let n = std.num.min<u64>(std.num.min<u64>(w.towns[town].wanted(r).saturating_sub(w.towns[town].working(r)), w.towns[town].places_free(r)), w.towns[town].idle())
+        if n == 0u64 { continue }
+        w.towns[town].settle(w.now)
+        w.towns[town].work[r.index()] += n
+        sent = true
+    }
+    if sent { w.tend(land, town) }
+}
+
+/// Puts a building of a town to sleep, whose hands go back to the fire, or wakes it.
+fn World.nod(mut w: World, land: Land, town: u64, k: u64) {
+    let b = w.towns[town].buildings[k]
+    w.towns[town].settle(w.now)
+    w.towns[town].buildings[k].asleep = !b.asleep
+    if b.asleep { w.calls_hands(land, town, b.kind); return }
+    for r in resources() {
+        let most = w.towns[town].places(r)
+        let n = std.num.min<u64>(w.towns[town].wanted(r), most)
+        w.towns[town].want(r, n)
+        w.towns[town].work[r.index()] = std.num.min<u64>(w.towns[town].work[r.index()], most)
+    }
+    w.tend(land, town)
+}

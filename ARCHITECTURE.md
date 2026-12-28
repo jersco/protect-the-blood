@@ -67,7 +67,7 @@ carries an order out at once so that nothing waits, and takes the server's word 
 | `Order`, `Decide` | an order as the rules know it | `App.give` |
 | `Town` | who works where, what is trained | `App.on_town`, `app/town/hands.blood` |
 | `Board`, `Masonry` | what is being placed, and walls | `app/build/` |
-| `Troops`, `Workers` | those chosen on the map | `app/army/orders.blood`, `app/town/workers.blood` |
+| `Troops` | those chosen on the map: soldiers, riders, scouts, carts | `app/army/orders.blood` |
 | `Barter`, `Watch` | goods for goods, and a fight looked at | `app/army/warroom.blood` |
 | `Roam`, `Fray`, `Inside` | a hero on the land, a fight in a house, looking into one | `app/wilds/`, `app/army/`, `app/house/` |
 | `Go` | the eye sent somewhere | `App.goes`, `app/eye.blood` |

@@ -1,77 +1,70 @@
 # Playing with friends
 
-A page for one decision: how two to twelve friends would share a realm, what it costs, and what somebody who wants to
-cheat could do. Nothing here is deployed, bought or signed up for. Today the game is one town on one device against
-computer neighbours.
+Up to ten friends share a realm. Each opens one link, says a name and has a town; the computer leads the towns nobody
+has taken. The last king alive wins. It works; it runs on one computer of ours and is not on the open internet yet.
 
-## How it would work
+## How it works
 
-One **realm server** holds the world and is the only one that changes it. A phone, Mac or browser sends orders ("train
-a spearman", "march there") and is sent back what its player may see. Time passes on the server, so nobody's device has
-to be open. The rules are the ones the game already plays by (`rules`), built for the server.
+```
+app (iPhone, web)                         server
+  realm        the screen                   realm.host   who is there, matches awake, SQLite
+  realm.room   Guest: a player's side       realm.room   Room: one match, its seats and its clock
+  realm.rules  the same rules               realm.rules  the same rules
+        ───────────── one web socket (realm.line) ─────────────
+```
 
-- **Joining:** the one who starts a realm sends each friend a link. Opening it claims a seat: the app keeps a secret key.
-  No name, mail or password. A second device joins by a code shown on the first.
-- **Being told:** an army coming, a battle, an offer, and one summary a day, as push messages.
+All of it is Blood, the server too: one program of 7 MB. `realm.line` is the port (files and web sockets) and knows
+nothing of this game.
 
-## Where it runs
+- **The server decides.** The app carries out an order at once so that nothing waits, sends it along, and takes the
+  server's word when it comes. A match played over again from its orders is the same match, to the last figure.
+- **Each player is sent only what they may know**: their own town whole, of others what can be seen from outside.
+- **What is written down:** `realms.db` has the players, the matches with the moment each wants to be looked at, and who
+  won. Each match has a file of its own, `match_01.db` and so on: the land, the world as it began and as it was last,
+  every order, and what happened. Orders are written every second, the world every twelve.
+- **Pace.** In a fight the server looks ten times a second, otherwise when something is due. A match nobody is in is
+  written down, let go of, and looked in on every five minutes.
+- **Two tempos.** *For an evening*: a world day in 24 minutes while somebody plays, and the pace of life while nobody
+  does. *For weeks*: a world day in six hours, always.
+- **No accounts.** The server hands the app a secret key the first time and keeps only its hash. Losing the device means
+  losing the seat.
 
-| | Cloudflare Worker with one Durable Object a realm | Our own program on a small server |
-|---|---|---|
-| What we write | a little JavaScript round the rules built as WebAssembly | all Blood, and our own HTTPS and web sockets, which Blood does not have yet |
-| What we look after | nothing | certificates, updates, restarts, backups |
-| What it costs | nothing on the free plan by the estimate below; else $5 a month for all realms | about $5 a month, or nothing on a server you already rent |
+Measured on a Mac: ten matches of ten players who all give orders use 8 % of one core, 46 MB of memory and 6 KB a
+second for each player.
 
-**Recommended: Cloudflare.** The rules stay free of it, so moving later remains possible.
+## Trying it
 
-### What one realm of twelve would use
+```sh
+vein build web
+blood build --release realm.host.main -o realm-host
+./realm-host --port 8500 --data realms --root build/web/realm
+```
 
-Estimated, not measured on Cloudflare: 12 players looking 6 times a day for 30 days is about 2,000 looks and under
-50,000 messages a month. A saved world is tens of kilobytes.
-
-| | Used a day | Free plan allows a day | Paid plan includes a month |
-|---|---|---|---|
-| Requests | under 3,000 | 100,000 | 1 million |
-| Running time, if awake 10 s for every message | about 2,000 GB-s | 13,000 GB-s | 400,000 GB-s |
-| Rows written | about 1,000 | 100,000 | 50 million |
-| Stored | under 1 MB | 5 GB in all | 5 GB |
-
-Figures from Cloudflare's pricing and limits pages, December 2026.
-
-### Other costs
-
-- **Join links:** a free `workers.dev` address should serve them (not tried); a domain of your own is about $10 a year.
-- **Push:** free from Apple, Google and browsers. Apple's needs the developer membership.
-- **Stores:** testing with friends goes through TestFlight and Google's testing tracks, or the web page.
-
-### Not proven
-
-One push to Apple from a deployed Worker (it needs HTTP/2), and how long a realm takes to wake and answer. Both need a
-free account and an hour. They are the first thing to do after a yes.
+Then open `http://localhost:8500`, *Realm*, *Friends*. The server listens to this machine alone unless `--everywhere` is
+said, and speaks no encryption: put something in front that does (Caddy, or Tailscale among your own devices). A backup
+is a copy of the folder `realms`.
 
 ## What a cheat could do
 
 The player's machine is theirs: assume they can send anything and read everything they are sent.
 
-| They try | What stops it | State |
-|---|---|---|
-| Order what they cannot pay for, or in a place they may not | the server runs the same refusals the app shows | done |
-| Send a number so large that the sums overflow and the realm stops | orders are bounded before anything is added up | done |
-| Send one order many times | each order has a number and counts once | done for the last 64; the server must keep the last number of each seat instead |
-| Give orders for another's town | the server takes the town from the seat's key, never from the message | **to do with the server** |
-| Read the whole map and every army from what is sent | the server sends each player only what they may see | **to do with the server** |
-| Foretell the dice and attack when they fall well | the dice need a seed of their own that never leaves the server; today they use the map's | **to do with the server** |
-| Change their clock | only the server's time counts | by design |
-| Cart goods to and fro with a friend for renown | trade renown stops at 300 | done |
-| Two friends agree to feed one another, or a third | nothing: that is an alliance, or a quarrel to have | by choice |
-| Take a seat with a forwarded link | a link claims a seat once; the starter sees who is seated and can free one | **to do with the server** |
+| They try | What stops it |
+|---|---|
+| Order what they cannot pay for, or in a place they may not | the server runs the same refusals the app shows |
+| Give orders for another's town | the town is the seat's, whatever the message says |
+| Send one order twice, or an old one late | each has a number, and none counts that is not higher than the last |
+| Read the whole map and every army | they are not sent it |
+| Foretell the dice | the server's dice have a seed that never leaves it |
+| Change their clock | only the server's counts |
+| Flood it | thirty orders a second, 64 KB a message |
+| Say they won a fight they played by hand | not taken: with friends the king and the assassin go where they are sent |
 
-A cheat can gain a game among friends; they cannot reach anything else. A realm holds no personal data beyond the names
-people give their towns.
+## Still to come
+
+Push messages when an army comes, walking the king or the assassin by hand in a shared realm, and moving a seat to
+another device.
 
 ## To decide
 
-1. **Cloudflare or our own?** If Cloudflare: may the realm run in your account, on the free plan to begin?
-2. **How long is a season?** The preview's is 10 days, an evening at the preview's speed. At the pace of life, two weeks
-   or four?
-3. **How does a friend get the app?** A web page is the quickest; TestFlight and Google's testing need their accounts.
+1. **Where does it run?** A small rented server costs about $5 a month and is enough for far more than a hundred players.
+2. **How do friends get in?** The web link works on every phone. The iPhone app needs TestFlight.

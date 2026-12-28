@@ -74,6 +74,8 @@ pub enum Msg {
     MusicOn(bool)
     /// A sound call by its number ended, or was refused before a tap when the flag is true.
     Sound(u64, bool)
+    /// Playing with friends: see friends.blood.
+    Friends(FriendsMsg)
     /// Something was refused that is not a control of its own: the good that is missing answers in the bar.
     Refuse(rules.Refused)
 }
@@ -109,7 +111,7 @@ pub enum TapPick { Company(u64), Villager(u64) }
 /// fight looked at, the world's second at which you went away while what happened since is still to be read, and the
 /// groups saved on the digits.
 @derive(std.Json)
-pub struct Kept { pub world: rules.World, pub speed: u64, pub wall: f64, pub read: u64 = 0, pub away: Option<u64> = .None, pub seen: u64 = 0, pub graphics: Graphics = .Auto, pub bands: Vec<Band> = [], pub map_hidden: bool = false, pub drags: bool = false, pub still_edges: bool = false, pub meter: bool = true, pub music: bool = true, pub told: u64 = 0, pub hush: u64 = 0, pub run: u64 = 0, pub soil: Option<rules.Soil> = .None }
+pub struct Kept { pub world: rules.World, pub speed: u64, pub wall: f64, pub read: u64 = 0, pub away: Option<u64> = .None, pub seen: u64 = 0, pub graphics: Graphics = .Auto, pub bands: Vec<Band> = [], pub map_hidden: bool = false, pub drags: bool = false, pub still_edges: bool = false, pub meter: bool = true, pub music: bool = true, pub told: u64 = 0, pub hush: u64 = 0, pub run: u64 = 0, pub soil: Option<rules.Soil> = .None, pub ties: Ties = Ties {} }
 
 /// The land of the preview: the home town has wood, open ground and a shore, and every town can be walked to.
 pub const SEED: u64 = rules.SEED
@@ -285,6 +287,8 @@ pub struct App {
     card_fencing: Option<Fencing> = .None
     /// Whether the meter is up (`Kept.meter`).
     metered: bool = false
+    /// The line to a server and the realm of friends: see friends.blood. Not saved.
+    pub far: Far = Far {}
     /// The music that plays under the game. Not saved.
     music: Music = Music {}
     card_crossing: Option<Crossing> = .None
@@ -317,6 +321,8 @@ impl ui.App<Msg> for App {
                 _ => .None
             }
         }
+        let r = native.Reply.read(id, bytes)
+        if http.heard(mut r) is .Some(e) { return .Some(.Friends(.Line(id, e))) }
         .None
     }
 }
@@ -358,7 +364,7 @@ priv const CARRIED: u64 = 15u64
 priv const RUN: u64 = 1u64
 
 priv fn Kept.carried(move k: Kept) -> Kept {
-    if k.world.rules < CARRIED || k.run < RUN && std.os.target() != .Wasm { return Kept { graphics: k.graphics, meter: k.meter, music: k.music, ..fresh(SEED, rules.TOWNS) } }
+    if k.world.rules < CARRIED || k.run < RUN && std.os.target() != .Wasm { return Kept { graphics: k.graphics, meter: k.meter, music: k.music, ties: k.ties.clone(), ..fresh(SEED, rules.TOWNS) } }
     k.world.carry_iron()
     k.world.rules = rules.RULES
     k
@@ -372,7 +378,7 @@ priv fn first_map() -> Map {
     draw_map(land, Ground.new(land), first_day(SEED, rules.TOWNS), Show {})
 }
 
-pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
+pub fn App.save(s: App) -> str { s.to_keep() }
 
 pub fn App.load(data: str) -> App {
     let kept = std.json.decode<Kept>(data) ?? fresh(SEED, rules.TOWNS)
@@ -572,7 +578,8 @@ priv const SLEEPS: f64 = 43200.0
 pub fn waits(speed: u64) -> bool { speed != 1u64 }
 
 /// Plays the world on to the moment `wall` of the wall clock.
-priv fn App.catch_up(mut s: App, wall: f64) {
+fn App.catch_up(mut s: App, wall: f64) {
+    if s.with_friends() { s.follow_clock(wall); return }
     // The world waits for a fight, and goes on with a walk's own steps.
     if s.kept.wall <= 0.0 || s.fray is .Some(_) || s.roam is .Some(_) { s.kept.wall = wall }
     let before = s.kept.world.now
@@ -609,7 +616,7 @@ priv fn App.catch_up(mut s: App, wall: f64) {
 
 /// The mist lifts where your villagers and your carts go: they are looked for where they are drawn. Companies, scouts and
 /// heroes lift it by the rules themselves.
-priv fn App.uncover(mut s: App) {
+fn App.uncover(mut s: App) {
     let n = s.map.frame.size
     if n != s.land.size || s.map.seen.len() != n * n { return }
     let me = s.kept.world.me
@@ -629,13 +636,13 @@ priv fn App.uncover(mut s: App) {
         for (cx, cy) in [(tx.saturating_sub(4u64), ty), (tx + 4u64, ty), (tx, ty.saturating_sub(4u64)), (tx, ty + 4u64)] {
             if cx < n && cy < n && s.map.seen[cy * n + cx] < 3u8 { dim = true }
         }
-        if dim { s.kept.world.trodden(s.land, me, tx, ty) }
+        if dim { s.tread(tx, ty) }
     }
 }
 
 /// Whether the player has been gone long enough to be told what happened: the world is so far past what was last on the
 /// screen. Off the screen an app may be asleep, closed or still running, so the time between two ticks says nothing.
-priv fn App.look_back(mut s: App, before: u64) {
+fn App.look_back(mut s: App, before: u64) {
     if s.hidden { return }
     let last = if s.kept.seen == 0u64 { before } else { s.kept.seen }
     s.kept.seen = s.kept.world.now
@@ -657,8 +664,7 @@ priv fn App.period(s: App) -> std.time.Duration {
 }
 
 fn App.give(mut s: App, order: rules.Order) -> bool {
-    let me = s.kept.world.me
-    match s.kept.world.order(s.land, me, order) {
+    match s.ask(order) {
         .Some(no) => { s.refuse(no); false }
         .None => { s.dirty = true; true }
     }
@@ -669,8 +675,13 @@ fn App.go_home(mut s: App, mut cmds: ui.Cmds<Msg>) { s.go_to(s.hall_tile(), NEAR
 
 /// A new season for `towns` kings on the land of `seed`, from the wall clock's moment `wall`.
 fn App.begin(mut s: App, seed: u64, towns: u64, wall: f64) {
-    s.kept = Kept { wall, speed: s.kept.speed, graphics: s.kept.graphics, map_hidden: s.kept.map_hidden, drags: s.kept.drags, still_edges: s.kept.still_edges, meter: s.kept.meter, music: s.kept.music, ..fresh(seed, towns) }
+    s.kept = Kept { wall, speed: s.kept.speed, graphics: s.kept.graphics, map_hidden: s.kept.map_hidden, drags: s.kept.drags, still_edges: s.kept.still_edges, meter: s.kept.meter, music: s.kept.music, ties: s.kept.ties.clone(), ..fresh(seed, towns) }
     s.land = s.kept.ground()
+    s.let_go()
+}
+
+/// Another land is on the screen: nothing that was in the hand, chosen or told of the last one is left.
+fn App.let_go(mut s: App) {
     // Nothing of the last map is taken over: a season on the same seed may have other room, and its bridges are gone.
     s.map.under = Ground {}
     s.shown = 0u64
@@ -751,8 +762,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let mid = s.stages()
     let was_has = s.town_has()
     match msg {
-        .Start => if !s.ticking { s.ticking = true; cmds.after(s.period(), .Step) }
-        .Step => { cmds.after(s.period(), .Step); if s.opened < OPENS { s.opened += 1u64 }; s.music_tick(wall, mut cmds) }
+        .Start => if !s.ticking { s.ticking = true; s.friends_begin(); cmds.after(s.period(), .Step) }
+        .Step => { cmds.after(s.period(), .Step); if s.opened < OPENS { s.opened += 1u64 }; s.music_tick(wall, mut cmds); s.friends_tick(wall, mut cmds) }
         .Beat(run) => if run == s.run && s.watching is .Some(watch) && report_at(s.kept.world, watch.report) is .Some(k) {
             if watch.round <= verdict(s.kept.world.reports[k]) {
                 s.watching = .Some(Watch { round: watch.round + 1u64, ..watch })
@@ -804,6 +815,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Meter(on) => { s.kept.meter = on; s.dirty = true }
         .MusicOn(on) => { s.kept.music = on; s.dirty = true; s.music_tick(wall, mut cmds) }
         .Sound(id, e) => s.music_hear(id, e)
+        .Friends(what) => s.on_friends(what.clone(), wall, mut cmds)
         .MapFold => { s.kept.map_hidden = !s.kept.map_hidden; s.dirty = true }
         .Site(tx, ty) => if s.workers.len() > 0u64 && s.work_at(tx, ty) is .Some(r) { s.send_workers(.Gang(r)) } else if s.workers.len() > 0u64 && s.kept.world.towns[s.kept.world.me].crew_at(tx, ty) is .Some(_) { s.send_workers(.Site(tx, ty)) } else {
             // A place of work that calls for people gets as many as are free, at one press; its card then has more or fewer.
@@ -879,7 +891,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Nod(tx, ty) => { let _ = s.give(.Nod(tx, ty)) }
         .Cross(what) => s.on_cross(what)
         .Heard(at) => s.heard = std.num.max<u64>(s.heard, at)
-        .RealmTab(i) => s.realm_tab = std.num.min<u64>(i, 1u64)
+        .RealmTab(i) => { s.realm_tab = std.num.min<u64>(i, 2u64); if i == 1u64 { s.on_friends(.Look, wall, mut cmds) } }
         .Hush => { s.kept.hush = s.kept.world.now + rules.DAY; s.dirty = true }
         .Wall => if s.give(.Wall) { s.panel = .Closed }
         .Claim => if s.give(.Claim) { s.panel = .Closed }
@@ -972,6 +984,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     s.notice_note()
     s.look_up(stepped)
     s.refresh()
+    s.friends_say(mut cmds)
 }
 
 /// Whether the player has folded or unfolded a part: nothing is told at first.

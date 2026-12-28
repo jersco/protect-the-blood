@@ -3,7 +3,7 @@
 namespace realm.line
 
 pub enum Event {
-    Opened { id: u64 }
+    Opened { id: u64, site: str }
     Said { id: u64, words: str }
     /// Comes once for everybody who was opened.
     Closed { id: u64 }
@@ -23,10 +23,14 @@ priv struct Caller {
     ends: bool
 }
 
+priv struct Packed { mark: u64, bytes: Vec<u8> }
+
 pub struct Door {
     listener: i32
     /// The folder whose files are handed out; none are when it is empty.
     root: str
+    /// Files that were packed once, with the mark of what they were then.
+    packed: Map<str, Packed>
     callers: Map<u64, Caller>
     made: u64
     /// The most who may be on the line at once.
@@ -46,7 +50,7 @@ pub fn open(port: u16, everywhere: bool, root: str, mut poll: std.sys.Poller) ->
     std.sys.Net.set_nonblocking(fd, true) ?? ()
     let raw = std.os.into_raw(move fd)
     std.sys.Poll.register(mut poll, raw, std.sys.Token { raw: DOOR }, std.sys.Interest.of(.Readable))?
-    Door { listener: raw, root: root.clone(), callers: Map.new(), made: 0u64, most: 2000u64 }
+    Door { listener: raw, root: root.clone(), packed: Map.new(), callers: Map.new(), made: 0u64, most: 2000u64 }
 }
 
 pub fn Door.many(d: Door) -> u64 { d.callers.len() }
@@ -120,12 +124,12 @@ priv fn Door.hear(mut d: Door, id: u64, mut c: Caller, now: u64, mut out: Vec<Ev
             match read_request(mut c.rx) {
                 .Part => break
                 .Wrong => { answer(mut c.tx, "400 Bad Request", "text/plain", [], false); c.ends = true }
-                .Socket { key } => {
+                .Socket { key, site } => {
                     c.tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accepts(key)}\r\n\r\n")
                     c.speaks = true
-                    out.push(.Opened { id })
+                    out.push(.Opened { id, site })
                 }
-                .File { path, head } => hand_out(d.root, path, head, mut c.tx)
+                .File { path, head, packs, has } => d.hand_out(path, head, packs, has, mut c.tx)
             }
             continue
         }
@@ -187,15 +191,23 @@ priv fn watch(mut poll: std.sys.Poller, id: u64, c: Caller) needs { std.sys.Poll
 
 priv fn shut(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
 
-priv fn answer(mut tx: std.bytes.Bytes, status: str, kind: str, body: [u8], head: bool) {
-    tx.push_str("HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${body.len}\r\nCache-Control: no-cache\r\n\r\n")
+priv fn answer(mut tx: std.bytes.Bytes, status: str, kind: str, body: [u8], head: bool, more: str = "") {
+    tx.push_str("HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${body.len}\r\n${more}Cache-Control: no-cache\r\n\r\n")
     if !head { tx.push_bytes(body) }
 }
 
-priv fn hand_out(root: str, path: str, head: bool, mut tx: std.bytes.Bytes) needs { std.sys.Fs } {
-    let body: Option<Vec<u8>> = if root != "" && file_of(path) is .Some(file) { try std.sys.Fs.read("$root$file") } else { .None }
-    match body {
-        .Some(bytes) => answer(mut tx, "200 OK", kind_of(file_of(path) ?? ""), bytes.view_of(), head)
-        .None => answer(mut tx, "404 Not Found", "text/plain", [], head)
-    }
+/// Hands out a file below the root. Whoever has it already, as its mark says, is told so; what gets smaller goes packed.
+priv fn Door.hand_out(mut d: Door, path: str, head: bool, packs: bool, has: str, mut tx: std.bytes.Bytes) needs { std.sys.Fs } {
+    let file = file_of(path) ?? ""
+    let body: Option<Vec<u8>> = if d.root != "" && file != "" { try std.sys.Fs.read("${d.root}$file") } else { .None }
+    let .Some(bytes) = body else { answer(mut tx, "404 Not Found", "text/plain", [], head); return }
+    let mark = std.hash.fnv1a(bytes.view_of())
+    let tag = "ETag: \"$mark\"\r\n"
+    if has.contains("\"$mark\"") { tx.push_str("HTTP/1.1 304 Not Modified\r\n${tag}Cache-Control: no-cache\r\n\r\n"); return }
+    let kind = kind_of(file)
+    let shrinks = bytes.len() > 1000u64 && (kind.starts_with("text/") || kind.starts_with("application/") || kind == "image/svg+xml" || kind == "font/ttf")
+    if !packs || !shrinks { answer(mut tx, "200 OK", kind, bytes.view_of(), head, tag); return }
+    let ready = d.packed.lookup_str(file) is .Some(p) && p.mark == mark
+    if !ready { d.packed.insert(file.clone(), Packed { mark, bytes: std.compress.gzip.compress(bytes.view_of()) }) }
+    if d.packed.lookup_str(file) is .Some(p) { answer(mut tx, "200 OK", kind, p.bytes.view_of(), head, "${tag}Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n") }
 }

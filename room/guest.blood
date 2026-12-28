@@ -1,0 +1,160 @@
+/// A player's side of a match: what they ask, what they were told, and the world as they may show it. It knows no
+/// screen, no clock and no network: the words come in with `heard` and go out from `out`.
+///
+/// An order is carried out here the moment it is given and sent along with it. The server's word comes a little later
+/// and always stands: the world shown is the last one it sent, with the orders on top that it has not answered yet.
+namespace realm.room
+
+/// How things stand with the server.
+@derive(Copy, Eq)
+pub enum Stage {
+    Off
+    /// The line is being opened, or was cut and is opened again.
+    Calling
+    /// It knows who is there; no match is open.
+    Greeted
+    /// In a match.
+    Inside
+}
+
+/// What is wanted as soon as the server listens, and again whenever the line was cut.
+@derive(Eq)
+pub enum Wish { Look, Begin { name: str, tempo: Tempo, towns: u64 }, Enter(str) }
+
+priv struct Ordered { number: u64, order: realm.rules.Order }
+
+pub struct Guest {
+    pub stage: Stage = .Off
+    /// What the server knows them by, and the name others read.
+    pub key: str = ""
+    pub name: str = ""
+    pub wish: Wish = .Look
+    /// The matches they are in, and the one that is open: its invitation, its name and who sits there.
+    pub list: Vec<Entry> = []
+    pub invite: str = ""
+    pub title: str = ""
+    pub here: Vec<Here> = []
+    /// The page others open to come in, as the server is reached from outside.
+    pub site: str = ""
+    /// What goes out next.
+    pub out: Vec<str> = []
+    truth: realm.rules.World = realm.rules.blank_world()
+    doing: Vec<Ordered> = []
+    number: u64 = 0
+}
+
+/// What came of something the server said.
+pub enum Came {
+    Nothing
+    /// A key to keep.
+    Known
+    Listed
+    /// A match was opened: its land, and where its world stood when they last looked on.
+    Entered { land: realm.rules.Land, from: u64 }
+    /// The world's second now and how fast it goes; whether anything in it has changed.
+    World { now: u64, speed: u64, changed: bool }
+    Refused(realm.rules.Refused)
+    Sorry(str)
+    /// The two do not understand one another.
+    Broken
+}
+
+priv fn Guest.say(mut g: Guest, what: Say) { g.out.push(std.json.encode(what)) }
+
+/// The line is being opened: what was on the way out belongs to the old one.
+pub fn Guest.calls(mut g: Guest) { g.stage = .Calling; g.out = [] }
+
+/// The line is open: first of all who is there.
+pub fn Guest.opened(mut g: Guest) { let hello: Say = .Hello { words: WORDS, key: g.key.clone(), name: g.name.clone() }; g.say(hello) }
+
+/// The matches they are in, a new one, or one by its invitation: at once, or as soon as the server listens.
+pub fn Guest.wants(mut g: Guest, move wish: Wish) {
+    g.wish = wish
+    if g.stage == .Greeted || g.stage == .Inside { g.ask() }
+}
+
+priv fn Guest.ask(mut g: Guest) {
+    let what: Say = match g.wish {
+        .Look => .List
+        .Begin { name, tempo, towns } => .Begin { name: name.clone(), tempo, towns }
+        .Enter(invite) => .Enter { invite: invite.clone() }
+    }
+    g.say(what)
+}
+
+/// Back out of the match, for now or for good.
+pub fn Guest.leaves(mut g: Guest, for_good: bool) {
+    let away: Say = if for_good { .Leave } else { .Away }
+    g.say(away)
+    g.stage = .Greeted
+    g.wish = .Look
+    g.doing = []
+    g.here = []
+    g.invite = ""
+    let list: Say = .List
+    g.say(list)
+}
+
+/// An order that was carried out here already goes to the server.
+pub fn Guest.orders(mut g: Guest, order: realm.rules.Order) {
+    g.number += 1u64
+    let number = g.number
+    let what: Say = .Do { number, order: order.clone() }
+    g.say(what)
+    g.doing.push(Ordered { number, order: order.clone() })
+}
+
+/// The world to show, as it stands at `now`: the server's, and on top of it what it has not answered.
+pub fn Guest.world(g: Guest, land: realm.rules.Land, now: u64) -> realm.rules.World {
+    let w = g.truth.clone()
+    w.pass(now)
+    for d in g.doing { let _ = w.order(land, w.me, d.order) }
+    w
+}
+
+pub fn Guest.heard(mut g: Guest, words: str) -> Came {
+    let hear: Option<Hear> = try std.json.decode<Hear>(words)
+    let .Some(hear) = hear else { return .Broken }
+    match hear {
+        .Welcome { words: _, key, site } => {
+            g.stage = .Greeted
+            g.site = site
+            if key != "" { g.key = key }
+            g.ask()
+            .Known
+        }
+        .Matches { list } => { g.list = list; .Listed }
+        .Entered { invite, name, town: _, land, from, last } => {
+            let soil: Option<realm.rules.Soil> = try std.json.decode<realm.rules.Soil>(land)
+            let .Some(soil) = soil else { return .Broken }
+            let .Some(land) = soil.land() else { return .Broken }
+            g.stage = .Inside
+            g.wish = .Enter(invite.clone())
+            g.invite = invite
+            g.title = name
+            g.truth = realm.rules.blank_world()
+            g.number = std.num.max<u64>(g.number, last)
+            // What the server never got when the line was cut is said again. It takes none twice.
+            g.doing.retain({ d => d.number > last })
+            let again: Vec<Say> = [.Do { number: d.number, order: d.order.clone() } for d in g.doing]
+            for what in again { g.say(what) }
+            .Entered { land, from }
+        }
+        .World { now, speed, leaves } => {
+            if g.stage != .Inside { return .Nothing }
+            for leaf in leaves { if !g.truth.lay(leaf) { return .Broken } }
+            g.truth.now = now
+            .World { now, speed, changed: leaves.len() > 0u64 }
+        }
+        .People { here } => { g.here = here; .Listed }
+        .Answer { number, no } => {
+            g.doing.retain({ d => d.number != number })
+            if no is .Some(why) { .Refused(why) } else { .Nothing }
+        }
+        .Sorry { why } => .Sorry(why)
+        .Pong { at: _ } => .Nothing
+    }
+}
+
+/// Asks for all of the world once more.
+pub fn Guest.afresh(mut g: Guest) { let what: Say = .Afresh; g.truth = realm.rules.blank_world(); g.say(what) }

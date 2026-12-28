@@ -11,6 +11,8 @@ priv struct Live {
     room: realm.room.Room
     /// The next moment to run it, when it was last written down, and when the orders last were.
     due: u64
+    /// When players were last told.
+    spoke: u64
     saved: u64
     logged: u64
     /// Since then: what was ordered, and what towns were told.
@@ -30,6 +32,8 @@ priv struct Guest {
     line: u64
     player: u64
     name: str
+    /// The page they came by.
+    site: str
     /// The match they look at.
     at: Option<u64>
     /// What they were last sent of it: each part's name, and a number for what it said.
@@ -46,6 +50,8 @@ pub struct Hall {
     guests: Vec<Guest>
     /// The matches nobody looks at, and when to look in on them.
     asleep: Vec<(u64, u64)>
+    /// The land as every match for so many kings begins on it: it takes half a second to make.
+    lands: Vec<(u64, realm.rules.Land)>
     /// What goes out: to whom, and the words.
     pub out: Vec<(u64, str)>
     pub lines: Vec<str>
@@ -62,7 +68,7 @@ priv const CLOCK: u64 = 2000u64
 
 pub fn open_hall(move store: Store) -> Hall needs { std.sys.Fs } fails { bsqlite.Error } {
     let asleep: Vec<(u64, u64)> = [(m.id, m.wake) for m in store.sleepers()?]
-    Hall { store, lives: [], guests: [], asleep, out: [], lines: [] }
+    Hall { store, lives: [], guests: [], asleep, lands: [], out: [], lines: [] }
 }
 
 pub fn Hall.count(h: Hall) -> (u64, u64, u64) { (h.guests.len(), h.lives.len(), h.asleep.len()) }
@@ -84,7 +90,7 @@ priv fn Hall.watched(h: Hall, id: u64) -> bool {
 }
 
 /// Somebody has come on the line: until they say who they are they are nobody.
-pub fn Hall.opened(mut h: Hall, line: u64) { h.guests.push(Guest { line, player: 0u64, name: "", at: .None, sent: Map.new(), shown: 0u64, second: 0u64, asked: 0u64 }) }
+pub fn Hall.opened(mut h: Hall, line: u64, site: str) { h.guests.push(Guest { line, player: 0u64, name: "", site: site.clone(), at: .None, sent: Map.new(), shown: 0u64, second: 0u64, asked: 0u64 }) }
 
 pub fn Hall.closed(mut h: Hall, line: u64, now: u64) {
     h.steps_out(line, now)
@@ -182,7 +188,7 @@ priv fn Hall.greet(mut h: Hall, line: u64, i: u64, words: u64, key: str, name: s
         if p.name != name { h.store.rename_player(p.id, name) ?? () }
         h.guests[i].player = p.id
         h.guests[i].name = name
-        h.tell(line, .Welcome { words: realm.room.WORDS, key: "" })
+        h.tell(line, .Welcome { words: realm.room.WORDS, key: "", site: h.guests[i].site.clone() })
         return
     }
     let fresh = chance(24u64)
@@ -192,7 +198,7 @@ priv fn Hall.greet(mut h: Hall, line: u64, i: u64, words: u64, key: str, name: s
     let .Some(p) = made else { h.lines.push("a player could not be written down"); h.sorry(line, "The server cannot take you in just now."); return }
     h.guests[i].player = p.id
     h.guests[i].name = name
-    h.tell(line, .Welcome { words: realm.room.WORDS, key })
+    h.tell(line, .Welcome { words: realm.room.WORDS, key, site: h.guests[i].site.clone() })
 }
 
 priv fn Hall.list(mut h: Hall, line: u64, i: u64, now: u64) needs { std.sys.Fs } {
@@ -211,7 +217,7 @@ priv fn Hall.wake(mut h: Hall, id: u64, invite: str, name: str, now: u64) -> Opt
     if h.live(id) is .Some(k) { return .Some(k) }
     let got: Option<(realm.rules.Land, realm.room.Room)> = h.store.load(id) ?? .None
     let .Some((land, room)) = got else { h.lines.push("match $id could not be read"); return .None }
-    let l = Live { id, invite: invite.clone(), name: name.clone(), land, room, due: now, saved: now, logged: now, deeds: [], told: [], known: [], stirred: false, watched: false, ended: false }
+    let l = Live { id, invite: invite.clone(), name: name.clone(), land, room, due: now, spoke: 0u64, saved: now, logged: now, deeds: [], told: [], known: [], stirred: false, watched: false, ended: false }
     // What it was told before it slept is in the log already.
     l.gather()
     l.told = []
@@ -219,6 +225,13 @@ priv fn Hall.wake(mut h: Hall, id: u64, invite: str, name: str, now: u64) -> Opt
     h.asleep.retain({ a => a.0 != id })
     h.lives.push(move l)
     .Some(h.lives.len() - 1u64)
+}
+
+priv fn Hall.land_for(mut h: Hall, towns: u64) -> realm.rules.Land {
+    for (n, land) in h.lands { if n == towns { return land.clone() } }
+    let land = realm.rules.land_for(realm.rules.SEED, towns, realm.rules.by_hand(realm.rules.SEED, towns))
+    h.lands.push((towns, land.clone()))
+    land
 }
 
 priv fn Hall.begin(mut h: Hall, line: u64, i: u64, name: str, tempo: realm.room.Tempo, towns: u64, now: u64) needs { std.sys.Fs, std.sys.Random } {
@@ -232,11 +245,11 @@ priv fn Hall.begin(mut h: Hall, line: u64, i: u64, name: str, tempo: realm.room.
     for b in 5..13u64 { n = n.wrapping_mul(1099511628211u64) ^ r[b].to_u64(); let at = (n >> 17u64) % letters.len(); invite = "$invite${letters[at..(at + 1u64)]}" }
     let name = fit(name, 32u64, "A realm")
     let towns = std.num.clamp<u64>(towns, 2u64, realm.rules.TOWNS)
-    let land = realm.rules.land_for(realm.rules.SEED, towns, realm.rules.by_hand(realm.rules.SEED, towns))
+    let land = h.land_for(towns)
     let room = realm.room.new_room(land, tempo, dice | 1u64, now)
     let made: Option<u64> = try { let id = h.store.add_match(invite, name, now)?; h.store.begin(id, land, room)?; .Some(id) } catch { _ => .None }
     let .Some(id) = made else { h.lines.push("a match could not be written down"); h.sorry(line, "No realm could be made just now."); return }
-    h.lives.push(Live { id, invite: invite.clone(), name, land, room, due: now, saved: now, logged: now, deeds: [], told: [], known: [], stirred: false, watched: false, ended: false })
+    h.lives.push(Live { id, invite: invite.clone(), name, land, room, due: now, spoke: 0u64, saved: now, logged: now, deeds: [], told: [], known: [], stirred: false, watched: false, ended: false })
     h.enter(line, i, invite, now)
 }
 
@@ -253,6 +266,7 @@ priv fn Hall.enter(mut h: Hall, line: u64, i: u64, invite: str, now: u64) needs 
     let .Some((s, sat)) = h.lives[k].join(player, name) else { h.sorry(line, "Every town of that realm has a king."); return }
     let town = h.lives[k].room.seats[s].town
     let from = h.lives[k].room.seats[s].seen
+    let last = h.lives[k].room.seats[s].last
     h.lives[k].room.seats[s].name = name
     if sat { h.store.seated(m.id, player, .Some(town)) ?? () }
     h.guests[i].at = .Some(m.id)
@@ -260,7 +274,7 @@ priv fn Hall.enter(mut h: Hall, line: u64, i: u64, invite: str, now: u64) needs 
     h.guests[i].shown = 0u64
     let land = h.lives[k].land.clone()
     land.known_from(town)
-    h.tell(line, .Entered { invite: m.invite, name: m.name, town, land: std.json.encode(land.soil()), from })
+    h.tell(line, .Entered { invite: m.invite, name: m.name, town, land: std.json.encode(land.soil()), from, last })
     h.lives[k].watched = true
     h.lives[k].due = now
     h.show(i, k, now)
@@ -287,8 +301,8 @@ priv fn Hall.order(mut h: Hall, line: u64, i: u64, number: u64, order: realm.rul
     let .Some(s) = h.lives[k].room.seat_of(h.guests[i].player) else { return }
     let no = h.lives[k].order(s, number, order)
     h.tell(line, .Answer { number, no })
-    h.show(i, k, now)
-    h.lives[k].due = std.num.min<u64>(h.lives[k].due, now + TELLS)
+    // The world itself follows with the next turn, once for all orders that came together.
+    h.lives[k].due = std.num.min<u64>(h.lives[k].due, std.num.max<u64>(now, h.lives[k].spoke + TELLS))
 }
 
 /// Sends a player what of their world is another than they last were sent.
@@ -333,6 +347,7 @@ pub fn Hall.turn(mut h: Hall, now: u64) -> u64 needs { std.sys.Fs } {
                 if h.lives[k].stirred || now >= h.guests[i].shown + CLOCK { h.show(i, k, now) }
             }
             h.lives[k].stirred = false
+            h.lives[k].spoke = now
             h.lives[k].due = std.num.max<u64>(h.lives[k].room.wakes(watched), now + TELLS)
         }
         h.write(k, now)

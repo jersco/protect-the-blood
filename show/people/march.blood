@@ -1,11 +1,22 @@
 /// Companies on the march. The rules move a company tile by tile; here all of its way is one line, walked at one pace from
-/// where it set out to the second it arrives, so that nothing starts anew on the way: in rows of four, each soldier in a lane
-/// of their own that turns with the way. Whoever is told to stand or to march takes the place that is nearest to them.
+/// where it set out to the second it arrives, so that nothing starts anew on the way. Each soldier has a way of their own
+/// that keeps them in their rank: it turns with the others, draws together where the ground is narrow, so that the company
+/// grows long, goes round trees and rocks, and ends at the very place where they are to stand. Whoever is told to stand or
+/// to march takes the place that is nearest to them.
 namespace realm.show
 
 /// The way of a company as it is drawn: where it ends, from which second of the world to which, and its bends in points of
 /// the map, `lead` of its `whole` length behind where the first of them set out.
-pub struct March { pub town: u64, pub group: u64, pub end: u64, pub since: u64, pub due: u64, pub places: Vec<(f32, f32)>, pub lead: f32, pub whole: f32, pub slow: bool = false }
+pub struct March { pub town: u64, pub group: u64, pub end: u64, pub since: u64, pub due: u64, pub places: Vec<(f32, f32)>, pub lead: f32, pub whole: f32
+    /// Who they are, as one number; and which way they will look where they come to stand.
+    pub who: u64 = 0, pub faces: (f32, f32)
+    /// The ways of its soldiers one after the other, and where in them each begins: bends, and the share of the time at which
+    /// they are passed.
+    ways: Vec<(f32, f32, f32)> = [], starts: Vec<u64> = []
+}
+
+/// The same again.
+pub fn March.again(m: March) -> March { March { places: m.places.clone(), ways: m.ways.clone(), starts: m.starts.clone(), ..m } }
 
 /// How long a way is over the ground, which is twice as deep as it is drawn.
 fn ground_of(a: (f32, f32), b: (f32, f32)) -> f32 { std.f32.sqrt((b.0 - a.0) * (b.0 - a.0) + 4.0 * (b.1 - a.1) * (b.1 - a.1)) }
@@ -87,20 +98,185 @@ pub fn eased(way: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
     out
 }
 
-/// The same way for one who goes `aside` of the middle, to the right of where it leads: round a corner the outer one goes
-/// farther.
-priv fn lane(way: Vec<(f32, f32)>, aside: f32) -> Vec<(f32, f32)> {
-    let out: Vec<(f32, f32)> = Vec.with_capacity<(f32, f32)>(way.len())
-    for i in 0..way.len() {
-        let before = heading_of(way[if i == 0u64 { 0u64 } else { i - 1u64 }], way[if i == 0u64 { 1u64 } else { i }])
-        let after = if i + 1u64 < way.len() { heading_of(way[i], way[i + 1u64]) } else { before }
-        // Over the ground, where a point down is two.
-        let (gx, gy) = (before.0 + after.0, 2.0 * (before.1 + after.1))
-        let n = std.f32.sqrt(gx * gx + gy * gy)
-        if n < 0.05 { out.push(way[i]); continue }
-        out.push((way[i].0 - gy / n * aside, way[i].1 + gx / n * aside * 0.5))
+/// The road is looked at so often, in points of ground.
+priv const MILE: f32 = 17.0
+/// How near they draw together where it is narrow, how much farther behind each other they are then, and how much every
+/// second file hangs back, so that they go between those before them.
+priv const TIGHT: f32 = 0.58
+priv const DRAWN_OUT: f32 = 0.5
+priv const HANGS_BACK: f32 = 8.0
+/// So far before the end the ranks begin to open for where they will stand.
+priv const OPENS: f32 = 95.0
+
+/// A place on the middle of the road: which way it leads, how much they draw together there and how far they go beside it,
+/// and what is to go round.
+priv struct Mile { at: (f32, f32), to: (f32, f32), tight: f32, shift: f32, snags: Vec<Snag> }
+
+/// The middle of the road, place after place, for a company that reaches `wide` to each side of it.
+priv fn miles(l: realm.rules.Land, w: realm.rules.World, f: Frame, way: Vec<(f32, f32)>, whole: f32, wide: f32) -> Vec<Mile> {
+    let n = std.num.max<u64>(std.f32.ceil(whole / MILE).to_u64(), 2u64)
+    let at: Vec<(f32, f32)> = [way_at(way, whole * j.to_f32() / n.to_f32()).0 for j in 0u64..=n]
+    let built: Vec<u8> = Vec.filled<u8>(l.size * l.size, 0u8)
+    for (x, y) in w.walls() { if x < l.size && y < l.size { built[y * l.size + x] = 1u8 } }
+    let raw: Vec<(f32, f32)> = []
+    let to: Vec<(f32, f32)> = []
+    for j in 0u64..=n {
+        let h = heading_of(at[j.saturating_sub(1u64)], at[std.num.min<u64>(j + 1u64, n)])
+        to.push(h)
+        // How far there is ground to walk on, to the left and to the right.
+        let room: [f32; 2] = [0.0, 0.0]
+        for side in 0u64..2u64 {
+            let d = 4.0f32
+            while d <= wide + 6.0 {
+                let (x, y) = spot_from(at[j], h, 0.0, if side == 0u64 { 0.0 - d } else { d })
+                let .Some((tx, ty)) = f.tile(x, y) else { break }
+                if !l.walkable(tx, ty) || built[ty * l.size + tx] != 0u8 { break }
+                room[side] = d
+                d += 4.0
+            }
+        }
+        let (left, right) = (std.num.max<f32>(room[0u64] - 1.0, 0.0), std.num.max<f32>(room[1u64] - 1.0, 0.0))
+        let tight = if wide < 1.0 { 1.0 } else { std.num.clamp<f32>((left + right) / (2.0 * wide), TIGHT, 1.0) }
+        let (lo, hi) = (tight * wide - left, right - tight * wide)
+        raw.push((tight, if lo > hi { std.num.clamp<f32>((lo + hi) * 0.5, -8.0, 8.0) } else { std.num.clamp<f32>(0.0, lo, hi) }))
+    }
+    let out: Vec<Mile> = []
+    for j in 0u64..=n {
+        // They draw together before it is narrow, and little by little.
+        let (sum, beside, many) = (0.0f32, 0.0f32, 0.0f32)
+        for k in j.saturating_sub(2u64)..=std.num.min<u64>(j + 2u64, n) {
+            let least = 1.0f32
+            for i in k.saturating_sub(1u64)..=std.num.min<u64>(k + 1u64, n) { least = std.num.min<f32>(least, raw[i].0) }
+            sum += least
+            beside += raw[k].1
+            many += 1.0
+        }
+        let near: Vec<Snag> = []
+        if f.tile(at[j].0, at[j].1) is .Some(tile) { snags(mut near, l, w, f, tile, 1u64) }
+        out.push(Mile { at: at[j], to: to[j], tight: sum / many, shift: beside / many, snags: near })
     }
     out
+}
+
+/// One soldier's way along the road: `place` is theirs in the company, whose middle is `half` behind its first rank and sets
+/// out `long` along the road. With the share of the time at each bend. It ends at `cut` of the road.
+priv fn way_of_one(road: Vec<Mile>, whole: f32, long: f32, half: f32, cut: f32, place: Place, loose: (f32, f32), wheels: bool) -> Vec<(f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32)> = []
+    let n = road.len() - 1u64
+    let odd: f32 = if (place.aside / SHOULDER + 20.25).to_u64() % 2u64 == 1u64 { 1.0 } else { 0.0 }
+    let last: (f32, f32, f32) = (0.0, 0.0, -std.f32.MAX)
+    for j in 0u64..=n {
+        let m = road[j]
+        let drawn = (1.0 - m.tight) / (1.0 - TIGHT)
+        // The second of the road, in points of it, at which they are here.
+        let p = whole * j.to_f32() / n.to_f32() + place.back * (1.0 + DRAWN_OUT * drawn) + odd * HANGS_BACK * drawn - half + loose.1
+        if p < last.2 + 0.5 { continue }
+        let aside = place.aside * m.tight + m.shift + loose.0
+        let (x, y) = spot_from(m.at, m.to, 0.0, aside)
+        if !wheels {
+            for s in m.snags {
+                let (dx, dy) = (x - s.x, 2.0 * (y - s.y))
+                let reach = s.reach + 4.0
+                let ahead = dx * m.to.0 + dy * 2.0 * m.to.1
+                let beside = dy * m.to.0 - dx * 2.0 * m.to.1
+                if ahead * ahead + beside * beside >= reach * reach { continue }
+                // Past it on the side they are on.
+                let to = std.f32.sqrt(std.num.max<f32>(reach * reach - ahead * ahead, 0.0))
+                let push = if beside > 0.0 || beside == 0.0 && place.aside > 0.0 { to - beside } else { 0.0 - to - beside }
+                let (nx, ny) = spot_from((x, y), m.to, 0.0, push)
+                x = nx
+                y = ny
+            }
+        }
+        if p >= long {
+            if out.len() == 0u64 {
+                if last.2 < 0.0 - 1.0e30 { last = (x, y, long - 1.0) }
+                out.push(between(last, (x, y, p), long))
+            }
+            if p >= cut { out.push(between(last, (x, y, p), cut)); return out }
+            if p > long + 0.5 { out.push((x, y, p)) }
+        }
+        last = (x, y, p)
+    }
+    if out.len() == 0u64 { out.push((last.0, last.1, long)) }
+    out.push((last.0, last.1, cut))
+    out
+}
+
+/// Where one who goes from `a` to `b` is at `p`, each with its own.
+priv fn between(a: (f32, f32, f32), b: (f32, f32, f32), p: f32) -> (f32, f32, f32) {
+    let k = std.num.clamp<f32>((p - a.2) / std.num.max<f32>(b.2 - a.2, 0.001), 0.0, 1.0)
+    (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, p)
+}
+
+/// A way without the bends that change nothing.
+priv fn plainer(way: Vec<(f32, f32, f32)>) -> Vec<(f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32)> = [way[0u64]]
+    let here = 0u64
+    while here + 1u64 < way.len() {
+        let next = here + 1u64
+        while next + 1u64 < way.len() && next - here < 8u64 {
+            let on = true
+            for k in (here + 1u64)..=next { let c = between(way[here], way[next + 1u64], way[k].2); if ground_of((c.0, c.1), (way[k].0, way[k].1)) > 0.9 { on = false; break } }
+            if !on { break }
+            next += 1u64
+        }
+        out.push(way[next])
+        here = next
+    }
+    out
+}
+
+/// Gives everybody of a company their way along `m`, and to where they will `stand` if that is known.
+priv fn March.draw_up(mut m: March, l: realm.rules.Land, w: realm.rules.World, f: Frame, men: Vec<realm.rules.Unit>, stand: Vec<(f32, f32)>) {
+    let places = places_of(men, false)
+    let wide = half_wide(places) - SHOULDER * 0.5
+    let half = depth(places) * 0.5
+    let long = m.lead * m.whole
+    let road = miles(l, w, f, m.places, m.whole, wide)
+    let cut = if stand.len() == men.len() { m.whole - std.num.min<f32>(std.num.max<f32>(OPENS, half + 20.0), (m.whole - long) * 0.5) } else { m.whole }
+    let all: Vec<Vec<(f32, f32, f32)>> = []
+    for k in 0..men.len() { let (ox, oy) = off_string(k); all.push(way_of_one(road, m.whole, long, half, cut, places[k], (ox * 0.6, oy), men[k].engine())) }
+    if stand.len() == men.len() && men.len() > 0u64 {
+        // Each to the place that is nearest from where the ranks open.
+        let ends = stand.clone()
+        let from: Vec<(f32, f32)> = [(one[one.len() - 1u64].0, one[one.len() - 1u64].1) for one in all]
+        uncross(men, from, mut ends)
+        for k in 0..men.len() { all[k].push((ends[k].0, ends[k].1, m.whole)) }
+    }
+    m.ways = []
+    m.starts = [0u64]
+    for one in all {
+        for (x, y, p) in plainer(one) { m.ways.push((x, y, std.num.clamp<f32>((p - long) / std.num.max<f32>(m.whole - long, 0.01), 0.0, 1.0))) }
+        m.starts.push(m.ways.len())
+    }
+}
+
+/// Changes the ends of two of a kind as long as both together have less to go for it, so that nobody crosses another. The
+/// first keeps theirs.
+priv fn uncross(men: Vec<realm.rules.Unit>, from: Vec<(f32, f32)>, mut to: Vec<(f32, f32)>) {
+    for _ in 0..8u64 {
+        let changed = false
+        for a in 1..men.len() {
+            for b in (a + 1u64)..men.len() {
+                if men[a] != men[b] { continue }
+                if off_sq(from[a], to[b]) + off_sq(from[b], to[a]) + 1.0 >= off_sq(from[a], to[a]) + off_sq(from[b], to[b]) { continue }
+                let was = to[a]
+                to[a] = to[b]
+                to[b] = was
+                changed = true
+            }
+        }
+        if !changed { return }
+    }
+}
+priv fn off_sq(a: (f32, f32), b: (f32, f32)) -> f32 { (a.0 - b.0) * (a.0 - b.0) + 4.0 * (a.1 - b.1) * (a.1 - b.1) }
+
+/// Where soldier `k` is when `gone` of the time is.
+priv fn March.spot(m: March, k: u64, gone: f32) -> (f32, f32) {
+    let (from, to) = (m.starts[k], m.starts[k + 1u64])
+    for i in (from + 1u64)..to { if m.ways[i].2 >= gone { let c = between(m.ways[i - 1u64], m.ways[i], gone); return (c.0, c.1) } }
+    (m.ways[to - 1u64].0, m.ways[to - 1u64].1)
 }
 
 /// How far of its way a company has come at a second of the world, and at a part of the next.
@@ -109,10 +285,15 @@ pub fn March.share(m: March, now: u64, more: f32) -> f32 {
     m.lead + (1.0 - m.lead) * std.num.clamp<f32>(gone / std.num.max<u64>(m.due - m.since, 1u64).to_f32(), 0.0, 1.0)
 }
 
-/// Which way a company looks that has come to where it was sent, a step long over the ground.
-fn March.looks(m: March) -> (f32, f32) {
-    let n = m.places.len()
-    heading_of(m.places[n - 2u64], m.places[n - 1u64])
+/// The share of the time that is gone since it set out, below 0 while it waits to.
+priv fn March.gone(m: March, now: u64) -> f32 {
+    std.num.min<f32>((if now >= m.since { (now - m.since).to_f32() } else { 0.0 - (m.since - now).to_f32() }) / std.num.max<u64>(m.due - m.since, 1u64).to_f32(), 1.0)
+}
+
+/// Which way a company looks where it stands: as it was told, or else as it came.
+fn stands_to(g: realm.rules.Group, came: Option<(f32, f32)>) -> (f32, f32) {
+    if g.looks() is .Some((x, y)) { return heading_of((0.0, 0.0), (flat_x(x.to_f32(), y.to_f32()), flat_y(x.to_f32(), y.to_f32()))) }
+    squared(came ?? (0.0f32, 0.5f32))
 }
 
 fn Files.march(s: Files, town: u64, group: u64) -> Option<u64> {
@@ -122,17 +303,20 @@ fn Files.march(s: Files, town: u64, group: u64) -> Option<u64> {
 
 /// The way of a company on the march, `long` of it with those behind: as it was drawn before while it is still bound for the
 /// same place at the same second, and else a new one from where the first of them now is.
-priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64, i: u64, f: Frame, long: f32) -> March {
+priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64, i: u64, f: Frame, men: Vec<realm.rules.Unit>) -> March {
     let g = w.towns[t].groups[i]
     let (end, due) = (g.way[0u64], w.due(l, t, i))
     // Before a gate that is shut they wait where they are.
     let waits = g.next > g.since + 6u64 * realm.rules.PACE
     let old = files.march(t, g.id)
+    let who = realm.rules.mix(men.len(), g.face, 1u64)
+    for u in men { who = realm.rules.mix(who, u.index(), 2u64) }
     if old is .Some(k) {
         let m = files.marches[k]
-        let same = m.end == end && (if m.due > due { m.due - due } else { due - m.due }) <= 3u64
-        if same && std.f32.abs(m.whole * m.lead - long) < 0.5 { return March { places: m.places.clone(), ..m } }
+        if m.end == end && m.who == who && (if m.due > due { m.due - due } else { due - m.due }) <= 3u64 { return m.again() }
     }
+    // So much of the road behind them is needed for the last of them, even where they are drawn out.
+    let long = depth(places_of(men, false)) * (0.5 + DRAWN_OUT) + HANGS_BACK + 6.0
     let tiles: Vec<(u64, u64)> = [(g.tx, g.ty)]
     for k in 0..g.way.len() { let tile = g.way[g.way.len() - 1u64 - k]; tiles.push((tile % l.size, tile / l.size)) }
     from_the_yard(mut tiles, l, w, w.towns[t])
@@ -147,9 +331,9 @@ priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64
             let was = heading_of(m.places[leg - 1u64], m.places[leg])
             let now = heading_of((x, y), way[1u64])
             // On from where they are, those behind along the way the first have come: a company turns as a snake does. But
-            // one that is sent back turns about where it stands, and the last are the first.
+            // one that is sent back turns about where it is.
+            way[0u64] = (x, y)
             if was.0 * now.0 + 4.0 * was.1 * now.1 > -0.35 {
-                way[0u64] = (x, y)
                 let left = long
                 let (px, py) = (x, y)
                 let back = leg
@@ -164,7 +348,7 @@ priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64
                     back -= 1u64
                 }
                 if left > 0.0 { trail.push((px - was.0 * left, py - was.1 * left)) }
-            } else { way[0u64] = (x - was.0 * long, y - was.1 * long) }
+            }
         }
     }
     if way.len() > 2u64 && ground_of(way[0u64], way[1u64]) < 4.0 { let _ = (try way.remove(1u64)).ok() }
@@ -172,8 +356,26 @@ priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64
     let places: Vec<(f32, f32)> = []
     for k in 0..trail.len() { places.push(trail[trail.len() - 1u64 - k]) }
     for p in way { places.push(p) }
-    let whole = std.num.max<f32>(length(places), 1.0)
-    March { town: t, group: g.id, end, since, due: std.num.max<u64>(due, since + 1u64), places, lead: long / whole, whole }
+    let whole = std.num.max<f32>(length(places), long + 1.0)
+    let faces = stands_to(g, .Some(heading_of(places[places.len() - 2u64], places[places.len() - 1u64])))
+    let m = March { town: t, group: g.id, end, since, due: std.num.max<u64>(due, since + 1u64), places, lead: long / whole, whole, who, faces }
+    // Where they are sent to stand they come into their ranks as they arrive.
+    let stand: Vec<(f32, f32)> = []
+    if g.goal is .Tile(_, _) || g.goal is .Shrine(_) {
+        let at = (end % l.size, end / l.size)
+        stand = drawn_ranks(men, at, faces, l, ground_about(l, w, w.towns[t], f, at), f).0
+    }
+    m.draw_up(l, w, f, men, stand)
+    m
+}
+
+/// What is in the way of a company of `t` that is to stand at `at`: nobody stands guard in the ground about the fire either.
+fn ground_about(l: realm.rules.Land, w: realm.rules.World, t: realm.rules.Town, f: Frame, at: (u64, u64)) -> Footing {
+    let walls = [one for one in w.walls() if far_of(one, at) <= 5u64]
+    for one in t.yard().tiles() { walls.push(one) }
+    let grown: Vec<Snag> = []
+    snags(mut grown, l, w, f, at, 3u64)
+    Footing { rings: [(o.tx, o.ty, o.ring()) for o in w.towns if o.wall > 0u64], walls, snags: grown }
 }
 
 /// For the rules those at home are at the hall; they stand on open ground near the barracks. So they set out from there
@@ -207,51 +409,30 @@ pub fn march(mut world: life.World, mut walkers: Vec<Walker>, mut files: Files, 
     let g = w.towns[t].groups[i]
     let men = ranks(g.troops, std.num.max<u64>(shown(g.troops.total(), SHOWN), 1u64))
     let start = files.first(t, g.id)
-    let rows = rows_of(men, ROAD_WIDE)
-    let long = (if rows.len() > 0u64 { rows[rows.len() - 1u64].back } else { 0.0 }) + 6.0
-    let m = march_of(files, l, w, t, i, f, long)
-    let share = m.share(w.now, 0.0)
-    let lanes: Vec<(f32, Vec<(f32, f32)>)> = []
-    let mine: Vec<u64> = []
-    let spots: Vec<(f32, f32)> = []
-    let lags: Vec<f32> = []
-    for row in rows {
-        for i in 0..row.many {
-            let aside = in_row(i, row.many, elbow(men[row.first]))
-            let own = lanes.len()
-            for k in 0..lanes.len() { if lanes[k].0 == aside { own = k; break } }
-            if own == lanes.len() { lanes.push((aside, lane(m.places, aside))) }
-            mine.push(own)
-            lags.push(row.back / m.whole)
-            spots.push(way_at(lanes[own].1, std.num.max<f32>(share - row.back / m.whole, 0.0) * length(lanes[own].1)).0)
-        }
-    }
-    nearest_each(mut files, start, spots)
-    let secs = (m.due - m.since).to_f32() / speed.to_f32() / (1.0 - m.lead)
+    let m = march_of(files, l, w, t, i, f, men)
+    let gone = m.gone(w.now)
+    nearest_each(mut files, start, [m.spot(k, gone) for k in 0..men.len()])
+    let secs = (m.due - m.since).to_f32() / speed.to_f32()
+    let pace = m.whole * (1.0 - m.lead) / std.num.max<f32>(secs, 0.01)
     for k in 0..men.len() {
-        let who = files.men[start + k]
-        // Nobody walks on a string: each a little beside their lane, wherever they march.
-        let (sx, sy) = ((((who.who * 7u64) % 5u64).to_f32() - 2.0) * 0.5, (((who.who * 3u64) % 5u64).to_f32() - 2.0) * 0.25)
         files.men[start + k].walk = .Some(world.walks.len())
-        in_lane(mut world, lanes[mine[k]].1, (sx, sy), at_pace(standing_pose(men[k]), m.whole / std.num.max<f32>(secs, 0.01)), secs, std.num.max<f32>(share - lags[k], 0.0), man_looks(who), if men[k].hero() is .Some(_) { 0.0 } else { 1.0 })
-        walkers.push(.Company(t, g.id, m.since, m.due, lags[k], m.lead))
+        in_lane(mut world, m, k, at_pace(standing_pose(men[k]), pace), secs, gone, man_looks(files.men[start + k]), if men[k].hero() is .Some(_) { 0.0 } else { 1.0 })
+        walkers.push(.Company(t, g.id, m.since, m.due, 0.0, 0.0))
     }
     if files.march(t, g.id) is .Some(k) { files.marches[k] = m } else { files.marches.push(m) }
 }
 
-/// The walk of one person along their lane.
-priv fn in_lane(mut world: life.World, way: Vec<(f32, f32)>, off: (f32, f32), pose: Pose, secs: f32, done: f32, look: Looks, size: f32) {
-    let n = way.len()
-    let (ax, ay) = way[n - 2u64]
-    let (bx, by) = way[n - 1u64]
+/// The walk of soldier `k` along their way of a march.
+priv fn in_lane(mut world: life.World, m: March, k: u64, pose: Pose, secs: f32, done: f32, look: Looks, size: f32) {
+    let (from, end) = (m.starts[k], m.starts[k + 1u64] - 1u64)
     // `Frame.place` has the land's x go down to the right and its y down to the left.
-    let to = facing(((bx - ax) + 2.0 * (by - ay)).to_i64(), (2.0 * (by - ay) - (bx - ax)).to_i64())
+    let to = facing(((m.faces.0 + 2.0 * m.faces.1) * 1000.0).to_i64(), ((2.0 * m.faces.1 - m.faces.0) * 1000.0).to_i64())
     let first = run(pose, to)
     let haste = run(at_pace(pose, HURRY), to)
     let bend = world.bends.len().to_u32()
-    for i in 1..(n - 1u64) { world.bends.push(life.Bend { x: way[i].0 + off.0, y: way[i].1 + off.1, first }) }
-    let body = life.Sprite { cut: at_ease(world.cuts[first.to_u64()]), x: way[0u64].0 + off.0, y: way[0u64].1 + off.1, tint: look.coat, seed: look.seed, size }
-    world.walks.push(life.Walk { sprite: body, to_x: bx + off.0, to_y: by + off.1, secs, done, first, steps: pose.steps.to_u32(), beat: 0.15, haste, bend, bends: (n - 2u64).to_u32(), loose: 1.1 })
+    for i in (from + 1u64)..end { world.bends.push(life.Bend { x: m.ways[i].0, y: m.ways[i].1, first, at: m.ways[i].2 }) }
+    let body = life.Sprite { cut: at_ease(world.cuts[first.to_u64()]), x: m.ways[from].0, y: m.ways[from].1, tint: look.coat, seed: look.seed, size }
+    world.walks.push(life.Walk { sprite: body, to_x: m.ways[end].0, to_y: m.ways[end].1, secs, done, first, steps: pose.steps.to_u32(), beat: 0.15, haste, bend, bends: (end - from - 1u64).to_u32(), loose: 0.5 })
 }
 
 /// Gives each of `spots` to the one of a company nearest to it, a spear's to a spear: as long as two would both have less
@@ -262,6 +443,16 @@ fn nearest_each(mut files: Files, start: u64, spots: Vec<(f32, f32)>) {
     let moved = false
     for k in 0..n { let m = files.men[start + k]; if (m.x != 0.0 || m.y != 0.0) && ground_of((m.bx, m.by), spots[k]) > 3.0 { moved = true } }
     if !moved { return }
+    // Whoever is at one of the places already stays there.
+    for a in 1..n {
+        for b in 1..n {
+            let (p, q) = (files.men[start + a], files.men[start + b])
+            if a == b || p.unit != q.unit || p.fresh || q.fresh || apart_sq(q, spots[a]) > 9.0 || apart_sq(p, spots[a]) <= 9.0 { continue }
+            files.men[start + a] = Man { nth: p.nth, ..q }
+            files.men[start + b] = Man { nth: q.nth, ..p }
+            break
+        }
+    }
     for _ in 0..8u64 {
         let changed = false
         for a in 1..n {

@@ -1,0 +1,427 @@
+/// A part of your own wall in hand: the straight piece between two corners, gates or towers that was tapped, or a corner.
+/// Pegs at its ends make it shorter or longer, a finger on it pulls it elsewhere, and its card says what can be done.
+namespace realm
+
+/// Its first and its last tile, the one that was tapped, and how far it is pulled. `edge` while the finger is further off
+/// than the wall may go, `asks` while the player is asked whether to take it down.
+@derive(Copy)
+pub struct Section { pub from: (u64, u64), pub to: (u64, u64), pub here: (u64, u64), pub by: (i64, i64) = NOT_PULLED, pub edge: bool = false, pub asks: bool = false }
+
+pub enum SectionMsg {
+    /// From this tile to that one: a peg was moved.
+    Choose((u64, u64), (u64, u64))
+    /// As far as the wall runs straight, through its gates and past its towers.
+    Whole
+    /// Pulled so many tiles along either axis.
+    Pull(i64, i64)
+    Rebuild
+    /// Back where it stands, still in hand.
+    Still
+    /// Whether to take it down is asked.
+    Ask
+    Do(rules.Order)
+    LetGo
+}
+
+const NOT_PULLED: (i64, i64) = (0i64, 0i64)
+/// How many tiles behind it a tree hides.
+priv const HIDES: u64 = 3u64
+priv const GOLD: ui.Color = ui.Color { r: 1.0, g: 0.80, b: 0.38, a: 0.95 }
+
+priv fn Section.pulled(c: Section) -> bool { c.by.0 != 0i64 || c.by.1 != 0i64 }
+priv fn Section.one(c: Section) -> bool { c.from == c.to }
+/// Whether it runs along y.
+priv fn Section.upright(c: Section) -> bool { c.from.0 == c.to.0 && c.from.1 != c.to.1 }
+priv fn Section.tiles(c: Section) -> Vec<(u64, u64)> { c.line(.Wall, false).tiles() }
+priv fn Section.line(c: Section, what: rules.Mason, stone: bool) -> rules.Fence { rules.Fence { what, stone, x0: c.from.0, y0: c.from.1, x1: c.to.0, y1: c.to.1 } }
+priv fn moved_tile(at: (u64, u64), by: (i64, i64)) -> (u64, u64) { (std.num.max<i64>(at.0.to_i64() + by.0, 0i64).to_u64(), std.num.max<i64>(at.1.to_i64() + by.1, 0i64).to_u64()) }
+priv fn Section.stretch(c: Section) -> rules.Stretch {
+    let (tx, ty) = moved_tile(c.from, c.by)
+    rules.Stretch { x0: c.from.0, y0: c.from.1, x1: c.to.0, y1: c.to.1, tx, ty }
+}
+
+/// Which way the wall runs through a tile: true along y.
+priv fn runs_upright(t: rules.Town, x: u64, y: u64) -> bool {
+    let (south, north) = (t.goes_on(x, y + 1u64), t.goes_on(x, y.saturating_sub(1u64)))
+    let (east, west) = (t.goes_on(x + 1u64, y), t.goes_on(x.saturating_sub(1u64), y))
+    south && north && !(east && west) || (south || north) && !east && !west
+}
+
+/// How far the wall runs straight from a tile one way. It stops before a corner or where another wall meets it, and, unless
+/// `through`, before a gate or a tower.
+priv fn straight(t: rules.Town, at: (u64, u64), upright: bool, up: bool, through: bool) -> (u64, u64) {
+    let here = at
+    loop {
+        let step: (i64, i64) = if upright { (0i64, if up { 1i64 } else { -1i64 }) } else { (if up { 1i64 } else { -1i64 }, 0i64) }
+        let (x, y) = moved_tile(here, step)
+        if (x, y) == here || !t.goes_on(x, y) { break }
+        if if upright { t.goes_on(x + 1u64, y) || t.goes_on(x.saturating_sub(1u64), y) } else { t.goes_on(x, y + 1u64) || t.goes_on(x, y.saturating_sub(1u64)) } { break }
+        if !through && (t.tower_at(x, y) || t.piece_at(x, y) is .Some(i) && t.pieces[i].gate) { break }
+        here = (x, y)
+    }
+    here
+}
+
+/// The part of your wall that a tap on this tile takes in hand.
+fn App.section_at(s: App, x: u64, y: u64) -> Option<Section> {
+    let t = s.town().drawn(s.play.land)
+    let .Some(i) = t.piece_at(x, y) else { return .None }
+    let one = Section { from: (x, y), to: (x, y), here: (x, y) }
+    if t.pieces[i].moves > 0u64 || t.pieces[i].gate || t.is_corner(x, y) { return .Some(one) }
+    let upright = runs_upright(t, x, y)
+    .Some(Section { from: straight(t, (x, y), upright, false, false), to: straight(t, (x, y), upright, true, false), ..one })
+}
+
+/// A tap on your own wall takes that part of it in hand; again on the same, all of that side.
+fn App.section_tapped(mut s: App, at: Hit) -> bool {
+    if s.played.watching is .Some(_) || at.tap.walk is .Some(_) { return false }
+    let .Some((_, stand)) = at.sprite else { return false }
+    if !(stand is .Wall(t) && t == s.play.room.world.me) { return false }
+    let .Some((x, y)) = s.wall_tile(at) else { return false }
+    let .Some(next) = s.section_at(x, y) else { return false }
+    if s.hand.section is .Some(was) && was.from == next.from && was.to == next.to && !next.one() { s.on_section(.Whole); return true }
+    s.hand.picked = .None
+    s.hand.section = .Some(next)
+    s.hand.stretched = .None
+    true
+}
+
+/// The part in hand is let go of as soon as anything else is.
+fn App.section_stays(mut s: App) {
+    if s.hand.section is .None { return }
+    if s.hand.placing is .Some(_) || s.hand.fencing is .Some(_) || s.hand.clearing is .Some(_) || s.hand.crossing is .Some(_) || s.hand.sending is .Some(_) || s.hand.picked is .Some(_) || s.hand.chosen.len() > 0u64 || s.sheets.panel != .Closed {
+        s.hand.section = .None
+        s.hand.stretched = .None
+    }
+}
+
+fn App.on_section(mut s: App, what: SectionMsg) {
+    let .Some(c) = s.hand.section else { return }
+    match what {
+        .Choose(from, to) => {
+            // No further than the wall runs, and never past the other end.
+            let t = s.town().drawn(s.play.land)
+            let upright = if c.one() { runs_upright(t, c.here.0, c.here.1) } else { c.upright() }
+            let (low, high) = (straight(t, c.here, upright, false, true), straight(t, c.here, upright, true, true))
+            let next = if upright {
+                let a = std.num.clamp<u64>(from.1, low.1, high.1)
+                Section { from: (c.here.0, a), to: (c.here.0, std.num.clamp<u64>(to.1, a, high.1)), ..c }
+            } else {
+                let a = std.num.clamp<u64>(from.0, low.0, high.0)
+                Section { from: (a, c.here.1), to: (std.num.clamp<u64>(to.0, a, high.0), c.here.1), ..c }
+            }
+            // What was tapped stays within it.
+            next.here = (std.num.clamp<u64>(c.here.0, next.from.0, next.to.0), std.num.clamp<u64>(c.here.1, next.from.1, next.to.1))
+            s.hand.section = .Some(Section { asks: false, ..next })
+        }
+        .Whole => {
+            let t = s.town().drawn(s.play.land)
+            let upright = if c.one() { runs_upright(t, c.here.0, c.here.1) } else { c.upright() }
+            s.hand.section = .Some(Section { from: straight(t, c.here, upright, false, true), to: straight(t, c.here, upright, true, true), asks: false, ..c })
+        }
+        .Pull(dx, dy) => {
+            let w = s.world()
+            let (room, _) = w.wall_room(s.play.land, w.me)
+            let next = s.held_in(Section { by: (dx, dy), asks: false, ..c }, room)
+            if next.by == c.by && next.edge == c.edge { return }
+            let plan: Option<rules.Stretched> = if next.pulled() { .Some(w.stretch_of(s.play.land, w.me, next.stretch())) } else { .None }
+            s.hand.section = .Some(next)
+            s.hand.stretched = plan
+        }
+        .Rebuild => {
+            if s.give(.Stretch(c.stretch())) { s.hand.section = .None; s.hand.stretched = .None }
+            else { s.builds.shakes += 1u64 }
+        }
+        .Still => { s.hand.section = .Some(Section { by: (0i64, 0i64), edge: false, ..c }); s.hand.stretched = .None }
+        .Ask => s.hand.section = .Some(Section { asks: !c.asks, ..c })
+        .Do(order) => if s.give(order) {
+            // What is made stronger or whole stays in hand.
+            if !(order is .Fence(f) && (f.what == .Wall || f.what == .Mend)) { s.hand.section = .None }
+        }
+        .LetGo => { s.hand.section = .None; s.hand.stretched = .None }
+    }
+}
+
+/// The same part pulled no further than `room` tiles from the hall.
+priv fn App.held_in(s: App, c: Section, room: u64) -> Section {
+    let t = s.town()
+    let out = c
+    loop {
+        let (a, b) = (moved_tile(c.from, out.by), moved_tile(c.to, out.by))
+        if t.steps(a.0, a.1) <= room && t.steps(b.0, b.1) <= room || !out.pulled() { break }
+        out.edge = true
+        let (x, y) = out.by
+        // Along whichever way it is too far.
+        let wide = rules.steps_apart(a.0, 0u64, t.tx, 0u64) > room || rules.steps_apart(b.0, 0u64, t.tx, 0u64) > room
+        if wide && x != 0i64 || y == 0i64 { x = if x > 0i64 { x - 1i64 } else { x + 1i64 } } else { y = if y > 0i64 { y - 1i64 } else { y + 1i64 } }
+        out.by = (x, y)
+    }
+    out
+}
+
+/// The part in hand under a finger: pulled anywhere along it, it goes across to where the finger is, and its corners with
+/// it. The pegs at its ends make it shorter or longer. Everywhere else a finger moves the land.
+fn App.grips(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, c: Section) {
+    let f = s.map.frame
+    let ground = s.map.under.surface
+    let t = s.town()
+    if t.stretch_at(c.here.0, c.here.1) is .Some(_) || t.piece_at(c.here.0, c.here.1) is .None && !t.on_ring(c.here.0, c.here.1) { return }
+    let corner = c.one() && s.town().drawn(s.play.land).is_corner(c.here.0, c.here.1)
+    let upright = if c.one() { runs_upright(t, c.here.0, c.here.1) } else { c.upright() }
+    let tiles = c.tiles()
+    let k = camera.scale.x
+    let side = std.num.clamp<f32>(54.0 * k, 34.0, 72.0)
+    // As close as it takes for no gap to be left between them.
+    let every = std.num.max<u64>((side / std.num.max<f32>(26.0 * k, 1.0)).to_u64(), 1u64)
+    let middle = tiles.len() / 2u64
+    v.stack("grips", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        for i in 0..tiles.len() {
+            let mid = i == middle
+            if !mid && i % every != 0u64 && i + 1u64 != tiles.len() { continue }
+            let at = moved_tile(tiles[i], c.by)
+            let foot = f.place(at.0.to_f32(), at.1.to_f32())
+            let wide = if mid { 60.0 } else { side }
+            v.col("grip$i", ui.Box { w: .Fixed(wide), h: .Fixed(wide), align: .Center, justify: .Center }) { mut v =>
+                v.pin(camera, foot.0, foot.1 * life.DEEP, (ground.lift_at(f, foot.0, foot.1) + (if mid { 0.0 } else { 12.0 })) * life.STANDS, 0.5, 0.5)
+                if mid {
+                    v.stack("hold", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+                        v.painted(ui.Painted { painter: ORB })
+                        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "picture", "wall", 24.0) }
+                    }
+                }
+                if s.gripped(mut v, camera, foot) is .Some((x, y)) && f.tile(x, y) is .Some(there) {
+                    let (dx, dy) = (there.0.to_i64() - tiles[i].0.to_i64(), there.1.to_i64() - tiles[i].1.to_i64())
+                    let by = if corner { (dx, dy) } else if upright { (dx, 0i64) } else { (0i64, dy) }
+                    if by != c.by { v.feel(.Tick); v.answer(.Section(.Pull(by.0, by.1))) }
+                }
+            }
+        }
+        if c.pulled() || c.one() { return }
+        for last in [false, true] {
+            let at = if last { c.to } else { c.from }
+            let foot = f.place(at.0.to_f32(), at.1.to_f32())
+            v.col(if last { "to" } else { "from" }, ui.Box { w: .Fixed(52.0), h: .Fixed(52.0) }) { mut v =>
+                v.pin(camera, foot.0, foot.1 * life.DEEP, ground.lift_at(f, foot.0, foot.1) * life.STANDS, 0.5, 0.5)
+                v.painted(ui.Painted { painter: PEG })
+                if s.gripped(mut v, camera, foot) is .Some((x, y)) && f.tile(x, y) is .Some(there) {
+                    if (if upright { there.1 != at.1 } else { there.0 != at.0 }) { v.feel(.Tick); v.answer(.Section(if last { .Choose(c.from, there) } else { .Choose(there, c.to) })) }
+                }
+            }
+        }
+    }
+}
+
+/// The finger that carries the innermost open container, also one that rested on it first: a hold of its own, or the one
+/// of the ground would draw a frame.
+priv fn App.gripped(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, foot: (f32, f32)) -> Option<(f32, f32)> {
+    let moved = v.pan(.Any)
+    let held = v.pan(.Hold)
+    s.carry(mut v, camera, if moved is .Some(_) { moved } else { held }, foot)
+}
+
+/// The light on the part in hand, and where it would stand once it is pulled.
+fn App.section_layers(s: App, c: Section, mut layers: Vec<life.Layer>) {
+    let map = s.map.frame
+    let t = s.town()
+    let plates: Vec<life.Sprite> = []
+    let pieces: Vec<life.Sprite> = []
+    let drawn = t.drawn(s.play.land)
+    if s.hand.stretched is .Some(p) {
+        for (x, y) in p.goes { lit_tile(mut plates, map, x, y, show.faded(show.NO, 0.35), false) }
+        let on = [at for at in show.wall_tiles(t) if !rules.among(p.goes, at)]
+        for one in p.rise { on.push((one.tx, one.ty)) }
+        for i in 0..p.rise.len() {
+            let one = p.rise[i]
+            let bad = p.laid[i] == .No
+            lit_tile(mut plates, map, one.tx, one.ty, if bad { show.faded(show.NO, 0.85) } else { GOLD }, bad)
+            let (x, y) = map.place(one.tx.to_f32(), one.ty.to_f32())
+            pieces.push(life.Sprite { cut: show.wall_cut(show.sort_of(t, on, one.tx, one.ty, one.gate, one.stone)), x, y, tint: if bad { show.faded(show.NO, 0.72) } else { show.faded(show.WHITE, 0.78) } })
+        }
+    } else {
+        let on = show.wall_tiles(t)
+        for (tx, ty) in c.tiles() {
+            let .Some(i) = drawn.piece_at(tx, ty) else { continue }
+            let p = drawn.pieces[i]
+            lit_tile(mut plates, map, tx, ty, if c.asks { show.faded(show.NO, 0.8) } else { GOLD }, false)
+            if p.down { continue }
+            let (x, y) = map.place(tx.to_f32(), ty.to_f32())
+            pieces.push(life.Sprite { cut: show.wall_cut(show.sort_of(t, on, tx, ty, p.gate, p.stone && !p.old)), x, y, tint: if c.asks { show.faded(show.NO, 0.62) } else { ui.Color { r: 1.0, g: 0.88, b: 0.52, a: 0.62 } } })
+        }
+    }
+    layers.push(life.Layer { sheet: show.board_sheet(), world: s.on_ground(move plates), lit: false })
+    layers.push(life.Layer { sheet: show.sheet(), world: s.on_ground(move pieces), lit: false, sheer: true, over: true })
+}
+
+/// The trees and rocks on the line of a pulled part and before it are seen through, or it could not be seen in a wood.
+fn App.section_faint(s: App, mut faint: Vec<(u64, f32)>) {
+    let .Some(p) = s.hand.stretched else { return }
+    if p.rise.len() == 0u64 { return }
+    let f = s.map.frame
+    let turn = life.Round.of(if s.map.under.view is .Some(v) { v.turn } else { 0.0 })
+    let deep = f.place(1.0, 1.0).1 - f.place(0.0, 0.0).1
+    let (left, top, right, bottom) = (f.size, f.size, 0u64, 0u64)
+    for one in p.rise {
+        left = std.num.min<u64>(left, one.tx); right = std.num.max<u64>(right, one.tx)
+        top = std.num.min<u64>(top, one.ty); bottom = std.num.max<u64>(bottom, one.ty)
+    }
+    left = left.saturating_sub(HIDES + 1u64); top = top.saturating_sub(HIDES + 1u64)
+    let (wide, high) = (right + HIDES + 2u64 - left, bottom + HIDES + 2u64 - top)
+    let hides: Vec<bool> = Vec.filled<bool>(wide * high, false)
+    for one in p.rise {
+        let (x, y) = f.place(one.tx.to_f32(), one.ty.to_f32())
+        for k in 0..=HIDES {
+            let (dx, dy) = turn.back(0.0, k.to_f32() * deep)
+            let .Some((tx, ty)) = f.tile(x + dx, y + dy) else { continue }
+            // A crown is wider than its tile.
+            for (ax, ay) in [(1u64, 1u64), (0u64, 1u64), (2u64, 1u64), (1u64, 0u64), (1u64, 2u64)] {
+                let (cx, cy) = (tx + ax, ty + ay)
+                if cx > left && cy > top && cx - 1u64 - left < wide && cy - 1u64 - top < high { hides[(cy - 1u64 - top) * wide + cx - 1u64 - left] = true }
+            }
+        }
+    }
+    for i in 0..s.map.stands.len() {
+        let .Wild(n) = s.map.stands[i] else { continue }
+        let (tx, ty) = (n % f.size, n / f.size)
+        if tx >= left && ty >= top && tx - left < wide && ty - top < high && hides[(ty - top) * wide + tx - left] { faint.push((s.map.ground + i, 0.25)) }
+    }
+}
+
+/// These sprites as they stand on the hills of the land.
+fn App.on_ground(s: App, move sprites: Vec<life.Sprite>) -> life.World {
+    let f = s.map.frame
+    s.map.under.surface.relief.stand(f.tiles(), life.World { wide: f.wide, high: f.high, sprites })
+}
+
+/// A tile of the ground lit in a colour, with its rim, and crossed out when nothing can stand there.
+fn lit_tile(mut sprites: Vec<life.Sprite>, map: show.Frame, tx: u64, ty: u64, tint: ui.Color, crossed: bool) {
+    let (x, y) = map.place(tx.to_f32(), ty.to_f32())
+    sprites.push(life.Sprite { cut: show.board_cut(show.PLATE.to_u16()), x, y, flat: true, tint })
+    sprites.push(life.Sprite { cut: show.board_cut(show.RIM.to_u16()), x, y, flat: true, tint: show.WHITE })
+    if crossed { sprites.push(life.Sprite { cut: show.board_cut(show.CROSS.to_u16()), x, y, flat: true }) }
+}
+
+/// The card of the part in hand.
+fn App.section_card(s: App, mut v: ui.View<Msg>, e: vein.Env, c: Section) {
+    if s.hand.stretched is .Some(p) { s.stretch_card(mut v, e, c, p); return }
+    let w = s.world()
+    let land = s.play.land
+    let t = s.town().drawn(land)
+    let (many, wood, gates, hurt, whole, open) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    for (x, y) in c.tiles() {
+        let .Some(i) = t.piece_at(x, y) else { continue }
+        let p = t.pieces[i]
+        many += 1u64
+        if p.gate { gates += 1u64 }
+        if !p.stone { wood += 1u64 }
+        if !p.up && !p.down { open += 1u64 }
+        whole += p.whole()
+        hurt += if p.down { p.whole() } else { std.num.min<u64>(p.hurt, p.whole()) }
+    }
+    let let_go: Msg = .Section(.LetGo)
+    if many == 0u64 { folder(mut v, e, "section", "wall", "Your wall", "Nothing stands here any more.", let_go) { mut v => }; return }
+    let builders = Key { key: "crew", words: "Builders", said: "Who builds the wall", tap: .Town(.Site(show.AT_WALLS.0, show.AT_WALLS.1)), picture: "villager" }
+    if t.stretch_at(c.here.0, c.here.1) is .Some(_) {
+        let back: rules.Order = .Unstretch(c.here.0, c.here.1)
+        folder(mut v, e, "section", "wall", "Wall being moved", "The old part stands until the new one is done.", let_go) { mut v =>
+            key_row(mut v, e, "do", [Key { key: "back", words: "Take it back", said: "Leave the wall as it was", tap: .Section(.Do(back)), refused: w.refusal(land, w.me, back) is .Some(_) }, Key { picture: "", ..builders }])
+        }
+        return
+    }
+    let corner = c.one() && t.is_corner(c.here.0, c.here.1)
+    let name = if corner { "Corner of the wall" } else if gates == many { "Gate" } else if wood == 0u64 { "Stone wall" } else if wood == many { "Palisade" } else { "Wall of wood and stone" }
+    let down = c.line(.Nothing, false)
+    let gone = w.line_of(land, w.me, down)
+    if c.asks {
+        let back = cost_words(gone.back)
+        let warn = if s.town().guarded() > 0u64 { " Your town will stand open." } else { "" }
+        folder(mut v, e, "section", "wall", "Take down ${pieces_words(many)}?", "${if back == "" { "Nothing" } else { back }} comes back.$warn", let_go) { mut v =>
+            key_row(mut v, e, "do", [Key { key: "keep", words: "Keep it", said: "Keep it", tap: .Section(.Ask) }, Key { key: "down", words: "Take down", said: "Take down", tap: .Section(.Do(.Fence(down))), strong: true }])
+        }
+        return
+    }
+    let health = 100u64 - hurt * 100u64 / std.num.max<u64>(whole, 1u64)
+    let state = if open > 0u64 { "${pieces_words(open)} still to be set" } else if hurt == 0u64 { "Whole" } else { "${std.num.min<u64>(health, 99u64)}% whole" }
+    let detail = "${pieces_words(many)}. $state. Drag it to move it."
+    let tiles: Vec<Key> = []
+    let costs = ""
+    if hurt > 0u64 {
+        let mend = c.line(.Mend, false)
+        let price = cost_words(w.line_of(land, w.me, mend).price)
+        costs = "Mend: $price"
+        s.offer(mut tiles, "mend", "Mend", "Mend it for $price", "build", .Fence(mend))
+    }
+    if wood > 0u64 {
+        let up = c.line(.Wall, true)
+        let price = cost_words(w.line_of(land, w.me, up).price)
+        costs = "${if costs == "" { "" } else { "$costs · " }}In stone: $price"
+        s.offer(mut tiles, "stone", "Stone", "Make it stone for $price", "stone", .Fence(up))
+    }
+    if !corner && gates < many {
+        let stone = t.piece_at(c.here.0, c.here.1) is .Some(i) && t.pieces[i].stone
+        let gate = rules.Fence { what: .Gate, stone, x0: c.here.0, y0: c.here.1, x1: c.here.0, y1: c.here.1 }
+        s.offer(mut tiles, "gate", "Gate", "A gate here for ${cost_words(rules.mason_price(.Gate, stone))}", "wall", .Fence(gate))
+    }
+    if gates < many { s.offer(mut tiles, "tower", "Tower", "A watchtower here for ${cost_words(rules.building_price(.Tower, 1u64))}", kind_picture(.Tower), .Build(.Tower, c.here.0, c.here.1)) }
+    if s.manning(c) is .Some(order) { s.offer(mut tiles, "man", "Man it", "Send soldiers up the wall", unit_picture(.Archer), order) }
+    if open > 0u64 && s.town().crew_at(show.AT_WALLS.0, show.AT_WALLS.1) is .Some(_) { tiles.push(builders) }
+    if c.edge { costs = s.no_further() }
+    folder(mut v, e, "section", "wall", name, if costs == "" { detail } else { "$detail\n$costs" }, let_go) { mut v =>
+        if tiles.len() > 0u64 { tile_row(mut v, e, "tiles", tiles) }
+        let keys: Vec<Key> = [Key { key: "down", words: "Remove", said: "Take it down for half its price", tap: .Section(.Ask) }]
+        if !corner { keys.push(Key { key: "whole", words: "Whole side", said: "Choose the whole side", tap: .Section(.Whole) }) }
+        key_row(mut v, e, "do", keys)
+    }
+}
+
+/// Why the wall is held where the finger would have it further out.
+priv fn App.no_further(s: App) -> str {
+    let w = s.world()
+    let (_, stops) = w.wall_room(s.play.land, w.me)
+    "Your land ends here. ${if stops is .Some(why) { why_not(why) } else { "One step of land at a time" }}."
+}
+
+/// A key that gives an order about the wall; one that will be refused says so and shows what is short.
+priv fn App.offer(s: App, mut out: Vec<Key>, key: str, words: str, said: str, picture: str, order: rules.Order) {
+    let w = s.world()
+    let no = w.refusal(s.play.land, w.me, order)
+    out.push(Key { key: key.clone(), words: words.clone(), said: said.clone(), picture: picture.clone(), tap: if no is .Some(why) { .Refuse(why) } else { .Section(.Do(order)) }, bad: no is .Some(_) })
+}
+
+/// Those at home sent up on the part in hand: the bows, or all when there are none. None when nobody is at home or nobody
+/// finds room there.
+priv fn App.manning(s: App, c: Section) -> Option<rules.Order> {
+    let t = s.town()
+    let home = t.garrison()
+    let who = if home.shooters().total() > 0u64 { home.shooters() } else { home }
+    if who.total() == 0u64 { return .None }
+    if t.has_walk(c.here.0, c.here.1) { return .Some(.Send(.Home, who, .Wall(c.here.0, c.here.1))) }
+    for (x, y) in c.tiles() { if t.has_walk(x, y) { return .Some(.Send(.Home, who, .Wall(x, y))) } }
+    .None
+}
+
+/// What the pulled part comes to, and yes and no.
+priv fn App.stretch_card(s: App, mut v: ui.View<Msg>, e: vein.Env, c: Section, p: rules.Stretched) {
+    let w = s.world()
+    let net = p.price.less(p.back)
+    let no: Option<rules.Refused> = if p.no is .Some(why) { .Some(why) } else { w.short_of(w.me, net) }
+    let surplus = cost_words(p.back.less(p.price))
+    let costs = cost_words(net)
+    let words = if costs == "" { "Costs nothing" } else { costs }
+    if surplus != "" { words = "$words, $surplus back" }
+    let detail = "$words · ${wait_words(p.price.secs / s.play.speed())}"
+    if p.claims { detail = "$detail\nThe next step of land is claimed with it." }
+    if no is .Some(why) { detail = "$detail\n${if why == .NoPlot { "Something is in the way" } else if why == .Making { "Masons are still at work there" } else { why_not(why) }}." }
+    else if c.edge {
+        detail = "$detail\n${s.no_further()}"
+    } else if p.opens { detail = "$detail\nIt would leave your town open." }
+    let title = if p.rise.len() == 0u64 { "Give up ${pieces_words(p.goes.len())}" } else { "${pieces_words(p.rise.len())} new, ${p.goes.len()} given up" }
+    slab(mut v, e, "stretch", title, detail) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Section(.Still))
+        v.key(.Enter, ui.Mods {}, .Section(.Rebuild))
+        let go: Msg = if no is .Some(why) { .Refuse(why) } else { .Section(.Rebuild) }
+        key_row(mut v, e, "do", [
+            Key { key: "leave", words: "×", said: "Leave it where it is", tap: .Section(.Still), grow: false, min_w: 56.0 },
+            Key { key: "put", words: "Rebuild", said: "Rebuild it there", tap: go, strong: no is .None, refused: no is .Some(_) },
+        ])
+    }
+}

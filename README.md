@@ -56,4 +56,14 @@ it is the "Dies irae", from the 13th century. `sh art/music/score.sh WORK [NAME 
 | Led by your own hand | `stalk`, `duel` when somebody goes for you |
 | At the end of a king | `requiem` for yours, `crown` for the last alive |
 
+## Sounds
+
+Fights, sorcery, sieges and the places themselves are made with Sinew, our own physical sound models: no recordings.
+`node art/sounds/sounds.mjs PACK` makes `assets/sounds` out of its pack ([how](art/sounds/README.md)).
+
+The field says what makes a noise and where (`show/war/heard.blood`). `app/sound/noises.blood` plays the nearest and
+weightiest of it, at most eight at once, louder the nearer the eye, and nothing from beyond what is seen; under it lie up
+to three beds: wind, town, night, water, fire and the roar of a battle, which grows with those who fight. In a large one the
+music gives way a little.
+
 MIT licence. The typefaces have their own, in `assets/licenses`.

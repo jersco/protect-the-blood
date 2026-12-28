@@ -72,6 +72,7 @@ carries an order out at once so that nothing waits, and takes the server's word 
 | `Roam`, `Fray`, `Inside` | a hero on the land, a fight in a house, looking into one | `app/wilds/`, `app/army/`, `app/house/` |
 | `Go` | the eye sent somewhere | `App.goes`, `app/eye.blood` |
 | `Set` | how the player wants the game | `App.sets`, `app/saved.blood` |
+| `Noise` | time to play what was heard; nothing on the screen changes by it | `App.listens`, `app/sound/noises.blood` |
 | `Friends` | playing with friends | `app/friends.blood` |
 
 ## What the app keeps
@@ -103,6 +104,7 @@ in one `show.Field`, and only has to come out the same: whoever the rules fell, 
 | `gauges` | what is left of each, over their head; of houses and walls `app/army/gauges.blood` says it |
 | `parapet`, `siege` | those up on a wall; ladders, ram and tower, told from the gate |
 | `wrecks` | houses and walls that break (`life.Answer.Breaks`), shed stones and leave a heap |
+| `heard` | what of all this makes a noise, and where; `app/sound/noises.blood` plays the nearest and weightiest of it |
 
 `app/army/wrecks.blood` says each second what stands and how much of it is gone (`Field.sees_built`), and fades what the map
 has of it. Fire and spells are `life.Flare`s: Life has their picture books.

@@ -12,14 +12,17 @@ priv const L_SOIL: u64 = 4u64
 priv const L_SAND: u64 = 5u64
 priv const L_ROCK: u64 = 6u64
 priv const L_WATER: u64 = 7u64
-priv const LAYERS: u64 = 8u64
+/// Cobbles, over all else.
+priv const L_COBBLES: u64 = 8u64
+priv const LAYERS: u64 = 9u64
 /// Which picture of `ground.webp` each is painted with, and how many tiles one copy of it covers.
-priv const TEXTURE: [u32; 8] = [0u32, 1u32, 2u32, 3u32, 3u32, 4u32, 5u32, 7u32]
-priv const COPY: [f32; 8] = [7.0, 7.0, 7.0, 5.0, 7.0, 7.0, 7.0, 9.0]
+priv const TEXTURE: [u32; 9] = [0u32, 1u32, 2u32, 3u32, 3u32, 4u32, 5u32, 7u32, 8u32]
+priv const COPY: [f32; 9] = [7.0, 7.0, 7.0, 5.0, 7.0, 7.0, 7.0, 9.0, 2.8]
 
-/// Ground trodden bare: wholly within `near` tiles of the line from `a` to `b`, not at all past `far`.
+/// Ground trodden bare, or laid with cobbles where `paved`: wholly within `near` tiles of the line from `a` to `b`, not at
+/// all past `far`.
 @derive(Copy)
-pub struct Worn { pub ax: f32, pub ay: f32, pub bx: f32, pub by: f32, pub near: f32, pub far: f32 }
+pub struct Worn { pub ax: f32, pub ay: f32, pub bx: f32, pub by: f32, pub near: f32, pub far: f32, pub paved: bool = false }
 
 pub struct Ground {
     pub surface: Surface = Surface {}
@@ -66,7 +69,7 @@ priv fn Ground.fingerprint(g: Ground, piece: life.Area) -> u64 {
     for w in g.worn {
         if std.num.max<f32>(w.ax, w.bx) + w.far < x0 || std.num.min<f32>(w.ax, w.bx) - w.far > x1 { continue }
         if std.num.max<f32>(w.ay, w.by) + w.far < y0 || std.num.min<f32>(w.ay, w.by) - w.far > y1 { continue }
-        made = rules.mix(made, f32.to_bits(w.ax).to_u64() << 32u64 | f32.to_bits(w.ay).to_u64(), f32.to_bits(w.bx).to_u64() << 32u64 | f32.to_bits(w.by).to_u64())
+        made = rules.mix(made, f32.to_bits(w.ax).to_u64() << 32u64 | f32.to_bits(w.ay).to_u64(), f32.to_bits(w.bx).to_u64() << 32u64 | f32.to_bits(w.by).to_u64() + (if w.paved { 1u64 } else { 0u64 }))
     }
     made
 }
@@ -115,18 +118,20 @@ priv fn open_water(f: Frame, layer: u64) -> life.Patch {
 }
 
 /// How bare the ground is trodden at a place.
-priv fn Ground.trodden(g: Ground, near: Vec<Worn>, x: f32, y: f32) -> f32 {
+priv fn Ground.trodden(g: Ground, near: Vec<Worn>, x: f32, y: f32) -> (f32, f32) {
     let (x, y) = (x + life.wavy(x, y, 1.7, 51u64) * 0.6, y + life.wavy(x, y, 1.7, 52u64) * 0.6)
-    let most = 0.0f32
+    let (most, laid) = (0.0f32, 0.0f32)
     for w in near {
         let (dx, dy) = (w.bx - w.ax, w.by - w.ay)
         let long = dx * dx + dy * dy
         let t = if long > 0.0 { std.num.clamp<f32>(((x - w.ax) * dx + (y - w.ay) * dy) / long, 0.0, 1.0) } else { 0.0 }
         let (ex, ey) = (x - w.ax - dx * t, y - w.ay - dy * t)
         let far = ex * ex + ey * ey
-        if far < w.far * w.far { most = std.num.max<f32>(most, 1.0 - smooth(w.near, w.far, std.f32.sqrt(far))) }
+        if far >= w.far * w.far { continue }
+        let much = 1.0 - smooth(w.near, w.far, std.f32.sqrt(far))
+        if w.paved { laid = std.num.max<f32>(laid, much) } else { most = std.num.max<f32>(most, much) }
     }
-    most
+    (most, laid)
 }
 
 /// How far each layer covers each point of a piece, and what else its points are made of.
@@ -201,7 +206,7 @@ priv fn Ground.points(g: Ground, piece: life.Area) -> Points {
             // Waves are only where there is water, and far from land nothing says how far.
             let run = if w > 0.0 { smooth(1.3, 2.6, s.swell.straight(wx, wy)) } else { 0.0 }
             p.waves.push(if run > 0.0 { run * smooth(-0.15, 0.07, life.wavy(x, y, 1.6, 71u64)) } else { 0.0 })
-            let trodden = if worn.len() > 0u64 { g.trodden(worn, x, y) } else { 0.0 }
+            let (trodden, laid): (f32, f32) = if worn.len() > 0u64 { g.trodden(worn, x, y) } else { (0.0, 0.0) }
             p.cover[L_DRY].push(std.num.max<f32>(patch, meadow))
             p.cover[L_WOOD].push(trees)
             p.cover[L_WORN].push(trodden)
@@ -211,6 +216,7 @@ priv fn Ground.points(g: Ground, piece: life.Area) -> Points {
             p.cover[L_SAND].push(std.num.max<f32>(beach - 0.08, std.num.clamp<f32>(w * 1.7 - 0.08, 0.0, 1.0)))
             p.cover[L_ROCK].push(std.num.max<f32>(stone, std.num.max<f32>(smooth(4.2, 5.8, h) * 0.95, smooth(0.9, 1.5, steep) * smooth(2.6, 3.2, h))))
             p.cover[L_WATER].push(w)
+            p.cover[L_COBBLES].push(laid * (1.0 - smooth(0.05, 0.3, w)))
         }
     }
     p
@@ -241,7 +247,6 @@ priv fn Ground.still(g: Ground, a: life.Area, p: Points) -> life.Mixed {
     let hidden: Vec<bool> = Vec.with_capacity<bool>(a.points())
     for at in 0..a.points() {
         for layer in 1..LAYERS { covers.push(std.num.clamp<f32>(p.cover[layer][at], 0.0, 1.0)) }
-        covers.push(0.0)
         hidden.push(p.drowned(at))
     }
     a.mixed(covers, hidden, { at => g.point(p, L_GRASS, at) })
@@ -274,9 +279,10 @@ priv fn season(mut m: life.Mesh, year: u64) {
     m.paints[L_GRASS] = life.Paint { tint, vary: 0.45, meadow: true, ..paint_of(L_GRASS) }
     m.paints[L_DRY] = life.Paint { tint: ui.Color { r: tint.r * 0.93, g: tint.g * 0.99, b: tint.b * 1.06, a: 0.72 }, soft: 0.36, ragged: 0.22, cover: 0.02, vary: 0.4, ..paint_of(L_DRY) }
     m.paints[L_WOOD] = life.Paint { tint, soft: 0.22, ragged: 0.46, cover: 0.04, vary: 0.35, ..paint_of(L_WOOD) }
-    m.paints[L_WORN] = life.Paint { tint: ui.Color { r: 0.88, g: 0.80, b: 0.74, a: 0.85 }, soft: 0.2, ragged: 0.6, vary: 0.3, tufts: .Some(TEXTURE[L_GRASS]), ..paint_of(L_WORN) }
+    m.paints[L_WORN] = life.Paint { tint: ui.Color { r: 0.72, g: 0.68, b: 0.68, a: 0.85 }, soft: 0.2, ragged: 0.6, vary: 0.3, tufts: .Some(TEXTURE[L_GRASS]), ..paint_of(L_WORN) }
     m.paints[L_SOIL] = life.Paint { tint: ui.Color { r: 0.84, g: 0.78, b: 0.78, a: 1.0 }, soft: 0.16, ragged: 0.58, cover: 0.05, vary: 0.4, tufts: .Some(TEXTURE[L_GRASS]), ..paint_of(L_SOIL) }
     m.paints[L_SAND] = life.Paint { tint: ui.Color { r: 0.74, g: 0.70, b: 0.70, a: 1.0 }, soft: 0.07, ragged: 0.45, vary: 0.3, wets: .Some(L_WATER.to_u32()), ..paint_of(L_SAND) }
     m.paints[L_ROCK] = life.Paint { tint: ui.Color { r: 0.78, g: 0.77, b: 0.84, a: 1.0 }, soft: 0.1, ragged: 0.8, vary: 0.4, rock: true, ..paint_of(L_ROCK) }
     m.paints[L_WATER] = life.Paint { soft: 0.025, ragged: 0.09, cover: -0.02, drift_x: -0.008, drift_y: 0.006, vary: 0.35, water: true, bed: TEXTURE[L_SAND], ..paint_of(L_WATER) }
+    m.paints[L_COBBLES] = life.Paint { tint: ui.Color { r: 0.90, g: 0.91, b: 0.92, a: 1.0 }, soft: 0.1, ragged: 0.95, vary: 0.25, ..paint_of(L_COBBLES) }
 }

@@ -24,6 +24,12 @@ priv const UNPAID: u32 = 0xFFFFFFFFu32
 /// What `search` keeps of a tile: the way it was come to by, plus one, whether it is done with, or that it is built on.
 priv const DONE: u8 = 64u8
 priv const BUILT: u8 = 128u8
+/// On a street, or on a field: only asked where somebody strolls (`stroll`).
+priv const PAVED: u8 = 32u8
+priv const CORN: u8 = 16u8
+/// What a step costs more beside the streets, and across a field.
+priv const OFF_PAVING: u64 = 6u64
+priv const THROUGH_CORN: u64 = 16u64
 /// More than a step can cost together with what it can take off the guess of what is left, and a power of two.
 priv const SHELVES: u64 = 128u64
 
@@ -99,7 +105,7 @@ priv fn at_least(x: u64, y: u64, gx: u64, gy: u64) -> u64 {
 ///
 /// It is A*, made for these costs: they are small whole numbers and the guess never promises too much, so those still to be
 /// looked at stand on `SHELVES` shelves by what they promise, the newest in front, and the next is found without sorting.
-priv fn search(land: Land, mut kept: Vec<u8>, start: u64, goal: u64) -> Vec<u64> {
+priv fn search(land: Land, mut kept: Vec<u8>, start: u64, goal: u64, strolls: bool = false) -> Vec<u64> {
     if start == goal { return [goal] }
     if land.parts[start] != land.parts[goal] || land.parts[goal] == 0u32 { return [] }
     let size = land.size
@@ -137,9 +143,10 @@ priv fn search(land: Land, mut kept: Vec<u8>, start: u64, goal: u64) -> Vec<u64>
             // Nobody squeezes past the corner of a house.
             if d >= 4u64 && (kept[(at.to_i64() + WAYS[d].0).to_u64()] >= BUILT || kept[(at.to_i64() + WAYS[d].1 * size.to_i64()).to_u64()] >= BUILT) { continue }
             let total = mine + (if d < 4u64 { 10u64 } else { 14u64 }) + (if (word >> (d.to_u32() + 8u32)) & 1u32 == 1u32 { 8u64 } else { 0u64 }) + (land.steps[next] >> 16u32).to_u64()
+            if strolls { total += if kept[next] & PAVED != 0u8 { 0u64 } else if kept[next] & CORN != 0u8 { THROUGH_CORN } else { OFF_PAVING } }
             if total >= paid[next].to_u64() { continue }
             paid[next] = total.to_u32()
-            kept[next] = d.to_u8() + 1u8
+            kept[next] = (kept[next] & (PAVED | CORN)) | (d.to_u8() + 1u8)
             let shelf = (total + at_least(next % size, next / size, gx, gy)) % SHELVES
             behind.push(shelves[shelf])
             shelves[shelf] = tiles.len().to_u32()
@@ -188,7 +195,9 @@ priv fn Land.shut_in(l: Land, kept: Vec<u8>, goal: u64, start: u64) -> bool {
 
 /// Whether the straight line between two tiles stays on tiles that are walked, never up or down a cliff, and keeps off
 /// their edges.
-priv fn clear(land: Land, kept: Vec<u8>, a: u64, b: u64) -> bool {
+priv fn clear(land: Land, kept: Vec<u8>, a: u64, b: u64, strolls: bool) -> bool {
+    // Who strolls cuts no corner off a street, nor through a field.
+    let (paved, corn) = (strolls && kept[a] & PAVED != 0u8 && kept[b] & PAVED != 0u8, strolls && (kept[a] | kept[b]) & CORN == 0u8)
     let size = land.size
     let (ax, ay) = ((a % size).to_i64(), (a / size).to_i64())
     let (bx, by) = ((b % size).to_i64(), (b / size).to_i64())
@@ -203,6 +212,7 @@ priv fn clear(land: Land, kept: Vec<u8>, a: u64, b: u64) -> bool {
         let (mx, my) = (((px + 8i64) / 16i64).to_u64(), ((py + 8i64) / 16i64).to_u64())
         let now = land.tread(mx, my)
         if apart(now, was) > 1u64 || kept[my * size + mx] >= BUILT || !land.walkable(mx, my) { return false }
+        if paved && kept[my * size + mx] & PAVED == 0u8 || corn && kept[my * size + mx] & CORN != 0u8 { return false }
         was = now
         for (ox, oy) in [(-4i64, -4i64), (4i64, -4i64), (-4i64, 4i64), (4i64, 4i64)] {
             let tx = ((px + ox + 8i64) / 16i64).to_u64()
@@ -219,7 +229,6 @@ priv fn clear(land: Land, kept: Vec<u8>, a: u64, b: u64) -> bool {
 /// The tiles where a way from `from` to `to` turns, both ends included; empty when there is none. `walls` are tiles
 /// with buildings; the two ends may be among them.
 pub fn path(land: Land, walls: Vec<(u64, u64)>, from: (u64, u64), to: (u64, u64)) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
     let size = land.size
     let kept: Vec<u8> = Vec.filled<u8>(size * size, 0u8)
     for (x, y) in walls { if x < size && y < size { kept[y * size + x] = BUILT } }
@@ -227,18 +236,40 @@ pub fn path(land: Land, walls: Vec<(u64, u64)>, from: (u64, u64), to: (u64, u64)
     kept[start] = 0u8
     kept[goal] = 0u8
     let steps = search(land, mut kept, start, goal)
+    legs(land, kept, steps, false)
+}
+
+/// The same for somebody who has no hurry: along the streets as far as there are any, and round the fields rather than
+/// through them. `ground` says of every tile whether it is a street (1), a field (2) or neither.
+pub fn stroll(land: Land, walls: Vec<(u64, u64)>, ground: Vec<u8>, from: (u64, u64), to: (u64, u64)) -> Vec<(u64, u64)> {
+    let size = land.size
+    if ground.len() != size * size { return path(land, walls, from, to) }
+    let kept: Vec<u8> = Vec.with_capacity<u8>(size * size)
+    for k in ground { kept.push(if k == 1u8 { PAVED } else if k == 2u8 { CORN } else { 0u8 }) }
+    for (x, y) in walls { if x < size && y < size { kept[y * size + x] = BUILT } }
+    let (start, goal) = (from.1 * size + from.0, to.1 * size + to.0)
+    kept[start] = kept[start] & (PAVED | CORN)
+    kept[goal] = kept[goal] & (PAVED | CORN)
+    let steps = search(land, mut kept, start, goal, true)
+    legs(land, kept, steps, true)
+}
+
+/// A way tile by tile, from its end back, as the tiles where it turns.
+priv fn legs(land: Land, kept: Vec<u8>, steps: Vec<u64>, strolls: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let size = land.size
     if steps.len() == 0u64 { return out }
     // From the start, as far ahead in one straight leg as the line is clear: twice as far each time while it is, then by
     // halves to where it ends.
     let here = steps.len() - 1u64
-    out.push(from)
+    out.push((steps[here] % size, steps[here] / size))
     while here > 0u64 {
         let (good, reach) = (1u64, 2u64)
-        while reach <= here && clear(land, kept, steps[here], steps[here - reach]) { good = reach; reach *= 2u64 }
+        while reach <= here && clear(land, kept, steps[here], steps[here - reach], strolls) { good = reach; reach *= 2u64 }
         let bad = std.num.min<u64>(reach, here + 1u64)
         while bad > good + 1u64 {
             let mid = (good + bad) / 2u64
-            if clear(land, kept, steps[here], steps[here - mid]) { good = mid } else { bad = mid }
+            if clear(land, kept, steps[here], steps[here - mid], strolls) { good = mid } else { bad = mid }
         }
         here -= good
         out.push((steps[here] % size, steps[here] / size))

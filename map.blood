@@ -482,6 +482,12 @@ pub fn Map.lamps(m: Map, dark: f32) -> life.Lamps {
 /// A step over the ground along the land's own lines, so that rows stand square to the houses.
 priv const DOWNHILL: (f32, f32) = (-0.7071, 0.3536)
 
+/// A place where companies stand, which way the first of them looks, and how far they reach to both sides.
+@derive(Copy)
+priv struct Stood { at: (u64, u64), looks: (f32, f32), right: f32, left: f32 }
+/// Room between two companies.
+priv const BETWEEN: f32 = 16.0
+
 /// Those of a town's companies that stand, where they stand.
 priv fn companies(mut all: Vec<Standing>, mut posted: Vec<Posted>, files: Files, l: rules.Land, w: rules.World, i: u64, t: rules.Town, rings: Vec<(u64, u64, u64)>, walls: Vec<(u64, u64)>, seen: Vec<u8>, f: Frame) {
     // Nobody stands guard in the ground about the fire.
@@ -490,6 +496,7 @@ priv fn companies(mut all: Vec<Standing>, mut posted: Vec<Posted>, files: Files,
     let others = walls.clone()
     // Those who fight what came by night stand in one line, company after company.
     let before = 0u64
+    let stood: Vec<Stood> = []
     for g in t.groups {
         if g.next > 0u64 { continue }
         // Those on the wall stay up there whatever comes, but for an army that has broken in.
@@ -531,13 +538,26 @@ priv fn companies(mut all: Vec<Standing>, mut posted: Vec<Posted>, files: Files,
         if g.tx == t.tx && g.ty == t.ty {
             let at = parade(l, t, walls)
             for k in 0..9u64 { walls.push((at.0 + k % 3u64 - 1u64, at.1 + k / 3u64 - 1u64)) }
-            muster(mut all, mut posted, files.first(i, g.id), l, .Company(i, g.id), i, g.troops, at, DOWNHILL, rings, others, seen, f)
+            muster(mut all, mut posted, files.first(i, g.id), l, .Company(i, g.id), i, g.troops, at, DOWNHILL, rings, others, seen, f, files)
             for k in 0..9u64 { others.push((at.0 + k % 3u64 - 1u64, at.1 + k / 3u64 - 1u64)) }
             continue
         }
         // Whoever has come somewhere stands as they marched, and else they look at the eye.
         let looks = if files.march(i, g.id) is .Some(k) && files.marches[k].end == g.ty * l.size + g.tx { files.marches[k].looks() } else { (0.0f32, 0.5f32) }
-        muster(mut all, mut posted, files.first(i, g.id), l, .Company(i, g.id), i, g.troops, (g.tx, g.ty), looks, rings, walls, seen, f)
+        let looks = squared(looks)
+        // Beside those who stand there already, to their right and their left by turns, and not on top of them.
+        let half = half_wide(ranks(g.troops, std.num.max<u64>(shown(g.troops.total(), SHOWN), 1u64)))
+        let aside = 0.0f32
+        let had = false
+        for k in 0..stood.len() {
+            if far_of(stood[k].at, (g.tx, g.ty)) > 1u64 { continue }
+            had = true
+            looks = stood[k].looks
+            if stood[k].right <= stood[k].left { aside = stood[k].right + half + BETWEEN; stood[k].right += 2.0 * half + BETWEEN } else { aside = 0.0 - stood[k].left - half - BETWEEN; stood[k].left += 2.0 * half + BETWEEN }
+            break
+        }
+        if !had { stood.push(Stood { at: (g.tx, g.ty), looks, right: half, left: half }) }
+        muster(mut all, mut posted, files.first(i, g.id), l, .Company(i, g.id), i, g.troops, (g.tx, g.ty), looks, rings, walls, seen, f, files, aside)
     }
 }
 
@@ -727,25 +747,18 @@ priv fn pines(mut all: Vec<Standing>, l: rules.Land, land: Surface, tx: u64, ty:
     put(mut all, .Air, life.Sprite { cut: tree_cut([1u64, 4u64, 7u64][(n >> 24u64) % 3u64]), x, y, tint: ui.Color { r: (k * 0.25 + 0.14 * winter) * dim(sight).a, g: (k * 0.34 + 0.12 * winter) * dim(sight).a, b: (k * 0.26 + 0.18 * winter) * dim(sight).a, a: 1.0 }, sways: true, size })
 }
 
-/// Where feet have worn the ground bare: round what is built, and from each door to the hall.
-priv fn paths(w: rules.World, seen: Vec<u8>, size: u64) -> Vec<Worn> {
+/// Where feet have worn the ground bare: round what is built, and along the streets.
+priv fn paths(w: rules.World, seen: Vec<u8>, size: u64, streets: Vec<Streets>) -> Vec<Worn> {
     let out: Vec<Worn> = []
+    for one in streets { worn_streets(mut out, one) }
     for t in w.towns {
-        let hall: Option<(f32, f32)> = for b in t.buildings {
-            if b.kind == .Hall { let lot = b.lot(); break .Some(((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0)) }
-        } else { .None }
         for b in t.buildings {
             let lot = b.lot()
             let (mx, my) = lot.middle()
             if seen[my * size + mx] == 0u8 { continue }
             let (x, y) = ((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0)
             let half = (lot.x1 - lot.x0 + 1u64).to_f32() / 2.0
-            if b.kind != .Farm { out.push(Worn { ax: x, ay: y, bx: x, by: y, near: half * 0.8, far: half + 1.1 }) }
-            // Out of the door, and then straight for the hall's.
-            if b.kind != .Hall && hall is .Some((hx, hy)) {
-                out.push(Worn { ax: x, ay: y + half * 0.8, bx: x, by: y + half + 0.6, near: 0.14, far: 0.65 })
-                out.push(Worn { ax: x, ay: y + half + 0.6, bx: hx, by: hy + 2.0, near: 0.12, far: 0.6 })
-            }
+            if b.kind != .Farm { out.push(Worn { ax: x, ay: y, bx: x, by: y, near: half * 0.8, far: half + 0.75 }) }
         }
     }
     out
@@ -899,6 +912,9 @@ priv fn bear(mut b: Before, l: rules.Land, ground: Surface, w: rules.World, seen
             for y in lot.y0.saturating_sub(1u64)..std.num.min<u64>(lot.y1 + 2u64, l.size) { for x in lot.x0.saturating_sub(1u64)..std.num.min<u64>(lot.x1 + 2u64, l.size) { taken[y * l.size + x] = taken[y * l.size + x] | BUILT } }
         }
     }
+    // Nor in a street, or on the place round the fire.
+    for k in 0..taken.len() { if b.ways.ground[k] == 1u8 { taken[k] = taken[k] | BUILT } }
+    for t in w.towns { let (fx, fy) = t.fire(); for y in fy - 2u64..fy + 3u64 { for x in fx - 2u64..fx + 3u64 { taken[y * l.size + x] = taken[y * l.size + x] | BUILT } } }
     for q in w.lairs {
         for y in q.ty.saturating_sub(2u64)..std.num.min<u64>(q.ty + 3u64, l.size) { for x in q.tx.saturating_sub(2u64)..std.num.min<u64>(q.tx + 3u64, l.size) { taken[y * l.size + x] = taken[y * l.size + x] | BROKEN } }
     }
@@ -916,13 +932,13 @@ priv fn bear(mut b: Before, l: rules.Land, ground: Surface, w: rules.World, seen
     for k in 0..life.SQUARES {
         // Seen dimly or well, there is no more to a tree than that.
         let n = made[k]
-        for tile in b.stays.tiles[k] { n = (n ^ (std.num.min<u8>(seen[tile.to_u64()], 2u8) * 8u8 + taken[tile.to_u64()]).to_u64()).wrapping_mul(1099511628211u64) }
+        for tile in b.stays.tiles[k] { n = (n ^ ((std.num.min<u8>(seen[tile.to_u64()], 2u8) * 8u8 + taken[tile.to_u64()]).to_u64())).wrapping_mul(1099511628211u64) }
         made[k] = n | 1u64
         dirty.push(b.packed.plots[k].key != made[k])
         if dirty[k] { any = true }
     }
     if !any { b.sprites.truncate(b.stays.grown); b.stands.truncate(b.stays.grown); return }
-    let worn = paths(w, seen, l.size)
+    let worn = paths(w, seen, l.size, b.ways.streets)
     let sprites: Vec<life.Sprite> = Vec.with_capacity<life.Sprite>(b.sprites.len() + 1024u64)
     let stands: Vec<Stand> = Vec.with_capacity<Stand>(b.stands.len() + 1024u64)
     let from: Vec<u64> = []
@@ -937,6 +953,13 @@ priv fn bear(mut b: Before, l: rules.Land, ground: Surface, w: rules.World, seen
         let shadows: Vec<life.Sprite> = []
         let flats: Vec<life.Sprite> = []
         let when = (year + k % 10u64) / 10u64 * 10u64
+        // Only what is worn hereabouts is asked for every tuft.
+        let (x0, y0, x1, y1) = (1.0e9f32, 1.0e9f32, 0.0f32, 0.0f32)
+        for tile in b.stays.tiles[k] {
+            let (x, y) = ((tile.to_u64() % l.size).to_f32(), (tile.to_u64() / l.size).to_f32())
+            x0 = std.num.min<f32>(x0, x); y0 = std.num.min<f32>(y0, y); x1 = std.num.max<f32>(x1, x); y1 = std.num.max<f32>(y1, y)
+        }
+        let worn: Vec<Worn> = [p for p in worn if std.num.max<f32>(p.ax, p.bx) + p.far + 1.0 > x0 && std.num.min<f32>(p.ax, p.bx) - p.far - 1.0 < x1 && std.num.max<f32>(p.ay, p.by) + p.far + 1.0 > y0 && std.num.min<f32>(p.ay, p.by) - p.far - 1.0 < y1]
         for tile in b.stays.tiles[k] {
             growth(mut all, mut flats, l, ground, tile.to_u64(), taken[tile.to_u64()], seen, f, when, worn)
             wild(mut all, mut shadows, l, w, tile.to_u64(), taken[tile.to_u64()], seen, f, when, clearing)
@@ -1009,6 +1032,8 @@ fn redraw(l: rules.Land, move under: Ground, w: rules.World, show: Show, move ol
     // The year runs with the season, from the first day of spring.
     let year = show.year ?? (w.now % rules.SEASON) * 1000u64 / rules.SEASON
     under.surface.span(w)
+    // The streets first, since no tree stands in one.
+    old.ways.ready(l, w, walls, seen)
     bear(mut old, l, under.surface, w, seen, f, year, clearing)
     buildings(mut standing, mut shadows, mut fields, w, seen, f, show.piece)
     for i in 0..w.towns.len() {
@@ -1059,7 +1084,7 @@ fn redraw(l: rules.Land, move under: Ground, w: rules.World, show: Show, move ol
     if show.watch is .Some(watch) { battle(mut world, mut standing, mut walkers, w, watch, f) }
     else { stand_up(mut world, mut walkers, mut files, posted); stand_again(mut world, mut walkers, w, seen, f); road(mut world, mut walkers, mut files, l, w, seen, f, show.speed); rangers_road(mut world, mut walkers, mut files, l, w, f, show.speed) }
     // The ground is made anew only where feet have worn it otherwise, and takes the colours of the time of year.
-    let worn = paths(w, shown, l.size)
+    let worn = paths(w, shown, l.size, ways.streets)
     let trodden = rules.mix(3u64, year, l.seed)
     for p in worn { trodden = rules.mix(trodden, f32.to_bits(p.ax).to_u64() << 32u64 | f32.to_bits(p.ay).to_u64(), f32.to_bits(p.bx).to_u64() << 32u64 | f32.to_bits(p.by).to_u64()) }
     if under.land.mesh.paints.len() == 0u64 || trodden != old.stays.worn {
@@ -1078,7 +1103,7 @@ fn redraw(l: rules.Land, move under: Ground, w: rules.World, show: Show, move ol
     }
     world.sprites = move sprites
     ground.relief.carry(f.tiles(), mut world)
-    if show.watch is .None { catch_up_all(mut world, mut files, l, w, ground, f, show.clock); bear_boats(mut world, mut walkers, w, l.size); bear_banners(mut world, mut walkers, w) }
+    if show.watch is .None { catch_up_all(mut world, mut files, l, w, ground, f, show.clock); bear_boats(mut world, mut walkers, w, l.size); bear_banners(mut world, mut walkers, w, stands) }
     let lights = lights_of(w, shown, f)
     if old.stays.ground.len() == 0u64 { old.stays.ground = cloud_ground(l, ground, f) }
     let (sight, name) = cloud_sight(l, shown)
@@ -1118,7 +1143,7 @@ fn Map.whereabouts(m: Map, clock: f64) -> Vec<(u64, f32, f32)> {
     for k in 0..m.walkers.len() {
         let (who, left, secs) = match m.walkers[k] { .Villager(p) => (p.who, p.left, p.secs), .Builder(b) => (b.who, b.left, b.secs), _ => (0u64, 0.0f64, 0.0f32) }
         if who == 0u64 { continue }
-        let walk = m.world.walks[k * 3u64]
+        let walk = m.world.walks[k * 3u64 + PERSON]
         if secs > 0.0 { walk.done = std.f64.clamp((clock - left) / secs.to_f64(), 0.0, 1.0).to_f32() }
         let s = life.walker(walk, m.world, 0.0, clock)
         out.push((who, s.x, s.y))

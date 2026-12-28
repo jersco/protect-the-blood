@@ -28,6 +28,10 @@ priv fn pace_of(n: u64) -> f32 { PACE * (0.88 + ((n >> 12u64) % 25u64).to_f32() 
 /// So far to the right of the way they keep, for those who come toward them, and so far they stray from it.
 priv fn aside_of(n: u64) -> f32 { 3.5 + ((n >> 20u64) % 4u64).to_f32() }
 priv const LOOSE: f32 = 1.5
+/// And so far they step aside for those they meet.
+const YIELDS: f32 = 10.0
+/// The one of the three walks of somebody that is the person.
+const PERSON: u64 = 1u64
 /// Seconds a gatherer is at it before they carry it home, and besides that a part of the way there; those they need to put
 /// it down; and those somebody with nothing to do stands about.
 priv const AT_IT: f32 = 9.0
@@ -68,11 +72,12 @@ priv struct Errand { from: (u64, u64), to: (u64, u64), out: Pose, home: Pose, st
 priv struct Around { walls: Vec<(u64, u64)>, seen: Vec<u8>, frame: Frame }
 
 /// The ways looked up for villagers, kept from one redraw to the next while the walls stand as they were.
-pub struct Ways { walls: Vec<(u64, u64)> = [], land: u64 = 0, paths: Vec<PathWay> = [] }
+pub struct Ways { walls: Vec<(u64, u64)> = [], land: u64 = 0, paths: Vec<PathWay> = [], streets: Vec<Streets> = [], ground: Vec<u8> = [] }
 struct PathWay { from: (u64, u64), to: (u64, u64), way: Vec<(u64, u64)> }
 
-priv fn Ways.ready(mut s: Ways, land: u64, walls: Vec<(u64, u64)>) {
-    let same = s.land == land && s.walls.len() == walls.len()
+fn Ways.ready(mut s: Ways, l: rules.Land, w: rules.World, walls: Vec<(u64, u64)>, seen: Vec<u8>) {
+    let land = l.seed
+    let same = !lay_streets(mut s.streets, mut s.ground, l, w, walls, seen) && s.land == land && s.walls.len() == walls.len()
     if same { for i in 0..walls.len() { if s.walls[i] != walls[i] { same = false; break } } }
     if same { return }
     s.land = land
@@ -82,7 +87,7 @@ priv fn Ways.ready(mut s: Ways, land: u64, walls: Vec<(u64, u64)>) {
 
 priv fn Ways.way(mut s: Ways, l: rules.Land, from: (u64, u64), to: (u64, u64)) -> Vec<(u64, u64)> {
     for p in s.paths { if p.from == from && p.to == to { return p.way.clone() } }
-    let way = rules.path(l, s.walls.clone(), from, to)
+    let way = rules.stroll(l, s.walls, s.ground, from, to)
     s.paths.push(PathWay { from, to, way: way.clone() })
     way
 }
@@ -93,6 +98,18 @@ priv fn Around.seen_at(t: Around, at: (u64, u64)) -> bool { t.seen[at.1 * t.fram
 priv fn spot(t: Around, at: (u64, u64), lane: (f32, f32)) -> (f32, f32) {
     let (x, y) = t.frame.place(at.0.to_f32(), at.1.to_f32())
     (x + lane.0, y + lane.1)
+}
+
+/// The way in tiles as it is walked in the lane `lane`: its corners are curves, and it has places enough to lie on the ground.
+priv fn curved(t: Around, way: Vec<(u64, u64)>, lane: (f32, f32)) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for p in eased([(a.0.to_f32(), a.1.to_f32()) for a in way]) { let (x, y) = t.frame.place(p.0, p.1); out.push((x + lane.0, y + lane.1)) }
+    out
+}
+
+/// Which eighth of a turn a leg of such a way faces.
+priv fn leg_heading(a: (f32, f32), b: (f32, f32)) -> u64 {
+    facing(((b.0 - a.0) + 2.0 * (b.1 - a.1)).to_i64(), (2.0 * (b.1 - a.1) - (b.0 - a.0)).to_i64())
 }
 
 priv fn heading(way: Vec<(u64, u64)>, i: u64) -> u64 {
@@ -141,11 +158,9 @@ priv fn walk(mut world: life.World, l: rules.Land, t: Around, mut ways: Ways, e:
     let way = ways.way(l, e.from, e.to)
     if way.len() < 2u64 { return }
     if !yours { for at in way { if !t.seen_at(at) { return } } }
+    let line = curved(t, way, lane)
     let far = 0.0f32
-    for i in 1..way.len() {
-        let (a, b) = (spot(t, way[i - 1u64], lane), spot(t, way[i], lane))
-        far += std.f32.sqrt((b.0 - a.0) * (b.0 - a.0) + 4.0 * (b.1 - a.1) * (b.1 - a.1))
-    }
+    for i in 1..line.len() { far += ground_of(line[i - 1u64], line[i]) }
     let end = begins(t, e, n)
     let secs = std.num.max<f32>(far / pace_of(n), 1.0)
     let idles = e.work == IDLE
@@ -163,17 +178,16 @@ priv fn walk(mut world: life.World, l: rules.Land, t: Around, mut ways: Ways, e:
     let (bx, by) = (end.0, end.1)
     for layer in 0..3u64 {
         let bend = world.bends.len().to_u32()
-        for i in 1..(way.len() - 1u64) {
-            let (px, py) = spot(t, way[i], lane)
-            let dir = heading(way, i)
-            world.bends.push(life.Bend { x: px, y: py, first: run(layer, e.out, dir), back: run(layer, e.home, (dir + 4u64) % 8u64) })
-        }
+        if layer == PERSON { for i in 1..(line.len() - 1u64) {
+            let dir = leg_heading(line[i], line[i + 1u64])
+            world.bends.push(life.Bend { x: line[i].0, y: line[i].1, first: run(layer, e.out, dir), back: run(layer, e.home, (dir + 4u64) % 8u64) })
+        } }
         let dir = heading(way, 0u64)
         let first = run(layer, e.out, dir)
         let body = life.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: tints[layer] }
         world.walks.push(life.Walk { sprite: life.Sprite { seed: look.seed, ..body }, to_x: bx, to_y: by, secs, done, first, steps: 6u32, beat: 0.13
             stay, rest, work: run(layer, e.work, end.2), idle: run(layer, IDLE, dir)
-            back: .Some(run(layer, e.home, (dir + 4u64) % 8u64)), bend, bends: (way.len() - 2u64).to_u32(), aside: aside_of(n), loose: LOOSE })
+            back: .Some(run(layer, e.home, (dir + 4u64) % 8u64)), bend, bends: if layer == PERSON { (line.len() - 2u64).to_u32() } else { 0u32 }, aside: aside_of(n), loose: LOOSE, yields: YIELDS })
     }
 }
 
@@ -197,25 +211,19 @@ priv fn go_over(mut world: life.World, l: rules.Land, t: Around, mut ways: Ways,
     let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
     let way: Vec<(u64, u64)> = if a == b { [a, b] } else { ways.way(l, a, b) }
     if way.len() < 2u64 { return .None }
+    let line = curved(t, way, lane)
+    line[0u64] = (x, y)
+    line[line.len() - 1u64] = (bx, by)
     let far = 0.0f32
-    let (px, py) = (x, y)
-    for i in 1..way.len() {
-        let (qx, qy) = if i + 1u64 == way.len() { (bx, by) } else { spot(t, way[i], lane) }
-        far += std.f32.sqrt((qx - px) * (qx - px) + 4.0 * (qy - py) * (qy - py))
-        px = qx
-        py = qy
-    }
+    for i in 1..line.len() { far += ground_of(line[i - 1u64], line[i]) }
     if far < 3.0 { return .None }
     let secs = if secs > 0.0 { secs } else { std.num.max<f32>(far / pace_of(n), 0.4) }
     let tints = [WHITE, look.coat, look.hair]
     for layer in 0..3u64 {
         let bend = world.bends.len().to_u32()
-        for i in 1..(way.len() - 1u64) {
-            let (qx, qy) = spot(t, way[i], lane)
-            world.bends.push(life.Bend { x: qx, y: qy, first: run(layer, WALK, heading(way, i)) })
-        }
+        if layer == PERSON { for i in 1..(line.len() - 1u64) { world.bends.push(life.Bend { x: line[i].0, y: line[i].1, first: run(layer, WALK, leg_heading(line[i], line[i + 1u64])) }) } }
         let body = life.Sprite { cut: world.cuts[run(layer, pose, dir).to_u64()], x, y, tint: tints[layer], seed: look.seed }
-        world.walks.push(life.Walk { sprite: body, to_x: bx, to_y: by, secs, done: std.num.clamp<f32>(gone / secs, 0.0, 1.0), first: run(layer, WALK, 0u64), steps: WALK.steps.to_u32(), beat: 0.10, stay: 1.0, bend, bends: (way.len() - 2u64).to_u32(), aside: aside_of(n), loose: LOOSE })
+        world.walks.push(life.Walk { sprite: body, to_x: bx, to_y: by, secs, done: std.num.clamp<f32>(gone / secs, 0.0, 1.0), first: run(layer, WALK, 0u64), steps: WALK.steps.to_u32(), beat: 0.10, stay: 1.0, bend, bends: if layer == PERSON { (line.len() - 2u64).to_u32() } else { 0u32 }, aside: aside_of(n), loose: LOOSE, yields: YIELDS })
     }
     .Some(secs)
 }
@@ -461,7 +469,7 @@ priv fn builder(mut world: life.World, l: rules.Land, t: Around, mut ways: Ways,
 /// `was` is where each of them was at `clock`, on the map before this one.
 pub fn add_people(mut world: life.World, mut people: Vec<Walker>, l: rules.Land, w: rules.World, move seen: Vec<u8>, f: Frame, speed: u64, move roll: Roll, move was: Vec<(u64, f32, f32)>, clock: f64, move ways: Ways) -> (Roll, Ways) {
     let walls = w.walls()
-    ways.ready(l.seed, walls.clone())
+    ways.ready(l, w, walls, seen)
     let around = Around { walls: walls.clone(), seen, frame: f }
     // Who is new comes in by the road: from the gate below the hall, or out of the hall when it is shut in.
     let gate = (w.towns[w.me].tx, w.towns[w.me].ty + w.towns[w.me].ring())
@@ -500,8 +508,8 @@ pub fn add_people(mut world: life.World, mut people: Vec<Walker>, l: rules.Land,
                 let called: Option<(f32, f32, u64)> = if fights.len() == 0u64 { .None } else { joins_in(mut fights, w.towns[i], f, staff, hand - 1u64) }
                 let e = if called is .Some(seat) { Errand { from: fire, to: fire, out: arms_of(n), home: IDLE, stays: true, seat: .Some(seat) } } else if res is .Some(r) { errand(l, walls, w.towns[i], r, j, place, spots, food, n) }
                     else if own && mine.roll.waits_at(who) is .Some(at) && !rules.among(walls, at) { Errand { from: at, to: at, out: IDLE, home: IDLE, stays: true } }
-                    else if own && spends && !sits(j, who) && n % 5u64 == 2u64 && doors.len() > 0u64 && f.tile(by_fire(f, fire, j).0, by_fire(f, fire, j).1) is .Some(here) && !rules.among(walls, here) {
-                        // One in five goes for a stroll to a door nearby, and comes back to the fire.
+                    else if own && spends && !sits(j, who) && n % 3u64 == 2u64 && doors.len() > 0u64 && f.tile(by_fire(f, fire, j).0, by_fire(f, fire, j).1) is .Some(here) && !rules.among(walls, here) {
+                        // One in three goes for a stroll to a door nearby, and comes back to the fire.
                         Errand { from: here, to: doors[(n >> 32u64) % doors.len()], out: WALK, home: WALK, stays: false }
                     }
                     else { Errand { from: fire, to: fire, out: if sits(j, who) { SIT } else { IDLE }, home: IDLE, stays: true, seat: .Some(by_fire(f, fire, j)) } }

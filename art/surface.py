@@ -202,26 +202,33 @@ def water():
     return noise.mix(img, rgb((255, 255, 255)), glint), height
 
 
-def foam():
-    """Soft broken streaks running every way: the game lays them as a thin band along a shore."""
-    u = X + (fbm(6, 91, 3) - 0.5) * 0.16
-    v = Y + (fbm(6, 92, 3) - 0.5) * 0.16
-    streaks = np.zeros_like(X)
-    for freq, seed, wide, much in ((7, 93, 2.4, 1.0), (13, 95, 1.8, 0.65)):
-        f = noise.fbm(u % 1, v % 1, freq, seed, 2)
-        # how far in pixels from where the noise is half, so that a line is as wide where it is flat as where steep
-        steep = np.hypot(np.roll(f, -1, 1) - np.roll(f, 1, 1), np.roll(f, -1, 0) - np.roll(f, 1, 0)) / 2
-        line = np.exp(-(np.abs(f - 0.5) / np.maximum(steep, 0.0015) / wide) ** 2)
-        streaks = np.maximum(streaks, line * much * noise.ramp(fbm(freq + 4, seed + 1, 2), 0.36, 0.56))
-    height = streaks * 0.85 + fbm(40, 98) * 0.15
-    img = flat((238, 242, 238)) * (0.94 + 0.06 * streaks)[..., None]
-    return img, height
+def cobbles():
+    """The streets of a town: round stones set close in dark earth, worn smooth on top, no two of a size, a little moss
+    between them. Where the street ends it ends stone by stone."""
+    u = X + (fbm(7, 101, 3) - 0.5) * 0.035
+    v = Y + (fbm(7, 102, 3) - 0.5) * 0.035
+    f1, f2, own = noise.cells(u % 1, v % 1, 19, 23, 103, 0.62, 0.5)
+    gap = f2 - f1
+    stone = noise.ramp(gap, 0.10, 0.24)
+    dome = np.sqrt(np.clip(noise.ramp(gap, 0.06, 0.75), 0, 1))
+    sunk = (own * 13.7) % 1.0
+    height = stone * (0.45 + dome * 0.45 + sunk * 0.12) + fbm(40, 104, 3) * 0.10
+    img = flat((112, 106, 102)) * (0.74 + 0.46 * own)[..., None]
+    img = noise.mix(img, img * rgb((255, 226, 196)) * 1.06, noise.ramp((own * 7.7) % 1.0, 0.62, 0.9))
+    img = noise.mix(img, img * rgb((206, 216, 240)) * 1.06, noise.ramp((own * 5.3) % 1.0, 0.7, 0.95))
+    img = grain(img, 0.26, 105, 128)
+    img *= (0.9 + 0.2 * fbm(5, 106))[..., None]
+    earth = tones([(66, 54, 42), (56, 48, 38)], 107, 8)
+    img = noise.mix(earth, img, stone)
+    moss = noise.ramp(fbm(9, 108), 0.56, 0.72) * (1 - stone * 0.8)
+    img = noise.mix(img, rgb((74, 82, 44)), moss * 0.7)
+    return relief(img, height, 1.15), height
 
 
 # The order in ground.webp, row by row; the engine takes a mesh's textures as one picture, and a phone takes none
 # over 4096 pixels a side.
 KINDS = {'grass': grass, 'drygrass': dry_grass, 'wood': wood, 'hills': hills, 'sand': sand, 'rock': rock, 'snow': snow,
-         'water': water, 'foam': foam}
+         'water': water, 'cobbles': cobbles}
 
 
 def main():

@@ -4,6 +4,8 @@ let context
 const open = new Map(), early = new Map()
 // A browser lets sound begin only within a tap, and may take it back while the page is hidden.
 for (const tap of ['pointerdown', 'touchend', 'keydown']) addEventListener(tap, () => { if (context?.state === 'suspended') context.resume() }, { capture: true, passive: true })
+// Nobody listens to a page that is hidden, and it can stop nothing itself then.
+document.addEventListener('visibilitychange', () => { if (document.hidden) context?.suspend(); else context?.resume() })
 
 const ramp = ({ gain }, to, secs) => {
     const now = context.currentTime

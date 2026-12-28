@@ -12,39 +12,70 @@ priv fn bar_rate(per_hour: i64, speed: u64) -> str {
     if per_hour == 0i64 { "—" } else { rate_words(per_hour, speed) }
 }
 
-/// The stores across the top: how much of each, and how fast it grows.
+/// One cell of the bar: which, its picture, its figure, and under that how fast it changes.
+priv struct Stored { key: str, idx: u64, picture: str, figure: str, under: str, bad: bool, under_bad: bool, said: str, tap: Msg }
+
+/// The cells of the bar: the goods, and the people beside them.
+priv fn App.bar_cells(s: App) -> Vec<Stored> {
+    let town = s.town()
+    let now = s.world().now
+    let all: Vec<Stored> = []
+    for r in rules.resources() {
+        if r == .Iron && !town.iron_shown(now) { continue }
+        let per_hour = town.earns(r)
+        let falls = per_hour < 0i64
+        all.push(Stored { key: "tap${r.index()}", idx: r.index(), picture: res_name(r), figure: bar_number(town.has(r, now)), under: bar_rate(per_hour, s.play.speed()), bad: falls, under_bad: falls, said: "${res_name(r)}, ${town.has(r, now)}, ${town.working(r)} villagers at it", tap: .Help(.Store(r)) })
+    }
+    // When nobody is free it says how many soldiers there are.
+    let under = if town.idle() == 0u64 && town.soldiers() > 0u64 { "${town.soldiers()} armed" } else { "${town.idle()} free" }
+    let full = town.people() >= town.room()
+    all.push(Stored { key: "people", idx: CELL_PEOPLE, picture: "villager", figure: "${bar_number(town.people())}/${bar_number(town.room())}", under: under.clone(), bad: full || town.mood < rules.CONTENT, under_bad: false, said: "People, ${town.people()} of ${town.room()}, $under, popularity ${town.mood}", tap: .Open(.People) })
+    all
+}
+
+/// The side of a picture in the bar, and what stands between it and its figure.
+const BAR_PICTURE: f32 = 20.0
+const BAR_INNER: f32 = 3.0
+
+priv fn bar_font(e: vein.Env, by: f32) -> ui.Font { e.font(WORDS).tabular().sized_by(by) }
+
+/// The stores across the top: how much of each, and how fast it grows. Each is a picture and its figure as one, as wide
+/// as it needs, and all stand equally far apart. Where they would come too close, all of them are a little smaller.
 fn App.strip(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let town = s.town()
     let open = s.told(.Bar)
-    v.col("stores", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 4.0, bottom: if open { 8.0 } else { 0.0 } } }) { mut v =>
+    v.stack("stores", ui.Box { w: .Fill }) { mut v =>
         v.painted(ui.Painted { painter: SLAB, index: 1u64 })
-        v.row("cells", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center, gap: 2.0 }) { mut v =>
-            for r in rules.resources() {
-                if r == .Iron && !town.iron_shown(s.world().now) { continue }
-                let per_hour = town.earns(r)
-                let hands = town.working(r)
-                let shrinks = per_hour < 0i64
-                vein.pressable(mut v, e, "tap${r.index()}", "${res_name(r)}, ${town.has(r, s.world().now)}, $hands villagers at it", ui.Box { w: .Fill, h: .Fill }, .Help(.Store(r))) { mut v, _ =>
-                    cell(s, mut v, e, res_name(r), r.index(), res_name(r), bar_number(town.has(r, s.world().now)), bar_rate(per_hour, s.play.speed()), shrinks, shrinks, open)
+        iron(mut v, e, 9.0, true)
+        v.col("in", ui.Box { w: .Fill, gap: TIGHT, pad: ui.Insets { left: EDGE, top: 0.0, right: 0.0, bottom: if open { GAP } else { 0.0 } } }) { mut v =>
+            v.row("cells", ui.Box { w: .Fill, h: .Fixed(TOUCH), align: .Center }) { mut v =>
+                let cells = s.bar_cells()
+                let wide: Vec<f32> = []
+                let need = 0.0f32
+                for c in cells {
+                    let words = v.measure_text(c.figure, bar_font(e, 1.0))
+                    if open { words = std.num.max<f32>(words, v.measure_text(c.under, e.font(.Caption2).tabular())) }
+                    wide.push(std.f32.ceil(words) + 1.0 + BAR_PICTURE + BAR_INNER)
+                    need += wide[wide.len() - 1u64]
                 }
-            }
-            // When nobody is free it says how many soldiers there are.
-            let under = if town.idle() == 0u64 && town.soldiers() > 0u64 { "${town.soldiers()} armed" } else { "${town.idle()} free" }
-            let full = town.people() >= town.room()
-            vein.pressable(mut v, e, "people", "People, ${town.people()} of ${town.room()}, $under, popularity ${town.mood}", ui.Box { w: .Fill, h: .Fill }, .Open(.People)) { mut v, _ =>
-                cell(s, mut v, e, "people", CELL_PEOPLE, "villager", "${bar_number(town.people())}/${bar_number(town.room())}", under, full || town.mood < rules.CONTENT, false, open)
-            }
-            vein.pressable(mut v, e, "fold", if open { "Show less about your stores" } else { "Show more about your stores" }, ui.Box { w: .Fixed(44.0), h: .Fill }, .Fold(.Bar)) { mut v, _ =>
-                v.row("sign", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    vein.span(mut v, e, "mark", if open { "⌃" } else { "⌄" }, .Title3, .Secondary)
+                let gaps = (cells.len() - 1u64).to_f32()
+                let room = panel_width(mut v, e) - EDGE - TOUCH
+                let by = std.num.clamp<f32>((room - gaps * GAP) / need, 0.76, 1.0)
+                let apart = std.num.max<f32>((room - need * by) / gaps, 0.0)
+                for i in 0..cells.len() {
+                    let c = cells[i].clone()
+                    let last = i + 1u64 == cells.len()
+                    // What lies between two cells answers for the one before it.
+                    vein.pressable(mut v, e, c.key.clone(), c.said.clone(), ui.Box { w: .Fixed(wide[i] * by + if last { 0.0 } else { apart }), h: .Fill }, c.tap.clone()) { mut v, _ => cell(s, mut v, e, c, wide[i] * by, by, open) }
                 }
+                vein.pressable(mut v, e, "fold", if open { "Show less about your stores" } else { "Show more about your stores" }, ui.Box { w: .Fixed(TOUCH), h: .Fill }, .Fold(.Bar)) { mut v, _ => mid_sign(mut v, if open { SIGN_UP } else { SIGN_DOWN }, e.color(.Secondary), SIGN_WORDS) }
             }
-        }
-        if open {
-            v.row("day", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { mut v =>
-                v.col("before", ui.Box { w: .Fill, h: .Fixed(6.0) }) { mut v => v.painted(ui.Painted { painter: RULE, index: 0u64 }) }
-                v.text("season", "${s.season_words()} · Popularity ${town.mood}", v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Callout), color: .Some(e.of(vein.same(GILT))) }))
-                v.col("after", ui.Box { w: .Fill, h: .Fixed(6.0) }) { mut v => v.painted(ui.Painted { painter: RULE, index: 1u64 }) }
+            if open {
+                v.row("day", ui.Box { w: .Fill, align: .Center, gap: GAP, pad: ui.Insets { left: 0.0, top: 0.0, right: EDGE, bottom: 0.0 } }) { mut v =>
+                    v.col("before", ui.Box { w: .Fill, h: .Fixed(6.0) }) { mut v => v.painted(ui.Painted { painter: RULE, index: 0u64 }) }
+                    v.text("season", "${s.season_words()} · Popularity ${town.mood}", v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Callout), color: .Some(e.of(vein.same(GILT))) }))
+                    v.col("after", ui.Box { w: .Fill, h: .Fixed(6.0) }) { mut v => v.painted(ui.Painted { painter: RULE, index: 1u64 }) }
+                }
             }
         }
     }
@@ -53,24 +84,25 @@ fn App.strip(s: App, mut v: ui.View<Msg>, e: vein.Env) {
 /// One line of the rolling figure, in points.
 const FIG_LINE: f32 = 22.0;
 
-/// A figure on one line whatever room there is: a little smaller where it has to be.
-priv fn one_figure(mut v: ui.View<Msg>, e: vein.Env, words: str, bad: bool) {
-    v.text_box("figure", words, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline).shrinks(0.75), color: .Some(e.color(if bad { .Red } else { .Primary })) }), 1u64)
+/// A figure on one line whatever room there is, at `by` of its size.
+priv fn one_figure(mut v: ui.View<Msg>, e: vein.Env, words: str, bad: bool, by: f32) {
+    v.text_box("figure", words, .Fill, .Hug, v.style(ui.Style { font: bar_font(e, by).shrinks(0.75), color: .Some(e.color(if bad { .Red } else { .Primary })) }), 1u64)
 }
 
 /// One store in the row: its picture, its figure, and under that how fast it changes when the bar is open. `idx` is
 /// the cell of the bar: 0 to 4 for wood, food, stone, gold and iron, and `CELL_PEOPLE` for the people.
-/// When the stores answer the player, or a homecoming, the figure rolls to the new number in 0.25 s and the picture hops
+/// When the stores answer the player, or a homecoming, the figure rolls to the new number in 0.22 s and the picture hops
 /// to 1.18 and back; spending flashes it ember red, gaining gold. A slow steady income just shows. A refusal shakes the
 /// cell and flashes it. All of it runs on live numbers at paint time; with the eye calm it is a plain quick fade.
-priv fn cell(s: App, mut v: ui.View<Msg>, e: vein.Env, key: str, idx: u64, picture: str, figure: str, under: str, bad: bool, under_bad: bool, open: bool) {
+priv fn cell(s: App, mut v: ui.View<Msg>, e: vein.Env, c: Stored, wide: f32, by: f32, open: bool) {
+    let Stored { key, idx, picture, figure, under, bad, under_bad, said: _, tap: _ } = c.clone()
     let calm = e.look.calm
     let n = s.answers.times[idx]
     let sh_n = s.answers.shakes[idx]
     let up = s.answers.up[idx] != 0u64
     let old = bar_number(s.answers.was[idx])
     let dye = if up { GOLD_HOT } else { EMBER }
-    v.row(key, ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 3.0 }) { mut v =>
+    v.row(key, ui.Box { w: .Fixed(wide), h: .Fill, align: .Center, gap: BAR_INNER * by }) { mut v =>
         let seen = v.kept("say", 1u64)
         let fresh = seen[0u64] != n.to_f32()
         if fresh { seen[0u64] = n.to_f32() }
@@ -88,31 +120,31 @@ priv fn cell(s: App, mut v: ui.View<Msg>, e: vein.Env, key: str, idx: u64, pictu
         let shaking = shaken || sh.x != 1.0
         let flashing = shaken || lit.x != 1.0
         if shaking && !calm { v.follow(sh, [ui.Stop { at: 0.0, x: 6.0 }, ui.Stop { at: 1.0, x: 0.0 }]) }
-        v.col("pic", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+        v.col("pic", ui.Box { w: .Fixed(BAR_PICTURE * by), h: .Fixed(BAR_PICTURE * by) }) { mut v =>
             if rolling && !calm { v.follow(at, [ui.Stop { at: 0.0, scale: 1.0 }, ui.Stop { at: 0.45, scale: 1.18 }, ui.Stop { at: 1.0, scale: 1.0 }]) }
-            icon(mut v, "picture", picture, 24.0)
+            icon(mut v, "picture", picture, BAR_PICTURE * by)
         }
         v.col("words", ui.Box { w: .Fill }) { mut v =>
             if rolling && !calm {
-                // The reel: the figure it was above, the figure it is below, rolled up over the line in 0.25 s.
+                // The reel: the figure it was above, the figure it is below, rolled up over the line in 0.22 s.
                 v.col("reel", ui.Box { w: .Fill, h: .Fixed(FIG_LINE), align: .Start, justify: .Start, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                     v.col("strip", ui.Box { w: .Fill }) { mut v =>
                         v.follow(at, [ui.Stop { at: 0.0, y: 0.0 }, ui.Stop { at: 1.0, y: 0.0 - FIG_LINE }])
                         v.col("was", ui.Box { w: .Fill, h: .Fixed(FIG_LINE), justify: .Center }) { mut v =>
-                            one_figure(mut v, e, old, bad)
+                            one_figure(mut v, e, old, bad, by)
                             if flashing { v.follow_last(lit, [ui.Stop { at: 0.0, ink: .Some(ink(EMBER)) }, ui.Stop { at: 0.45, ink: .Some(ink(EMBER)) }, ui.Stop { at: 1.0, ink: .None }]) }
                             else { v.follow_last(at, [ui.Stop { at: 0.0, ink: .Some(ink(dye)) }, ui.Stop { at: 0.45, ink: .Some(ink(dye)) }, ui.Stop { at: 1.0, ink: .None }]) }
                             v.decorative()
                         }
                         v.col("now", ui.Box { w: .Fill, h: .Fixed(FIG_LINE), justify: .Center }) { mut v =>
-                            one_figure(mut v, e, figure, bad)
+                            one_figure(mut v, e, figure, bad, by)
                             if flashing { v.follow_last(lit, [ui.Stop { at: 0.0, ink: .Some(ink(EMBER)) }, ui.Stop { at: 0.45, ink: .Some(ink(EMBER)) }, ui.Stop { at: 1.0, ink: .None }]) }
                             else { v.follow_last(at, [ui.Stop { at: 0.0, ink: .Some(ink(dye)) }, ui.Stop { at: 0.45, ink: .Some(ink(dye)) }, ui.Stop { at: 1.0, ink: .None }]) }
                         }
                     }
                 }
             } else {
-                one_figure(mut v, e, figure, bad)
+                one_figure(mut v, e, figure, bad, by)
                 if flashing { v.follow_last(lit, [ui.Stop { at: 0.0, ink: .Some(ink(EMBER)) }, ui.Stop { at: 0.45, ink: .Some(ink(EMBER)) }, ui.Stop { at: 1.0, ink: .None }]) }
                 else if rolling { v.follow_last(at, [ui.Stop { at: 0.0, ink: .Some(ink(dye)) }, ui.Stop { at: 0.45, ink: .Some(ink(dye)) }, ui.Stop { at: 1.0, ink: .None }]) }
             }

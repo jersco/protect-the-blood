@@ -18,6 +18,7 @@ import people
 import props as R
 import relics
 import scatter
+import sculpt
 import sites
 import spans
 import walls
@@ -194,9 +195,11 @@ SMALL = (
 
 
 def gloom():
-    """The twelve sombre things of `gloom.py`: drawn as shapes only, with no picture in the sheet."""
+    """The twelve sombre things of `gloom.py` and the sculptures after them: drawn as shapes only, with no picture in the sheet."""
     return [Thing('gloom.%d' % n, lambda n=n: gloom_art.gloom(n), (1.0, 1.5, 1.4, 0.7), baked=True)
-            for n in range(gloom_art.MANY)]
+            for n in range(gloom_art.MANY)] + [
+                Thing('gloom.%d' % (gloom_art.MANY + n), lambda level=0, n=n: sculpt.standing(n, level), (2.0, 4.2, 2.0, 1.6), baked=True)
+                for n in range(len(sculpt.STANDING))]
 
 
 def wild():

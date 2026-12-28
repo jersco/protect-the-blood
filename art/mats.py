@@ -151,6 +151,8 @@ MATERIALS = {
     'fire': M(FLAT, tint=(255, 132, 40), glow=2.2),
     'flame': M(FLAT, tint=(255, 208, 96), glow=2.6),
     # the sorcerers' cold light: violet glass, the flames of their braziers, the shard over their tower
+    # blood that has stood, in a basin and in what is left of a church window
+    'blood': M(FLAT, tint=(104, 6, 8), rough=0.15),
     'hexglass': M(FLAT, tint=(58, 52, 205), glow=1.6, rough=0.2),
     'hexfire': M(FLAT, tint=(52, 58, 232), glow=2.2),
     'hexcore': M(FLAT, tint=(128, 104, 255), glow=2.8),

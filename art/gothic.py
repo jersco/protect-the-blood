@@ -6,6 +6,8 @@ import parts as P
 from mesh import unit, v, UP
 
 PI = np.pi
+# How much higher every spire is than it is drawn below: they are needles.
+NEEDLE = 1.32
 
 
 def _pointed(w, n=5):
@@ -89,8 +91,9 @@ def cross(m, at, h=0.14, mat='iron', yaw=PI / 4):
 def spire(m, at, r, h, mat='slate', sides=8, trim='lead', flag=None, crockets=True, top=0.15):
     """A steep pointed roof that bells out at its foot, knobbed along its edges, under a cross or a flag."""
     at = np.asarray(at, np.float64)
+    h = h * NEEDLE
     turn = PI / sides
-    prof = [(r * 1.2, 0.0), (r * 0.94, h * 0.09), (r * 0.62, h * 0.36), (0.0, h)]
+    prof = [(r * 1.2, 0.0), (r * 0.94, h * 0.07), (r * 0.56, h * 0.36), (0.0, h)]
     m.lathe(mat, at, prof, sides, False, turn)
     m.lathe('timber_dark', at - UP * 0.004, [(r * 1.2, 0), (r * 0.8, 0.0)], sides, False, turn)
     for i in range(sides):
@@ -102,7 +105,7 @@ def spire(m, at, r, h, mat='slate', sides=8, trim='lead', flag=None, crockets=Tr
         if crockets and n[0] + n[2] > -0.6:
             for k in (0.2, 0.34, 0.48, 0.62, 0.76):
                 # along the outline between the two rings it lies between
-                rad = np.interp(k, [0.09, 0.36, 1.0], [r * 0.94, r * 0.62, 0.0])
+                rad = np.interp(k, [0.07, 0.36, 1.0], [r * 0.94, r * 0.56, 0.0])
                 m.ball(trim, at + n * (rad + 0.012) + UP * h * k, 0.017, sides=6, rings=4)
     tip = at + UP * h
     if flag:

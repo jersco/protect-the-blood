@@ -1,0 +1,530 @@
+/// The sculptures of the land, modelled with bloodshot: each is a field of distances that is cut, blended and cracked,
+/// then turned into a mesh and thinned out. The environment's SCULPT says which one is made (0 to 4 the
+/// sculptures, 5 to 7 dead trees that grew by themselves) and LEVEL how coarse, from 0; `--still` shows it and
+/// `--export-glb` writes it. `sculpt.py` takes them from there into the game.
+///
+/// One unit is a tile, y is up, and they face +z. The material's number is in its albedo's red, in sixteenths.
+namespace bloodshot.sculpt
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn size(x: f32) -> f32 { std.f32.abs(x) }
+priv fn soft(a: f32, b: f32, k: f32) -> f32 { bloodshot.sdf_smin_quad(a, b, k) }
+priv fn cut(a: f32, b: f32, k: f32) -> f32 { bloodshot.sdf_smax_quad(a, -b, k) }
+priv fn ball(p: bloodshot.V3, c: bloodshot.V3, r: bloodshot.V3) -> f32 {
+    let q = p.sub(c)
+    let k = v(q.x / r.x, q.y / r.y, q.z / r.z)
+    let l = k.length()
+    let g = v(k.x / r.x, k.y / r.y, k.z / r.z).length()
+    if g < 0.0001 { return -low(r.x, low(r.y, r.z)) }
+    l * (l - 1.0) / g
+}
+priv fn block(p: bloodshot.V3, c: bloodshot.V3, half: bloodshot.V3, r: f32) -> f32 { bloodshot.sdf_round_box(p.sub(c), half, r) }
+/// A limb that is `r` thick at `a` and `s` at `b`.
+priv fn limb(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, r: f32, s: f32) -> f32 {
+    let (pa, ba) = (p.sub(a), b.sub(a))
+    let t = std.num.clamp<f32>(pa.dot(ba) / ba.dot(ba), 0.0, 1.0)
+    (pa.sub(ba.mul(t)).length() - (r + (s - r) * t)) * 0.92
+}
+priv fn spin(p: bloodshot.V3, a: f32) -> bloodshot.V3 {
+    let (c, s) = (std.f32.cos(a), std.f32.sin(a))
+    v(c * p.x + s * p.z, p.y, c * p.z - s * p.x)
+}
+priv fn tip(p: bloodshot.V3, a: f32) -> bloodshot.V3 {
+    let (c, s) = (std.f32.cos(a), std.f32.sin(a))
+    v(c * p.x + s * p.y, c * p.y - s * p.x, p.z)
+}
+priv fn nod(p: bloodshot.V3, a: f32) -> bloodshot.V3 {
+    let (c, s) = (std.f32.cos(a), std.f32.sin(a))
+    v(p.x, c * p.y + s * p.z, c * p.z - s * p.y)
+}
+priv fn grain(p: bloodshot.V3, freq: f32, seed: u32) -> f32 {
+    let n = bloodshot.Noise { seed }
+    n.perlin3(p.x * freq, p.y * freq, p.z * freq).value
+}
+/// Weather: large bites out of edges, and a rough skin.
+priv fn worn(d: f32, p: bloodshot.V3, seed: u32, much: f32) -> f32 {
+    if d > 0.09 || d < -0.09 { return d - 0.02 * much }
+    d + much * (0.022 * grain(p, 5.0, seed) + 0.009 * grain(p, 14.0, seed + 1u32))
+}
+
+/// How far a place is from the line from 0 to `e`.
+priv fn to_edge(q: bloodshot.V3, e: bloodshot.V3) -> f32 { q.sub(e.mul(std.num.clamp<f32>(q.dot(e) / e.dot(e), 0.0, 1.0))).length() }
+/// A round bar, `t` thick, seen along itself.
+priv fn tube(x: f32, y: f32, t: f32) -> f32 { std.f32.sqrt(x * x + y * y) - t }
+
+/// A flat triangle, `thick` to each side of its middle.
+priv fn sheet(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, thick: f32) -> f32 {
+    let (ab, bc, ca) = (b.sub(a), c.sub(b), a.sub(c))
+    let n = ab.cross(a.sub(c)).unit()
+    let (pa, pb, pc) = (p.sub(a), p.sub(b), p.sub(c))
+    let (i, j, k) = (ab.cross(n).dot(pa), bc.cross(n).dot(pb), ca.cross(n).dot(pc))
+    if (i <= 0.0 && j <= 0.0 && k <= 0.0) || (i >= 0.0 && j >= 0.0 && k >= 0.0) { return size(n.dot(pa)) - thick }
+    low(to_edge(pa, ab), low(to_edge(pb, bc), to_edge(pc, ca))) - thick
+}
+
+/// Which sculpture, and which of its materials.
+@derive(Copy)
+priv struct Shape { which: u64, stuff: u64 }
+
+/// One feather of stone, from its root to its point.
+priv fn feather(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, wide: f32) -> f32 {
+    let q = v(p.x, p.y, (p.z - a.z) * 2.6 + a.z)
+    limb(q, a, v(b.x, b.y, a.z + (b.z - a.z) * 2.6), wide * 0.8, wide) * 0.5
+}
+
+/// A wing held high, from the shoulder at 0: the bone, and three rows of feathers that hang from it. `whole` is how much
+/// of it is left.
+priv fn wing(p: bloodshot.V3, whole: f32) -> f32 {
+    if p.x < -0.25 { return 0.22 }
+    let (a, b, c) = (v(0.0, 0.0, 0.0), v(0.34, 0.62, -0.10), v(0.86, 0.80, -0.16))
+    let d = soft(limb(p, a, b, 0.095, 0.075), limb(p, b, c, 0.075, 0.030), 0.05)
+    for i in 0..11u64 {
+        let t = i.to_f32() / 10.0
+        let root = if t < 0.42 { a.lerp(b, t / 0.42) } else { b.lerp(c, (t - 0.42) / 0.58) }
+        let long = 0.34 + 0.72 * t * (1.25 - 0.45 * t)
+        let point = root.add(v(0.10 + 0.30 * t, -long, -0.05 - 0.10 * t))
+        d = low(d, feather(p, root, point, 0.050))
+        d = low(d, feather(p, root.add(v(0.02, 0.0, 0.035)), root.lerp(point, 0.52).add(v(0.03, 0.0, 0.035)), 0.056))
+        d = low(d, feather(p, root.add(v(0.03, 0.0, 0.060)), root.lerp(point, 0.27).add(v(0.03, 0.0, 0.060)), 0.050))
+    }
+    if whole < 1.0 {
+        // Broken off along a jagged line.
+        let line = p.x * 0.75 + p.y * 0.55 - whole + 0.07 * grain(p, 6.0, 91u32)
+        d = high(d, line * 0.7)
+    }
+    d
+}
+
+/// The weeping saint: a hooded figure in a long robe bowed over a sword, one wing raised and the other broken off.
+priv fn saint(p0: bloodshot.V3, iron: bool) -> f32 {
+    let p = p0
+    let sword = low(block(p, v(0.0, 0.93, 0.44), v(0.052, 0.50, 0.016), 0.010),
+        low(block(p, v(0.0, 1.45, 0.44), v(0.19, 0.030, 0.034), 0.014), low(limb(p, v(0.0, 1.45, 0.44), v(0.0, 1.72, 0.43), 0.028, 0.026), ball(p, v(0.0, 1.76, 0.43), v(0.050, 0.050, 0.050)))))
+    if iron { return sword }
+    // The plinth, two steps and a moulding, a corner of it gone.
+    let q = spin(p, 0.785398)
+    let base = low(high(block(p, v(0.0, 0.13, 0.03), v(0.62, 0.17, 0.62), 0.02), block(q, v(0.0, 0.13, 0.0), v(0.76, 0.17, 0.76), 0.02)),
+        low(block(p, v(0.0, 0.38, 0.03), v(0.47, 0.10, 0.49), 0.02), block(p, v(0.0, 0.31, 0.03), v(0.52, 0.03, 0.54), 0.02)))
+    base = cut(base, ball(p, v(-0.62, 0.36, 0.60), v(0.30, 0.24, 0.30)), 0.03)
+    // The robe: folds that open toward the ground and lie in heaps on the stone.
+    let t = std.num.clamp<f32>((p.y - 0.44) / 1.45, 0.0, 1.0)
+    let bow = 0.10 * t * t
+    let c = v(p.x, p.y, (p.z - bow) * 1.12)
+    let around = std.f32.atan2(c.x, c.z)
+    let round = std.f32.sqrt(c.x * c.x + c.z * c.z)
+    let folds = (std.f32.sin(around * 9.0 + 1.6 * std.f32.sin(p.y * 2.1)) + 0.5 * std.f32.sin(around * 17.0 + 2.0 + p.y)) * 0.030 * (1.15 - t)
+    let wide = 0.375 - 0.17 * t + 0.10 * (1.0 - t) * (1.0 - t) * (1.0 - t) + 0.02 * std.f32.sin(t * 7.0)
+    let robe = bloodshot.sdf_smax_quad((round - wide - folds) * 0.62, high(0.44 - p.y, p.y - 1.92), 0.05)
+    let d = soft(robe, ball(p, v(0.0, 1.88, 0.08), v(0.30, 0.19, 0.20)), 0.10)
+    // The hood, bowed; its hem falls over the shoulders, and there is nothing in it.
+    let h = nod(p.sub(v(0.0, 2.16, 0.18)), 0.50)
+    let hood = soft(ball(h, v(0.0, 0.02, -0.02), v(0.165, 0.225, 0.200)), limb(h, v(0.0, 0.10, -0.06), v(0.0, 0.17, -0.27), 0.12, 0.035), 0.08)
+    d = soft(d, hood, 0.07)
+    d = soft(d, ball(p, v(0.0, 1.98, 0.13), v(0.235, 0.12, 0.20)), 0.05)
+    d = cut(d, ball(h, v(0.0, -0.045, 0.135), v(0.100, 0.150, 0.150)), 0.025)
+    // A veiled face just seen in it, with two dark hollows for eyes.
+    let face = ball(h, v(0.0, -0.04, 0.035), v(0.078, 0.112, 0.085))
+    face = cut(cut(face, ball(h, v(-0.032, -0.015, 0.112), v(0.022, 0.017, 0.030)), 0.010), ball(h, v(0.032, -0.015, 0.112), v(0.022, 0.017, 0.030)), 0.010)
+    d = low(d, face)
+    // Sleeves that hang from arms laid on the hilt.
+    let m = v(size(p.x), p.y, p.z)
+    d = soft(d, soft(limb(m, v(0.25, 1.86, 0.08), v(0.325, 1.52, 0.20), 0.105, 0.090), limb(m, v(0.325, 1.52, 0.20), v(0.075, 1.60, 0.42), 0.085, 0.070), 0.05), 0.05)
+    let drape = limb(m, v(0.29, 1.50, 0.22), v(0.275, 1.10, 0.27), 0.085, 0.030)
+    let drape_in = limb(m, v(0.17, 1.54, 0.34), v(0.200, 1.24, 0.34), 0.070, 0.022)
+    d = soft(d, soft(drape, drape_in, 0.09), 0.04)
+    d = soft(d, ball(m, v(0.035, 1.62, 0.455), v(0.060, 0.050, 0.058)), 0.02)
+    // Its wings.
+    d = soft(d, wing(v(p.x - 0.12, p.y - 1.72, p.z + 0.15), 1.0), 0.05)
+    d = soft(d, wing(v(-p.x - 0.12, p.y - 1.72, p.z + 0.15), 0.62), 0.05)
+    d = low(d, base)
+    // A great crack across the plinth and up the robe.
+    let crack = size(p.x + 0.12 + 0.10 * std.f32.sin(p.y * 6.0) + 0.05 * grain(p, 7.0, 5u32)) - 0.012
+    if p.y < 1.2 && p.z > 0.0 { d = cut(d, high(crack, 0.10 - p.z), 0.01) }
+    worn(d, p, 3u32, 0.8)
+}
+
+/// A gargoyle crouched on the top of a broken pillar: horns, a snarling snout, bat's wings half spread.
+priv fn gargoyle(p: bloodshot.V3, pillar: bool) -> f32 {
+    let up: f32 = 1.12
+    if pillar {
+        let q = spin(p, 0.785398)
+        let shaft = high(block(p, v(0.0, 0.52, 0.0), v(0.185, 0.46, 0.185), 0.01), block(q, v(0.0, 0.52, 0.0), v(0.205, 0.46, 0.205), 0.01))
+        let d = low(shaft, low(block(p, v(0.0, 0.07, 0.0), v(0.30, 0.11, 0.30), 0.015), block(p, v(0.0, 0.22, 0.0), v(0.24, 0.05, 0.24), 0.02)))
+        d = low(d, low(block(p, v(0.0, 1.05, 0.0), v(0.30, 0.055, 0.30), 0.015), block(p, v(0.0, 0.965, 0.0), v(0.245, 0.04, 0.245), 0.02)))
+        // Pointed niches in its four sides.
+        for k in 0..4u64 {
+            let n = spin(p, k.to_f32() * 1.570796)
+            d = cut(d, high(high(size(n.x) - 0.075, n.y - 0.86 + size(n.x) * 1.6), high(0.36 - n.y, 0.160 - n.z)), 0.01)
+        }
+        return worn(d, p, 21u32, 0.7)
+    }
+    let q = p.sub(v(0.0, up, 0.0))
+    let m = v(size(q.x), q.y, q.z)
+    // The hunched back, chest and belly.
+    let d = soft(limb(q, v(0.0, 0.15, -0.10), v(0.0, 0.42, 0.02), 0.115, 0.135), ball(q, v(0.0, 0.40, 0.03), v(0.17, 0.12, 0.14)), 0.06)
+    for i in 0..5u64 {
+        let t = i.to_f32() / 4.0
+        d = soft(d, ball(q, v(0.0, 0.24 + 0.30 * t, -0.215 + 0.10 * t), v(0.020, 0.030, 0.042)), 0.02)
+    }
+    // Hind legs folded beside it, and arms that hold on to the edge of the stone.
+    d = soft(d, soft(limb(m, v(0.10, 0.13, -0.08), v(0.20, 0.27, 0.12), 0.085, 0.062), limb(m, v(0.20, 0.27, 0.12), v(0.185, 0.035, 0.05), 0.058, 0.036), 0.03), 0.04)
+    d = soft(d, limb(m, v(0.185, 0.025, 0.04), v(0.200, 0.020, 0.20), 0.036, 0.024), 0.02)
+    d = soft(d, soft(limb(m, v(0.15, 0.44, 0.05), v(0.175, 0.24, 0.20), 0.066, 0.046), limb(m, v(0.175, 0.24, 0.20), v(0.080, 0.045, 0.255), 0.046, 0.036), 0.03), 0.04)
+    for k in 0..3u64 {
+        let s = k.to_f32() - 1.0
+        d = soft(d, limb(m, v(0.080 + s * 0.026, 0.045, 0.265), v(0.080 + s * 0.036, -0.035, 0.330), 0.017, 0.006), 0.012)
+        d = soft(d, limb(m, v(0.200 + s * 0.026, 0.020, 0.200), v(0.205 + s * 0.036, 0.000, 0.300), 0.017, 0.006), 0.012)
+    }
+    // The head thrust forward: brow, snout, open jaw with fangs, ears and horns.
+    let h = nod(m.sub(v(0.0, 0.52, 0.17)), 0.30)
+    let head = soft(ball(h, v(0.0, 0.0, 0.0), v(0.090, 0.085, 0.105)), ball(h, v(0.0, -0.020, 0.095), v(0.055, 0.042, 0.080)), 0.04)
+    head = soft(head, limb(h, v(0.0, 0.050, 0.080), v(0.075, 0.062, 0.050), 0.025, 0.020), 0.02)
+    head = soft(head, limb(h, v(0.0, -0.085, 0.02), v(0.0, -0.105, 0.125), 0.042, 0.026), 0.02)
+    head = cut(head, ball(h, v(0.040, 0.022, 0.100), v(0.021, 0.016, 0.024)), 0.006)
+    head = low(head, limb(h, v(0.030, -0.045, 0.145), v(0.030, -0.092, 0.150), 0.010, 0.002))
+    head = soft(head, limb(h, v(0.070, 0.020, -0.02), v(0.165, 0.075, -0.075), 0.030, 0.005), 0.02)
+    head = soft(head, soft(limb(h, v(0.050, 0.065, 0.00), v(0.105, 0.165, -0.050), 0.028, 0.020), limb(h, v(0.105, 0.165, -0.050), v(0.080, 0.265, -0.010), 0.020, 0.004), 0.01), 0.015)
+    d = soft(d, soft(head, limb(q, v(0.0, 0.42, 0.02), v(0.0, 0.52, 0.13), 0.095, 0.070), 0.04), 0.03)
+    // Wings: a bone to the wrist, three fingers and the skin between them, notched.
+    let (a, b) = (v(0.10, 0.42, -0.10), v(0.33, 0.78, -0.22))
+    let fingers: [bloodshot.V3; 4] = [v(0.74, 0.70, -0.20), v(0.66, 0.36, -0.24), v(0.46, 0.13, -0.25), v(0.18, 0.14, -0.17)]
+    let w = limb(m, a, b, 0.040, 0.030)
+    w = low(w, limb(m, b, v(0.35, 0.90, -0.21), 0.022, 0.004))
+    for k in 0..4u64 {
+        w = low(w, limb(m, b, fingers[k], 0.022, 0.009))
+        let next = if k == 3u64 { a } else { fingers[k + 1u64] }
+        let sag = fingers[k].lerp(next, 0.5).lerp(b, 0.22)
+        w = low(w, low(sheet(m, b, fingers[k], sag, 0.010), sheet(m, b, sag, next, 0.010)))
+    }
+    d = soft(d, w, 0.018)
+    // The tail, round the edge of the stone.
+    d = soft(d, limb(q, v(0.0, 0.10, -0.17), v(-0.17, 0.02, -0.27), 0.050, 0.034), 0.03)
+    d = soft(d, limb(q, v(-0.17, 0.02, -0.27), v(-0.30, -0.20, -0.18), 0.034, 0.018), 0.02)
+    d = soft(d, limb(q, v(-0.30, -0.20, -0.18), v(-0.31, -0.40, -0.04), 0.018, 0.006), 0.01)
+    worn(d, p, 23u32, 0.30)
+}
+
+/// A colossal hand of stone that claws up out of the earth, a broken shackle about its wrist.
+priv fn hand(p0: bloodshot.V3, iron: bool) -> f32 {
+    let p = nod(tip(p0, 0.10), 0.16)
+    if iron {
+        let r = p.sub(v(0.0, 0.42, 0.0))
+        let c = v(r.x, r.y, r.z * 1.22)
+        let ring = low(bloodshot.sdf_torus(tip(c, 0.12), 0.335, 0.036), bloodshot.sdf_torus(tip(c, 0.12).sub(v(0.0, 0.085, 0.0)), 0.330, 0.026))
+        let d = low(ring, block(r, v(0.0, 0.03, 0.31), v(0.055, 0.085, 0.045), 0.01))
+        // Links of a chain that goes into the ground before it.
+        for i in 0..5u64 {
+            let t = i.to_f32()
+            let at = p0.sub(v(0.02 + 0.05 * t, 0.36 - 0.095 * t + 0.010 * t * t, 0.44 + 0.115 * t))
+            let l = if i % 2u64 == 0u64 { nod(at, 0.9) } else { v(at.y * 0.6 + at.x * 0.8, at.x * 0.6 - at.y * 0.8, at.z) }
+            d = low(d, bloodshot.sdf_torus(v(l.x * 1.35, l.y, l.z), 0.068, 0.019) * 0.8)
+        }
+        return d
+    }
+    let arm = limb(v(p.x, p.y, p.z * 1.2), v(0.0, -0.35, 0.0), v(0.0, 0.70, 0.0), 0.34, 0.245) * 0.85
+    let q = p.sub(v(0.0, 1.02, 0.02))
+    let palm = bloodshot.sdf_round_box(v(q.x, q.y, q.z - 0.10 * q.x * q.x), v(0.335 + 0.10 * q.y, 0.36, 0.135), 0.12) * 0.85
+    let d = soft(arm, palm, 0.18)
+    // The hollow of the palm and the ball of the thumb.
+    d = cut(d, ball(p, v(0.02, 1.02, 0.30), v(0.20, 0.25, 0.16)), 0.10)
+    d = soft(d, ball(p, v(-0.25, 0.86, 0.12), v(0.15, 0.22, 0.13)), 0.08)
+    // Four fingers, each bent twice, and the thumb.
+    let foot: [bloodshot.V3; 4] = [v(-0.29, 1.34, 0.02), v(-0.10, 1.41, 0.00), v(0.10, 1.39, 0.00), v(0.29, 1.29, 0.02)]
+    let long: [f32; 4] = [0.94, 1.08, 1.0, 0.80]
+    let bend: [f32; 4] = [0.30, 0.10, 0.46, 0.72]
+    for k in 0..4u64 {
+        let (l, e, side) = (long[k], bend[k], (k.to_f32() - 1.5) * 0.15)
+        let one = foot[k].add(v(side * 0.30, 0.36 * l, 0.03 + 0.14 * e))
+        let two = one.add(v(side * 0.18, 0.27 * l * (1.0 - 0.6 * e), 0.10 + 0.24 * e))
+        let three = two.add(v(-side * 0.10, 0.13 * l - 0.30 * e, 0.16 + 0.04 * e))
+        let f = soft(limb(p, foot[k], one, 0.098, 0.080), limb(p, one, two, 0.080, 0.070), 0.03)
+        f = soft(f, limb(p, two, three, 0.070, 0.040), 0.025)
+        f = soft(f, ball(p, one, v(0.090, 0.075, 0.090)), 0.03)
+        // The middle finger has lost its last joint.
+        if k == 2u64 { f = high(f, (p.y - two.y + 0.10 + 0.05 * grain(p, 8.0, 44u32)) * 0.8) }
+        d = soft(d, f, 0.05)
+    }
+    let (t1, t2, t3) = (v(-0.36, 0.98, 0.14), v(-0.55, 1.22, 0.28), v(-0.50, 1.42, 0.46))
+    d = soft(d, soft(limb(p, v(-0.22, 0.78, 0.10), t1, 0.13, 0.105), soft(limb(p, t1, t2, 0.105, 0.080), limb(p, t2, t3, 0.078, 0.042), 0.03), 0.04), 0.06)
+    // Cracks that run round it, and the earth it breaks.
+    let vein = size(grain(p, 2.3, 47u32)) * 0.30 - 0.004
+    if d > -0.06 && d < 0.05 { d = cut(d, high(vein, -d - 0.035), 0.008) }
+    d = worn(d, p, 41u32, 1.0)
+    for k in 0..9u64 {
+        let a = k.to_f32() * 0.698 + 0.3 * grain(v(k.to_f32() * 1.7, 0.5, 0.2), 1.0, 9u32)
+        let far = 0.50 + 0.10 * std.f32.sin(k.to_f32() * 2.3)
+        let r = tip(spin(p0.sub(v(std.f32.sin(a) * far, 0.02, std.f32.cos(a) * far)), a), 0.5 * std.f32.sin(k.to_f32() * 1.9))
+        let s = 0.75 + 0.35 * std.f32.sin(k.to_f32() * 4.1)
+        d = low(d, worn(nodded(r, s), p0, 50u32, 1.0))
+    }
+    d
+}
+priv fn nodded(r: bloodshot.V3, s: f32) -> f32 { block(nod(r, -0.55), v(0.0, 0.0, 0.0), v(0.17 * s, 0.12 * s, 0.06 * s), 0.015) }
+
+/// The west front of a drowned cathedral: a rose window in a pointed gable between two piers, one with its pinnacle and
+/// one fallen, and a flying buttress behind that holds up nothing.
+priv fn ruin(p: bloodshot.V3, glass: bool) -> f32 {
+    let r = p.sub(v(0.0, 2.02, 0.0))
+    let round = std.f32.sqrt(r.x * r.x + r.y * r.y)
+    let broken = r.x * 0.80 + r.y * 0.62 - 0.72 + 0.16 * grain(p, 2.6, 61u32) + 0.05 * grain(p, 8.0, 62u32)
+    if glass {
+        // What is left of the panes, blood red.
+        let pane = high(high(round - 0.60, size(p.z) - 0.012), broken + 0.36)
+        return high(pane, -0.10 - r.x + 0.25 * grain(p, 4.0, 66u32))
+    }
+    // The wall, with its gable.
+    let wall = high(size(p.z) - 0.15, high(size(p.x) - 1.05, (p.y - 3.30 + size(p.x) * 1.15) * 0.65))
+    wall = cut(wall, high(round - 0.74, size(p.z) - 0.5), 0.02)
+    // The door beneath: three arches one within the other.
+    for k in 0..3u64 {
+        let w = 0.40 - 0.085 * k.to_f32()
+        let arch = high(high(size(p.x) - w, (p.y - 1.06 + 0.10 * k.to_f32() + size(p.x) * 1.25) * 0.62), size(p.z - 0.30 + 0.10 * k.to_f32()) - 0.21)
+        wall = cut(wall, arch, 0.008)
+    }
+    let through = high(high(size(p.x) - 0.20, (p.y - 0.80 + size(p.x) * 1.25) * 0.62), size(p.z) - 1.0)
+    wall = cut(wall, through, 0.008)
+    let d = high(wall, broken)
+    // Tracery: a ring, twelve spokes, a small wheel in the middle and a round of cusps.
+    let turn = std.f32.atan2(r.x, r.y)
+    let step: f32 = 0.5235988
+    let a = turn - step * std.f32.floor(turn / step + 0.5)
+    let (u, w) = (round * std.f32.sin(a), round * std.f32.cos(a))
+    let trace = low(tube(round - 0.70, p.z, 0.062), low(tube(round - 0.20, p.z, 0.040), high(tube(u, p.z, 0.027), size(w - 0.44) - 0.25)))
+    trace = low(trace, tube(std.f32.sqrt(u * u + (w - 0.565) * (w - 0.565)) - 0.108, p.z, 0.022))
+    let half = turn - step * std.f32.floor(turn / step) - step * 0.5
+    let (u2, w2) = (round * std.f32.sin(half), round * std.f32.cos(half))
+    trace = low(trace, tube(std.f32.sqrt(u2 * u2 + (w2 - 0.46) * (w2 - 0.46)) - 0.085, p.z, 0.020))
+    d = low(d, high(trace, broken + 0.05))
+    d = low(d, high(tube(round - 0.86, p.z - 0.15, 0.045), broken))
+    // A moulding along the foot, and one under the rose.
+    d = low(d, high(block(p, v(0.0, 1.16, 0.17), v(1.08, 0.035, 0.05), 0.01), broken))
+    // The piers.
+    let m = v(p.x + 1.22, p.y, p.z)
+    let pier = low(block(m, v(0.0, 1.05, 0.0), v(0.20, 1.10, 0.27), 0.01), low(block(m, v(0.0, 0.16, 0.0), v(0.27, 0.20, 0.36), 0.015), block(m, v(0.0, 2.14, 0.0), v(0.245, 0.045, 0.31), 0.01)))
+    pier = low(pier, low(block(m, v(0.0, 2.50, 0.0), v(0.15, 0.36, 0.19), 0.01), block(m, v(0.0, 2.86, 0.0), v(0.19, 0.035, 0.23), 0.01)))
+    for k in 0..2u64 {
+        let n = spin(m, k.to_f32() * 1.570796)
+        pier = cut(pier, high(high(size(n.x) - 0.06, (n.y - 2.74 + size(n.x) * 1.5) * 0.6), 2.26 - n.y), 0.008)
+    }
+    // Its pinnacle, with crockets climbing the edges.
+    let s = (p.y - 2.88) / 0.95
+    let q = spin(m, 0.785398)
+    pier = low(pier, high((size(m.x) + size(m.z) * 0.85 - 0.185 * (1.0 - s)) * 0.68, high(2.88 - p.y, p.y - 3.83)))
+    for k in 0..5u64 {
+        let y = 2.98 + 0.155 * k.to_f32()
+        let out = 0.185 * (1.0 - (y - 2.88) / 0.95)
+        pier = low(pier, low(ball(v(size(m.x), m.y, m.z), v(out, y, 0.0), v(0.040, 0.028, 0.032)), ball(v(m.x, m.y, size(m.z)), v(0.0, y, out * 1.17), v(0.032, 0.028, 0.040))))
+    }
+    pier = low(pier, low(ball(m, v(0.0, 3.85, 0.0), v(0.040, 0.050, 0.040)), size(q.x) * 0.0 + 1.0))
+    d = low(d, pier)
+    let n = v(p.x - 1.22, p.y, p.z)
+    let stump = low(block(n, v(0.0, 0.70, 0.0), v(0.20, 0.75, 0.27), 0.01), block(n, v(0.0, 0.16, 0.0), v(0.27, 0.20, 0.36), 0.015))
+    d = low(d, high(stump, (p.y - 1.10 + 0.5 * n.x + 0.18 * grain(p, 4.5, 63u32)) * 0.8))
+    // The flying buttress behind, from the pier down to its foot.
+    let bow = std.f32.sqrt((p.z + 1.30) * (p.z + 1.30) + (p.y - 0.75) * (p.y - 0.75))
+    let fly = high(high(size(bow - 1.24) - 0.085, size(p.x + 1.22) - 0.085), high(p.z + 0.12, 0.9 - p.y))
+    d = low(d, high(fly, -1.42 - p.z))
+    d = low(d, block(p, v(-1.22, 0.92, -1.30), v(0.15, 0.97, 0.20), 0.01))
+    d = low(d, high((size(p.x + 1.22) + size(p.z + 1.30) * 0.8 - 0.17 * (1.0 - (p.y - 1.88) / 0.62)) * 0.68, high(1.88 - p.y, p.y - 2.48)))
+    d = worn(d, p, 65u32, 0.75)
+    // What fell lies where it fell.
+    for k in 0..14u64 {
+        let f = k.to_f32()
+        let at = v(0.45 + 0.95 * std.f32.sin(f * 2.4) * std.f32.abs(std.f32.sin(f * 1.3)) + 0.25, 0.05, 0.42 + 0.62 * std.f32.abs(std.f32.sin(f * 1.9)))
+        let e = tip(spin(p.sub(at), f * 1.7), 0.5 * std.f32.sin(f * 3.1))
+        let g = 0.65 + 0.45 * std.f32.abs(std.f32.sin(f * 5.3))
+        d = low(d, worn(block(e, v(0.0, 0.0, 0.0), v(0.15 * g, 0.085 * g, 0.11 * g), 0.012), p, 70u32, 0.8))
+    }
+    // The fallen pinnacle lies among it.
+    let l = tip(spin(p.sub(v(1.18, 0.13, 0.95)), 0.6), 1.45)
+    d = low(d, high((size(l.x) + size(l.z) * 0.9 - 0.16 * (1.0 - (l.y + 0.45) / 0.95)) * 0.68, size(l.y) - 0.45))
+    d
+}
+
+/// A basin of old blood under a kneeling, faceless mourner, for the middle of a town.
+priv fn basin(p: bloodshot.V3, blood: bool) -> f32 {
+    let turn = std.f32.atan2(p.x, p.z)
+    let round = std.f32.sqrt(p.x * p.x + p.z * p.z)
+    let step: f32 = 0.7853982
+    let a = turn - step * std.f32.floor(turn / step + 0.5)
+    let side = round * std.f32.cos(a)
+    if blood {
+        let pool = high(side - 0.55, size(p.y - 0.235) - 0.015)
+        // It runs from the eyes over the breast and into the pool, and over the rim in one place.
+        let m = v(size(p.x), p.y, p.z)
+        let run = low(limb(m, v(0.028, 1.035, 0.200), v(0.035, 0.80, 0.190), 0.006, 0.008), limb(m, v(0.035, 0.80, 0.190), v(0.06, 0.42, 0.262), 0.008, 0.013))
+        return low(pool, low(run, low(limb(p, v(0.36, 0.30, 0.52), v(0.42, 0.29, 0.60), 0.03, 0.03), limb(p, v(0.42, 0.29, 0.60), v(0.43, 0.02, 0.62), 0.026, 0.040))))
+    }
+    let d = high(high(side - 0.70, p.y - 0.31), -0.2 - p.y)
+    d = cut(d, high(side - 0.57, 0.20 - p.y), 0.015)
+    d = low(d, high(high(size(side - 0.70) - 0.045, size(p.y - 0.29) - 0.035), side - 0.76))
+    d = low(d, high(side - 0.80, size(p.y - 0.02) - 0.055))
+    // Pointed panels round it.
+    let u = round * std.f32.sin(a)
+    d = cut(d, high(high(size(size(u) - 0.13) - 0.085, p.y - 0.235 + size(size(u) - 0.13) * 1.1), high(0.09 - p.y, 0.675 - side)), 0.008)
+    // The one who kneels in it, veiled, hands open.
+    let t = std.num.clamp<f32>((p.y - 0.22) / 0.60, 0.0, 1.0)
+    let folds = 0.022 * std.f32.sin(turn * 11.0 + 3.0 * p.y) * (1.1 - t)
+    let robe = bloodshot.sdf_smax_quad((std.f32.sqrt(p.x * p.x + p.z * p.z * 0.80) - 0.300 + 0.165 * t - folds) * 0.7, high(0.18 - p.y, p.y - 0.86), 0.05)
+    d = low(d, robe)
+    d = soft(d, ball(p, v(0.0, 0.82, 0.01), v(0.185, 0.125, 0.130)), 0.06)
+    let h = nod(p.sub(v(0.0, 1.03, 0.08)), 0.35)
+    let head = soft(ball(h, v(0.0, 0.0, 0.0), v(0.088, 0.120, 0.105)), limb(h, v(0.0, 0.04, -0.05), v(0.0, -0.22, -0.10), 0.09, 0.12), 0.06)
+    head = cut(head, ball(h, v(0.0, -0.02, 0.115), v(0.055, 0.075, 0.040)), 0.02)
+    d = soft(d, head, 0.05)
+    // A crown of iron thorns' stone twin.
+    for k in 0..9u64 {
+        let b = k.to_f32() * 0.698
+        let foot = v(std.f32.sin(b) * 0.095, 0.075, std.f32.cos(b) * 0.110 - 0.01)
+        d = low(d, limb(h, foot, v(foot.x * 1.45, 0.185, foot.z * 1.45), 0.014, 0.003))
+    }
+    let m = v(size(p.x), p.y, p.z)
+    d = soft(d, soft(limb(m, v(0.155, 0.80, 0.02), v(0.245, 0.60, 0.12), 0.062, 0.050), limb(m, v(0.245, 0.60, 0.12), v(0.215, 0.62, 0.32), 0.050, 0.034), 0.03), 0.03)
+    d = soft(d, ball(m, v(0.21, 0.63, 0.36), v(0.038, 0.016, 0.050)), 0.015)
+    d = soft(d, limb(m, v(0.235, 0.57, 0.18), v(0.250, 0.38, 0.17), 0.050, 0.018), 0.04)
+    worn(d, p, 81u32, 0.40)
+}
+
+impl bloodshot.SdfField for Shape {
+    fn dist(f: Shape, p: bloodshot.V3) -> f32 {
+        let other = f.stuff > 0u64
+        match f.which {
+            0u64 => saint(p, other)
+            1u64 => gargoyle(p, other)
+            2u64 => hand(p, other)
+            3u64 => ruin(p, other)
+            _ => basin(p, other)
+        }
+    }
+}
+
+/// How large each is, how fine it is cut, how many triangles stay of each material, and which stuff each is.
+@derive(Copy)
+priv struct Plan { lo: bloodshot.V3, hi: bloodshot.V3, cells: f32, stone: u32, other: u32, look: f32, stuff: f32 }
+priv const PLANS: [Plan; 5] = [
+    Plan { lo: bloodshot.V3 { x: -1.15, y: -0.12, z: -0.80 }, hi: bloodshot.V3 { x: 1.35, y: 2.75, z: 0.80 }, cells: 72.0, stone: 3400u32, other: 90u32, look: 2.3, stuff: 1.0 },
+    Plan { lo: bloodshot.V3 { x: -0.86, y: -0.10, z: -0.50 }, hi: bloodshot.V3 { x: 0.86, y: 2.15, z: 0.56 }, cells: 96.0, stone: 1900u32, other: 360u32, look: 1.8, stuff: 0.0 },
+    Plan { lo: bloodshot.V3 { x: -0.95, y: -0.18, z: -0.80 }, hi: bloodshot.V3 { x: 0.95, y: 2.40, z: 1.25 }, cells: 64.0, stone: 2300u32, other: 420u32, look: 2.1, stuff: 1.0 },
+    Plan { lo: bloodshot.V3 { x: -1.62, y: -0.15, z: -1.60 }, hi: bloodshot.V3 { x: 1.90, y: 4.00, z: 1.55 }, cells: 60.0, stone: 5200u32, other: 90u32, look: 3.3, stuff: 2.0 },
+    Plan { lo: bloodshot.V3 { x: -0.86, y: -0.10, z: -0.86 }, hi: bloodshot.V3 { x: 0.86, y: 1.35, z: 0.86 }, cells: 84.0, stone: 2600u32, other: 260u32, look: 1.3, stuff: 3.0 },
+]
+
+priv fn cells(from: f32, to: f32, plan: Plan) -> u32 { std.f32.ceil((to - from) * plan.cells).to_u32() }
+
+/// One material of a sculpture as a mesh: cut fine, then thinned out, with the normals of the fine one.
+priv fn made(shape: Shape, plan: Plan, level: u64) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let grid = bloodshot.SdfGrid {
+        min: plan.lo, max: plan.hi, lipschitz: 2.2
+        nx: cells(plan.lo.x, plan.hi.x, plan), ny: cells(plan.lo.y, plan.hi.y, plan), nz: cells(plan.lo.z, plan.hi.z, plan)
+    }
+    let fine = bloodshot.sdf_mesh_field_par(shape, grid, 0u32)?
+    let left = if shape.stuff == 0u64 { plan.stone } else { plan.other }
+    let thin = fine.mesh.decimated(bloodshot.DecimateSpec { target_tris: if level == 0u64 { left } else if level == 1u64 { left / 11u32 + 24u32 } else { left / 3u32 }, crease_deg: 178.0, border_weight: 1.0 })
+    bloodshot.sdf_recompute_normals(mut thin, shape, 0.006)
+    thin
+}
+
+/// A dead tree: its boughs grew toward places strewn through a crown that the wind has pressed aside, each as thick as
+/// the twigs it carries ask, on a hollow, ribbed trunk with claws for roots.
+priv fn dead(which: u64, level: u64) -> bloodshot.Mesh3D {
+    let kind = which - 5u64
+    let seed = [11u64, 29u64, 47u64][kind]
+    let n = bloodshot.Noise { seed: seed.to_u32() }
+    let (high_, wide, aside) = ([1.45f32, 1.85f32, 1.15f32][kind], [0.95f32, 0.75f32, 1.10f32][kind], [0.35f32, -0.18f32, 0.55f32][kind])
+    let sites: Vec<bloodshot.V3> = []
+    for i in 0..460u64 {
+        let k = i.to_i32()
+        let (a, b, c) = (n.signed(k, 1i32, 0i32, 0i32), n.signed(k, 2i32, 0i32, 0i32), n.signed(k, 3i32, 0i32, 0i32))
+        if a * a + b * b + c * c > 1.0 || a * a + b * b * 0.6 + c * c < 0.16 { continue }
+        sites.push(v(a * wide + aside * (0.4 + b * 0.6), high_ + b * high_ * 0.42, c * wide - aside * 0.4))
+    }
+    let foot = v(0.0, 0.30 * high_, 0.0)
+    let g = bloodshot.Growth3D { step: 0.085, reach: 1.30, capture: 0.15, persistence: 0.35, wander: 0.55, seed, flushes: 44u64, budget: 900u64, bias: v(0.0, -0.05, 0.0) }
+    let buds = g.colonize([foot], sites.view_of())
+    // From each fork the bough that carries most goes on; the others begin there.
+    let next: Vec<u64> = Vec.filled<u64>(buds.len(), 0u64)
+    for i in 1..buds.len() { let p = buds[i].parent; if next[p] == 0u64 || buds[i].tips > buds[next[p]].tips { next[p] = i } }
+    let all = buds[0].tips.to_f32()
+    let trunk: f32 = [0.125f32, 0.112f32, 0.140f32][kind]
+    let m = bloodshot.Mesh3D {}
+    let lean = v(n.signed(1i32, 9i32, 0i32, 0i32) * 0.10, 0.0, n.signed(2i32, 9i32, 0i32, 0i32) * 0.10)
+    for i in 0..buds.len() {
+        let b = buds[i]
+        if i > 0u64 && next[b.parent] == i { continue }
+        let path: Vec<bloodshot.BranchKnot3D> = []
+        if i == 0u64 {
+            path.push(bloodshot.BranchKnot3D { center: v(0.0, -0.06, 0.0), radius: trunk * 1.10 })
+            path.push(bloodshot.BranchKnot3D { center: v(0.0, 0.14 * high_, 0.0).add(lean), radius: trunk * 0.95 })
+        } else {
+            path.push(bloodshot.BranchKnot3D { center: buds[b.parent].center, radius: 0.72 * thick(trunk, b.tips.to_f32() / all) })
+        }
+        let at = i
+        let step = 0u64
+        for _ in 0..200u64 {
+            let end = next[at] == 0u64
+            // Every second bud is enough to bend by.
+            if step % 2u64 == 0u64 || end { path.push(bloodshot.BranchKnot3D { center: buds[at].center, radius: if end { 0.003 } else { thick(trunk, buds[at].tips.to_f32() / all) } }) }
+            if end { break }
+            at = next[at]
+            step += 1u64
+        }
+        if path.len() < 2u64 || (level > 1u64 && path.len() < 1u64 + 2u64 * level) { continue }
+        if i == 0u64 { m.trunk(path.view_of(), bloodshot.RootFlare3D { height: 0.34, spread: 0.30 }, [bloodshot.Burl3D { at: 0.45, out: v(0.3, 0.0, 1.0), width: 0.12, rise: 0.05 }], seed, 30u64) }
+        else { m.branch(path.view_of(), seed + i, if b.tips > 5u64 { 6u64 } else { 4u64 }) }
+    }
+    m.decimated(bloodshot.DecimateSpec { target_tris: [1900u32, 760u32, 300u32, 110u32][level], crease_deg: 178.0, border_weight: 8.0, preserve_border: level < 2u64 })
+}
+priv fn thick(trunk: f32, share: f32) -> f32 { trunk * high(std.f32.pow(share, 0.56), 0.055) }
+
+priv struct Rig { which: u64, stone: bloodshot.MeshId, other: bloodshot.MeshId, card: bloodshot.MeshId }
+
+priv fn expose(r: Rig, mut s: bloodshot.Scene3D) {
+    let plan = if r.which < PLANS.len() { PLANS[r.which] } else { Plan { look: 2.5, ..PLANS[2] } }
+    let middle = v(0.0, plan.look * 0.46, 0.0)
+    let eye = middle.add(v(0.62, 0.52, 1.0).unit().mul(plan.look * 2.55))
+    s.begin(bloodshot.Camera3D { eye, target: middle, fov_y_deg: 30.0, focus_distance: plan.look * 2.55 }, bloodshot.Trace3D {
+        spp: 48u32, bounces: 3u32, sample_key: .Some(1u64), denoise_passes: 2u32, environment: v(0.16, 0.19, 0.25), zenith: v(0.24, 0.29, 0.38), exposure: 1.0
+    })
+    s.instance(r.stone, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(0.0, 0.05, 0.05).add(v(0.0, 0.25, 0.25)), roughness: 0.9 })
+    if r.which < PLANS.len() { s.instance(r.other, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v((plan.stuff + 1.0) / 16.0, 0.10, 0.10), roughness: 0.6 }) }
+    s.directional(r.card, v(-0.7, 0.75, 0.55), 1.0, v(2.6, 2.4, 2.1))
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, _sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("sculpture", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            expose(r, mut stage.scene3d)
+        }
+    }
+}
+
+priv fn film() -> bloodshot.Scene<Rig> needs { std.tasks.Tasks, std.sys.Env } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let named = std.sys.Env.var("SCULPT") ?? "0"
+    let which = std.num.min<u64>(std.text.parse_u64(named) ?? 0u64, 7u64)
+    let level = std.num.min<u64>(std.text.parse_u64(std.sys.Env.var("LEVEL") ?? "0") ?? 0u64, 3u64)
+    let stone = g.add(if which < 5u64 { made(Shape { which, stuff: 0u64 }, PLANS[which], level)? } else { dead(which, level) })
+    let other = g.add(if which < 5u64 { made(Shape { which, stuff: 1u64 }, PLANS[which], level)? } else { bloodshot.Mesh3D.panel() })
+    let card = g.add(bloodshot.Mesh3D.panel())
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Sculptures")
+    seq.seek(bloodshot.ms(1000))
+    bloodshot.Scene<Rig> {
+        title: "Sculptures", duration_ns: bloodshot.ms(1000)
+        rig: Rig { which, stone, other, card }
+        geometry: move g, spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        try { bloodshot.run_cli(film()?) } catch {
+            e => {
+                std.sys.Stdio.eprintln("sculpt: ${e.detail}")
+                1u8
+            }
+        }
+    }
+}

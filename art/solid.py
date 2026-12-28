@@ -20,6 +20,7 @@ from PIL import Image
 import fewer
 import mats
 import roster
+import sculpt
 import woods
 
 np.seterr(all='ignore')
@@ -30,12 +31,12 @@ NOT = ('tuft', 'worn', 'ground_catch', 'reed', 'wheat', 'wheat_green', 'sprouts'
 # Allowed for the farm alone: its grain is grown as shapes.
 GRAIN = ('sprouts', 'wheat', 'wheat_green')
 # Stuffs first used by the farm: they go after the others so that their numbers stay.
-FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hexfire', 'hexcore')
+FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hexfire', 'hexcore', 'blood')
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
          'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury',
          'sanctum', 'gloom')
 # Of leaves: each is made four times, from near to far, and turned about as it stands, so that no side of it is the sunny one.
-WOODS = ('tree', 'bush', 'berry', 'berry_picked')
+WOODS = ('tree', 'bush', 'berry', 'berry_picked', 'dead')
 # How many triangles, near and from far.
 MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220),
         'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (1350, 90),
@@ -47,14 +48,20 @@ MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barr
 # charm tree, plague mound, barricade, chapel end, bone heap.
 GLOOM = {'gloom.0': (900, 130), 'gloom.1': (320, 70), 'gloom.2': (720, 120), 'gloom.3': (1600, 210), 'gloom.4': (900, 110),
          'gloom.5': (400, 60), 'gloom.6': (420, 80), 'gloom.7': (1000, 130), 'gloom.8': (760, 100), 'gloom.9': (780, 110),
-         'gloom.10': (1600, 230), 'gloom.11': (1450, 190)}
+         'gloom.10': (1600, 230), 'gloom.11': (1450, 190),
+         # the sculptures: saint, gargoyle, hand, ruin, basin
+         'gloom.12': (3900, 0), 'gloom.13': (2600, 0), 'gloom.14': (3100, 0), 'gloom.15': (6000, 0), 'gloom.16': (3200, 0)}
 SIDE = 256          # of a texture, in pixels
 ROUND = 32          # from how many sides it is looked at
 FINE = 72.0         # pixels to a tile then
 # Toward the sun over the ground, as life's light.part.wgsl has it.
 SUN = np.array([-0.28, 0.96]) / 1.0
 STEPS = [0.06, 0.15, 0.25, 0.36, 0.5, 0.65, 0.85, 1.1, 1.4, 1.8, 2.3]
-METAL = {'glass', 'gilt', 'steel', 'iron', 'gold', 'lead'}
+METAL = {'blood', 'glass', 'gilt', 'steel', 'iron', 'gold', 'lead'}
+# Smoke has blackened what is built, to this much of the light it threw back when it was new.
+SOOT = {'dressed': 0.62, 'rough': 0.62, 'trim': 0.58, 'ashlar': 0.66, 'limestone': 0.60, 'fieldstone': 0.70, 'rock_pale': 0.62, 'plaster': 0.62,
+        'plaster_white': 0.50, 'plaster_ochre': 0.66, 'plaster_rose': 0.62, 'daub': 0.70, 'tiles': 0.62, 'tiles_dark': 0.70, 'thatch': 0.62,
+        'thatch_old': 0.72, 'hay': 0.62, 'rock': 0.74, 'linen': 0.60, 'cobble': 0.85}
 SHARP = {'window', 'lit', 'fire', 'flame', 'void', 'glass', 'hexglass', 'hexfire', 'hexcore'}
 
 
@@ -130,6 +137,25 @@ def pebble(pts, rows=5):
     return p, n, uv, np.array(t)
 
 
+# Old houses, that have sunk and grown: how far one leans at its ridge, and how much higher it is there, in tiles.
+CROOKED = {'house': (0.17, 0.30), 'bakery': (0.12, 0.14), 'smithy': (0.09, 0.12), 'armoury': (0.07, 0.10), 'granary': (0.10, 0.10), 'store': (0.10, 0.08)}
+
+
+def crooked(thing_name, pos):
+    """Where the corners of an old house are: it leans, each its own way, twists a little and is drawn out upward."""
+    kind, *rest = thing_name.split('.')
+    if kind not in CROOKED:
+        return pos
+    lean, taller = CROOKED[kind]
+    way = sum(int(x) * k for x, k in zip(rest, (2.3, 1.7))) + len(kind)
+    up = np.clip(pos[:, 1] / 1.5, 0, 1.3)
+    bent = lean * up ** 2.2
+    turn = 0.07 * np.sin(way * 3.1) * up
+    x = pos[:, 0] * np.cos(turn) + pos[:, 2] * np.sin(turn) + bent * np.cos(way)
+    z = pos[:, 2] * np.cos(turn) - pos[:, 0] * np.sin(turn) + bent * np.sin(way)
+    return np.stack([x, pos[:, 1] + taller * up ** 2, z], 1)
+
+
 def left_out(thing_name, name):
     """Grass and what is painted on the ground, but grain in a farm's shapes."""
     return name in NOT and not (thing_name.startswith('farm') and name in GRAIN)
@@ -150,7 +176,7 @@ def gather(thing, make=None):
         keep = []
         for k in range(part.max() + 1):
             mine = t[part == k]
-            if len(mine) < 24 or thing.name.split('.')[0] in WOODS:
+            if len(mine) < 24 or getattr(model, 'whole', False) or thing.name.split('.')[0] in WOODS:
                 keep.append(mine)
                 continue
             used = np.unique(mine)
@@ -167,7 +193,7 @@ def gather(thing, make=None):
             used, back = np.unique(t, return_inverse=True)
             pos.append(p[used]); nrm.append(n[used]); uv.append(w[used]); mat += [name] * len(used); tag.append(marks[used])
             tri.append(back.reshape(-1, 3) + count); count += len(used)
-    return np.concatenate(pos), np.concatenate(nrm), np.concatenate(uv), np.array(mat), np.concatenate(tri), np.concatenate(tag)
+    return crooked(thing.name, np.concatenate(pos)), np.concatenate(nrm), np.concatenate(uv), np.array(mat), np.concatenate(tri), np.concatenate(tag)
 
 
 def shown(pos, tri):
@@ -306,6 +332,20 @@ def grown(thing_name, names):
     return thing_name, out, out[0][3], hi[1], max(abs(lo[0]), hi[0], abs(lo[2]), hi[2])
 
 
+def far_too(name):
+    """Whether it was made for far off as well."""
+    return name.startswith('gloom.') and int(name[6:]) >= 12
+
+
+def coarse(thing, names, whole):
+    """A sculpture as it is far off, in the light that falls on the whole of it."""
+    pos, nrm, uv, mat, tri, tag = gather(thing, lambda: thing.make(1))
+    turned_right(pos, nrm, tri)
+    sky, sun = lit(pos, nrm, tri, whole)
+    pos[:, 1] = np.where(pos[:, 1] < 0.012, -0.30, pos[:, 1])
+    return packed(pos, nrm, uv - np.floor(uv.min(0)), mat, np.zeros(len(pos), np.int64), tri, sky, sun, names, tag)
+
+
 def one(job):
     thing_name, names = job
     if thing_name in WOOD:
@@ -323,6 +363,7 @@ def one(job):
         used = np.unique(tri[piece == k])
         part[used] = int(np.clip(pos[used, 1].min() / top, 0, 1) * 255) * 128 + (k * 53 + 11) % 128
     most = shown(pos, tri)
+    sculpted = far_too(thing_name)
     out = []
     near, far = GLOOM.get(thing_name, MOST[kind])
     if kind == 'hall' and thing_name == 'hall.1':
@@ -331,11 +372,14 @@ def one(job):
         least = 3 if level == 0 else 14
         pick = np.nonzero(most >= least)[0]
         # Every near triangle of a farm is kept: the stalks' thin halves are sub-pixel at the fine scale but real.
-        if kind == 'farm' and level == 0:
+        if (kind == 'farm' or sculpted) and level == 0:
             pick = np.arange(len(tri))
-        pick = pick[np.argsort(-most[pick])][:int(room * (0.86 if level == 0 else 1.0))]
+        pick = pick if sculpted else pick[np.argsort(-most[pick])][:int(room * (0.86 if level == 0 else 1.0))]
         t = tri[np.sort(pick)]
         used, back = np.unique(t, return_inverse=True)
+        if sculpted and level == 1:
+            out.append(coarse(thing, names, whole))
+            continue
         a = (pos[used].copy(), nrm[used], uv[used].copy(), mat[used], part[used], back.reshape(-1, 3))
         if level == 0:
             cut = min(room, len(pick) + 900) if kind == 'farm' else room
@@ -379,7 +423,7 @@ def picture(names, folder):
             h = np.asarray(Image.fromarray((h * 255).astype(np.uint8)).resize((SIDE, SIDE), Image.LANCZOS), np.float64)
             high = 128 + (h - 128) * min(spec['bump'] / 1.4, 1.0)
         lin = lambda c: (np.asarray(c, np.float64) / 255) ** 2.2
-        own = lin(rgb) * lin(np.array(spec['tint']))
+        own = lin(rgb) * lin(np.array(spec['tint'])) * SOOT.get(re.sub('_(lime|sand)$', '', name), 1.0)
         y, x = divmod(i, across)
         cell = art[y * SIDE:(y + 1) * SIDE, x * SIDE:(x + 1) * SIDE]
         cell[..., :3] = np.round(255 * np.clip(own, 0, 1) ** (1 / 2.2))
@@ -392,6 +436,7 @@ WOOD = {'tree.%d' % i: lambda level, i=i: roster._grown(woods.tree(i, level)) fo
 WOOD.update({'bush.%d' % i: lambda level, i=i: woods.bush(i + 3, 0.17, level) for i in range(3)})
 WOOD.update({'berry.%d' % i: lambda level, i=i: woods.bush(i + 7, 0.24, level, True) for i in range(2)})
 WOOD.update({'berry_picked.%d' % i: lambda level, i=i: woods.bush(i + 7, 0.24, level) for i in range(2)})
+WOOD.update({'dead.%d' % i: lambda level, i=i: roster._grown(sculpt.dead(i, level)) for i in range(sculpt.DEAD)})
 for name, make in WOOD.items():
     THINGS[name] = roster.Thing(name, lambda make=make: make(0), (1.3, 2.8, 3.0, 0.85))
 # The same shape as another, in another stone.
@@ -445,7 +490,7 @@ def write_table(path, kinds, stuffs):
 
 def main():
     work, assets, table = sys.argv[1:4]
-    only = sys.argv[5] if len(sys.argv) > 5 and sys.argv[4] == '--only' else ''
+    only = tuple(sys.argv[5].split(',')) if len(sys.argv) > 5 and sys.argv[4] == '--only' else ''
     os.makedirs(work, exist_ok=True)
     library()
     things = [n for n in THINGS if n.startswith(only)]

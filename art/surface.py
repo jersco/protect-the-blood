@@ -102,9 +102,9 @@ def grain(img, amount, seed, freq=256):
     return img * (1 + (noise.value(X, Y, freq, freq, seed) - 0.5) * amount)[..., None]
 
 
-def grass(colours=ground.GRASS, blades=((126, 134, 62), (96, 110, 48), (112, 124, 54), (138, 136, 76)), seed=11, keep=0.84):
-    """Calm short turf: fine blades close to the ground's own colour, hardly any relief, so that people and houses
-    stand out from it."""
+def grass(colours=((74, 82, 50), (94, 96, 58), (112, 104, 66)), blades=((108, 112, 68), (72, 80, 46), (92, 96, 56), (128, 118, 80)), seed=11, keep=0.84):
+    """Calm short turf, half moss and half dead: fine blades close to the ground's own colour, hardly any relief, so that
+    people and houses stand out from it."""
     img = tones(colours, seed)
     img = grain(img, 0.14, seed + 1)
     height = fbm(24, seed + 2) * 0.35
@@ -116,41 +116,41 @@ def grass(colours=ground.GRASS, blades=((126, 134, 62), (96, 110, 48), (112, 124
     img = grain(img, 0.1, seed + 5)
     grey = img @ np.array([0.3, 0.6, 0.1], np.float32)
     img = grey[..., None] + (img - grey[..., None]) * keep
-    return relief(img * np.array([0.97, 0.99, 1.03], np.float32), height, 0.12), height
+    return relief(img * np.array([1.14, 1.19, 1.14], np.float32), height, 0.12), height
 
 
 def dry_grass():
-    return grass([ground.DRY, (161, 150, 110), (142, 134, 99)],
-                 ((166, 158, 118), (134, 126, 90), (152, 144, 108), (178, 168, 131)), 21, 1.0)
+    return grass([(136, 126, 98), (148, 138, 110), (118, 110, 88)],
+                 ((154, 146, 118), (120, 112, 88), (138, 130, 104), (166, 156, 130)), 21, 1.0)
 
 
 def wood():
     """The floor of a wood: fallen leaves and twigs, few and close in tone, so that what walks over it is seen."""
-    img = tones([ground.LITTER, (100, 84, 50), (68, 70, 38)], 31, 9)
+    img = tones([(68, 60, 46), (80, 66, 50), (54, 54, 40)], 31, 9)
     img = grain(img, 0.2, 32, 192)
     height = fbm(20, 33) * 0.4
-    stones(img, height, 34, 1300, 3.2, [(120, 94, 52), (102, 80, 44), (128, 104, 58), (86, 74, 38), (96, 92, 46)],
+    stones(img, height, 34, 1300, 3.2, [(96, 76, 54), (82, 64, 46), (104, 72, 50), (70, 62, 44), (78, 76, 52)],
            0.7, 0.55)
     strokes(img, height, 35, 220, 14, ((74, 58, 38), (104, 86, 58)), 0.85, (-1.6, 1.6))
-    strokes(img, height, 36, 420, 8, ((92, 100, 46), (74, 84, 40)), 0.9)
+    strokes(img, height, 36, 420, 8, ((76, 82, 50), (60, 68, 42)), 0.9)
     img = img * 0.65 + img.reshape(-1, 3).mean(0) * 0.35
     return relief(img, height, 0.45), height
 
 
 def hills():
-    img = tones([ground.DIRT, (128, 110, 76), (158, 130, 88)], 41, 8)
+    img = tones([(108, 92, 76), (92, 80, 68), (122, 104, 86)], 41, 8)
     img = grain(img, 0.28, 42)
     height = fbm(16, 43, 5) * 0.6
     patchy = 0.35 + 0.65 * noise.ramp(fbm(9, 44), 0.35, 0.7)
-    stones(img, height, 45, 1700, 3.0, [(150, 140, 122), (124, 112, 96), (170, 158, 134), (110, 96, 76)], 1.0, 0.7,
+    stones(img, height, 45, 1700, 3.0, [(132, 126, 116), (106, 98, 90), (150, 142, 130), (92, 82, 72)], 1.0, 0.7,
            patchy)
     stones(img, height, 46, 110, 7.5, [(146, 136, 118), (128, 118, 102)], 1.0, 0.7)
-    strokes(img, height, 47, 700, 7, ((128, 132, 60), (156, 144, 76)), 0.6)
+    strokes(img, height, 47, 700, 7, ((96, 98, 62), (126, 116, 80)), 0.6)
     return relief(img, height, 0.7), height
 
 
 def sand():
-    img = tones([ground.SAND, (200, 188, 134), (176, 162, 108)], 51, 8)
+    img = tones([(160, 152, 130), (174, 166, 142), (144, 136, 116)], 51, 8)
     img = grain(img, 0.16, 52)
     warp = fbm(6, 53) * 2.2
     ripple = (np.sin((X * 17 + Y * 5 + warp) * 2 * np.pi) * 0.5 + 0.5) * noise.ramp(fbm(5, 54), 0.35, 0.65)
@@ -174,7 +174,7 @@ def rock():
     img *= (1 - crack * 0.26 * noise.ramp(fbm(9, 69), 0.3, 0.6))[..., None]
     img = grain(img, 0.3, 70)
     moss = noise.ramp(fbm(12, 68), 0.56, 0.72) * (0.4 + 0.6 * crack)
-    img = noise.mix(img, rgb((100, 108, 52)), moss * 0.75)
+    img = noise.mix(img, rgb((78, 86, 54)), moss * 0.75)
     return relief(img, height, 1.0), height
 
 

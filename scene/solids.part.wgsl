@@ -218,11 +218,11 @@ fn crop_tone(v: Varying, bits: u32, n: vec3<f32>) -> vec3<f32> {
     let rnd = f32((bits >> 8u) & 255u) / 255.0;
     let far_shape = select(0.0, 1.0, door.zoom < 0.8);
     let wave = sin(v.uv.x * 0.9 - door.time * 1.4);
-    let lo_ear = select(vec3<f32>(84.0, 112.0, 48.0) / 255.0, vec3<f32>(150.0, 112.0, 68.0) / 255.0, ripe);
-    let hi_ear = select(vec3<f32>(124.0, 150.0, 72.0) / 255.0, vec3<f32>(204.0, 166.0, 98.0) / 255.0, ripe);
+    let lo_ear = select(vec3<f32>(84.0, 112.0, 48.0) / 255.0, vec3<f32>(120.0, 98.0, 68.0) / 255.0, ripe);
+    let hi_ear = select(vec3<f32>(124.0, 150.0, 72.0) / 255.0, vec3<f32>(170.0, 144.0, 100.0) / 255.0, ripe);
     if (far_shape > 0.5) {
         let far_c = select(select(vec3<f32>(80.0, 104.0, 46.0), vec3<f32>(78.0, 99.0, 45.0), (bits & 64u) != 0u) / 255.0,
-                           vec3<f32>(126.0, 100.0, 59.0) / 255.0, ripe);
+                           vec3<f32>(104.0, 87.0, 60.0) / 255.0, ripe);
         var own = as_light(far_c);
         let detail = smoothstep(0.32, 0.55, door.zoom);
         if (detail > 0.0) {
@@ -250,7 +250,7 @@ fn crop_tone(v: Varying, bits: u32, n: vec3<f32>) -> vec3<f32> {
     }
     if (!grain) {
         let dark = select(select(vec3<f32>(48.0, 62.0, 28.0) / 255.0, vec3<f32>(48.0, 60.0, 28.0) / 255.0, (bits & 64u) != 0u),
-                          vec3<f32>(104.0, 74.0, 38.0) / 255.0, ripe);
+                          vec3<f32>(80.0, 62.0, 40.0) / 255.0, ripe);
         return as_light(dark);
     }
     var ear = mix(lo_ear, hi_ear, rnd);

@@ -7,6 +7,7 @@ import gothic as G
 import mats
 import parts as P
 import props as R
+import sculpt
 import textures as T
 from mesh import Model, rng, unit, v, UP
 
@@ -312,6 +313,10 @@ def _hall(stone):
     for sx in (-1, 1):
         for sz in (-1, 1):
             G.pinnacle(m, (tx + sx * 0.45, 2.44, tz + sz * 0.45), 0.13, 0.3, 0.42, rough, trim)
+    # gargoyles at the foot of its roof, and on the gable of the hall
+    for x, z, turn in ((tx, tz + t / 2 + 0.10, 0), (tx + t / 2 + 0.10, tz, 90)):
+        sculpt.beast(m, rough, (x, 2.60, z), turn, 0.55)
+    sculpt.beast(m, rough, (cx + wx / 2 + 0.02, 2.86, cz), 90, 0.58)
     R.cart(m, (1.3, 0.02, 0.98), -1.2, 'sack', 1.1)
     R.barrel(m, (1.52, 0.02, 0.0), 0.085, 0.2)
     R.barrel(m, (1.62, 0.02, -0.2), 0.072, 0.17)
@@ -362,6 +367,9 @@ def _keep(stone):
         tall = 0.16 if (sx, sz) == (-1, -1) else 0.0
         _turret(m, stone, cx + sx * wx / 2, cz + sz * wz / 2, 0.24 + tall * 0.2, 0.0, 2.62 + tall, 1.32 + tall,
                 0.4 if i != 3 else 0.3, i * 1.3)
+    # gargoyles look down from the parapet
+    for x, z, turn in ((cx - 0.42, cz + wz / 2 + 0.06, 0), (cx + 0.42, cz + wz / 2 + 0.06, 0), (cx + wx / 2 + 0.06, cz, 90), (cx - wx / 2 - 0.06, cz, 270), (cx, cz - wz / 2 - 0.06, 180)):
+        sculpt.beast(m, rough, (x, top + 0.22, z), turn, 0.62)
     # the great banner down the front
     P.banner(m, front, 0.0, 2.3, 0.34, 1.02)
     # the fore tower with the door and its drawn gate

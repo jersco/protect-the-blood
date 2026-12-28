@@ -18,6 +18,13 @@ picture compiles nothing.
 - **Shapes drawn live:** `solid.py` (with `look.c`) makes the buildings, walls and rocks into shapes for the graphics chip,
   `life.py` the wild animals, `folk.py` the townsfolk, soldiers and horses, and `models.py FOLDER [NAME ...]` the figures
   seen up close (king, guards, archers, servants, assassin, outlaws, monsters). `make.sh` does not run these.
+- **Sculptures and dead trees:** `sculpt.film` carves the weeping saint, the gargoyle, the hand, the drowned cathedral, the
+  basin of blood and three dead trees out of distance fields with bloodshot's own mesher and thins them; `sh carve.sh WORK
+  [NUMBER …]` writes them into `sculpts/*.glb` in half a minute, and `sculpt.py` lays the stuffs of the land on them. Then
+  `python3 solid.py WORK ../assets none.blood --only gloom,dead,hall` makes them shapes, alone (`gloom`, `dead`) and where they
+  sit on a building (`hall`). A new one is a function in `sculpt.film`, a line in its `PLANS` and one in `roster.py`.
+- **The mood:** `solid.py` blackens stone with soot (`SOOT`) and leans and draws up the small houses (`CROOKED`), `gothic.py`
+  makes needles of the spires (`NEEDLE`), and `surface.py` has the colours of the ashen ground.
 - **Only a shape:** the watchtower has no picture in the sheet. `portrait.py` draws the one its panels show from the shape,
   and how high its lookout stands is in `DECKS` in `homes.py` and `deck_of` in `../map.blood`: change both together.
 - **The banners:** `banners.py` paints the banner over a company, its cloth in grey for the town's colour.

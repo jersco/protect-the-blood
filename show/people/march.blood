@@ -10,6 +10,8 @@ namespace realm.show
 pub struct March { pub town: u64, pub group: u64, pub end: u64, pub since: u64, pub due: u64, pub places: Vec<(f32, f32)>, pub lead: f32, pub whole: f32
     /// Who they are, as one number; and which way they will look where they come to stand.
     pub who: u64 = 0, pub faces: (f32, f32)
+    /// Seconds held back at the start so that another company coming the other way is through the gate first.
+    pub late: u64 = 0
     /// The ways of its soldiers one after the other, and where in them each begins: bends, and the share of the time at which
     /// they are passed.
     ways: Vec<(f32, f32, f32)> = [], starts: Vec<u64> = []
@@ -110,7 +112,7 @@ priv const OPENS: f32 = 95.0
 
 /// A place on the middle of the road: which way it leads, how much they draw together there and how far they go beside it,
 /// and what is to go round.
-priv struct Mile { at: (f32, f32), to: (f32, f32), tight: f32, shift: f32, snags: Vec<Snag> }
+priv struct Mile { at: (f32, f32), to: (f32, f32), tight: f32, shift: f32, snags: Vec<Snag>, gate: bool }
 
 /// The middle of the road, place after place, for a company that reaches `wide` to each side of it.
 priv fn miles(l: realm.rules.Land, w: realm.rules.World, f: Frame, way: Vec<(f32, f32)>, whole: f32, wide: f32) -> Vec<Mile> {
@@ -140,6 +142,34 @@ priv fn miles(l: realm.rules.Land, w: realm.rules.World, f: Frame, way: Vec<(f32
         let (lo, hi) = (tight * wide - left, right - tight * wide)
         raw.push((tight, if lo > hi { std.num.clamp<f32>((lo + hi) * 0.5, -8.0, 8.0) } else { std.num.clamp<f32>(0.0, lo, hi) }))
     }
+    // At a gate they draw together into three files some tiles before it, and open out behind it again.
+    let gate_at: Vec<bool> = Vec.filled<bool>(n + 1u64, false)
+    let gate_js: Vec<u64> = []
+    for j in 0u64..=n {
+        if f.tile(at[j].0, at[j].1) is .Some((tx, ty)) {
+            for tn in w.towns {
+                if (tn.piece_at(tx, ty) is .Some(k) && tn.pieces[k].gate && tn.pieces[k].stands()) || (tn.wall > 0u64 && tn.steps(tx, ty) == tn.ring() && tn.gate(tx, ty) && !tn.breached(tx, ty)) {
+                    gate_at[j] = true
+                    gate_js.push(j)
+                }
+            }
+        }
+    }
+    if gate_js.len() > 0u64 && wide >= 1.0 {
+        let gate_tight = std.num.min<f32>(SHOULDER * 1.3 / wide, 1.0)
+        for j in 0u64..=n {
+            let d: i64 = -1i64
+            for gj in gate_js.clone() {
+                let dd = j.to_i64() - gj.to_i64()
+                let ad = if dd < 0i64 { 0i64 - dd } else { dd }
+                if d < 0i64 || ad < d { d = ad }
+            }
+            if d >= 0i64 {
+                let allowed = gate_tight + d.to_f32() * 0.09
+                if allowed < raw[j].0 { raw[j] = (allowed, raw[j].1) }
+            }
+        }
+    }
     let out: Vec<Mile> = []
     for j in 0u64..=n {
         // They draw together before it is narrow, and little by little.
@@ -153,7 +183,7 @@ priv fn miles(l: realm.rules.Land, w: realm.rules.World, f: Frame, way: Vec<(f32
         }
         let near: Vec<Snag> = []
         if f.tile(at[j].0, at[j].1) is .Some(tile) { snags(mut near, l, w, f, tile, 1u64) }
-        out.push(Mile { at: at[j], to: to[j], tight: sum / many, shift: beside / many, snags: near })
+        out.push(Mile { at: at[j], to: to[j], tight: sum / many, shift: beside / many, snags: near, gate: gate_at[j] })
     }
     out
 }
@@ -171,9 +201,17 @@ priv fn way_of_one(road: Vec<Mile>, whole: f32, long: f32, half: f32, cut: f32, 
         // The second of the road, in points of it, at which they are here.
         let p = whole * j.to_f32() / n.to_f32() + place.back * (1.0 + DRAWN_OUT * drawn) + odd * HANGS_BACK * drawn - half + loose.1
         if p < last.2 + 0.5 { continue }
-        let aside = place.aside * m.tight + m.shift + loose.0
+        // At a gate, three files through the middle, whatever their rank was.
+        let aside = if m.gate {
+            if wheels { std.num.clamp<f32>(place.aside * m.tight + m.shift, 0.0 - SHOULDER, SHOULDER) }
+            else {
+                let scaled = place.aside * m.tight + m.shift
+                let files = std.num.clamp<f32>((scaled / SHOULDER + if scaled >= 0.0 { 0.5 } else { 0.0 - 0.5 }).to_i64().to_f32(), 0.0 - 1.0, 1.0)
+                files * SHOULDER
+            }
+        } else { place.aside * m.tight + m.shift + loose.0 }
         let (x, y) = spot_from(m.at, m.to, 0.0, aside)
-        if !wheels {
+        if !wheels && !m.gate {
             for s in m.snags {
                 let (dx, dy) = (x - s.x, 2.0 * (y - s.y))
                 let reach = s.reach + 4.0
@@ -296,6 +334,55 @@ fn stands_to(g: realm.rules.Group, came: Option<(f32, f32)>) -> (f32, f32) {
     squared(came ?? (0.0f32, 0.5f32))
 }
 
+/// Whether a gate of town `t` stands on a tile.
+priv fn gate_tile_of(w: realm.rules.World, t: u64, x: u64, y: u64) -> bool {
+    let tn = w.towns[t]
+    (tn.piece_at(x, y) is .Some(k) && tn.pieces[k].gate && tn.pieces[k].stands()) || (tn.wall > 0u64 && tn.steps(x, y) == tn.ring() && tn.gate(x, y) && !tn.breached(x, y))
+}
+
+/// How far along `places` the point nearest `target` lies, and its index.
+priv fn along_to(places: Vec<(f32, f32)>, target: (f32, f32)) -> (f32, u64) {
+    let best = (0.0f32, 0u64)
+    let best_far = 1.0e30f32
+    let along = 0.0f32
+    for i in 0..places.len() {
+        if i > 0u64 { along += ground_of(places[i - 1u64], places[i]) }
+        let far = ground_of(places[i], target)
+        if far < best_far { best_far = far; best = (along, i) }
+    }
+    best
+}
+
+/// Seconds a company holds back at its start because another of its town is coming the other way through a gate
+/// it is about to enter first: one lets the other pass, formed up where it is, not in a heap at the gate.
+priv fn gate_delay(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64, gi: u64, f: Frame, m: March) -> u64 {
+    if m.whole <= 0.0 || m.due <= m.since { return 0u64 }
+    let delay = 0u64
+    for tile in w.towns[t].groups[gi].way.clone() {
+        let (x, y) = (tile % l.size, tile / l.size)
+        if !gate_tile_of(w, t, x, y) { continue }
+        let gp = f.place(x.to_f32(), y.to_f32())
+        let (my_along, my_idx) = along_to(m.places, gp)
+        let my_h = heading_of(m.places[my_idx.saturating_sub(1u64)], m.places[std.num.min<u64>(my_idx + 1u64, m.places.len() - 1u64)])
+        let my_entry = m.since + ((my_along / m.whole) * (m.due - m.since).to_f32()).to_u64()
+        for oi in 0..files.marches.len() {
+            let om = files.marches[oi].again()
+            if om.town != t || om.group == m.group || om.whole <= 0.0 || om.due <= om.since { continue }
+            let (o_along, o_idx) = along_to(om.places, gp)
+            if ground_of(om.places[o_idx], gp) > 45.0 { continue }
+            let o_h = heading_of(om.places[o_idx.saturating_sub(1u64)], om.places[std.num.min<u64>(o_idx + 1u64, om.places.len() - 1u64)])
+            if my_h.0 * o_h.0 + 4.0 * my_h.1 * o_h.1 > 0.0 - 0.3 { continue }
+            let o_entry = om.since + ((o_along / om.whole) * (om.due - om.since).to_f32()).to_u64()
+            let o_pass = (om.lead * (om.due - om.since).to_f32()).to_u64() + 2u64
+            if o_entry < my_entry && o_entry + o_pass > my_entry {
+                let d = o_entry + o_pass - my_entry
+                if d > delay { delay = d }
+            }
+        }
+    }
+    delay
+}
+
 fn Files.march(s: Files, town: u64, group: u64) -> Option<u64> {
     for i in 0..s.marches.len() { if s.marches[i].town == town && s.marches[i].group == group { return .Some(i) } }
     .None
@@ -315,7 +402,7 @@ priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64
     for u in men { who = realm.rules.mix(who, u.index(), 2u64) }
     if old is .Some(k) {
         let m = files.marches[k]
-        if m.end == end && m.who == who && (if m.due > due { m.due - due } else { due - m.due }) <= 3u64 { return m.again() }
+        if m.end == end && m.who == who && (m.late > 0u64 || (if m.due > due { m.due - due } else { due - m.due }) <= 3u64) { return m.again() }
     }
     // So much of the road behind them is needed for the last of them, even where they are drawn out.
     let long = depth(places_of(men, false)) * (0.5 + DRAWN_OUT) + HANGS_BACK + 6.0
@@ -375,6 +462,8 @@ priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64
         stand = drawn_ranks(men, at, faces, l, ground_about(l, w, w.towns[t], f, at), f).0
     }
     m.draw_up(l, w, f, men, stand)
+    let late = gate_delay(files, l, w, t, i, f, m)
+    if late > 0u64 { m.since += late; m.due += late; m.late = late }
     m
 }
 

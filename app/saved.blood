@@ -8,7 +8,7 @@ pub struct Ties { pub key: str = "", pub name: str = "", pub server: str = "", p
 
 /// How the player wants the game, in whatever realm.
 @derive(std.Json)
-pub struct Settings { pub graphics: show.Graphics = .Auto, pub night: show.Night = .Normal, pub map_hidden: bool = false, pub drags: bool = false, pub still_edges: bool = false, pub meter: bool = true, pub music: bool = true, pub sounds: bool = true, pub much: Much = .Calm, pub music_loud: MusicLoud = .Normal, pub away_goes_on: bool = false }
+pub struct Settings { pub graphics: show.Graphics = .Auto, pub night: show.Night = .Normal, pub map_hidden: bool = false, pub drags: bool = false, pub still_edges: bool = false, pub meter: bool = true, pub music: bool = true, pub sounds: bool = true, pub much: Much = .Calm, pub music_loud: MusicLoud = .Normal, pub away_goes_on: bool = false, pub plays_on: bool = true }
 
 /// One of them set another way.
 pub enum Setting {
@@ -22,9 +22,16 @@ pub enum Setting {
     Music(bool), Sounds(bool), HowMuch(Much), MusicLoud(MusicLoud)
     /// The small map folded away, or shown again.
     MapFold
-    /// Whether a realm of one's own goes on while nobody is there.
-    AwayGoesOn(bool)
+    /// What a realm of one's own does while nobody is there.
+    Away(While)
 }
+
+/// What a realm does while its player is elsewhere: it stands still; it plays on for `PLAYS_ON` while the game is only
+/// behind something else, and stands still once it is closed; or it goes on by itself, closed or not, at the pace of life.
+@derive(Copy, Eq)
+pub enum While { Stands, PlaysOn, GoesOn }
+
+fn Settings.away(s: Settings) -> While { if s.away_goes_on { .GoesOn } else if s.plays_on { .PlaysOn } else { .Stands } }
 
 fn App.sets(mut s: App, how: Setting, wall: f64, mut cmds: ui.Cmds<Msg>) {
     match how {
@@ -38,7 +45,13 @@ fn App.sets(mut s: App, how: Setting, wall: f64, mut cmds: ui.Cmds<Msg>) {
         .HowMuch(m) => s.kept.settings.much = m
         .MusicLoud(m) => { s.kept.settings.music_loud = m; s.music_is_as_loud(wall, mut cmds) }
         .MapFold => s.kept.settings.map_hidden = !s.kept.settings.map_hidden
-        .AwayGoesOn(on) => { s.kept.settings.away_goes_on = on; s.play.away_goes_on = on }
+        .Away(how) => {
+            s.kept.settings.away_goes_on = how == .GoesOn
+            s.kept.settings.plays_on = how == .PlaysOn
+            s.play.away_goes_on = how == .GoesOn
+            // Set from the title, it holds for the realm that waits behind it too.
+            if s.title.fresh is .Some(own) { let own = own.clone(); own.away_goes_on = how == .GoesOn; s.title.fresh = .Some(own) }
+        }
     }
     s.dirty = true
 }
@@ -55,6 +68,8 @@ pub struct Kept { pub settings: Settings = Settings {}, pub place: Place = Place
 /// What is written down. `soil` is the land as it began, and `run` says which of the realms this device ever kept it is.
 @derive(std.Json)
 priv struct Saved { room: realm.room.Room, soil: Option<rules.Soil> = .None, settings: Settings = Settings {}, place: Place = Place {}, ties: Ties = Ties {}, run: u64 = 0, paused: bool = false, games: Games = Games {}, tale: realm.room.Tale = realm.room.Tale {},
+    /// Whether the player has begun a game at all: before that only how they want it is kept.
+    begun: bool = true,
     /// What was played by hand (by_hand.blood), read apart so that the realm does not hang on it.
     @std.Json(raw) by_hand: str = "null" }
 
@@ -107,22 +122,22 @@ fn saved_land(w: rules.World, soil: Option<rules.Soil>) -> rules.Land {
 /// What was read, whether a realm was saved at all, and whether saved words could not be read: the title stands
 /// over the difference (app/title/title.blood).
 fn read_saved(data: str) -> (realm.room.Play, Kept, ByHand, bool, bool) {
-    let r = read_realm(data)
+    let about = read_about(data)
+    let r: Option<(realm.room.Play, Kept, ByHand)> = if about.begun { read_realm(data) } else { .None }
     let had = r is .Some(_)
-    let failed = !had && data.len() > 0u64
+    let failed = !had && about.begun && data.len() > 0u64
     // How the player wants the game and the list of their realms are read apart: they do not hang on the realm.
-    let (play, kept, by_hand) = r ?? (first_play(), if failed { read_about(data) } else { Kept {} }, ByHand {})
+    let (play, kept, by_hand) = r ?? (first_play(), Kept { settings: move about.settings, games: move about.games }, ByHand {})
     (play, kept, by_hand, had, failed)
 }
 
 /// What is written down about the player beside the realm itself.
 @derive(std.Json)
-priv struct About { settings: Settings = Settings {}, games: Games = Games {} }
+priv struct About { settings: Settings = Settings {}, games: Games = Games {}, begun: bool = true }
 
-fn read_about(data: str) -> Kept {
+priv fn read_about(data: str) -> About {
     let read: Option<About> = try std.json.decode<About>(data)
-    let .Some(a) = read else { return Kept {} }
-    Kept { settings: move a.settings, games: move a.games }
+    read ?? About {}
 }
 
 /// Words written down by an earlier version, as they are written now. Soldiers used to be told of one by one, so that
@@ -175,5 +190,5 @@ pub fn App.save(s: App) -> str {
     let fresh: Option<realm.room.Play> = if s.title.backdrop { s.title.fresh.clone() } else { .None }
     let room = if fresh is .Some(p) { p.own_room() } else { s.play.own_room() }
     let place: Place = if s.shelf.place is .Some(p) { p.clone() } else { s.kept.place.clone() }
-    std.json.encode(Saved { room, soil: if fresh is .Some(p) { p.soil.clone() } else { s.play.soil.clone() }, settings: s.kept.settings.clone(), place, ties: s.kept.ties.clone(), run: RUN, paused: s.play.paused || s.play.looks_back(), games: s.games_now(), tale: if fresh is .Some(p) { p.tale.clone() } else { s.play.tale.clone() }, by_hand: if fresh is .Some(_) { "null" } else { s.by_hand() } })
+    std.json.encode(Saved { room, soil: if fresh is .Some(p) { p.soil.clone() } else { s.play.soil.clone() }, settings: s.kept.settings.clone(), place, ties: s.kept.ties.clone(), run: RUN, paused: s.play.paused || s.play.looks_back(), games: s.games_now(), tale: if fresh is .Some(p) { p.tale.clone() } else { s.play.tale.clone() }, by_hand: if fresh is .Some(_) { "null" } else { s.by_hand() }, begun: !s.title.backdrop || s.title.saved })
 }

@@ -155,6 +155,8 @@ pub struct App {
     /// Whether the player has just come back, when they were last there by the wall clock, whether the realm waits for them
     /// since, and when it was last written down though nothing was done (app/coming.blood).
     pub back: bool = false
+    /// It was only behind something else, not closed: then the realm may have gone on meanwhile.
+    slept: bool = false
     pub there_at: f64 = 0.0
     waited: bool = false
     kept_at: f64 = 0.0
@@ -272,7 +274,7 @@ impl ui.App<Msg> for App {
     }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
         s.system.follow(mut w, ev)
-        if ev.kind == ui.EV_AWAY { s.hidden = (ev.mods & 1u32) == 1u32; if s.hidden { s.leaves_off() } else { s.back = true } }
+        if ev.kind == ui.EV_AWAY { s.hidden = (ev.mods & 1u32) == 1u32; if s.hidden { s.leaves_off() } else { s.back = true; s.slept = true } }
     }
     fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
         if id == s.shelf.call || id == s.shelf.page || id == s.shelf.reads {
@@ -318,24 +320,27 @@ priv fn first_map() -> show.Map {
 pub fn App.load(data: str) -> App {
     let (loaded, kept, by_hand, had, failed) = read_saved(data)
     // Opened anew, the title stands: over your own town at dusk when one was saved, else over a grown town made
-    // for it, the fresh realm kept apart in `fresh` so the backdrop is never written down as a game.
+    // for it, your own realm kept apart in `fresh` so that what is looked over is never written down as a game.
     let hint = kept.place.hint
     kept.place.hint = hint + 1u64
-    // The grown town for the title is made while its loading picture stands (title.blood, Pulse), never before
-    // the first picture: over your own town when your hall is level 3 or more, else over the grown one.
+    let goes_on = had && loaded.away_goes_on && !loaded.paused
     loaded.paused = true
-    let play = loaded
-    let title = Title { up: true, loading: true, saved: had, failed, raw: if failed { data.clone() } else { "" }, hint }
+    let title = Title { goes_on, up: true, loading: true, saved: had, failed, raw: if failed { data.clone() } else { "" }, hint, page_due: true }
+    // Who was in the middle of a walk or a fight by hand, or inside a house, has their own town behind the title.
+    let play = if by_hand.walk is .Some(_) || by_hand.fight is .Some(_) || by_hand.inside is .Some(_) { move loaded } else {
+        let shown = evening_of(loaded, had)
+        title.fresh = .Some(move loaded)
+        title.backdrop = true
+        move shown
+    }
     play.room.world.light_fires(play.land)
-    let map = show.draw_map(play.land, show.Ground.new(play.land), play.room.world, show.Show { speed: play.speed() })
-    let crowd = play.room.world.towns.len()
+    let map = show.draw_map(play.land, show.Ground.new(play.land), play.room.world, show.Show { speed: play.speed(), evening: title.backdrop })
+    let crowd = if title.fresh is .Some(own) { own.room.world.towns.len() } else { play.room.world.towns.len() }
     // What was kept is come back to: the time since is not lived through, and the eye opens where it was.
     let there_at = play.room.wall.to_f64() / 1000.0
     let eye = Eye { rests: kept.place.eye }
     let app = App { kept, play, map, eye, back: there_at > 0.0, there_at, sheets: Sheets { crowd }, title, dirty: true }
     app.takes_up(move by_hand)
-    app.title.wants_backdrop = !app.plays_by_hand()
-    app.title.backdrop_made = !app.title.wants_backdrop
     app
 }
 
@@ -444,6 +449,25 @@ priv fn App.drawn(s: App, w: rules.World, year: Option<u64>, all: bool, speed: u
     n
 }
 
+/// Another land than the one the map was drawn of stands before the player, maybe of another size: it is drawn at once,
+/// before anything asks the map where it is. Whoever was in the field was on the other one.
+fn App.meets_land(mut s: App) {
+    if s.map.frame.size == s.play.land.size && s.map.under.seed == s.play.land.seed { return }
+    s.map = show.draw_map(s.play.land, show.Ground.new(s.play.land), s.play.room.world, show.Show { speed: s.play.speed(), clock: s.beat, evening: s.title.backdrop })
+    s.field = show.Field {}
+    s.field_companies = []
+    s.field_seen_c = []
+    s.field_sides = []
+    s.field_hordes = []
+    s.redraw_given = s.play.given
+    s.whole_given = s.play.given
+    s.stamp_now = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, .None, s.beat, s.sight_mix())
+    s.shown = s.stamp_now
+    s.fog_seen = s.map.fog.stamp
+    s.walks_unsaid = true
+    s.says_walks()
+}
+
 priv fn App.refresh(mut s: App, wall: f64) {
     // What has been built over water is walked on from now on; where rock was cut through, the ground itself is another.
     let laid = s.play.land.spans
@@ -504,7 +528,7 @@ priv fn App.refresh(mut s: App, wall: f64) {
         let under = std.mem.replace(mut s.map.under, show.Ground {})
         let under = if under.seed == s.play.land.seed { under } else { show.Ground.new(s.play.land) }
         let old = if same { s.map.hand_over() } else { show.Before {} }
-        s.map = show.redraw(s.play.land, move under, s.play.room.world, show.Show { all: s.all, faces, speed: s.play.speed(), watch: s.played.watching, roam, piece, year: s.dev.year, look: s.dev.look, roll, was, clock: s.beat, files, rally: s.rally_flags(), stormed: s.stormed_gates(), banners: s.field_banners() }, move old, budget)
+        s.map = show.redraw(s.play.land, move under, s.play.room.world, show.Show { all: s.all, faces, speed: s.play.speed(), watch: s.played.watching, roam, piece, year: s.dev.year, look: s.dev.look, roll, was, clock: s.beat, files, rally: s.rally_flags(), stormed: s.stormed_gates(), banners: s.field_banners(), evening: s.title.backdrop }, move old, budget)
         // Packed whole for the view before it is shown: piecemeal packing would leave a square standing empty
         // for a frame where a piece was struck or built.
         if s.map.fresh() && s.view.wide > 0.0 { s.map.look(s.view) }
@@ -513,7 +537,7 @@ priv fn App.refresh(mut s: App, wall: f64) {
         s.shown = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat, sight1)
         s.stamp_now = s.shown
         s.fog_seen = s.map.fog.stamp
-        s.roaming.meet(show.grazers(s.play.land, s.play.room.world, s.map.seen), s.map.solid)
+        s.roaming.meet(if s.title.backdrop { [] } else { show.grazers(s.play.land, s.play.room.world, s.map.seen) }, s.map.solid)
         // The notes of who walks where are made only when the walks changed: a round that made no people's
         // walks and no companies leaves them as they were said.
         if s.map.stays.keep.walks_stamp != walks_before || s.played.watching is .Some(_) || s.dev.look { s.walks_unsaid = true }
@@ -615,13 +639,15 @@ fn App.catch_up(mut s: App, wall: f64) {
     // (app/heavy.blood). The world that comes of it is the same however it is sliced, as `advance` itself is
     // the same in steps or all at once. A word from the player plays on to now, whole.
     let now = s.play.room.world.now
-    let map_turn = s.heavy.stepped && (s.map.pending() || s.heavy.map_due) && s.heavy.last == 1u64 && wall - s.moment(now) < 0.5
+    // Behind something else it went on by itself: all of that at once, not a slice at a time for hours.
+    let slept = s.play.away_goes_on && !s.play.paused && wall > s.moment(now) + WAITS_FROM
+    let map_turn = !slept && s.heavy.stepped && (s.map.pending() || s.heavy.map_due) && s.heavy.last == 1u64 && wall - s.moment(now) < 0.5
     // A step plays on what is owed since the last one, up to twice a second's worth at this pace: steps a second
     // apart at the evening pace owe a minute of the world, and ten seconds at a time would leave the realm
     // behind the clock however often they followed.
     let owed = (std.f64.max(wall - s.moment(now), 0.0) * s.play.speed().to_f64()).to_u64()
     let slice = std.num.min(std.num.max(TICK_SLICE, owed + TICK_SLICE), 2u64 * s.play.speed() + TICK_SLICE)
-    let target = if s.heavy.stepped {
+    let target = if s.heavy.stepped && !slept {
         if map_turn { s.moment(now) } else { std.num.min(wall, s.moment(now + slice)) }
     } else { wall }
     if s.heavy.stepped && !map_turn && !s.play.paused { s.heavy.ticked = true; s.heavy.last = 1u64 }
@@ -711,15 +737,17 @@ fn App.begin(mut s: App, seed: u64, towns: u64, wall: f64) {
     s.play.begins(room, land, soil)
     s.kept.place = Place {}
     // A new realm waits for nobody, and is seen from its hall.
-    s.play.pauses(false)
+    // Under the title it stands until the eye has come down to it.
+    s.play.pauses(s.title.up)
     s.waited = false
     s.back = false
     s.eye.rests = .None
-    // A realm begun from the title: the backdrop town is let go of, and the landing (title.blood) may finish.
+    // A realm begun from the title: the town looked over is let go of, and the landing (title.blood) may finish.
     s.title.new_started = true
     s.title.raw = ""
     s.title.backdrop = false
     s.title.fresh = .None
+    s.title.page_due = false
     s.let_go()
 }
 
@@ -878,6 +906,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Decide(o) => if s.give(o) { s.sheets.panel = .Closed }
         .Refuse(no) => s.refuse(no)
     }
+    s.meets_land()
     // An order just given goes on over the next messages, one step at a time, so that looking for the ways
     // never stands between a tap and the picture that answers it.
     if s.hand.pending is .Some(_) && (!was_pending || going_on) { cmds.after(std.time.millis(16i64), .Troops(.Go)) }

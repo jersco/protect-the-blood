@@ -1,13 +1,14 @@
 /// The title screen: what stands over the land when the game is opened anew, and how the player leaves it into their
 /// realm. The land behind it is the player's own town at dusk, or a grown town made for the title when there is no
-/// saved realm; its hour stands, and only wind, fire and mist move. The drawing is in screen.blood, the town made
-/// for the title in backdrop.blood.
+/// saved realm; its hour stands, and only wind, fire and mist move. The drawing is in screen.blood, the town looked
+/// over in backdrop.blood. Whatever takes a while, the opening as well as another land, is done behind the loading
+/// picture, which goes only when all that it covered stands.
 namespace realm
 
 /// What is done on the title screen.
 @derive(Copy, Eq)
 pub enum TitleMsg {
-    /// The first picture stands (told by the drawing, in screen.blood).
+    /// All of the picture stands: the land is drawn and every file of it is here (told by the drawing, in screen.blood).
     Ready
     /// A beat while the title stands: the leaving is timed by it, and the hour goes over to the realm's own.
     Pulse
@@ -27,6 +28,11 @@ pub enum TitleMsg {
     Skip
 }
 
+/// A realm wanted from the title in place of the one that was played: a new land, the same land from its first day, or
+/// another of the player's own.
+@derive(Copy)
+enum Wish { New, Again(u64), Open(u64) }
+
 /// What the title screen is doing. Nothing of it is saved: a realm saved under the title is the player's fresh realm
 /// (`fresh`), never the backdrop town, which is made only to be looked at.
 pub struct Title {
@@ -43,10 +49,19 @@ pub struct Title {
     /// `play` is the grown town made for the title; the player's own realm is in `fresh`.
     pub backdrop: bool = false
     fresh: Option<realm.room.Play> = .None
-    /// The title looks over a town made for it once the first picture is up (backdrop.blood). Not when the player was
-    /// in the middle of a walk or a fight by hand: that is looked at where it was.
-    wants_backdrop: bool = false
-    backdrop_made: bool = false
+    /// The chapter of the player's own realm that begins with the opening is still to be begun, once it is played.
+    page_due: bool = false
+    /// The player's own realm went on by itself while the game was closed, which is still to be lived through.
+    goes_on: bool = false
+    /// Another realm is wanted, and is made or read behind the loading picture. `asked` once the work has begun.
+    wish: Option<Wish> = .None
+    asked: bool = false
+    /// It came about: the picture gives way to the land itself, not to the entries.
+    made: bool = false
+    /// How often the loading picture has stood: each begins to count what is there anew.
+    round: u64 = 0
+    /// The beat at which all of the picture stood.
+    landed_at: u64 = 0
     /// The new-game panel stands in place of the entries.
     panel: bool = false
     /// The entries sink and the eye glides into the realm. `new_started` when the realm after Begin has begun (or
@@ -72,8 +87,11 @@ pub struct Title {
 const DUSK: u64 = 1330u64
 /// How long the leaving takes, in seconds of the wall clock.
 const LEAVING_SECS: f64 = 1.2
-/// The least time the loading picture stands, in beats of a quarter second: long enough for the first picture.
+/// The least time the loading picture stands, in beats of a quarter second; how many it stands on when all is there, for
+/// its bar to come to the end; and after how many it goes whatever is still missing, as on a line that has gone dead.
 const LOADING_BEATS: u64 = 3u64
+const FULL_BEATS: u64 = 2u64
+const MOST_BEATS: u64 = 80u64
 
 /// Whether the title (or its leaving) is over the land, and the bar and shields are not yet in.
 fn App.title_shown(s: App) -> bool { s.title.up || s.title.leaving }
@@ -126,18 +144,94 @@ fn App.continue_words(s: App) -> str {
 }
 
 /// The entries sink away: the eye glides home, a low stroke sounds, and the realm goes on when the glide lands.
-/// Over the grown town, the player's own realm is put back first: it was never the backdrop town's to save.
-fn App.title_leaving(mut s: App, new_game: bool, wall: f64, mut cmds: ui.Cmds<Msg>) {
+/// The player's own realm is put back first: what was looked over was never theirs to save.
+fn App.title_leaving(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
     s.title.leaving = true
     s.title.leave_at = wall
     s.title.frac = 0u64
     s.music_tap(wall, mut cmds)
     s.acts("deep", 0.30, wall, mut cmds)
-    if new_game { return }
     s.title.new_started = true
     s.own_back()
     if s.rests() is .Some(r) { s.go_to((r.x.to_u64(), r.y.to_u64()), std.num.max<f32>(r.near, 0.5), mut cmds) } else { s.go_home(mut cmds) }
 }
+
+/// The loading picture stands from now on, until the land behind it does.
+fn App.title_loads(mut s: App) {
+    s.title.loading = true
+    s.title.landed = false
+    s.title.failed = false
+    s.title.panel = false
+    s.title.skip = false
+    s.title.fade = 0u64
+    s.title.pulses = 0u64
+    s.title.round += 1u64
+}
+
+/// Another realm than the one that was played: the loading picture comes at once, and the work is done behind it.
+fn App.title_makes(mut s: App, wish: Wish) {
+    if s.title.wish is .Some(_) || !s.title_at() { return }
+    s.sheets.panel = .Closed
+    s.shelf.why = ""
+    s.title.wish = .Some(wish)
+    s.title.asked = false
+    s.title.new_started = false
+    s.title_loads()
+}
+
+/// The same from the middle of a game: the loading picture comes over it.
+fn App.changes_realm(mut s: App, wish: Wish, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if !s.title.up {
+        s.marks_place()
+        s.empties()
+        s.play.pauses(true)
+        s.title = Title { up: true, landed: true, saved: true, hint: s.title.hint, round: s.title.round }
+        s.title_begins(wall, mut cmds)
+    }
+    s.title_makes(wish)
+}
+
+/// The work itself. With a realm of their own that one is put away first, so that it stays among their games; without
+/// one the land only looked over is let go of, for it was never a game.
+priv fn App.title_works(mut s: App, wish: Wish, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    s.title.asked = true
+    s.lays_by_unread(mut cmds)
+    if s.title.saved {
+        s.own_back()
+        s.puts_away(match wish { .New => Next.New, .Again(id) => Next.Again(id), .Open(id) => Next.Continue(id) }, mut cmds)
+        return
+    }
+    match wish {
+        .New => s.begins_new(wall, mut cmds)
+        .Again(id) => s.begins_again(id, wall, mut cmds)
+        .Open(id) => s.opens_game(id, mut cmds)
+    }
+}
+
+/// It did not come about: the title stands again as it did, and `Shelf.why` says what was wrong.
+priv fn App.title_gives_up(mut s: App) {
+    s.title.wish = .None
+    s.title.loading = false
+    s.title.fade = 4u64
+    s.title.landed = true
+    // With nothing put away and nothing lost the entries are the same as before.
+    s.title.failed = s.title.raw.len() > 0u64
+    if s.title.failed { s.title.loading = true }
+}
+
+/// How far the loading picture has come, of 1: `here` of `all` files are there. On the web the page itself has loaded
+/// `LAUNCH_SHARE` of it before the game begins (`launch_share` in app.json), and one bar runs through.
+fn App.title_share(s: App, here: u32, all: u32) -> f32 {
+    if s.title.landed { return 1.0 }
+    let files = if all == 0u32 { 0.0f32 } else { here.to_f32() / all.to_f32() }
+    if s.title.wish is .Some(_) {
+        if !s.title.asked { return 0.12 }
+        return if s.title.new_started { 0.8 + 0.15 * files } else { 0.45 }
+    }
+    let from = if s.title.round == 0u64 && std.os.target() == .Wasm { LAUNCH_SHARE } else { 0.1f32 }
+    from + (0.96 - from) * files
+}
+const LAUNCH_SHARE: f32 = 0.6
 
 /// The glide has landed: the title is gone, the realm goes on, and the bar and shields come in.
 priv fn App.title_landed(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
@@ -146,24 +240,10 @@ priv fn App.title_landed(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
     s.title.loading = false
     s.title.backdrop = false
     s.title.fresh = .None
-    s.update(.Pause(false), mut cmds)
-}
-
-/// A new game from the title, with no saved realm to put away first: the backdrop town is let go of (it was never
-/// a game), and a new realm begins as `Games(.New)` begins one.
-priv fn App.title_begin_new(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
-    s.lays_by_unread(mut cmds)
-    // With a realm of their own it is put away first, so that it stays among their games.
-    if s.title.saved { s.own_back() }
-    if s.title.backdrop {
-        let seed = rules.next_seed(s.play.room.world.seed, s.sheets.crowd)
-        s.begin(seed, s.sheets.crowd, wall)
-        s.lists_realm()
-        s.go_home(mut cmds)
-        return
-    }
-    s.title_leaving(true, wall, mut cmds)
-    s.update(.Games(.New), mut cmds)
+    s.title.made = false
+    s.title.wish = .None
+    // Nobody is put into the middle of a blow.
+    if s.plays_by_hand() { s.waits_for_tap() } else { s.update(.Pause(false), mut cmds) }
 }
 
 /// What the chosen entry does.
@@ -174,14 +254,14 @@ priv fn App.title_choose(mut s: App, at: u64, wall: f64, mut cmds: ui.Cmds<Msg>)
             1u64 => s.update(.Title(.Kings(1u64)), mut cmds),
             2u64 => s.update(.Title(.Kings(2u64)), mut cmds),
             3u64 => s.update(.Title(.Kings(3u64)), mut cmds),
-            4u64 => s.title_begin_new(wall, mut cmds),
+            4u64 => s.title_makes(.New),
             _ => { s.title.panel = false; s.title.focus = if s.title.saved { 1u64 } else { 0u64 } }
         }
         return
     }
     if s.title.saved {
         match at {
-            0u64 => s.title_leaving(false, wall, mut cmds),
+            0u64 => s.title_leaving(wall, mut cmds),
             1u64 => s.update(.Title(.NewGame), mut cmds),
             2u64 => s.update(.Title(.Games), mut cmds),
             3u64 => s.update(.Title(.Settings), mut cmds),
@@ -199,7 +279,7 @@ priv fn App.title_choose(mut s: App, at: u64, wall: f64, mut cmds: ui.Cmds<Msg>)
 
 fn App.on_title(mut s: App, what: TitleMsg, wall: f64, mut cmds: ui.Cmds<Msg>) {
     match what {
-        .Ready => s.title.landed = true
+        .Ready => if s.title.loading && !s.title.landed { s.title.landed = true; s.title.landed_at = s.title.pulses }
         .SkipFade => if s.title.up && !s.title.loading && !s.title.leaving { s.title.skip = true }
         .Skip => {
             s.own_back()
@@ -213,6 +293,7 @@ fn App.on_title(mut s: App, what: TitleMsg, wall: f64, mut cmds: ui.Cmds<Msg>) {
         .Pulse => {
             if !s.title_shown() { return }
             s.title.pulses += 1u64
+            if s.title.fade > 0u64 { s.title.fade -= 1u64 }
             if s.title.leaving {
                 s.title.frac = std.num.min<u64>(((wall - s.title.leave_at) / LEAVING_SECS * 1000.0).to_u64(), 1000u64)
                 let landed = s.title.new_started && wall >= s.title.leave_at + LEAVING_SECS
@@ -220,12 +301,17 @@ fn App.on_title(mut s: App, what: TitleMsg, wall: f64, mut cmds: ui.Cmds<Msg>) {
                 cmds.after(std.time.millis(100i64), .Title(.Pulse))
                 return
             }
-            if s.title.fade > 0u64 { s.title.fade -= 1u64 }
-            // The grown town is made while the loading picture still stands, so the first picture was never late.
-            if s.title.loading && s.title.wants_backdrop && !s.title.backdrop_made && s.title.pulses >= 2u64 { s.make_backdrop() }
-            if s.title.loading && s.title.landed && s.title.pulses >= LOADING_BEATS && !s.title.failed && (!s.title.wants_backdrop || s.title.backdrop_made) {
+            if s.title.wish is .Some(wish) {
+                // Two beats, so that the loading picture stands before the work takes the frame.
+                if !s.title.asked { if s.title.pulses >= 2u64 { s.title_works(wish, wall, mut cmds) } }
+                else if !s.title.new_started && s.shelf.next is .Nothing && s.shelf.call == 0u64 { s.title_gives_up() }
+            }
+            let full = s.title.landed && s.title.pulses >= LOADING_BEATS && s.title.pulses >= s.title.landed_at + FULL_BEATS
+            let waits = s.title.wish is .Some(_) && !s.title.new_started
+            if s.title.loading && !s.title.failed && !waits && (full || s.title.pulses >= MOST_BEATS) {
                 s.title.loading = false
-                s.title.fade = 4u64
+                s.title.fade = if s.title.wish is .Some(_) { 7u64 } else { 4u64 }
+                if s.title.wish is .Some(_) { s.title.made = true; s.title_leaving(wall, mut cmds) }
             }
             cmds.after(std.time.millis(250i64), .Title(.Pulse))
         }
@@ -252,7 +338,7 @@ fn App.on_title(mut s: App, what: TitleMsg, wall: f64, mut cmds: ui.Cmds<Msg>) {
             s.sheets.crowd = CROWDS[k]
             s.title.focus = k
         }
-        .BeginNew => if s.title.panel { s.title_begin_new(wall, mut cmds) }
+        .BeginNew => if s.title.panel { s.title_makes(.New) }
         .Games => s.update(.Games(.Show), mut cmds)
         .Settings => { s.sheets.panel = .Realm; s.sheets.realm_tab = 1u64 }
         .Help => s.turn_help(.Contents)
@@ -262,9 +348,10 @@ fn App.on_title(mut s: App, what: TitleMsg, wall: f64, mut cmds: ui.Cmds<Msg>) {
             s.empties()
             s.dirty = true
             s.play.pauses(true)
-            let wants = !s.plays_by_hand()
-            let hint = s.title.hint
-            s.title = Title { up: true, loading: true, saved: true, wants_backdrop: wants, backdrop_made: !wants, hint }
+            // It is all there already: no loading picture, the eye only draws back from the town.
+            let by_hand = s.plays_by_hand()
+            s.title = Title { up: true, landed: true, saved: true, hint: s.title.hint, round: s.title.round + 1u64 }
+            if !by_hand { s.looks_over() }
             s.title_begins(wall, mut cmds)
         }
         .Again => {
@@ -275,18 +362,12 @@ fn App.on_title(mut s: App, what: TitleMsg, wall: f64, mut cmds: ui.Cmds<Msg>) {
                 s.play = p
                 s.play.given += 1u64
                 s.play.pauses(true)
-                s.title.up = true
-                s.title.loading = true
-                s.title.landed = false
-                s.title.failed = false
+                s.title_loads()
                 s.title.raw = ""
                 s.title.saved = true
                 s.title.backdrop = false
                 s.title.fresh = .None
-                let wants = !s.plays_by_hand()
-                s.title.wants_backdrop = wants
-                s.title.backdrop_made = !wants
-                s.title.pulses = 0u64
+                if !s.plays_by_hand() { s.looks_over() }
                 s.shown = 0u64
                 s.dirty = true
             }

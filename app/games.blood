@@ -101,8 +101,9 @@ fn App.lists_realm(mut s: App) {
 
 /// The game was opened. Each time a new chapter begins: what a later version of the rules decides otherwise is right again from here.
 fn App.games_begin(mut s: App) {
-    // The backdrop town under the title is not a game of the player's: it is never listed (title/backdrop.blood).
+    // The town under the title is not the player's game: theirs is looked after when it is played (title/backdrop.blood).
     if s.title.backdrop { return }
+    s.title.page_due = false
     if s.kept.games.place_of(s.kept.games.here) is .None { s.lists_realm() }
     s.play.turns_page()
 }
@@ -125,22 +126,25 @@ fn App.lays_by_unread(s: App, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// The realm that is played is put into its file, and then comes `next`.
-priv fn App.puts_away(mut s: App, move next: Next, mut cmds: ui.Cmds<Msg>) {
+fn App.puts_away(mut s: App, move next: Next, mut cmds: ui.Cmds<Msg>) {
     if s.shelf.next is .Nothing { s.shelf.next = next; s.shelf.why = ""; s.games_tick(mut cmds) }
 }
 
 fn App.on_games(mut s: App, move what: GamesMsg, wall: f64, mut cmds: ui.Cmds<Msg>) {
     // Whatever is done with a realm from the title is done with the player's own, never with the town looked over.
-    if s.title.up && what is .Continue(_) | .New | .Copy | .PlayOn | .Again(_) | .Watch { s.own_back() }
+    if s.title.up {
+        if s.title.wish is .Some(_) && !(what is .File(_, _)) { return }
+        if what is .Continue(_) | .Copy | .PlayOn | .Watch { s.own_back() }
+    }
     match what {
         .Show => { s.sheets.panel = .Realm; s.sheets.realm_tab = 2u64 }
         .Unfold(id) => { s.shelf.unfolded = if s.shelf.unfolded == id { 0u64 } else { id }; s.shelf.asks = 0u64; s.shelf.again = 0u64 }
         .Name(name) => if s.kept.games.place_of(s.kept.games.here) is .Some(k) { s.kept.games.all[k].name = name.clone(); s.dirty = true }
-        .Continue(id) => if id == s.kept.games.here { s.sheets.panel = .Closed; if s.title_at() { s.title_leaving(false, wall, mut cmds) } else if s.play.paused { s.update(.Pause(false), mut cmds) } } else { s.puts_away(.Continue(id), mut cmds) }
-        .New => s.puts_away(.New, mut cmds)
+        .Continue(id) => if id == s.kept.games.here { s.sheets.panel = .Closed; if s.title_at() { s.title_leaving(wall, mut cmds) } else if s.play.paused { s.update(.Pause(false), mut cmds) } } else { s.changes_realm(.Open(id), wall, mut cmds) }
+        .New => s.changes_realm(.New, wall, mut cmds)
         .Copy => s.puts_away(.Copy, mut cmds)
         .PlayOn => s.puts_away(.PlayOn, mut cmds)
-        .Again(id) => { s.shelf.again = 0u64; s.puts_away(.Again(id), mut cmds) }
+        .Again(id) => { s.shelf.again = 0u64; s.changes_realm(.Again(id), wall, mut cmds) }
         .Ask(id) => { s.shelf.asks = id; s.shelf.again = 0u64 }
         .AskAgain(id) => { s.shelf.again = id; s.shelf.asks = 0u64 }
         .Remove(id) => if id != s.kept.games.here {
@@ -181,26 +185,39 @@ priv fn App.on_file(mut s: App, id: u64, move e: files.Event, wall: f64, mut cmd
     }
 }
 
+/// A new realm: for ten kings on the land that was shaped by hand, for fewer or more on the next one that is good.
+fn App.begins_new(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    let kings = s.sheets.crowd
+    let seed = if kings == rules.TOWNS { SEED } else { rules.next_seed(s.play.room.world.seed, kings) }
+    s.begin(seed, kings, wall)
+    s.lists_realm()
+    s.go_home(mut cmds)
+}
+
+fn App.begins_again(mut s: App, id: u64, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(k) = s.kept.games.place_of(id) else { return }
+    let (seed, kings) = (s.kept.games.all[k].seed, s.kept.games.all[k].kings)
+    s.begin(seed, kings, wall)
+    s.lists_realm()
+    s.go_home(mut cmds)
+}
+
+/// Another of the player's realms is read, and goes on when it is here (`goes_on_with`).
+fn App.opens_game(mut s: App, id: u64, mut cmds: ui.Cmds<Msg>) {
+    s.shelf.call = files.read_text(mut cmds, realm_file(id))
+    s.shelf.next = .Continue(id)
+}
+
 /// The realm that was played lies in its file: now for what was wanted.
 priv fn App.is_put_away(mut s: App, move next: Next, wall: f64, mut cmds: ui.Cmds<Msg>) {
     let here = s.kept.games.here
     s.kept.games = s.games_now()
     match next {
         .Nothing => {}
-        .Continue(id) => { s.shelf.call = files.read_text(mut cmds, realm_file(id)); s.shelf.next = .Continue(id) }
-        .New => {
-            let seed = rules.next_seed(s.play.room.world.seed, s.sheets.crowd)
-            s.begin(seed, s.sheets.crowd, wall)
-            s.lists_realm()
-            s.go_home(mut cmds)
-        }
+        .Continue(id) => s.opens_game(id, mut cmds)
+        .New => s.begins_new(wall, mut cmds)
         // The old one stays in the list as it was: nobody loses a town by a tap.
-        .Again(id) => if s.kept.games.place_of(id) is .Some(k) {
-            let (seed, kings) = (s.kept.games.all[k].seed, s.kept.games.all[k].kings)
-            s.begin(seed, kings, wall)
-            s.lists_realm()
-            s.go_home(mut cmds)
-        }
+        .Again(id) => s.begins_again(id, wall, mut cmds)
         .Copy => if s.kept.games.place_of(here) is .Some(k) {
             s.kept.games.made += 1u64
             let id = s.kept.games.made
@@ -243,8 +260,13 @@ priv fn App.goes_on_with(mut s: App, id: u64, text: str, wall: f64, mut cmds: ui
     s.play.holds(thousandths(wall))
     s.takes_up(move by_hand)
     s.winds_up(mut cmds)
-    // Opened from the title: the eye glides into it as Continue does.
-    if s.title.up { s.title.saved = true; s.sheets.panel = .Closed; s.play.pauses(true); s.title_leaving(false, wall, mut cmds) }
-    // Nobody is put into the middle of a blow by a key in a list.
-    if s.plays_by_hand() { s.waits_for_tap() }
+    // It stands until the loading picture has gone and the eye glides into it (title/title.blood).
+    s.title.saved = true
+    s.title.backdrop = false
+    s.title.fresh = .None
+    s.title.page_due = false
+    s.title.new_started = true
+    s.play.pauses(true)
+    s.play.given += 1u64
+    s.shown = 0u64
 }

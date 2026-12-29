@@ -1,5 +1,6 @@
 #include "life/light.part.wgsl"
 #include "life/lamps.part.wgsl"
+#include "life/numbers.part.wgsl"
 #include "folk.part.wgsl"
 
 // People and what they bear: the shadow triangles are their own draw, so nothing here is `discard`ed.
@@ -11,7 +12,7 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
     // Cloth that smoulders and iron with runes are cloth and iron first.
     let what = select(select(stuff, 1, stuff == 12), 3, stuff == 13);
     // Without a sky it is shown as it was painted: none of the light and none of the grain is worked out.
-    if (numbers.how.w < 0.5) { return vec4<f32>(v.c, 1.0) * cover; }
+    if (numbers.hour.how.w < 0.5) { return vec4<f32>(v.c, 1.0) * cover; }
     if (what == 10) { return vec4<f32>(as_seen(v.c * (3.2 + 5.0 * max(dot(normalize(v.n.xyz), to_eye()), 0.0))), 1.0) * cover; }
     let p = v.own.xyz;
     let near_ = 1.0 - smoothstep(0.004, 0.012, fine);
@@ -149,25 +150,25 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
     if (what == 14) { own *= 0.62 + 0.62 * grain(vec3<f32>(p.x * 90.0, p.y * 40.0, p.z * 90.0)); shine = 0.12; }
     let open = clamp(v.n.w, 0.0, 1.0);
     let face = max((dot(n, sun) + creeps) / (1.0 + creeps), 0.0) * mix(0.55, 1.0, open);
-    var bright = numbers.sun.rgb * v.sun * face;
+    var bright = numbers.hour.sun.rgb * v.sun * face;
     // Blood is under skin: where the light ends it goes red.
     if (what == 0) { bright *= mix(vec3<f32>(1.12, 0.84, 0.74), vec3<f32>(1.0), smoothstep(0.05, 0.55, face)); }
-    let around = numbers.sky.rgb * (0.42 + 0.58 * n.z) * open * 1.20 + numbers.ground.rgb * (0.35 + 0.65 * (1.0 - n.z)) * (0.15 + 0.85 * open) * 0.85;
+    let around = numbers.hour.sky.rgb * (0.42 + 0.58 * n.z) * open * 1.20 + numbers.hour.ground.rgb * (0.35 + 0.65 * (1.0 - n.z)) * (0.15 + 0.85 * open) * 0.85;
     let away = 1.0 - max(dot(n, eye), 0.0);
     let edge = away * away * away;
     var light = own * (bright + around + v.lamp * (0.40 + 0.60 * open)) * (1.0 - 0.55 * mirrors);
     let gloss = pow(max(dot(n, half_), 0.0), narrow) * shine + glints;
-    light += numbers.sun.rgb * v.sun * open * gloss * mix(vec3<f32>(0.22) + own * 0.5, own * 2.6 + 0.08, step(0.2, mirrors));
+    light += numbers.hour.sun.rgb * v.sun * open * gloss * mix(vec3<f32>(0.22) + own * 0.5, own * 2.6 + 0.08, step(0.2, mirrors));
     if (mirrors > 0.0) {
         // Metal shows the sky above, the dark of the land's edge, and the ground below.
         let back = reflect(-eye, n);
-        let seen = mix(numbers.ground.rgb * 0.45, numbers.sky.rgb * 0.35, smoothstep(-0.35, 0.02, back.z)) + (numbers.sky.rgb * 1.9 + numbers.sun.rgb * v.sun * 0.22) * smoothstep(0.10, 0.70, back.z);
+        let seen = mix(numbers.hour.ground.rgb * 0.45, numbers.hour.sky.rgb * 0.35, smoothstep(-0.35, 0.02, back.z)) + (numbers.hour.sky.rgb * 1.9 + numbers.hour.sun.rgb * v.sun * 0.22) * smoothstep(0.10, 0.70, back.z);
         light += own * seen * mirrors * 1.15 * open;
         let nz = max(n.z * 0.4 + 0.6, 0.0);
         let nz2 = nz * nz;
         light += v.lamp * own * (nz2 * nz2) * 0.6 * mirrors;
     }
-    light += (numbers.sun.rgb * v.sun * 0.9 + numbers.sky.rgb) * (own * 2.2 + 0.05) * nap * edge * open;
+    light += (numbers.hour.sun.rgb * v.sun * 0.9 + numbers.hour.sky.rgb) * (own * 2.2 + 0.05) * nap * edge * open;
     if (stuff == 12) {
         // Embers eat their way up from the hem.
         let eaten = grain(vec3<f32>(p.x * 34.0, p.y * 30.0 - door.time * 0.55, p.z * 34.0));

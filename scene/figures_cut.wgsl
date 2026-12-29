@@ -1,4 +1,5 @@
 #include "life/bones.part.wgsl"
+#include "life/numbers.part.wgsl"
 #include "figures.part.wgsl"
 
 // Cut-out, faded or shadowed figures: `discard`s what the picture leaves out, what is half gone and the back of a shadow.

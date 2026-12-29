@@ -2,24 +2,7 @@
 // told by the clock alone: from place to place about its home, grazing between, or round and round in the air. It keeps away
 // from whoever is among `spots`. It needs a depth buffer.
 
-struct Numbers {
-    sun: vec4<f32>,
-    sky: vec4<f32>,
-    ground: vec4<f32>,
-    haze: vec4<f32>,
-    how: vec4<f32>,
-    mood: vec4<f32>,  // how the hour is felt (`life.Sky.mood`)
-    sheet: vec4<f32>,  // how many stuffs come after the last, spare, how dark it is 0 to 1, how many lamps
-    lamps: array<vec4<f32>, 40>,  // where, how far they reach, how strong
-    stands: array<vec4<f32>, 24>,  // what lamplight does not go through
-    hides: array<vec4<f32>, 10>,  // for each lamp which of them are about it
-    carried: array<vec4<f32>, 8>,  // of the first lamps, how they go in a second, from when and for how long
-    grid: vec4<f32>,  // the patches of land that `near` is for: where the first begins, and how many there are to a point
-    near: array<vec4<f32>, 144>,  // for each of 12 by 12 patches the lamps that reach it, four to a number
-    more: vec4<f32>,  // spare, and how many of `spots` there are
-    spots: array<vec4<f32>, 8>,  // whom nothing may hide: where they stand, their lift, and 1 for a fire
-}
-@group(0) @binding(3) var<uniform> numbers: Numbers;
+@group(0) @binding(3) var<uniform> numbers: LandNumbers;
 
 struct Corner {
     @location(5) p: vec4<i32>,  // i16: metres over 8192: across, up, forward
@@ -144,13 +127,13 @@ fn vs(s: Roamer, shape: Corner) -> Varying {
     let size = s.place.w / 33.94;
     if (part == 7u) {
         // As long as the sun is low, away from it.
-        let low = clamp(1.0 / max(numbers.sun.w, 0.35), 0.4, 2.2);
+        let low = clamp(1.0 / max(numbers.hour.sun.w, 0.35), 0.4, 2.2);
         let wide = select(0.42, 0.16, flies);
         var from_sun = normalize(vec2<f32>(0.28, -0.96));
-        if (numbers.mood.x > 0.0 && numbers.sheet.w > 0.5) {
+        if (numbers.hour.mood.x > 0.0 && numbers.sheet.w > 0.5) {
             let lamps = lamps_from(r.at);
             let way = vec2<f32>(lamps.x + lamps.y, lamps.y - lamps.x) * 0.70710678;
-            from_sun = normalize(mix(from_sun, way, smoothstep(0.02, 0.16, lamps.z) * numbers.mood.x) + vec2<f32>(0.0001, 0.0));
+            from_sun = normalize(mix(from_sun, way, smoothstep(0.02, 0.16, lamps.z) * numbers.hour.mood.x) + vec2<f32>(0.0001, 0.0));
         }
         let along = p.z * (0.55 + 0.30 * low) + select(0.30 * low, 0.0, flies);
         let t = (from_sun * along + vec2<f32>(from_sun.y, -from_sun.x) * p.x * wide) * size * (0.55 + s.own.z * 1.6);
@@ -178,7 +161,7 @@ fn vs(s: Roamer, shape: Corner) -> Varying {
     out.lamp = vec3<f32>(0.0);
     if (numbers.sheet.w > 0.5 && !flies) {
         out.lamp = lamplight(r.at);
-        if (numbers.mood.x > 0.0) { out.lamp = mix(out.lamp, lamps_at_corner(r.at, 12.0, out.n.xyz) * 0.75, numbers.mood.x); }
+        if (numbers.hour.mood.x > 0.0) { out.lamp = mix(out.lamp, lamps_at_corner(r.at, 12.0, out.n.xyz) * 0.75, numbers.hour.mood.x); }
     }
     out.sun = over_ridge(s.own.x);
     return out;

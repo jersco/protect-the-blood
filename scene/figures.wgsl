@@ -1,4 +1,5 @@
 #include "life/bones.part.wgsl"
+#include "life/numbers.part.wgsl"
 #include "figures.part.wgsl"
 
 // A figure at full alpha: only the cut-out edge of its picture is `discard`ed; no pixel is faded, no shadow is here.

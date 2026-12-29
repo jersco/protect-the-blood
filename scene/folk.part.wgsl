@@ -3,24 +3,7 @@
 // they do and how far they are in it: that is worked out once for each of them (pose.blood, doing.blood) and comes with
 // their record, and here their shape is hung on it, by the rules of art/moves/rig.js. It needs a depth buffer.
 
-struct Numbers {
-    sun: vec4<f32>,
-    sky: vec4<f32>,
-    ground: vec4<f32>,
-    haze: vec4<f32>,
-    how: vec4<f32>,
-    mood: vec4<f32>,  // how the hour is felt (`life.Sky.mood`)
-    sheet: vec4<f32>,  // how many stuffs come after the last, spare, how dark it is 0 to 1, how many lamps
-    lamps: array<vec4<f32>, 40>,  // where, how far they reach, how strong
-    stands: array<vec4<f32>, 24>,  // what lamplight does not go through
-    hides: array<vec4<f32>, 10>,  // for each lamp which of them are about it
-    carried: array<vec4<f32>, 8>,  // of the first lamps, how they go in a second, from when and for how long
-    grid: vec4<f32>,  // the patches of land that `near` is for: where the first begins, and how many there are to a point
-    near: array<vec4<f32>, 144>,  // for each of 12 by 12 patches the lamps that reach it, four to a number
-    more: vec4<f32>,  // spare, and how many of `spots` there are
-    spots: array<vec4<f32>, 8>,  // whom nothing may hide: where they stand, their lift, and 1 for a fire
-}
-@group(0) @binding(3) var<uniform> numbers: Numbers;
+@group(0) @binding(3) var<uniform> numbers: LandNumbers;
 
 struct Person {
     @location(0) place: vec4<f32>,  // where they stand on the ground, how far that is lifted, and how many points one height is
@@ -558,7 +541,7 @@ fn vs(s: Person, shape: Corner) -> Varying {
     if (shape.b.x == 255u) {
         // Their shadow: from under their feet away from the sun, as long as that is low.
         let c = vec2<f32>(shape.p.xz) / 16384.0;
-        let low = clamp(0.62 / max(numbers.sun.w, 0.28), 0.30, 1.9);
+        let low = clamp(0.62 / max(numbers.hour.sun.w, 0.28), 0.30, 1.9);
         // Whoever falls or lies has it under them.
         let k = pose_in(s);
         if (told >= 82 && told <= 84) {
@@ -582,9 +565,9 @@ fn vs(s: Person, shape: Corner) -> Varying {
         var from_sun = vec2<f32>(0.877, -0.481);
         // In a mood the lamps throw it, longer the farther off they are; `lamp.x` tells the shadow's shader so.
         out.lamp = vec3<f32>(0.0);
-        if (numbers.mood.x > 0.0 && numbers.sheet.w > 0.5) {
+        if (numbers.hour.mood.x > 0.0 && numbers.sheet.w > 0.5) {
             let lamps = lamps_from(s.place.xy);
-            let by = smoothstep(0.008, 0.06, lamps.z) * numbers.mood.x;
+            let by = smoothstep(0.008, 0.06, lamps.z) * numbers.hour.mood.x;
             from_sun = normalize(mix(from_sun, lamps.xy, by) + vec2<f32>(0.0001, 0.0));
             long = mix(long, mix(clamp(0.70 + 0.10 / max(lamps.z, 0.04), 0.8, 2.3), 0.45, down), by);
             wide = mix(wide, wide * 1.35, by);
@@ -716,11 +699,11 @@ fn vs(s: Person, shape: Corner) -> Varying {
     out.own = vec4<f32>(rest, seed);
     if (numbers.sheet.w > 0.5) {
         out.lamp = lamplight(on);
-        if (numbers.mood.x > 0.0) {
+        if (numbers.hour.mood.x > 0.0) {
             // Dark figures, with a warm rim on the side of the light.
             let lit = lamps_at_corner(on, h.p.y * s.place.w * 0.8660254, out.n.xyz);
             let rim = 1.0 - max(dot(out.n.xyz, to_eye()), 0.0);
-            out.lamp = mix(out.lamp, lit * (0.24 + 1.5 * rim * rim), numbers.mood.x);
+            out.lamp = mix(out.lamp, lit * (0.24 + 1.5 * rim * rim), numbers.hour.mood.x);
         }
     }
     return out;

@@ -1,13 +1,7 @@
 // People and beasts as models: a mesh with painted colours, moved by bones that this file bends. One record is one
 // figure. It needs a depth buffer.
 
-struct Numbers {
-    light: vec4<f32>,   // what falls on everything, and how much of the night there is
-    key: vec4<f32>,     // the strong light: its colour, and how much of the edge of things it catches
-    toward: vec4<f32>,  // where that light comes from (x right, y up, z to the viewer)
-    mist: vec4<f32>,    // the colour of the air, and how thick it is at the feet
-}
-@group(0) @binding(3) var<uniform> numbers: Numbers;
+@group(0) @binding(3) var<uniform> numbers: ShineNumbers;
 @group(0) @binding(4) var paint: texture_2d_array<f32>;
 
 struct Corner {

@@ -1,5 +1,6 @@
 #include "life/light.part.wgsl"
 #include "life/lamps.part.wgsl"
+#include "life/numbers.part.wgsl"
 #include "folk.part.wgsl"
 
 // The soft shadow under every person, horse and cart: faded at its rim, so it is `discard`ed where it is nothing.
@@ -10,7 +11,7 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
     // Dark by the feet, softer and fainter where the head falls.
     let far = c.x * 0.5 + 0.5;
     let edge = length(vec2<f32>(max(abs(c.x) - 0.55, 0.0) / 0.45, c.y / mix(0.62, 1.0, far)));
-    let sunny = v.sun * smoothstep(0.0, 0.2, numbers.sun.w);
+    let sunny = v.sun * smoothstep(0.0, 0.2, numbers.hour.sun.w);
     var a = (1.0 - smoothstep(mix(0.45, 0.10, far), 1.0, edge)) * mix(0.24, mix(0.66, 0.38, far), sunny);
     if (v.lamp.x > 0.0) {
         // Beside a lamp it is that of a person: coat, shoulders, neck and head, softer toward the head.

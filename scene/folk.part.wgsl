@@ -718,9 +718,9 @@ fn vs(s: Person, shape: Corner) -> Varying {
         out.lamp = lamplight(on);
         if (numbers.mood.x > 0.0) {
             // Dark figures, with a warm rim on the side of the light.
-            let g = lamps_on(on, h.p.y * s.place.w * 0.8660254, out.n.xyz, out.n.xyz, 6.0);
+            let lit = lamps_at_corner(on, h.p.y * s.place.w * 0.8660254, out.n.xyz);
             let rim = 1.0 - max(dot(out.n.xyz, to_eye()), 0.0);
-            out.lamp = mix(out.lamp, g.on * (0.22 + 1.5 * rim * rim) + g.glint * 0.05, numbers.mood.x);
+            out.lamp = mix(out.lamp, lit * (0.24 + 1.5 * rim * rim), numbers.mood.x);
         }
     }
     return out;

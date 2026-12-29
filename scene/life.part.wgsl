@@ -178,7 +178,7 @@ fn vs(s: Roamer, shape: Corner) -> Varying {
     out.lamp = vec3<f32>(0.0);
     if (numbers.sheet.w > 0.5 && !flies) {
         out.lamp = lamplight(r.at);
-        if (numbers.mood.x > 0.0) { out.lamp = mix(out.lamp, lamps_on(r.at, 12.0, out.n.xyz, out.n.xyz, 1.0).on * 0.75, numbers.mood.x); }
+        if (numbers.mood.x > 0.0) { out.lamp = mix(out.lamp, lamps_at_corner(r.at, 12.0, out.n.xyz) * 0.75, numbers.mood.x); }
     }
     out.sun = over_ridge(s.own.x);
     return out;

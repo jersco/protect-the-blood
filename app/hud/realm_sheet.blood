@@ -1,64 +1,244 @@
-/// The Realm sheet: the neighbours, playing with friends, and the settings.
+/// The Realm sheet: the neighbours, playing with friends, and the settings. Only the rows in view are built, so
+/// the sheet opens at once.
 namespace realm
 
 fn App.realm_sheet(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     panel_sheet(mut v, e, "realm", s.sheets.panel == .Realm, "Realm", s.season_words(), .Both, "") { mut v =>
-        vein.picker(mut v, e, "realm_tab", ["Neighbours", "Friends", "Settings", "Games"], s.sheets.realm_tab, { i => .RealmTab(i) })
+        let tabs: Vec<Choice> = [
+            Choice { key: "neighbours", words: "Neighbours", said: "Neighbours", tap: .RealmTab(0u64) },
+            Choice { key: "friends", words: "Friends", said: "Friends", tap: .RealmTab(1u64) },
+            Choice { key: "settings", words: "Settings", said: "Settings", tap: .RealmTab(2u64) },
+            Choice { key: "games", words: "Games", said: "Games", tap: .RealmTab(3u64) },
+        ]
+        choices_row(mut v, e, "realm_tab", tabs, s.sheets.realm_tab)
         if s.sheets.realm_tab == 0u64 {
-            vein.button(mut v, e, "help", "Help and controls", .Help(.Turn(.Contents)), vein.ButtonSpec { style: .Bordered, fill: true })
-            s.neighbours(mut v, e)
-            s.season_part(mut v, e)
+            v.lazy("neighbours", s.neighbours_rows(), 64.0) { mut v, i => s.neighbours_row(mut v, e, i) }
         } else if s.sheets.realm_tab == 1u64 {
             s.friends_page(mut v, e)
         } else if s.sheets.realm_tab == 3u64 {
             s.games_page(mut v, e)
         } else {
-            // In a realm with friends the server says how fast time goes.
-            if !s.play.with_friends() {
-                vein.section(mut v, e, "time", "How fast time goes", if s.kept.settings.away_goes_on { "While you are away your realm goes on at the pace of life, for up to twelve hours: an hour away is a minute of play." } else { "While you are away your realm stands still until you come back." }) { mut v =>
-                    for speed in SPEEDS {
-                        let title = if speed == 1u64 { "As in life" } else if speed == 60u64 { "An hour to a minute" } else { "Ten hours to a minute" }
-                        vein.row(mut v, e, "speed$speed", vein.Row { title, value: if s.play.speed() == speed { "Now" } else { "" }, tap: .Some(.Speed(speed)) })
-                    }
+            v.lazy("settings", s.settings_rows(), 90.0) { mut v, i => s.settings_row(mut v, e, i) }
+        }
+    }
+}
+
+/// How many rows the neighbours are: help, the towns, the season, the shrines, what is told, and the fights.
+priv fn App.neighbours_rows(s: App) -> u64 {
+    let w = s.world()
+    let others = w.towns.len() - 1u64
+    let n = 1u64 + (others + 2u64) / 3u64 + 2u64
+    let told = if w.chronicle.len() > 0u64 { 1u64 + std.num.min<u64>(w.chronicle.len(), 8u64) } else { 0u64 }
+    let mine = 0u64
+    for r in w.reports { if r.attacker == w.me || r.defender == w.me { mine += 1u64 } }
+    let fights = if mine > 0u64 { 1u64 + mine } else { 0u64 }
+    n + told + fights
+}
+
+/// Row `i` of the neighbours.
+priv fn App.neighbours_row(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64) {
+    let at = 0u64
+    if i == at {
+        s.press_row(mut v, e, Row { key: "help", picture: "folk", title: "Help and controls", detail: "What everything does, and how to play", said: "Help and controls", price: rules.Price { secs: 0u64 }, wait: "", tap: .Help(.Turn(.Contents)) })
+        return
+    }
+    at += 1u64
+    let w = s.world()
+    let others: Vec<u64> = [t for t in 0..w.towns.len() if t != w.me]
+    let lines = (others.len() + 2u64) / 3u64
+    for from in 0..lines {
+        if i == at {
+            v.row("line$from", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                for k in (from * 3u64)..std.num.min<u64>((from + 1u64) * 3u64, others.len()) { s.town_key(mut v, e, others[k]) }
+            }
+            return
+        }
+        at += 1u64
+    }
+    if i == at { s.season_part(mut v, e); return }
+    at += 1u64
+    if i == at { s.shrine_part(mut v, e); return }
+    at += 1u64
+    if w.chronicle.len() > 0u64 {
+        if i == at { sheet_title(mut v, e, "tales", "What is told"); return }
+        at += 1u64
+        for k in 0..std.num.min<u64>(w.chronicle.len(), 8u64) {
+            if i == at { s.tale_row(mut v, e, w.chronicle.len() - 1u64 - k, k); return }
+            at += 1u64
+        }
+    }
+    let mine: Vec<u64> = []
+    for j in 0..w.reports.len() {
+        let k = w.reports.len() - 1u64 - j
+        if w.reports[k].attacker == w.me || w.reports[k].defender == w.me { mine.push(k) }
+    }
+    if mine.len() > 0u64 {
+        if i == at { sheet_title(mut v, e, "fights", "Battles"); return }
+        at += 1u64
+        for k in mine {
+            if i == at {
+                let r = w.reports[k]
+                s.press_row(mut v, e, Row { key: "fight${r.id}", picture: "spearman", title: s.fight_title(r), detail: "${wait_words(w.now.saturating_sub(r.at) / s.play.speed())} ago", said: s.fight_title(r), price: rules.Price { secs: 0u64 }, wait: "", tap: .Watch(.On(r.id)) })
+                return
+            }
+            at += 1u64
+        }
+    }
+}
+
+/// One tale of the realm as a row: pressed where it leads somewhere, plain where it only tells.
+priv fn App.tale_row(s: App, mut v: ui.View<Msg>, e: vein.Env, at: u64, nth: u64) {
+    let w = s.world()
+    let t = w.chronicle[at]
+    let (words, about) = s.tale_words(t.told)
+    let ago = "${wait_words(w.now.saturating_sub(t.at) / s.play.speed())} ago"
+    if about is .Some(town) {
+        s.press_row(mut v, e, Row { key: "tale$nth", picture: "crown", title: words.clone(), detail: ago.clone(), said: "$words. $ago", price: rules.Price { secs: 0u64 }, wait: "", tap: s.look_at(.Town(town)) })
+    } else {
+        plain_row(mut v, e, Words { key: "tale$nth", picture: "crown", title: words, detail: ago })
+    }
+}
+
+/// How many rows the settings are.
+priv fn App.settings_rows(s: App) -> u64 {
+    let n = 0u64
+    if !s.play.with_friends() { n += 4u64 }
+    n += 2u64
+    n += 2u64
+    n += 2u64
+    n += 3u64
+    if s.kept.settings.music { n += 2u64 }
+    if s.kept.settings.sounds { n += 2u64 }
+    n += 2u64
+    if s.mouse { n += 4u64 }
+    n
+}
+
+/// Row `i` of the settings.
+priv fn App.settings_row(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64) {
+    let at = 0u64
+    if !s.play.with_friends() {
+        if i == at {
+            sheet_title(mut v, e, "time", "How fast time goes", if s.kept.settings.away_goes_on { "While you are away your realm goes on at the pace of life, for up to twelve hours: an hour away is a minute of play." } else { "While you are away your realm stands still until you come back." })
+            return
+        }
+        at += 1u64
+        if i == at {
+            v.col("speeds", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                for speed in SPEEDS {
+                    let title = if speed == 1u64 { "As in life" } else if speed == 60u64 { "An hour to a minute" } else { "Ten hours to a minute" }
+                    s.press_row(mut v, e, Row { key: "speed$speed", picture: "horn", said: title.clone(), title, detail: "", price: rules.Price { secs: 0u64 }, wait: "", tap: .Speed(speed), end: if s.play.speed() == speed { "Now" } else { "" } })
                 }
-                vein.section(mut v, e, "away", "While you are away", if s.kept.settings.away_goes_on { "When the game is closed or you use another app, the steward keeps your town." } else { "When you close the game or use another app, everything stops where it is. When you come back it waits for your tap." }) { mut v =>
-                    vein.picker(mut v, e, "away_mode", ["Time stands still", "The realm goes on"], if s.kept.settings.away_goes_on { 1u64 } else { 0u64 }, { i => .Set(.AwayGoesOn(i == 1u64)) })
-                }
             }
-            vein.section(mut v, e, "graphics", "Graphics", "") { mut v =>
-                let chosen = match s.kept.settings.graphics { .Auto => 0u64, .Low => 1u64, .Medium => 2u64, .High => 3u64 }
-                vein.picker(mut v, e, "graphics", ["Auto", "Low", "Medium", "High"], chosen, { i => .Set(.Graphics(if i == 0u64 { .Auto } else if i == 1u64 { .Low } else if i == 2u64 { .Medium } else { .High })) })
-                vein.text(mut v, e, "now", show.graphics_words(s.kept.settings.graphics), SMALL, .Secondary)
-            }
-            vein.section(mut v, e, "night", "Night brightness", "") { mut v =>
-                let night = match s.kept.settings.night { .Darker => 0u64, .Normal => 1u64, .Brighter => 2u64 }
-                vein.picker(mut v, e, "night", ["Darker", "Normal", "Brighter"], night, { i => .Set(.Night(if i == 0u64 { .Darker } else if i == 1u64 { .Normal } else { .Brighter })) })
-            }
-            vein.section(mut v, e, "sound", "Sound", "") { mut v =>
-                vein.toggle(mut v, e, "music", "Music", s.kept.settings.music, { on => .Set(.Music(on)) })
-                vein.toggle(mut v, e, "sounds", "Sounds", s.kept.settings.sounds, { on => .Set(.Sounds(on)) })
-            }
-            if s.kept.settings.music {
-                vein.section(mut v, e, "loud", "How loud the music is", "") { mut v =>
-                    let loud = match s.kept.settings.music_loud { .Quiet => 0u64, .Normal => 1u64, .Loud => 2u64 }
-                    vein.picker(mut v, e, "loud", ["Quiet", "Normal", "Loud"], loud, { i => .Set(.MusicLoud(if i == 0u64 { .Quiet } else if i == 1u64 { .Normal } else { .Loud })) })
-                }
-            }
-            if s.kept.settings.sounds {
-                vein.section(mut v, e, "much", "How much sound", s.kept.settings.much.words()) { mut v =>
-                    let much = match s.kept.settings.much { .Calm => 0u64, .Normal => 1u64, .Full => 2u64 }
-                    vein.picker(mut v, e, "much", ["Calm", "Normal", "Full"], much, { i => .Set(.HowMuch(if i == 0u64 { .Calm } else if i == 1u64 { .Normal } else { .Full })) })
-                }
-            }
-            vein.section(mut v, e, "built", "This game", "") { mut v => vein.row(mut v, e, "built", vein.Row { title: "Built", value: MADE_AT }) }
-            if s.mouse {
-                vein.section(mut v, e, "mouse", "Dragging with the mouse", if s.kept.settings.drags { "Hold Shift to choose many." } else { "Drag with the right button to move the land." }) { mut v =>
-                    vein.picker(mut v, e, "drags", ["Chooses", "Moves the land"], if s.kept.settings.drags { 1u64 } else { 0u64 }, { i => .Set(.MouseDrags(i == 1u64)) })
-                }
-                vein.section(mut v, e, "edges", "The mouse at the edge of the window", "") { mut v =>
-                    vein.picker(mut v, e, "edges", ["Moves the land", "Does nothing"], if s.kept.settings.still_edges { 1u64 } else { 0u64 }, { i => .Set(.StillEdges(i == 1u64)) })
-                }
-            }
+            return
+        }
+        at += 1u64
+        if i == at {
+            sheet_title(mut v, e, "away", "While you are away", if s.kept.settings.away_goes_on { "When the game is closed or you use another app, the steward keeps your town." } else { "When you close the game or use another app, everything stops where it is. When you come back it waits for your tap." })
+            return
+        }
+        at += 1u64
+        if i == at {
+            choices_row(mut v, e, "away_mode", [
+                Choice { key: "still", words: "Time stands still", said: "Time stands still while you are away", tap: .Set(.AwayGoesOn(false)) },
+                Choice { key: "goes", words: "The realm goes on", said: "The realm goes on while you are away", tap: .Set(.AwayGoesOn(true)) },
+            ], if s.kept.settings.away_goes_on { 1u64 } else { 0u64 })
+            return
+        }
+        at += 1u64
+    }
+    if i == at { sheet_title(mut v, e, "graphics", "Graphics"); return }
+    at += 1u64
+    if i == at {
+        let chosen = match s.kept.settings.graphics { .Auto => 0u64, .Low => 1u64, .Medium => 2u64, .High => 3u64 }
+        v.col("graphics", ui.Box { w: .Fill, gap: GAP }) { mut v =>
+            choices_row(mut v, e, "graphics", [
+                Choice { key: "auto", words: "Auto", said: "Graphics: automatic", tap: .Set(.Graphics(.Auto)) },
+                Choice { key: "low", words: "Low", said: "Graphics: low", tap: .Set(.Graphics(.Low)) },
+                Choice { key: "medium", words: "Medium", said: "Graphics: medium", tap: .Set(.Graphics(.Medium)) },
+                Choice { key: "high", words: "High", said: "Graphics: high", tap: .Set(.Graphics(.High)) },
+            ], chosen)
+            vein.text(mut v, e, "now", show.graphics_words(s.kept.settings.graphics), SMALL, .Secondary)
+        }
+        return
+    }
+    at += 1u64
+    if i == at { sheet_title(mut v, e, "night", "Night brightness"); return }
+    at += 1u64
+    if i == at {
+        let night = match s.kept.settings.night { .Darker => 0u64, .Normal => 1u64, .Brighter => 2u64 }
+        choices_row(mut v, e, "night", [
+            Choice { key: "darker", words: "Darker", said: "Night brightness: darker", tap: .Set(.Night(.Darker)) },
+            Choice { key: "normal", words: "Normal", said: "Night brightness: normal", tap: .Set(.Night(.Normal)) },
+            Choice { key: "brighter", words: "Brighter", said: "Night brightness: brighter", tap: .Set(.Night(.Brighter)) },
+        ], night)
+        return
+    }
+    at += 1u64
+    if i == at { sheet_title(mut v, e, "sound", "Sound"); return }
+    at += 1u64
+    if i == at {
+        let on = s.kept.settings.music
+        bolt_row(mut v, e, Bolt { key: "music", title: "Music", said: "Music: ${if on { "on" } else { "off" }}", on, tap: .Set(.Music(!on)) })
+        return
+    }
+    at += 1u64
+    if i == at {
+        let on = s.kept.settings.sounds
+        bolt_row(mut v, e, Bolt { key: "sounds", title: "Sounds", said: "Sounds: ${if on { "on" } else { "off" }}", on, tap: .Set(.Sounds(!on)) })
+        return
+    }
+    at += 1u64
+    if s.kept.settings.music {
+        if i == at { sheet_title(mut v, e, "loud", "How loud the music is"); return }
+        at += 1u64
+        if i == at {
+            let loud = match s.kept.settings.music_loud { .Quiet => 0u64, .Normal => 1u64, .Loud => 2u64 }
+            choices_row(mut v, e, "loud", [
+                Choice { key: "quiet", words: "Quiet", said: "Music loudness: quiet", tap: .Set(.MusicLoud(.Quiet)) },
+                Choice { key: "normal", words: "Normal", said: "Music loudness: normal", tap: .Set(.MusicLoud(.Normal)) },
+                Choice { key: "loud", words: "Loud", said: "Music loudness: loud", tap: .Set(.MusicLoud(.Loud)) },
+            ], loud)
+            return
+        }
+        at += 1u64
+    }
+    if s.kept.settings.sounds {
+        if i == at { sheet_title(mut v, e, "much", "How much sound", s.kept.settings.much.words()); return }
+        at += 1u64
+        if i == at {
+            let much = match s.kept.settings.much { .Calm => 0u64, .Normal => 1u64, .Full => 2u64 }
+            choices_row(mut v, e, "much", [
+                Choice { key: "calm", words: "Calm", said: "How much sound: calm", tap: .Set(.HowMuch(.Calm)) },
+                Choice { key: "normal", words: "Normal", said: "How much sound: normal", tap: .Set(.HowMuch(.Normal)) },
+                Choice { key: "full", words: "Full", said: "How much sound: full", tap: .Set(.HowMuch(.Full)) },
+            ], much)
+            return
+        }
+        at += 1u64
+    }
+    if i == at { sheet_title(mut v, e, "built", "This game"); return }
+    at += 1u64
+    if i == at { plain_row(mut v, e, Words { key: "built", title: "Built", end: MADE_AT }) }
+    at += 1u64
+    if s.mouse {
+        if i == at { sheet_title(mut v, e, "mouse", "Dragging with the mouse", if s.kept.settings.drags { "Hold Shift to choose many." } else { "Drag with the right button to move the land." }); return }
+        at += 1u64
+        if i == at {
+            choices_row(mut v, e, "drags", [
+                Choice { key: "chooses", words: "Chooses", said: "Dragging with the mouse chooses", tap: .Set(.MouseDrags(false)) },
+                Choice { key: "moves", words: "Moves the land", said: "Dragging with the mouse moves the land", tap: .Set(.MouseDrags(true)) },
+            ], if s.kept.settings.drags { 1u64 } else { 0u64 })
+            return
+        }
+        at += 1u64
+        if i == at { sheet_title(mut v, e, "edges", "The mouse at the edge of the window"); return }
+        at += 1u64
+        if i == at {
+            choices_row(mut v, e, "edges", [
+                Choice { key: "moves", words: "Moves the land", said: "The mouse at the edge moves the land", tap: .Set(.StillEdges(false)) },
+                Choice { key: "nothing", words: "Does nothing", said: "The mouse at the edge does nothing", tap: .Set(.StillEdges(true)) },
+            ], if s.kept.settings.still_edges { 1u64 } else { 0u64 })
         }
     }
 }

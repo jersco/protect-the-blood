@@ -1,5 +1,6 @@
-/// What is under way in your town: a chip under the stores, and a list of what is being built, trained or marched
-/// when it is unfolded.
+/// All that is told under the stores in one slim line, and all of it with what is under way in one list to read
+/// later: nothing opens over the game by itself. Danger to the king first, then the town attacked, then what was
+/// lost, then who waits, then what is finished, then advice; during a fight in view nothing below an attack shows.
 namespace realm
 
 /// What a thing under way is: being built, a march, carts on the road, a threat, or the night that brings one.
@@ -45,12 +46,9 @@ fn App.making(s: App) -> Vec<Making> {
     }
     let w = s.world()
     let out = false
-    // Who comes for the town is told once: here, unless the card at the foot tells it.
-    let below = s.card_now() is .Night(t) && t.comes
     for k in 0..w.hordes.len() {
         let h = w.hordes[k]
         if h.town != me || h.mood != .Comes && h.mood != .Stalks { continue }
-        if below { out = true; continue }
         all.push(Making { name: if h.mood == .Stalks { "${horde_words(h.beast, h.many)}: an ambush" } else if h.fighting > 0u64 { "${horde_words(h.beast, h.many)} at your town" } else { "${horde_words(h.beast, h.many)} after ${s.prey_words(h)}" }, done: if h.fighting > 0u64 || h.mood == .Stalks { 0u64 } else { w.horde_there(s.play.land, k) }, kind: .Threat })
         out = true
     }
@@ -105,30 +103,539 @@ priv fn notice_width(mut v: ui.View<Msg>, e: vein.Env) -> f32 {
     if v.width() < 600.0 { wide - TOUCH - GAP } else { wide }
 }
 
-/// What is under way: one notice under the stores, or all of it as a list in the same place when it is unfolded. A
-/// warning for the king stands above it, until it is put away. `n` is what was said last, so that a notice on its way
-/// out says the same.
-fn App.notice_body(s: App, mut v: ui.View<Msg>, e: vein.Env, n: Noticed, shown: bool) {
-    let most = notice_width(mut v, e)
-    v.col("notices", ui.Box { w: .Fixed(most), gap: GAP }) { mut v =>
-        if n.hunted {
-            if s.told(.Hunt) { notice_line(mut v, e, "hunt", most, "An assassin has found your king", .Threat, s.moment(n.at), 0u64, .Fold(.Hunt)) }
-            else { framed(mut v, e, "hunted", "crown", "An assassin has found your king", "They are at his fire. Play the king yourself, or he fights alone.", .Fold(.Hunt)) { mut v =>
-                v.row("when", ui.Box { w: .Fill, align: .Center, gap: GAP }) { mut v =>
-                    vein.text(mut v, e, "name", "They strike in", .Subheadline, .Primary)
-                    vein.ticking(mut v, e, "left", .Down(s.moment(n.at)), .Subheadline, .Red)
+/// One thing told in the one slim line: its weight, its key (what puts it away and keeps it from being told twice),
+/// its words with less under them, how long still where it matters, and what a tap on it does. `stay` tellings do not
+/// leave by themselves; the rest go after `life` seconds of the wall clock.
+struct Tell { rank: u64, seq: u64, key: str, picture: str, shield: bool = false, words: str, detail: str = "", done: u64 = 0, tap: Msg, act: str = "", acts: Msg = .Close, stay: bool = false, life: f64 = 5.0, guide: Option<GuideStep> = .None }
+
+/// One entry of the list to read later: its picture, its words, how long still, where a tap goes, and its one key.
+struct ListRow { picture: str, shield: bool = false, words: str, done: u64 = 0, tap: Msg, act: str = "", acts: Msg = .Close }
+
+/// What the newest news since it was last put away sums to, things of one kind together, and the newest loss.
+struct FinScan {
+    built_n: u64 = 0, built_kind: rules.Kind = .House, built_at: u64 = 0
+    trained_words: str = "", trained_at: u64 = 0
+    made_words: str = "", made_at: u64 = 0, made_pic: str = "hammer", made_place: Option<(u64, u64)> = .None
+    spanned_words: str = "", spanned_at: u64 = 0, spanned_place: Option<(u64, u64)> = .None
+    ring_words: str = "", ring_at: u64 = 0, ring_place: Option<(u64, u64)> = .None
+    found_words: str = "", found_at: u64 = 0, found_place: Option<(u64, u64)> = .None
+    returned_words: str = "", returned_at: u64 = 0, returned_pic: str = "cart", returned_place: Option<(u64, u64)> = .None
+    lost_words: str = "", lost_at: u64 = 0, lost_pic: str = "horn", lost_place: Option<(u64, u64)> = .None
+}
+
+/// The picture of whoever waits at the gate.
+priv fn caller_picture(c: rules.Caller) -> str {
+    match c.wish {
+        .Tribute(_) => "horn"
+        .Trader(r, _) => res_name(r)
+        .Swords(u, _) => unit_picture(u)
+        .Wanderers(_) | .Bitten(_) => "folk"
+        .Hunter => "bow"
+        .Monk => "shrine"
+        .Feast => "drink"
+    }
+}
+
+/// The picture of a thing under way, for the list.
+priv fn making_picture(kind: MakingKind) -> str {
+    match kind { .Caller => "folk", .Build => "build", .March => "assassin", .Cart => "cart", .Threat => "", .Night => "horn" }
+}
+
+/// What is tapped and what is keyed for a tale of the wilds: where it happened, and arms up or down where it matters.
+priv fn App.night_go(s: App, t: NightTale) -> (Msg, str, Msg) {
+    let (tap, act, acts): (Msg, str, Msg) = (.Go(.Notice), "", .Close)
+    if t.look is .Some((tx, ty)) { tap = .Go(.Den(tx, ty)); act = "Look"; acts = .Go(.Den(tx, ty)) }
+    if t.id is .Some(id) {
+        tap = .Go(.Horde(id))
+        if s.world().beset(s.world().me) { let up = !s.town().roused; act = if up { "To arms" } else { "Stand down" }; acts = .Order(.Arms(up)) }
+        else if act == "" { act = "Look"; acts = .Go(.Horde(id)) }
+    }
+    (tap, act, acts)
+}
+
+/// The name of a guide step in a telling's key, and the step a name means.
+priv fn guide_name(k: GuideStep) -> str {
+    match k { .Camp => "Camp", .Mood => "Mood", .Share => "Share", .NoPlace => "NoPlace", .Food => "Food", .Pay => "Pay", .Room => "Room", .Quarry => "Quarry", .Barracks => "Barracks", .Soldiers => "Soldiers", .Wall => "Wall", .Hall => "Hall" }
+}
+
+priv fn guide_kind_of(name: str) -> Option<GuideStep> {
+    match name { "Camp" => .Some(.Camp), "Mood" => .Some(.Mood), "Share" => .Some(.Share), "NoPlace" => .Some(.NoPlace), "Food" => .Some(.Food), "Pay" => .Some(.Pay), "Room" => .Some(.Room), "Quarry" => .Some(.Quarry), "Barracks" => .Some(.Barracks), "Soldiers" => .Some(.Soldiers), "Wall" => .Some(.Wall), "Hall" => .Some(.Hall), _ => .None }
+}
+
+/// Whether a telling with this key was put away already: nothing is told twice.
+priv fn App.tell_gone(s: App, key: str) -> bool {
+    for k in s.answers.gave_up { if k == key { return true } }
+    false
+}
+
+priv fn key_part(key: str, i: u64) -> str {
+    let p = std.text.split(key, ":")
+    if i < p.len() { p[i].clone() } else { "" }
+}
+
+/// The last number in a telling's key: when it happened, in nearly every key.
+priv fn key_last_num(key: str) -> u64 {
+    let p = std.text.split(key, ":")
+    if p.len() == 0u64 { 0u64 } else { std.num.parse_u64(p[p.len() - 1u64].clone()) ?? 0u64 }
+}
+
+/// Remembers a guide step as shown: it is not told twice.
+priv fn App.note_guide_seen(mut s: App, g: GuideStep) {
+    if s.answers.guide_seen.contains(g) { return }
+    s.answers.guide_seen.push(g)
+    while s.answers.guide_seen.len() > 16u64 { let _ = (try s.answers.guide_seen.remove(0u64)).ok() }
+}
+
+/// A telling is put away: by its cross, a swipe up, or leaving by itself. What it also settles in the world differs by
+/// kind: a tale of the wilds and a battle are read, one at the gate waits quietly, news since is put away, and a guide
+/// step is not shown again.
+fn App.tell_forget(mut s: App, key: str) {
+    if !s.tell_gone(key.clone()) { s.answers.gave_up.push(key.clone()) }
+    while s.answers.gave_up.len() > 32u64 { let _ = (try s.answers.gave_up.remove(0u64)).ok() }
+    if key.starts_with("night:") {
+        let at = key_last_num(key.clone())
+        if at > s.kept.place.told { s.kept.place.told = at }
+        s.dirty = true
+    } else if key.starts_with("news:") {
+        let id = key_last_num(key.clone())
+        if id > s.kept.place.read { s.kept.place.read = id }
+        s.dirty = true
+    } else if key.starts_with("gate:") { s.later = key_last_num(key.clone()) }
+    else if key.starts_with("guide:") { if guide_kind_of(key_part(key.clone(), 1u64)) is .Some(g) { s.note_guide_seen(g) } }
+    else if key.starts_with("took:") { s.answers.took = .None }
+    else if key.starts_with("fin:") || key.starts_with("done:") || key.starts_with("lost:") {
+        let at = key_last_num(key.clone())
+        if at > s.heard { s.heard = at }
+    }
+}
+
+/// The newest news since it was last put away, summed by kind, and the newest of what was lost.
+priv fn App.scan_news(s: App) -> FinScan {
+    let out = FinScan {}
+    let w = s.world()
+    let (villagers, others) = (0u64, 0u64)
+    let (span_n, span_kind) = (0u64, rules.SpanKind.Bridge)
+    for n in w.news {
+        if n.town != w.me || n.at <= s.heard { continue }
+        match n.what {
+            .Built(kind) => { out.built_n += 1u64; out.built_kind = kind; out.built_at = n.at }
+            .Trained(unit) => { if unit == .Villager { villagers += 1u64 } else { others += 1u64 }; out.trained_at = n.at }
+            .Made(c, made) => { out.made_words = "${c.name()}: step $made is ready"; out.made_at = n.at; out.made_pic = craft_picture(c); out.made_place = s.notice_at(n.what) }
+            .Spanned(kind) => { span_n += 1u64; span_kind = kind; out.spanned_at = n.at; out.spanned_place = s.span_place() }
+            .Ring(k) => { out.ring_words = "You found ${rules.ring_name(k)}, a fairy ring."; out.ring_at = n.at; out.ring_place = .Some((w.rings[k].tx, w.rings[k].ty)) }
+            .FoundLair(_) | .FoundRing(_) | .FoundShrine(_) | .FoundTown(_) | .FoundOre(_, _) | .Explored => { out.found_words = s.scout_words(n.what); out.found_at = n.at; out.found_place = s.scout_place(n.what) }
+            .ScoutLost(_, _) => { out.lost_words = s.scout_words(n.what); out.lost_at = n.at; out.lost_pic = "scout"; out.lost_place = s.scout_place(n.what) }
+            .RunsLow(r, tx, ty) => { out.lost_words = runs_low_words(w.towns[w.me], r, tx, ty); out.lost_at = n.at; out.lost_pic = res_name(r); out.lost_place = if (tx, ty) == (0u64, 0u64) { .None } else { .Some((tx, ty)) } }
+            .Downed(who) => { out.lost_words = "Your ${hero_low(who)} fell in the field and was carried off."; out.lost_at = n.at; out.lost_pic = "horn"; out.lost_place = .Some(w.spot(.Town(w.me))) }
+            .Returned(soldiers, goods) => {
+                if soldiers + goods > 0u64 {
+                    out.returned_words = if soldiers == 0u64 { "Your carts are home with $goods goods" }
+                        else if goods == 0u64 { "${counted(soldiers, "soldier is", "soldiers are")} home" }
+                        else { "${counted(soldiers, "soldier is", "soldiers are")} home with $goods goods" }
+                    out.returned_at = n.at
+                    out.returned_pic = if goods > 0u64 { "cart" } else { "spearman" }
+                    out.returned_place = .Some(w.spot(.Town(w.me)))
                 }
-                key_row(mut v, e, "do", [Key { key: "meet", words: "Draw your sword", said: "Draw your sword", tap: .Roam(.Take(.King)), strong: true }])
-            } }
+            }
+            _ => {}
         }
-        if !n.on { return }
-        let all = if shown && s.told(.News) { s.making() } else { [] }
-        if all.len() > 1u64 { s.news_slab(mut v, e, all); return }
-        // Beside the frame meter, whose place the system gives it, and not under it.
+    }
+    if villagers + others > 0u64 {
+        out.trained_words = if others == 0u64 { counted(villagers, "new villager", "new villagers") }
+            else if villagers == 0u64 { "${counted(others, "more is", "more are")} trained" }
+            else { "${counted(villagers, "new villager", "new villagers")} and $others more trained" }
+    }
+    if span_n > 0u64 { out.spanned_words = if span_n == 1u64 { "${span_kind.name()} finished" } else { "$span_n ways finished" } }
+    out
+}
+
+/// The weightiest finished thing in the scan: when, its words, its picture, where it was, and its kind in a key.
+priv fn App.fin_best(s: App, scan: FinScan) -> (u64, str, str, Option<(u64, u64)>, str) {
+    let (at, words, pic, place, cat): (u64, str, str, Option<(u64, u64)>, str) = (0u64, "", "", .None, "")
+    if scan.built_at > at { at = scan.built_at; words = "${many(scan.built_kind, scan.built_n)} finished"; pic = kind_picture(scan.built_kind); place = s.notice_at(.Built(scan.built_kind)); cat = "built" }
+    if scan.trained_at > at { at = scan.trained_at; words = scan.trained_words.clone(); pic = "villager"; place = .Some(s.world().spot(.Town(s.world().me))); cat = "trained" }
+    if scan.made_at > at { at = scan.made_at; words = scan.made_words.clone(); pic = scan.made_pic.clone(); place = scan.made_place; cat = "made" }
+    if scan.spanned_at > at { at = scan.spanned_at; words = scan.spanned_words.clone(); pic = "build"; place = scan.spanned_place; cat = "spanned" }
+    if scan.ring_at > at { at = scan.ring_at; words = scan.ring_words.clone(); pic = "assassin"; place = scan.ring_place; cat = "ring" }
+    if scan.found_at > at { at = scan.found_at; words = scan.found_words.clone(); pic = "scout"; place = scan.found_place; cat = "found" }
+    if scan.returned_at > at { at = scan.returned_at; words = scan.returned_words.clone(); pic = scan.returned_pic.clone(); place = scan.returned_place; cat = "returned" }
+    (at, words, pic, place, cat)
+}
+
+/// Whether what happened while away stands as its own small card at the foot: once, on coming back after more than an
+/// hour, and only with no sheet open, so that it stands after an opening screen's Continue and not over it. Otherwise
+/// it is told in the slim line and read in the list.
+fn App.away_card_shows(s: App) -> bool { s.answers.away_once && s.has_news() && s.sheets.panel == .Closed }
+
+/// All that there is to tell now, weightiest first: a king hunted, the town attacked, what was lost, who waits, what
+/// was just taken down or begun, what is finished, and advice last. During a fight in view only danger and an attack
+/// show; the rest waits or is dropped. What was put away is left out.
+priv fn App.tell_candidates(s: App) -> Vec<Tell> {
+    let all: Vec<Tell> = []
+    let seq = 0u64
+    let w = s.world()
+    let me = w.me
+    if w.hunted(me) is .Some(at) {
+        seq += 1u64
+        all.push(Tell { rank: 0u64, seq, key: "hunt:$at", picture: "crown", words: "An assassin has found your king", detail: "They are at his fire.", done: at, tap: .Fold(.News), act: "Draw your sword", acts: .Roam(.Take(.King)), stay: true })
+    }
+    let makings = s.making()
+    let threatened = false
+    for m in makings {
+        if m.kind == .Threat && !threatened {
+            threatened = true
+            seq += 1u64
+            all.push(Tell { rank: 1u64, seq, key: "threat:${m.name}", picture: "", shield: true, words: m.name.clone(), done: m.done, tap: .Go(.Danger), stay: true })
+        }
+    }
+    let scan = s.scan_news()
+    let tale = s.night_tale()
+    if tale is .Some(t) && t.bad && t.comes && !threatened {
+        let (tap, act, acts) = s.night_go(t.clone())
+        seq += 1u64
+        all.push(Tell { rank: 1u64, seq, key: "night:${t.at}", picture: t.picture.clone(), words: t.title.clone(), detail: t.detail.clone(), tap, act, acts })
+    }
+    if s.unread() is .Some(id) {
+        if show.report_at(w, id) is .Some(k) {
+            let r = w.reports[k]
+            let attacked = r.defender == me && r.attacker != me
+            seq += 1u64
+            all.push(Tell { rank: if attacked { 1u64 } else { 4u64 }, seq, key: "news:$id", picture: "spearman", words: s.fight_title(r), detail: "${wait_words(w.now.saturating_sub(r.at) / s.play.speed())} ago", tap: .Watch(.On(id)), act: "Watch", acts: .Watch(.On(id)) })
+        }
+    }
+    if tale is .Some(t) && t.bad && !t.comes {
+        let (tap, act, acts) = s.night_go(t.clone())
+        seq += 1u64
+        all.push(Tell { rank: 2u64, seq, key: "night:${t.at}", picture: t.picture.clone(), words: t.title.clone(), detail: t.detail.clone(), tap, act, acts })
+    }
+    if scan.lost_at > 0u64 {
+        let tap: Msg = match scan.lost_place { .Some((tx, ty)) => .Go(.Tile(tx, ty)), .None => .Go(.Notice) }
+        seq += 1u64
+        all.push(Tell { rank: 2u64, seq, key: "lost:${scan.lost_at}", picture: scan.lost_pic.clone(), words: scan.lost_words.clone(), tap })
+    }
+    if s.answers.took is .Some(took) && took.born > 0.0 && s.system.now - took.born < 6.0 {
+        seq += 1u64
+        if took.wall.len() > 0u64 {
+            let first = took.wall[0u64]
+            let words = if took.wall.len() == 1u64 { "A piece of wall is being taken down." } else { "${took.wall.len()} pieces of wall are being taken down." }
+            all.push(Tell { rank: 2u64, seq, key: "took:${first.tx}:${first.ty}:${took.born.to_u64()}", picture: "wall", words, tap: .Go(.Tile(first.tx, first.ty)), act: "Undo", acts: .Back, life: 6.0 })
+        } else {
+            all.push(Tell { rank: 2u64, seq, key: "took:${took.at.0}:${took.at.1}:${took.born.to_u64()}", picture: kind_picture(took.kind), words: "The ${kind_low(took.kind)} is being taken down.", tap: .Go(.Tile(took.at.0, took.at.1)), act: "Undo", acts: .Back, life: 6.0 })
+        }
+    }
+    if s.at_the_gate() is .Some(c) {
+        seq += 1u64
+        all.push(Tell { rank: 3u64, seq, key: "gate:${c.id}", picture: caller_picture(c), words: caller_words(w, c), detail: "Tap to answer", done: c.until, tap: .Gate(c.id) })
+    }
+    if s.builds.stamped.len() > 0u64 {
+        let n = s.builds.stamped.len()
+        let last = s.builds.stamped[n - 1u64]
+        seq += 1u64
+        all.push(Tell { rank: 3u64, seq, key: "stamp:${s.builds.stamp_run}", picture: kind_picture(s.builds.stamp_kind), words: "${many(s.builds.stamp_kind, n)} begun", detail: if s.builds.note != "" { s.builds.note.clone() } else { "Your people are building." }, tap: .Go(.Tile(last.0, last.1)), act: "Undo", acts: .Board(.Undo) })
+    }
+    let town = s.town()
+    let done_told = false
+    if s.builds.done is .Some((tx, ty)) {
+        if w.building_at(me, tx, ty) is .Some(k) {
+            let b = w.towns[me].buildings[k]
+            if b.ready == 0u64 {
+                let kind = b.kind
+                let res = kind.works()
+                let workers = if res is .Some(r) { std.num.min<u64>(town.idle(), town.places_free(r)) } else { 0u64 }
+                if workers > 0u64 || w.now <= s.builds.done_at + TOLD_FOR * s.play.speed() {
+                    let n = 0u64
+                    for one in w.news { if one.town == me && one.at > s.heard && one.what is .Built(bk) && bk == kind { n += 1u64 } }
+                    seq += 1u64
+                    done_told = true
+                    all.push(Tell { rank: 4u64, seq, key: "done:$tx:$ty:${s.builds.done_at}", picture: kind_picture(kind), words: "${many(kind, std.num.max<u64>(n, 1u64))} finished", detail: if workers == 1u64 { "It has work for the villager who is free." } else if workers > 1u64 { "It has work for villagers who are free." } else { "" }, tap: .Go(.Tile(tx, ty)), act: if workers > 0u64 { "Workers" } else { "" }, acts: .Town(.Site(tx, ty)) })
+                }
+            }
+        }
+    }
+    if !done_told {
+        let (at, words, pic, place, cat) = s.fin_best(scan)
+        if at > 0u64 {
+            let tap: Msg = match place { .Some((tx, ty)) => .Go(.Tile(tx, ty)), .None => .Go(.Home) }
+            seq += 1u64
+            all.push(Tell { rank: 4u64, seq, key: "fin:$cat:$at", picture: pic, words, tap })
+        }
+    }
+    if s.has_news() && !s.away_card_shows() && !s.told(.Card) && s.sheets.panel == .Closed {
+        if s.kept.place.away is .Some(since) {
+            let lines = s.away_lines(since)
+            if lines.len() > 0u64 {
+                let (frank, fat, fwords) = (lines[0u64].rank, lines[0u64].at, lines[0u64].words.clone())
+                seq += 1u64
+                all.push(Tell { rank: if frank == 0u64 { 1u64 } else if frank <= 2u64 { 2u64 } else { 4u64 }, seq, key: "away:$since:$fat", picture: "horn", words: fwords, detail: "While you were away", tap: .Fold(.News) })
+            }
+        }
+    }
+    if tale is .Some(t) && !t.bad {
+        let (tap, act, acts) = s.night_go(t.clone())
+        seq += 1u64
+        all.push(Tell { rank: 4u64, seq, key: "night:${t.at}", picture: t.picture.clone(), words: t.title.clone(), detail: t.detail.clone(), tap, act, acts })
+    }
+    if s.guide_visible() && s.guide_now() is .Some(g) {
+        seq += 1u64
+        all.push(Tell { rank: 5u64, seq, key: "guide:${guide_name(g.kind)}", picture: g.picture.clone(), words: g.words.clone(), tap: g.tap.clone(), act: "Do not show this again", acts: .Hush, guide: .Some(g.kind) })
+    }
+    all.sort_by({ a, b => if a.rank < b.rank || a.rank == b.rank && a.seq < b.seq { std.Ordering.Less } else { std.Ordering.Greater } })
+    let out: Vec<Tell> = []
+    let blows = s.at_blows()
+    for t in all {
+        if s.tell_gone(t.key.clone()) { continue }
+        if blows && t.rank >= 2u64 { continue }
+        out.push(t.clone())
+    }
+    out
+}
+
+/// The telling that stands in the slim line now, weightiest first; an empty key where there is nothing to tell.
+priv fn App.tell_now(s: App) -> Tell {
+    let empty = Tell { rank: 99u64, seq: 0u64, key: "", picture: "", words: "", tap: .Close }
+    let all = s.tell_candidates()
+    if all.len() == 0u64 { return empty }
+    (try all.remove(0u64)).ok() ?? empty
+}
+
+/// Each step of the world, what stands in the slim line is noted: when it came, when it leaves by itself, a guide step
+/// shown once is remembered once it is done with, the dot of the stores is cleared when the list is opened, and what
+/// was away is read when the list that held it is closed.
+fn App.tell_note(mut s: App, wall: f64) {
+    let open = s.told(.News)
+    if open && !s.answers.list_open {
+        s.answers.dot_world = s.world().now
+        if s.world().hunted(s.world().me) is .Some(at) { s.answers.dot_strike = at }
+        s.answers.list_had_away = s.has_news()
+    }
+    if !open && s.answers.list_open && s.answers.list_had_away {
+        if s.kept.place.away is .Some(_) { s.kept.place.away = .None; s.dirty = true }
+        s.answers.list_had_away = false
+    }
+    s.answers.list_open = open
+    if s.has_news() {
+        if s.kept.place.away is .Some(since) && s.world().now.saturating_sub(since) / s.play.speed() > 3600u64 { s.answers.away_once = true }
+    } else { s.answers.away_once = false }
+    if s.answers.took is .Some(took) && wall - took.born > 6.0 { s.answers.took = .None }
+    let cur = s.tell_now()
+    if cur.key != s.answers.tell_key {
+        if s.answers.tell_guide is .Some(g) { s.note_guide_seen(g) }
+        s.answers.tell_key = cur.key.clone()
+        s.answers.tell_born = if cur.key == "" { 0.0 } else { wall }
+        s.answers.tell_guide = cur.guide
+        return
+    }
+    if cur.key != "" && !cur.stay && wall - s.answers.tell_born >= cur.life {
+        s.tell_forget(cur.key.clone())
+        s.answers.tell_key = ""
+        s.answers.tell_born = 0.0
+        s.answers.tell_guide = .None
+    }
+}
+
+/// Whether something new waits for an answer: the small dot on the arrow in the bar of the stores. Opening the list
+/// clears it; what waits stays in the list until it is answered or goes by itself.
+fn App.waiting_dot(s: App) -> bool {
+    let w = s.world()
+    if w.hunted(w.me) is .Some(at) && s.answers.dot_strike != at { return true }
+    if w.now <= s.answers.dot_world { return false }
+    if s.at_the_gate() is .Some(c) && c.at > s.answers.dot_world { return true }
+    if s.night_tale() is .Some(t) && t.bad && t.at > s.answers.dot_world { return true }
+    if s.has_news() {
+        if s.kept.place.away is .Some(since) && since >= s.answers.dot_world { return true }
+    }
+    for r in w.reports {
+        if (r.attacker == w.me || r.defender == w.me) && r.id > s.kept.place.read && r.at > s.answers.dot_world && r.at + 3u64 * TOLD_FOR * s.play.speed() >= w.now { return true }
+    }
+    false
+}
+
+/// The one slim line under the stores: its picture, one plain sentence in at most two lines, how long still where it
+/// matters, its one key where it has one, the arrow to all that is happening, and the cross that puts it away.
+priv fn App.tell_line(s: App, mut v: ui.View<Msg>, e: vein.Env, t: Tell, more_n: u64) {
+    let most = notice_width(mut v, e)
+    // Beside the frame meter, whose place the system gives it, and not under it.
+    let aside = if s.kept.settings.meter { 176.0 } else { 0.0 }
+    let wide = most - aside
+    let font = e.font(.Subheadline).shrinks(0.8)
+    let extra = (if t.done > 0u64 { 54.0 + GAP } else { 0.0 }) + (if t.act != "" { 104.0 + GAP } else { 0.0 }) + (if more_n > 0u64 { TOUCH + GAP } else { 0.0 }) + TOUCH + 3.0 * GAP
+    let room = wide - 2.0 * EDGE - 22.0 - GAP - extra
+    let long = v.measure_text(t.words.clone(), font) > std.num.max<f32>(room, 40.0)
+    let show_detail = t.detail != "" && !long
+    let high = if long || show_detail { 56.0 } else { TOUCH }
+    v.row("under", ui.Box { w: .Fill, pad: ui.Insets { left: aside, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("tell", ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center }) { mut v =>
+            v.painted(ui.Painted { painter: KEY, index: if t.shield { 2u64 } else { 1u64 } })
+            vein.pressable(mut v, e, "line", "${t.words} ${t.detail}", ui.Box { w: .Fill, h: .Fill }, t.tap.clone()) { mut v, _down =>
+                v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: GAP, pad: ui.Insets { left: EDGE, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    if t.shield { v.col("icon", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0) }) { mut v => v.painted(ui.Painted { painter: SHIELD, index: 1u64 }) } }
+                    else { icon(mut v, "icon", t.picture.clone(), 22.0) }
+                    v.col("words", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                        v.text_box("said", t.words.clone(), .Fill, .Hug, v.style(ui.Style { font: font, color: .Some(e.color(.Primary)) }), if long { 2u64 } else { 1u64 })
+                        if show_detail { v.text_box("detail", t.detail.clone(), .Fill, .Hug, v.style(ui.Style { font: e.font(SMALL), color: .Some(e.color(.Secondary)) }), 1u64) }
+                    }
+                    if t.done > 0u64 { vein.ticking(mut v, e, "left", .Down(s.moment(t.done)), .Subheadline, if t.shield { .Primary } else { .Secondary }) }
+                }
+            }
+            if t.act != "" {
+                v.spacer("before", .Fixed(GAP), .Fixed(1.0))
+                card_key(mut v, e, Key { key: "act", words: t.act.clone(), said: t.act.clone(), tap: t.acts.clone(), strong: true, grow: false })
+            }
+            if more_n > 0u64 {
+                v.spacer("by", .Fixed(GAP), .Fixed(1.0))
+                key_press(mut v, e, "more", "Show all that is happening", ui.Box { w: .Fixed(TOUCH), h: .Fixed(high) }, .Fold(.News), KeyLook { index: 1u64 }) { mut v =>
+                    v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "n", "+$more_n", .Subheadline, .Primary, 0.75) }
+                }
+            }
+            v.spacer("by2", .Fixed(GAP), .Fixed(1.0))
+            close_key(mut v, e, .HideTell(t.key.clone()))
+            v.spacer("end", .Fixed(TIGHT), .Fixed(1.0))
+        }
+    }
+}
+
+/// All that was told and all that is under way together, weightiest first, each with its place and its key.
+priv fn App.tell_entries(s: App) -> Vec<ListRow> {
+    let rows: Vec<ListRow> = []
+    let w = s.world()
+    let me = w.me
+    if w.hunted(me) is .Some(at) {
+        rows.push(ListRow { picture: "", shield: true, words: "An assassin has found your king", done: at, tap: .Roam(.Take(.King)), act: "Draw your sword", acts: .Roam(.Take(.King)) })
+    }
+    let makings = s.making()
+    for m in makings {
+        if m.kind == .Threat {
+            rows.push(ListRow { picture: "", shield: true, words: m.name.clone(), done: m.done, tap: .Go(.Danger) })
+        }
+    }
+    let tale = s.night_tale()
+    if tale is .Some(t) && t.bad && !t.comes {
+        let (tap, act, acts) = s.night_go(t.clone())
+        rows.push(ListRow { picture: t.picture.clone(), words: "${t.title} ${t.detail}", tap, act, acts })
+    }
+    let scan = s.scan_news()
+    if scan.lost_at > 0u64 {
+        let tap: Msg = match scan.lost_place { .Some((tx, ty)) => .Go(.Tile(tx, ty)), .None => .Go(.Notice) }
+        rows.push(ListRow { picture: scan.lost_pic.clone(), words: scan.lost_words.clone(), tap })
+    }
+    if s.at_the_gate() is .Some(c) {
+        rows.push(ListRow { picture: caller_picture(c), words: caller_words(w, c), done: c.until, tap: .Go(.Gate), act: "Answer", acts: .Gate(c.id) })
+    }
+    for i in 0..w.reports.len() {
+        let r = w.reports[w.reports.len() - 1u64 - i]
+        if r.id > s.kept.place.read && r.at + 3u64 * TOLD_FOR * s.play.speed() >= w.now && (r.attacker == me || r.defender == me) {
+            rows.push(ListRow { picture: "spearman", words: "${s.fight_title(r)}, ${wait_words(w.now.saturating_sub(r.at) / s.play.speed())} ago", tap: .Watch(.On(r.id)), act: "Watch", acts: .Watch(.On(r.id)) })
+        }
+    }
+    if s.has_news() {
+        if s.kept.place.away is .Some(since) {
+            for line in s.away_lines(since) {
+                rows.push(ListRow { picture: "horn", words: line.words.clone(), tap: line.go.clone() })
+            }
+        }
+    }
+    let town = s.town()
+    let done_row = false
+    if s.builds.done is .Some((tx, ty)) {
+        if w.building_at(me, tx, ty) is .Some(k) {
+            let b = w.towns[me].buildings[k]
+            if b.ready == 0u64 {
+                let kind = b.kind
+                let res = kind.works()
+                let workers = if res is .Some(r) { std.num.min<u64>(town.idle(), town.places_free(r)) } else { 0u64 }
+                if workers > 0u64 || w.now <= s.builds.done_at + TOLD_FOR * s.play.speed() {
+                    let n = 0u64
+                    for one in w.news { if one.town == me && one.at > s.heard && one.what is .Built(bk) && bk == kind { n += 1u64 } }
+                    done_row = true
+                    rows.push(ListRow { picture: kind_picture(kind), words: "${many(kind, std.num.max<u64>(n, 1u64))} finished", tap: .Go(.Tile(tx, ty)), act: if workers > 0u64 { "Workers" } else { "" }, acts: .Town(.Site(tx, ty)) })
+                }
+            }
+        }
+    }
+    if !done_row {
+        let (at, words, pic, place, cat) = s.fin_best(scan)
+        if at > 0u64 {
+            let tap: Msg = match place { .Some((tx, ty)) => .Go(.Tile(tx, ty)), .None => .Go(.Home) }
+            rows.push(ListRow { picture: pic, words, tap })
+            if cat != "trained" && scan.trained_at > 0u64 {
+                rows.push(ListRow { picture: "villager", words: scan.trained_words.clone(), tap: .Go(.Home) })
+            }
+        }
+    }
+    if tale is .Some(t) && !t.bad {
+        let (tap, act, acts) = s.night_go(t.clone())
+        rows.push(ListRow { picture: t.picture.clone(), words: "${t.title} ${t.detail}", tap, act, acts })
+    }
+    for m in makings {
+        if m.kind == .Threat || m.kind == .Caller { continue }
+        rows.push(ListRow { picture: making_picture(m.kind), words: m.name.clone(), done: m.done, tap: .Go(.Home) })
+    }
+    rows
+}
+
+/// The list to read later, opened by the player: what was told and what is under way together, nine at most.
+priv fn App.tell_list(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let most = notice_width(mut v, e)
+    let rows = s.tell_entries()
+    v.col("wrap", ui.Box { w: .Fixed(most) }) { mut v =>
+        framed(mut v, e, "list", "", "What is happening", "", .Fold(.News)) { mut v =>
+            if rows.len() == 0u64 { vein.text(mut v, e, "none", "Nothing is happening just now.", .Subheadline, .Secondary) }
+            for i in 0..std.num.min<u64>(rows.len(), 9u64) {
+                let row = rows[i]
+                v.row("row$i", ui.Box { w: .Fill, align: .Center, gap: GAP }) { mut v =>
+                    vein.pressable(mut v, e, "go", row.words.clone(), ui.Box { w: .Fill, min_h: LINE_H }, row.tap.clone()) { mut v, _down =>
+                        v.row("in", ui.Box { w: .Fill, min_h: LINE_H, align: .Center, gap: GAP }) { mut v =>
+                            if row.shield { v.col("icon", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0) }) { mut v => v.painted(ui.Painted { painter: SHIELD, index: 1u64 }) } }
+                            else { icon(mut v, "icon", row.picture.clone(), 22.0) }
+                            v.text_box("name", row.words.clone(), .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(if row.shield { .Red } else { .Primary })) }), 3u64)
+                            if row.done > 0u64 { vein.ticking(mut v, e, "left", .Down(s.moment(row.done)), .Subheadline, .Secondary) }
+                        }
+                    }
+                    if row.act != "" { card_key(mut v, e, Key { key: "act", words: row.act.clone(), said: row.act.clone(), tap: row.acts.clone(), strong: true, grow: false }) }
+                }
+            }
+            if rows.len() > 9u64 { vein.text(mut v, e, "more", "and ${rows.len() - 9u64} more", .Caption, .Secondary) }
+        }
+    }
+}
+
+/// The slot under the stores: the list when the player opened it, else the one slim line, else what is under way
+/// first. A swipe up or the cross puts the line away; it also leaves by itself.
+fn App.tell_slot(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    if s.told(.News) {
+        edge_slot_up(mut v, e, "news_in", true, .Some(.Fold(.News))) { mut v => s.tell_list(mut v, e) }
+        return
+    }
+    if s.hand.placing is .Some(_) || s.hand.fencing is .Some(_) {
+        // While something is placed or drawn the line leaves cleanly, as the notice did.
+        let t = s.tell_now()
+        if t.key != "" && t.rank <= 1u64 {
+            edge_slot_up(mut v, e, "tell_in", true, .Some(.HideTell(t.key.clone()))) { mut v => s.tell_line(mut v, e, t, 0u64) }
+        }
+        return
+    }
+    let t = s.tell_now()
+    if t.key != "" {
+        let fresh = t.key != s.answers.tell_key
+        let shown = fresh || t.stay || s.system.now - s.answers.tell_born < t.life
+        let more_n = 0u64
+        if shown {
+            more_n = s.tell_candidates().len() - 1u64
+            if s.making().len() > 0u64 { more_n += 1u64 }
+        }
+        edge_slot_up(mut v, e, "tell_in", shown, .Some(.HideTell(t.key.clone()))) { mut v => s.tell_line(mut v, e, t, more_n) }
+        return
+    }
+    let all = s.making()
+    if all.len() > 0u64 {
+        let f = all[0u64]
+        let (fname, fkind, fdone, more) = (f.name.clone(), f.kind, f.done, all.len() - 1u64)
         let aside = if s.kept.settings.meter { 176.0 } else { 0.0 }
-        let tap: Msg = if n.threat { .Go(.Danger) } else if n.kind == .Caller { .Go(.Gate) } else if n.more > 0u64 { .Fold(.News) } else { .Go(.Home) }
-        v.row("under", ui.Box { w: .Fill, pad: ui.Insets { left: aside, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            notice_line(mut v, e, "news", most - aside, n.name.clone(), n.kind, if n.done > 0u64 { s.moment(n.done) } else { 0.0 }, n.more, tap)
+        let tap: Msg = if fkind == .Threat { .Go(.Danger) } else if fkind == .Caller { .Go(.Gate) } else if more > 0u64 { .Fold(.News) } else { .Go(.Home) }
+        edge_slot_up(mut v, e, "tell_in", true, .None) { mut v =>
+            v.row("under", ui.Box { w: .Fill, pad: ui.Insets { left: aside, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                notice_line(mut v, e, "news", notice_width(mut v, e) - aside, fname.clone(), fkind, if fdone > 0u64 { s.moment(fdone) } else { 0.0 }, more, tap.clone())
+            }
         }
     }
 }
@@ -156,21 +663,6 @@ priv fn notice_line(mut v: ui.View<Msg>, e: vein.Env, key: str, most: f32, name:
                 v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "n", "+$more", .Subheadline, .Primary, 0.75) }
             }
         }
-    }
-}
-
-/// All that is under way: up to six lines with a picture, all the words and the time, and how many more there are.
-priv fn App.news_slab(s: App, mut v: ui.View<Msg>, e: vein.Env, all: Vec<Making>) {
-    framed(mut v, e, "list", "", "Under way", "", .Fold(.News)) { mut v =>
-        for i in 0..std.num.min<u64>(all.len(), 6u64) {
-            let one = all[i]
-            v.row("made$i", ui.Box { w: .Fill, min_h: LINE_H, align: .Center, gap: GAP }) { mut v =>
-                notice_icon(mut v, one.kind, 22.0)
-                v.text_box("name", one.name.clone(), .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(if one.kind == .Threat { .Red } else { .Primary })) }), 3u64)
-                if one.done > 0u64 { vein.ticking(mut v, e, "left", .Down(s.moment(one.done)), .Subheadline, .Secondary) }
-            }
-        }
-        if all.len() > 6u64 { vein.text(mut v, e, "more", "and ${all.len() - 6u64} more", .Caption, .Secondary) }
     }
 }
 

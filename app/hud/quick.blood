@@ -78,29 +78,6 @@ fn App.saw_done(mut s: App, before: Vec<show.Snapshot>) {
     }
 }
 
-/// The notice of a building just finished: a farm, camp, quarry or smelter leads to where its workers are chosen.
-fn App.done_notice(s: App, mut v: ui.View<Msg>, e: vein.Env) -> bool {
-    let .Some((tx, ty)) = s.builds.done else { return false }
-    let town = s.town()
-    let w = s.world()
-    let .Some(k) = w.building_at(w.me, tx, ty) else { return false }
-    let b = w.towns[w.me].buildings[k]
-    if b.ready > 0u64 { return false }
-    let kind = b.kind
-    let res = kind.works()
-    let n = if res is .Some(r) { std.num.min<u64>(town.idle(), town.places_free(r)) } else { 0u64 }
-    // With nobody to send there it is only good news, and good news is short.
-    if n == 0u64 && s.world().now > s.builds.done_at + TOLD_FOR * s.play.speed() { return false }
-    let line = Telling { key: "done", picture: kind_picture(kind), words: "${kind_name(kind)} finished", go: .Some(.Go(.Tile(tx, ty))) }
-    if res is .Some(r) && n > 0u64 {
-        line.act = "Workers"
-        line.acts = .Town(.Site(tx, ty))
-        line.detail = if n == 1u64 { "It has work for the villager who is free." } else { "It has work for villagers who are free." }
-    }
-    tell_line(mut v, e, line)
-    true
-}
-
 /// A short tick for each new building begun.
 fn App.feel_begun(s: App, mut v: ui.View<Msg>) {
     let seen = v.kept("begun", 1u64)
@@ -306,23 +283,23 @@ fn App.group_chips(s: App, mut v: ui.View<Msg>, e: vein.Env) {
 }
 
 /// Keys on a computer for the map: B opens Build, digits 1 to 9 choose and save groups, `.` those at the fire,
-/// H the hall, Space the last notice with a place, Escape lets go, and Delete asks about taking a building down.
+/// H the hall, Space the last notice with a place, Escape lets go, and Delete takes a building down at once.
 /// They wait while a sheet is open or something is being placed, and the camera's keys are left to it.
 fn App.quick_keys(s: App, mut v: ui.View<Msg>) {
-    if s.hand.asking is .Some(_) { return }
     // The same key opens what can be built and puts it away.
     if s.sheets.panel == .Closed || s.sheets.panel == .Build { v.key(.Char { ch: 98u32 }, ui.Mods {}, .Open(if s.sheets.panel == .Build { .Closed } else { .Build })) }
     if s.hand.placing is .None && s.hand.fencing is .None && s.sheets.panel == .Closed {
         // What is unfolded or lies open goes one after the other, the last thing told at the end. The tools that lie on the
         // land hear Escape themselves.
-        if s.told(.News) { v.key(.Escape, ui.Mods {}, .Fold(.News)) }
+        if s.told(.Rail) { v.key(.Escape, ui.Mods {}, .Fold(.Rail)) }
+        else if s.told(.News) { v.key(.Escape, ui.Mods {}, .Fold(.News)) }
         else if s.hand.chosen.len() > 0u64 && s.hand.picked is .Some(_) { v.key(.Escape, ui.Mods {}, .LetGo) }
         else {
             let card = s.card_now()
             let own = match card { .Clearing(_) | .Crossing(_, _) | .Chosen(_, _) => true, .Section(_) => s.hand.stretched is .Some(_), _ => false }
             if !own && card.way_out() is .Some(out) { v.key(.Escape, ui.Mods {}, out) }
         }
-        if s.hand.picked is .Some(p) && chosen_site(s, p) is .Some((tx, ty)) { v.key(.Delete, ui.Mods {}, .Board(.Ask(tx, ty))) }
+        if s.hand.picked is .Some(p) && chosen_site(s, p) is .Some((tx, ty)) { v.key(.Delete, ui.Mods {}, .Board(.Down(tx, ty))) }
         for i in 0..9u64 {
             let ch = 49u32 + i.to_u32()
             let n = i + 1u64
@@ -332,24 +309,51 @@ fn App.quick_keys(s: App, mut v: ui.View<Msg>) {
         }
         v.key(.Char { ch: 46u32 }, ui.Mods {}, .Fireside)
         v.key(.Char { ch: 104u32 }, ui.Mods {}, .Go(.Home))
-        if !s.play.with_friends() { v.key(.Char { ch: 112u32 }, ui.Mods {}, .Pause(!s.play.paused)) }
+        v.key(.Char { ch: 112u32 }, ui.Mods {}, .Pause(!s.play.paused))
         v.key(.Space, ui.Mods {}, .Go(.Notice))
         v.key(.F { n: 1u8 }, ui.Mods {}, .Fireside)
         v.key(.Backspace, ui.Mods {}, .Go(.Home))
     }
 }
 
-/// Asks before a building of yours is taken down.
-fn App.ask_alert(s: App, mut v: ui.View<Msg>, e: vein.Env) {
-    let title = "Take it down?"
-    let detail = "You cannot undo this."
-    if s.hand.asking is .Some((tx, ty)) {
-        let w = s.world()
-        if w.building_at(w.me, tx, ty) is .Some(k) {
-            let b = w.towns[w.me].buildings[k]
-            if b.ready > 0u64 { title = "Stop building the ${kind_low(b.kind)}?"; detail = "The work stops, and the building site is cleared away." }
-            else { title = "Take down the ${kind_low(b.kind)}?"; detail = "You get ${cost_words(rules.building_price(b.kind, 1u64).quarters(rules.TORN))} back." }
+/// How the building at a tile is turned, before it is taken down.
+fn App.turn_at(s: App, tx: u64, ty: u64) -> u64 {
+    let w = s.world()
+    if w.building_at(w.me, tx, ty) is .Some(k) { return w.towns[w.me].buildings[k].turn }
+    0u64
+}
+
+/// What was just taken down, remembered for the Undo in the slim line.
+fn App.note_took(mut s: App, kind: rules.Kind, tx: u64, ty: u64, turn: u64, wall: f64) {
+    s.answers.took = .Some(Taken { kind, at: (tx, ty), turn, born: wall })
+}
+
+/// The pieces of a part of wall about to be taken down, remembered for Undo.
+fn App.note_took_wall(mut s: App, c: Section) {
+    let t = s.town().drawn(s.play.land)
+    let line = rules.Fence { what: .Wall, stone: false, x0: c.from.0, y0: c.from.1, x1: c.to.0, y1: c.to.1 }
+    let bits: Vec<WallBit> = []
+    for (x, y) in line.tiles() {
+        if t.piece_at(x, y) is .Some(i) {
+            let p = t.pieces[i]
+            bits.push(WallBit { tx: x, ty: y, what: if p.gate { .Gate } else { .Wall }, stone: p.stone })
         }
     }
-    vein.alert(mut v, e, "takedown", s.hand.asking is .Some(_), title, detail, [vein.Action { words: "Cancel", role: .Cancel }, vein.Action { words: "Take down", role: .Destructive }], { i => .Board(.Answer(i == 1u64)) })
+    if bits.len() > 0u64 { s.answers.took = .Some(Taken { at: (c.from.0, c.from.1), wall: bits, born: s.system.now }) }
+}
+
+/// Undo, just after taking down: the thing is put back where and as it was, and your people build it again. A
+/// building taken back before it was finished comes back whole in goods, as the rules give all back then.
+fn App.put_back(mut s: App) {
+    let took_opt: Option<Taken> = std.mem.replace(mut s.answers.took, .None)
+    let .Some(took) = took_opt else { return }
+    if took.wall.len() > 0u64 {
+        for bit in took.wall {
+            let _ = s.give(.Fence(rules.Fence { what: bit.what, stone: bit.stone, x0: bit.tx, y0: bit.ty, x1: bit.tx, y1: bit.ty }))
+        }
+        return
+    }
+    if s.give(.Build(took.kind, took.at.0, took.at.1)) {
+        if took.turn > 0u64 { let _ = s.give(.Turn(took.at.0, took.at.1, took.turn)) }
+    }
 }

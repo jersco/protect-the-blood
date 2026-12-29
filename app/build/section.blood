@@ -3,9 +3,9 @@
 namespace realm
 
 /// Its first and its last tile, the one that was tapped, and how far it is pulled. `edge` while the finger is further off
-/// than the wall may go, `asks` while the player is asked whether to take it down.
+/// than the wall may go.
 @derive(Copy)
-pub struct Section { pub from: (u64, u64), pub to: (u64, u64), pub here: (u64, u64), pub by: (i64, i64) = NOT_PULLED, pub edge: bool = false, pub asks: bool = false }
+pub struct Section { pub from: (u64, u64), pub to: (u64, u64), pub here: (u64, u64), pub by: (i64, i64) = NOT_PULLED, pub edge: bool = false }
 
 pub enum SectionMsg {
     /// From this tile to that one: a peg was moved.
@@ -17,8 +17,8 @@ pub enum SectionMsg {
     Rebuild
     /// Back where it stands, still in hand.
     Still
-    /// Whether to take it down is asked.
-    Ask
+    /// Takes it down at once: the slim line says so, and Undo puts it back.
+    Down
     Do(rules.Order)
     LetGo
 }
@@ -112,17 +112,17 @@ fn App.on_section(mut s: App, what: SectionMsg) {
             }
             // What was tapped stays within it.
             next.here = (std.num.clamp<u64>(c.here.0, next.from.0, next.to.0), std.num.clamp<u64>(c.here.1, next.from.1, next.to.1))
-            s.hand.section = .Some(Section { asks: false, ..next })
+            s.hand.section = .Some(next)
         }
         .Whole => {
             let t = s.town().drawn(s.play.land)
             let upright = if c.one() { runs_upright(t, c.here.0, c.here.1) } else { c.upright() }
-            s.hand.section = .Some(Section { from: straight(t, c.here, upright, false, true), to: straight(t, c.here, upright, true, true), asks: false, ..c })
+            s.hand.section = .Some(Section { from: straight(t, c.here, upright, false, true), to: straight(t, c.here, upright, true, true), ..c })
         }
         .Pull(dx, dy) => {
             let w = s.world()
             let (room, _) = w.wall_room(s.play.land, w.me)
-            let next = s.held_in(Section { by: (dx, dy), asks: false, ..c }, room)
+            let next = s.held_in(Section { by: (dx, dy), ..c }, room)
             if next.by == c.by && next.edge == c.edge { return }
             let plan: Option<rules.Stretched> = if next.pulled() { .Some(w.stretch_of(s.play.land, w.me, next.stretch())) } else { .None }
             s.hand.section = .Some(next)
@@ -137,7 +137,7 @@ fn App.on_section(mut s: App, what: SectionMsg) {
             }
         }
         .Still => { s.hand.section = .Some(Section { by: (0i64, 0i64), edge: false, ..c }); s.hand.stretched = .None }
-        .Ask => s.hand.section = .Some(Section { asks: !c.asks, ..c })
+        .Down => { s.note_took_wall(c); s.on_section(.Do(.Fence(c.line(.Nothing, false)))) }
         .Do(order) => if s.give(order) {
             // What is made stronger or whole stays in hand.
             if !(order is .Fence(f) && (f.what == .Wall || f.what == .Mend) || order is .Stairs(_, _) || order is .NoStairs(_, _)) { s.hand.section = .None }
@@ -250,10 +250,10 @@ fn App.section_layers(s: App, c: Section, mut layers: Vec<life.Layer>) {
         for (tx, ty) in c.tiles() {
             let .Some(i) = drawn.piece_at(tx, ty) else { continue }
             let p = drawn.pieces[i]
-            lit_tile(mut plates, map, tx, ty, if c.asks { show.faded(show.NO, 0.8) } else { GOLD }, false)
+            lit_tile(mut plates, map, tx, ty, GOLD, false)
             if p.down { continue }
             let (x, y) = map.place(tx.to_f32(), ty.to_f32())
-            pieces.push(life.Sprite { cut: show.wall_cut(show.sort_of(t, on, tx, ty, p.gate, p.stone && !p.old)), x, y, tint: if c.asks { show.faded(show.NO, 0.62) } else { ui.Color { r: 1.0, g: 0.88, b: 0.52, a: 0.62 } } })
+            pieces.push(life.Sprite { cut: show.wall_cut(show.sort_of(t, on, tx, ty, p.gate, p.stone && !p.old)), x, y, tint: ui.Color { r: 1.0, g: 0.88, b: 0.52, a: 0.62 } })
         }
     }
     layers.push(life.Layer { sheet: show.board_sheet(), world: s.on_ground(move plates), lit: false })
@@ -339,16 +339,6 @@ fn App.section_card(s: App, mut v: ui.View<Msg>, e: vein.Env, c: Section) {
     }
     let corner = c.one() && t.is_corner(c.here.0, c.here.1)
     let name = if corner { "Corner of the wall" } else if gates == many { "Gate" } else if wood == 0u64 { "Stone wall" } else if wood == many { "Palisade" } else { "Wall of wood and stone" }
-    let down = c.line(.Nothing, false)
-    let gone = w.line_of(land, w.me, down)
-    if c.asks {
-        let back = cost_words(gone.back)
-        let warn = if s.town().guarded() > 0u64 { " Raiders can then walk into your town." } else { "" }
-        framed(mut v, e, "section", "wall", "Take down ${pieces_words(many)}?", "${if back == "" { "You get nothing back." } else { "You get $back back." }}$warn", let_go) { mut v =>
-            key_row(mut v, e, "do", [Key { key: "keep", words: "Keep it", said: "Keep it", tap: .Section(.Ask) }, Key { key: "down", words: "Take down", said: "Take down", tap: .Section(.Do(.Fence(down))), strong: true }])
-        }
-        return
-    }
     let health = 100u64 - hurt * 100u64 / std.num.max<u64>(whole, 1u64)
     let state = if open > 0u64 { "${pieces_words(open)} of it ${if open == 1u64 { "is" } else { "are" }} still being built." } else if hurt == 0u64 { "It is undamaged." } else { "It is damaged, and ${std.num.min<u64>(health, 99u64)}% of it stands." }
     let detail = "You chose ${pieces_words(many)}. $state Drag it to move it."
@@ -378,7 +368,7 @@ fn App.section_card(s: App, mut v: ui.View<Msg>, e: vein.Env, c: Section) {
     if c.edge { costs = s.no_further() }
     framed(mut v, e, "section", "wall", name, if costs == "" { detail } else { "$detail\n$costs" }, let_go) { mut v =>
         if tiles.len() > 0u64 { tile_row(mut v, e, "tiles", tiles) }
-        let keys: Vec<Key> = [Key { key: "down", words: "Remove", said: "Take it down for half its price", tap: .Section(.Ask) }]
+        let keys: Vec<Key> = [Key { key: "down", words: "Remove", said: "Take it down at once; Undo puts it back", tap: .Section(.Down) }]
         if !corner { keys.push(Key { key: "whole", words: "Whole side", said: "Choose the whole side", tap: .Section(.Whole) }) }
         key_row(mut v, e, "do", keys)
     }

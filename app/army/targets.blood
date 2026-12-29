@@ -249,6 +249,47 @@ priv fn App.ring_goal(s: App, goal: rules.Goal) -> (rules.Goal, bool) {
     }
 }
 
+/// Whether this drawn man is up on a wall: high over the ground, or standing on a tile of the wall.
+priv fn man_up(s: App, m: show.Man, town: u64) -> bool {
+    if m.lift > 8.0 { return true }
+    if s.map.frame.tile(m.x, m.y) is .Some((x, y)) && s.world().wall_part_at(town, x, y) is .Some(_) { return true }
+    false
+}
+
+/// The kinds, with how many drawn men of each are marked of a company: all its men, or only those up on the wall.
+priv fn marked_kinds(s: App, men: show.Files, town: u64, group: u64, up_only: bool) -> Vec<(rules.Unit, u64)> {
+    let out: Vec<(rules.Unit, u64)> = []
+    for m in men.men {
+        if m.town != town || m.group != group || (m.x == 0.0 && m.y == 0.0) { continue }
+        if up_only && !man_up(s, m.clone(), town) { continue }
+        let had = false
+        for k in 0..out.len() { if out[k].0 == m.unit { out[k].1 += 1u64; had = true; break } }
+        if !had { out.push((m.unit, 1u64)) }
+    }
+    out.sort_by({ a, b => b.1.cmp(a.1) })
+    out
+}
+
+/// "12 archers and 16 swordsmen", biggest first, at most three kinds named.
+priv fn kinds_words(kinds: Vec<(rules.Unit, u64)>) -> str {
+    let shown = std.num.min<u64>(kinds.len(), 3u64)
+    let words = ""
+    for k in 0..shown {
+        let part = "${kinds[k].1} ${units_low(kinds[k].0, kinds[k].1)}"
+        if k == 0u64 { words = part }
+        else if k + 1u64 == shown && kinds.len() <= 3u64 { words = "$words and $part" }
+        else { words = "$words, $part" }
+    }
+    if kinds.len() > 3u64 { words = "$words and more" }
+    words
+}
+
+/// The walk of the soldier numbered `who`, as the last drawing had him, if he has one.
+priv fn walk_of(s: App, who: u64) -> Option<u64> {
+    for m in s.map.files.men { if m.who == who { return m.walk } }
+    .None
+}
+
 /// The hostile thing `goal` is, with its plate and its sentence; none when it is nothing to attack. With `check`,
 /// whether a way there leads is looked for, which costs a search: a tap that only sends does not wait for it.
 pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> {
@@ -294,16 +335,16 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
         .Company | .WallMen => {
             let .Some(i) = w.group_at(town, group) else { return .None }
             let tr = w.towns[town].groups[i].troops
-            let total = tr.total()
-            let (u, most) = most_kind(tr)
-            if kind is .WallMen && tr.bows() > 0u64 && tr.bows() * 2u64 >= total {
-                plate = "${tr.bows()} ${if tr.crossbowmen > tr.archers { units_low(.Crossbowman, tr.bows()) } else { units_low(.Archer, tr.bows()) }} on the wall"
-            } else if most == total && total > 0u64 {
-                plate = if kind is .WallMen { "$total ${units_low(u, total)} on the wall" } else { "$total ${units_low(u, total)}" }
-            } else if kind is .WallMen {
-                plate = "$total soldiers on the wall"
+            let up_only = kind is .WallMen
+            // The plate counts what is marked, by kind.
+            let kinds = marked_kinds(s, s.files_now(s.beat), town, group, up_only)
+            if kinds.len() > 0u64 {
+                plate = kinds_words(kinds.clone())
+                if up_only { plate = "$plate on the wall" }
             } else {
-                plate = "$total soldiers"
+                let (u, most) = most_kind(tr)
+                plate = if most == tr.total() && tr.total() > 0u64 { "${tr.total()} ${units_low(u, tr.total())}" } else { "${tr.total()} soldiers" }
+                if up_only { plate = "$plate on the wall" }
             }
         }
         .Wall => {
@@ -555,17 +596,43 @@ priv fn App.target_wall_marks(s: App, town: u64, tx: u64, ty: u64, tint: ui.Colo
     let ground = s.map.under.surface.lift_at(f, x, y)
     out.sprites.push(life.mark(.Band, MARK_PX, x, y, ground, 58.0, tint, came))
     out.sprites.push(life.mark(.Band, MARK_PX, x, y, ground + s.wall_crest(town, tx, ty), 52.0, tint, came))
-    out.sprites.push(life.mark(.Foot, MARK_PX, x, y, ground, 30.0, tint, came))
+    out.sprites.push(life.mark(.RingFlat, MARK_PX, x, y, ground, 34.0, tint, came))
 }
 
-/// One hostile thing outlined in red: every man of it, a section of wall along crest and foot, or a building's edge.
-priv fn App.draw_target(s: App, t: Target, men: show.Files, alpha: f32, came: Option<f64>, mut out: life.World) {
+/// One marked foe: his thin ring at his feet and slim bar over his head in red, where he is drawn now: in a
+/// fight in sight where the fight has him, walking with his walk, or standing.
+priv fn App.foe_marks(s: App, mut out: life.World, m: show.Man, share: f32, alpha: f32, came: f32, scale: f32) {
+    let frac = s.bar_frac(m.clone(), share)
+    let ring = ui.Color { a: alpha, ..FOE_MARK }
+    if s.field.holds(m.who) {
+        s.man_marks(mut out, m.clone(), m.x, m.y, m.lift, .Some(ring), frac, FOE_MARK, came, scale)
+        return
+    }
+    let walk: Option<u64> = walk_of(s, m.who)
+    if walk is .Some(k) {
+        let w = s.map.world.walks[k]
+        s.goes_along(mut out, k, life.mark(.RingFlat, MARK_PX, m.x, m.y, m.lift, ring_wide_of(.Some(m.clone())), ring, came_at(came)), 0.0)
+        let hero = m.unit == .King || m.unit == .Assassin
+        let bar = bar_at(hero, m.x, m.y, m.lift, bar_high(.Some(m.clone())), scale, frac, FOE_MARK, came)
+        let bar = life.Sprite { tint: ui.Color { a: bar.tint.a * alpha, ..bar.tint }, ..bar }
+        s.goes_along(mut out, k, bar, bar.lift - w.sprite.lift)
+        return
+    }
+    s.man_marks(mut out, m.clone(), m.x, m.y, m.lift, .Some(ring), frac, FOE_MARK, came, scale)
+}
+
+/// One hostile thing marked in red, as ours are marked: a thin ring at every marked man's feet and a slim bar
+/// over his head (shared with `App.marks`), a section of wall along crest and foot, or a building's edge.
+priv fn App.draw_target(s: App, t: Target, men: show.Files, alpha: f32, came: f32, scale: f32, mut out: life.World) {
     let tint = ui.Color { a: alpha, ..FOE_MARK }
     match t.kind {
         .Company | .WallMen => {
+            let share = s.company_share(t.town, t.group)
+            let up_only = t.kind is .WallMen
             for m in men.men {
                 if m.town != t.town || m.group != t.group || (m.x == 0.0 && m.y == 0.0) { continue }
-                out.sprites.push(life.mark(.Veiled, MARK_PX, m.x, m.y, m.lift, show.VEIL_TALL, tint, came))
+                if up_only && !man_up(s, m.clone(), t.town) { continue }
+                s.foe_marks(mut out, m.clone(), share, alpha, came, scale)
             }
             // Those standing about their hall are drawn as standing sprites, not in the files.
             if company_centre(men.clone(), t.town, t.group) is .None {
@@ -575,31 +642,33 @@ priv fn App.draw_target(s: App, t: Target, men: show.Files, alpha: f32, came: Op
                     let p = s.map.world.sprites[s.map.ground + i]
                     if p.ahead >= show.ALOFT || (p.x, p.y) == last { continue }
                     last = (p.x, p.y)
-                    out.sprites.push(life.mark(.Veiled, MARK_PX, p.x, p.y, p.lift, show.VEIL_TALL, tint, came))
+                    out.sprites.push(life.mark(.RingFlat, MARK_PX, p.x, p.y, p.lift, ring_wide_of(.None), ui.Color { a: alpha, ..FOE_MARK }, came_at(came)))
+                    let bar = bar_at(false, p.x, p.y, p.lift, bar_high(.None), scale, share, FOE_MARK, came)
+                    out.sprites.push(life.Sprite { tint: ui.Color { a: bar.tint.a * alpha, ..bar.tint }, ..bar })
                 }
             }
             if t.kind is .WallMen {
                 let faint = ui.Color { a: alpha * 0.5, ..FOE_MARK }
-                if s.world().group_at(t.town, t.group) is .Some(i) {
-                    if s.world().towns[t.town].groups[i].goal is .Wall(wx, wy) { s.target_wall_marks(t.town, wx, wy, faint, came, mut out) }
-                }
+                s.target_wall_marks(t.town, t.tx, t.ty, faint, came_at(came), mut out)
             }
         }
         .Wall => {
             // The defenders up there first, the section they stand on second: both are shown.
             let defs = up_groups_near(s, t.town, t.tx, t.ty)
             for gid in defs.clone() {
+                let share = s.company_share(t.town, gid)
                 for m in men.men {
-                    if m.town != t.town || m.group != gid || m.lift <= 8.0 || (m.x == 0.0 && m.y == 0.0) { continue }
-                    out.sprites.push(life.mark(.Veiled, MARK_PX, m.x, m.y, m.lift, show.VEIL_TALL, tint, came))
+                    if m.town != t.town || m.group != gid || (m.x == 0.0 && m.y == 0.0) { continue }
+                    if !man_up(s, m.clone(), t.town) { continue }
+                    s.foe_marks(mut out, m.clone(), share, alpha, came, scale)
                 }
             }
             let wall_tint = if defs.len() > 0u64 { ui.Color { a: alpha * 0.55, ..FOE_MARK } } else { tint }
-            s.target_wall_marks(t.town, t.tx, t.ty, wall_tint, came, mut out)
+            s.target_wall_marks(t.town, t.tx, t.ty, wall_tint, came_at(came), mut out)
         }
         .Building | .TownHall => {
-            out.sprites.push(life.mark(.Lot, MARK_PX, t.x, t.y, t.lift, t.wide, tint, came))
-            out.sprites.push(life.mark(.Band, MARK_PX, t.x, t.y, t.lift, t.wide * 0.92, ui.Color { a: alpha * 0.8, ..FOE_MARK }, came))
+            out.sprites.push(life.mark(.Lot, MARK_PX, t.x, t.y, t.lift, t.wide, tint, came_at(came)))
+            out.sprites.push(life.mark(.Band, MARK_PX, t.x, t.y, t.lift, t.wide * 0.92, ui.Color { a: alpha * 0.8, ..FOE_MARK }, came_at(came)))
         }
         .Horde => {
             if t.goal is .Horde(id) {
@@ -607,10 +676,11 @@ priv fn App.draw_target(s: App, t: Target, men: show.Files, alpha: f32, came: Op
                 let now = s.world().now.to_f32()
                 for h in s.world().hordes {
                     if h.id != id { continue }
+                    let wide = if h.beast == .Troll { 96.0 } else { 52.0 }
                     for i in 0..h.many {
                         let (htx, hty) = s.horde_man(h, i, now)
                         let (hx, hy) = f.place(htx, hty)
-                        out.sprites.push(life.mark(.Ring, MARK_PX, hx, hy, s.map.under.surface.lift_at(f, hx, hy), 44.0, tint, came))
+                        out.sprites.push(life.mark(.RingFlat, MARK_PX, hx, hy, s.map.under.surface.lift_at(f, hx, hy), wide, tint, came_at(came)))
                     }
                 }
             }
@@ -632,7 +702,7 @@ priv fn App.bow_ring_marks(s: App, t: Target, tint: ui.Color, mut out: life.Worl
     for k in 0..28u64 {
         let a = k.to_f32() * 0.2243995
         let (x, y) = (cx + rw * std.f32.cos(a), cy + rh * std.f32.sin(a))
-        out.sprites.push(life.mark(.Foot, MARK_PX, x, y, s.map.under.surface.lift_at(f, x, y), 19.0, tint))
+        out.sprites.push(life.mark(.RingFlat, MARK_PX, x, y, s.map.under.surface.lift_at(f, x, y), 19.0, tint))
     }
 }
 
@@ -656,14 +726,14 @@ priv fn App.sent_lines(s: App, t: Target, men: show.Files, alpha: f32, mut out: 
         for k in 1u64..steps {
             let at = k.to_f32() / steps.to_f32()
             let (x, y) = (cx + dx * at, cy + dy * at)
-            out.sprites.push(life.mark(.Foot, MARK_PX, x, y, s.map.under.surface.lift_at(f, x, y), 17.0, ui.Color { a: alpha, ..FOE_MARK }))
+            out.sprites.push(life.mark(.RingFlat, MARK_PX, x, y, s.map.under.surface.lift_at(f, x, y), 17.0, ui.Color { a: alpha, ..FOE_MARK }))
         }
     }
 }
 
 /// The hostile marks over the map: the thing pointed at in full red, the last thing sent at flaring with its lines,
 /// and what those chosen are already out against faintly, outline only, for as long as the order stands.
-fn App.target_marks(s: App, mut out: life.World, mut v: ui.View<Msg>) {
+fn App.target_marks(s: App, mut out: life.World, mut v: ui.View<Msg>, scale: f32) {
     let foe = s.hand.foe.clone()
     let sent = s.hand.sent.clone()
     // What those chosen are out against, each once.
@@ -688,7 +758,7 @@ fn App.target_marks(s: App, mut out: life.World, mut v: ui.View<Msg>) {
     if sent is .Some(t) && struck >= 0.0 {
         let age = (v.now() % 3600.0).to_f32() - struck
         if age >= 0.0 && age < 1.0 {
-            s.draw_target(t.clone(), men.clone(), 0.95, came_at(struck), mut out)
+            s.draw_target(t.clone(), men.clone(), 0.95, struck, scale, mut out)
             s.sent_lines(t.clone(), men.clone(), (1.0 - age) * 0.85, mut out)
         }
     }
@@ -696,14 +766,14 @@ fn App.target_marks(s: App, mut out: life.World, mut v: ui.View<Msg>) {
     for goal in goals.clone() {
         if foe is .Some(f) && f.goal == goal { continue }
         if sent is .Some(t) && t.goal == goal { continue }
-        if s.make_target(goal, false) is .Some(t) { s.draw_target(t, men.clone(), 0.45, .None, mut out) }
+        if s.make_target(goal, false) is .Some(t) { s.draw_target(t, men.clone(), 0.45, -1.0, scale, mut out) }
     }
     // What is being pointed at, in full.
     if s.hand.chosen.len() > 0u64 {
         match foe.clone() {
             .Some(t) => {
                 let came = since(mut v, "foe", target_hash(t.clone()))
-                s.draw_target(t, men, 0.95, came_at(came), mut out)
+                s.draw_target(t, men, 0.95, came, scale, mut out)
             }
             .None => {}
         }

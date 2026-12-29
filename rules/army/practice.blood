@@ -1,0 +1,127 @@
+/// What is tried on the practice ground (rules/land/practice.blood). Whatever is set up here goes on by the rules of the
+/// game alone: the orders are those a player gives, the raiders think as they do by night.
+namespace realm.rules
+
+/// Where it is tried: in the open, among trees, up a hill, at a wall, on the way round a wall, with raiders in the town, and
+/// companies at different distances from raiders, to see who stirs.
+@derive(Copy, Eq)
+pub enum Trial { Field, Woods, Hill, Wall, Round, Raid, Stir }
+
+/// One trial: who against whom, how many of each, how many tiles apart they begin, what wall there is (0 none, 1 wood, 2 stone),
+/// who comes out of the wilds and in what temper, and whether it is night.
+@derive(Copy, Eq)
+pub struct Practice {
+    pub trial: Trial = .Field
+    pub ours: Unit = .Swordsman
+    pub many: u64 = 10
+    pub theirs: Unit = .Pikeman
+    pub foes: u64 = 10
+    pub apart: u64 = 14
+    pub wall: u64 = 0
+    pub beast: Beast = .Outlaw
+    pub bent: Bent = .Rampage
+    pub night: bool = false
+}
+
+/// The world of a trial at its first second, and the tile to look at.
+pub fn practise(land: Land, p: Practice) -> (World, (u64, u64)) {
+    let w = new_world(land)
+    // A person's both: neither thinks for itself.
+    for t in 0..w.towns.len() { w.towns[t].bot = false; w.towns[t].groups = [] }
+    w.now = if p.night { 12u64 * HOUR } else { 4u64 * HOUR }
+    for t in 0..w.towns.len() { w.towns[t].since = w.now }
+    let mid = PRACTICE_MID
+    let half = std.num.max<u64>(p.apart, 2u64) / 2u64
+    let eye = match p.trial {
+        .Field | .Woods | .Hill => {
+            let row = match p.trial { .Woods => PRACTICE_WOOD, .Hill => PRACTICE_HILL, _ => PRACTICE_ROW }
+            // On the hill theirs stand on its top, and ours come up to them.
+            let (a, b) = if p.trial == .Hill { (mid - std.num.max<u64>(p.apart, 8u64), mid) } else { (mid - half, mid + half) }
+            let ours = w.practice_company(land, 0u64, Troops {}.with(p.ours, p.many), (a, row), 1u64)
+            let theirs = w.practice_company(land, 1u64, Troops {}.with(p.theirs, p.foes), (b, row), 3u64)
+            w.practice_send(land, 0u64, ours, .Group(1u64, theirs))
+            if p.trial != .Hill { w.practice_send(land, 1u64, theirs, .Group(0u64, ours)) }
+            ((a + b) / 2u64, row)
+        }
+        .Wall => {
+            let ring = w.towns[1u64].ring()
+            w.towns[1u64].wall = p.wall
+            let gate = w.towns[1u64].tx - ring
+            w.groups_made += 1u64
+            let own = Troops {}.with(p.theirs, p.foes)
+            let (hx, hy) = w.practice_tile_by(land, (gate + 2u64, PRACTICE_ROW))
+            w.towns[1u64].groups.push(Group { id: w.groups_made, troops: own, tx: hx, ty: hy, goal: .Tile(hx, hy), auto: true })
+            let come = Troops {}.with(p.ours, p.many).and(Troops { laddermen: if p.wall > 0u64 { 2u64 + p.many / 6u64 } else { 0u64 }, rams: if p.wall > 0u64 && p.many >= 12u64 { 1u64 } else { 0u64 } })
+            let ours = w.practice_company(land, 0u64, come, (gate - std.num.min<u64>(p.apart, gate - mid + 8u64), PRACTICE_ROW), 1u64)
+            w.practice_send(land, 0u64, ours, .Town(1u64))
+            (gate - 2u64, PRACTICE_ROW)
+        }
+        .Round => {
+            w.towns[1u64].wall = std.num.max<u64>(p.wall, 1u64)
+            let ring = w.towns[1u64].ring()
+            let ours = w.practice_company(land, 0u64, Troops {}.with(p.ours, p.many), (w.towns[1u64].tx - ring - 5u64, PRACTICE_ROW), 1u64)
+            w.practice_send(land, 0u64, ours, .Tile(w.towns[1u64].tx + 5u64, PRACTICE_ROW - ring - 4u64))
+            (w.towns[1u64].tx - ring + 3u64, PRACTICE_ROW - ring + 3u64)
+        }
+        .Raid | .Stir => {
+            w.practice_town(land, p.wall)
+            let (fx, fy) = w.towns[0u64].fire()
+            let ring = w.towns[0u64].ring()
+            let from = (std.num.min<u64>(w.towns[0u64].tx + ring + std.num.max<u64>(p.apart, 3u64), PRACTICE_SIDE - 6u64), PRACTICE_ROW + 4u64)
+            if p.trial == .Raid {
+                if p.many > 0u64 { let (x, y) = w.practice_tile_by(land, (fx + 2u64, fy + 1u64)); let _ = w.practice_company(land, 0u64, Troops {}.with(p.ours, p.many), (x, y), 1u64) }
+            } else {
+                // Inside, by the wall's foot, a field off, and far away: the same company four times.
+                for (x, y) in [(fx + 2u64, fy + 1u64), (w.towns[0u64].tx + ring - 2u64, PRACTICE_ROW - 5u64), (w.towns[0u64].tx + ring + 7u64, PRACTICE_ROW - 9u64), (w.towns[0u64].tx + 24u64, PRACTICE_ROW + 32u64)] {
+                    let _ = w.practice_company(land, 0u64, Troops {}.with(p.ours, std.num.max<u64>(p.many, 1u64)), (x, y), 1u64)
+                }
+            }
+            w.practice_raid(land, p.beast, std.num.max<u64>(p.foes, 1u64), p.bent, from)
+            (w.towns[0u64].tx + ring - 1u64, PRACTICE_ROW + 2u64)
+        }
+    }
+    (w, eye)
+}
+
+/// The nearest tile to that one where somebody may stand.
+priv fn World.practice_tile_by(w: World, land: Land, at: (u64, u64)) -> (u64, u64) {
+    for off in 0u64..8u64 {
+        for k in 0..(2u64 * off + 1u64) * (2u64 * off + 1u64) {
+            let (x, y) = ((at.0 + k % (2u64 * off + 1u64)).saturating_sub(off), (at.1 + k / (2u64 * off + 1u64)).saturating_sub(off))
+            if steps_apart(x, y, at.0, at.1) == off && w.standable(land, x, y) { return (x, y) }
+        }
+    }
+    at
+}
+/// A company that stands there and looks that way.
+priv fn World.practice_company(mut w: World, land: Land, town: u64, troops: Troops, at: (u64, u64), face: u64) -> u64 {
+    let (x, y) = w.practice_tile_by(land, at)
+    w.groups_made += 1u64
+    let id = w.groups_made
+    w.towns[town].groups.push(Group { id, troops, tx: x, ty: y, goal: .Tile(x, y), face, auto: true })
+    id
+}
+/// An order such as a player gives.
+priv fn World.practice_send(mut w: World, land: Land, town: u64, id: u64, goal: Goal) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    let troops = w.towns[town].groups[i].troops
+    let _ = w.order(land, town, .Send(.Group(id), troops, goal))
+}
+/// A town of a few days: houses, farms, stores, and people at work in them.
+priv fn World.practice_town(mut w: World, land: Land, wall: u64) {
+    w.towns[0u64].level = 2u64
+    w.towns[0u64].wall = wall
+    w.towns[0u64].villagers = 26u64
+    for r in 0..resources().len() { while w.towns[0u64].stock.len() <= r { w.towns[0u64].stock.push(0u64) }; w.towns[0u64].stock[r] = 600u64 * PART }
+    for kind in [Kind.House, .House, .Farm, .Storehouse, .House, .Farm, .Barracks, .House, .Farm, .Bakery] {
+        if w.free_plot(land, 0u64, kind) is .Some((tx, ty)) { w.towns[0u64].buildings.push(Building { kind, tx, ty }) }
+    }
+    w.towns[0u64].work[1u64] = 9u64
+    w.towns[0u64].work[0u64] = 3u64
+}
+/// Raiders on their way to it.
+priv fn World.practice_raid(mut w: World, land: Land, beast: Beast, many: u64, bent: Bent, at: (u64, u64)) {
+    let (x, y) = w.practice_tile_by(land, at)
+    w.lairs = [Lair { tx: x, ty: y, beast, many }]
+    let _ = w.sets_out(land, 0u64, 0u64, many, .None, .Some(bent))
+}

@@ -7,13 +7,38 @@ In the code: `rules/build/breach.blood` (what they withstand), `rules/build/fenc
 | Piece | Price | Withstands | 10 spearmen need | 30 spearmen | 1 ram | 1 catapult |
 |---|---|---|---|---|---|---|
 | Palisade, a tile | 4 wood | 1125 | 75 s | 28 s | 25 s | 4 stones, 28 s |
-| Stone wall, a tile | 1 wood, 7 stone | 3150 | 210 s | 80 s | 70 s | 9 stones, 63 s |
+| Stone wall, a tile | 1 wood, 7 stone | 3150 | 600 s | 230 s | 70 s | 9 stones, 63 s |
 | Gate | 20 wood; in stone 15 wood, 20 stone | 1350 | 90 s | 34 s | 30 s | 4 stones, 28 s |
-| Tower | 90 wood, 60 stone | 3600 | 240 s | 92 s | 80 s | 10 stones, 70 s |
+| Tower | 90 wood, 60 stone | 3600 | 685 s | 263 s | 80 s | 10 stones, 70 s |
 
 <!-- end -->
 
 No more than 24 find room to hack at one place, so a hundred spearmen are not much faster than thirty. From inside, a gate is opened about six times as fast.
+
+## What a blow does to it
+
+In the code: `show/war/things.blood`. A gate is of wood, whatever the wall beside it is. What is stone of a wall or a tower is work for a ram, a catapult or a ladder.
+
+<!-- table answers -->
+
+| Struck by | On | It feels | One sees |
+|---|---|---|---|
+| Arrow, bolt | Wood | nothing | it sticks, splinters |
+| Arrow, bolt | Stone | nothing | it glances off |
+| Sword, spear, axe | Wood | 100 % | splinters |
+| Sword, spear, axe | Stone | 35 % | chips, sparks, dust |
+| Troll | Wood | 100 % | splinters, dust |
+| Troll | Stone | 100 % | chips, dust |
+| Ram | Wood | 100 % | splinters, a cloud of dust |
+| Ram | Stone | 100 % | chips, a cloud of dust |
+| Catapult's stone | Wood | 100 % | splinters, a cloud of dust |
+| Catapult's stone | Stone | 100 % | chips, a cloud of dust |
+| Fire that bursts | Wood | 90 points | splinters, it burns |
+| Fire that bursts | Stone | nothing | soot |
+
+<!-- end -->
+
+Fire bursts harm only what is another town's. How a wall goes from whole to rubble, and when a gate opens, is on [minds.md](minds.md).
 
 ## The catapult
 
@@ -83,7 +108,7 @@ Everybody has a place that is his until he falls or another way up is free. Nobo
 
 1. Ladders are set up side by side, a siege tower rolls up and drops its bridge, a ram swings at the gate.
 2. Men go up one after another. Whoever is up goes at whoever else is on the walk.
-3. When the walk is theirs, some climb down inside and open the gate; more than four at the gate go up again behind the last archers.
+3. When the walk is theirs, some go down the steps inside and open the gate; more than four at the gate go up again behind the last archers. Nobody jumps off a wall.
 4. When the gate or a piece of the wall is down, everybody goes in through it, and breaks what stands nearest in the town. Whoever stood on what fell goes down with it.
-5. Up on the wall one fights only whoever the walk leads to. When nobody is left on that side of a gap, one climbs down inside and follows the others.
+5. Up on the wall one fights only whoever the walk leads to. When nobody is left on that side of a gap, one goes down the steps and follows the others.
 6. The defenders with bows have a place each, two to a tile; those with swords stand half on the walk and half behind the gate.

@@ -75,11 +75,16 @@ A rider charges once, then stays and strikes from the saddle for 9 to 15 seconds
 
 ## The flag
 
-In the code: `show/war/banners.blood`.
+There is none in a fight, and nobody carries one on the way there: see [flags.md](flags.md#the-banner-of-a-company).
 
-| When | The flag |
+## Round what stands in the way
+
+In the code: `life.Blocks.toward` (A*), asked by `Field.finds_way`.
+
+| What | What each man does |
 |---|---|
-| On the march | Goes with the company, just behind its men; with riders in their middle |
-| At blows | Is planted. Men who fall, are pushed or turn about do not move it |
-| Its place is about 2 tiles away | Is taken up, carried there and planted again |
-| The last man falls | Goes over, lies about 2 seconds, is gone |
+| He can go straight | He does |
+| A house, wall, cart, tree, post, ram or catapult is between | He takes the shortest way round it, each thing as thick as it is, over places half a tile apart |
+| He comes to a turn of that way | He looks again at once where it goes on |
+| Where he is bound for lies in something | He goes to the nearest open place beside it and stays |
+| He is on his way home after the fight | The same |

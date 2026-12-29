@@ -34,6 +34,18 @@ One of these at a time (`CompanyState`):
 
 In a fight that is seen, each company then goes through steps of its own: March, Ready, Advance, Melee, Reform, Withdraw, Broken ([fighting.md](fighting.md)).
 
+## The banner of a company
+
+In the code: `show/war/banners.blood`. A flag marks a place, never a man: soldiers are told by their coats, whoever is chosen by the ring and the bar.
+
+| The company | Its banner |
+|---|---|
+| Stands at its post, on the ground or on a wall | Is planted beside it. A tap on it chooses the company |
+| Is sent off, or a fight draws it in | Is taken down |
+| Marches, fights, patrols | There is none |
+| Has come to its place and stands there | Is driven into the ground there |
+| Stands hidden in woods | Stands over the crowns, for its own king only |
+
 ## Three kinds of flag
 
 | Flag | Whose | Set by | Goes when | After a fight on the way |

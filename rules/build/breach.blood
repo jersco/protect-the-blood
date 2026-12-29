@@ -43,10 +43,10 @@ pub fn Town.struck(t: Town) -> Vec<Piece> {
 
 /// Which great gate a tile belongs to: the gate itself, and the tiles beside it along the wall where the
 /// great gatehouse stands over three tiles, ring gates and drawn gates alike. A side tile IS its gate:
-/// blows upon it go to the gate, and it can never fall while its gate stands.
+/// blows upon it go to the gate, it stands as long as the gate does, falls with it and is mended with it.
 pub fn Town.gatehouse_at(t: Town, tx: u64, ty: u64) -> Option<(u64, u64)> {
     for p in t.pieces {
-        if !p.gate || p.down { continue }
+        if !p.gate || p.down && !t.is_down(tx, ty) { continue }
         let horiz = t.piece_at(p.tx + 1u64, p.ty) is .Some(_) && t.piece_at(p.tx.saturating_sub(1u64), p.ty) is .Some(_)
         let vert = t.piece_at(p.tx, p.ty + 1u64) is .Some(_) && t.piece_at(p.tx, p.ty.saturating_sub(1u64)) is .Some(_)
         if horiz && !vert && ty == p.ty && (tx == p.tx || tx == p.tx + 1u64 || tx + 1u64 == p.tx) { return .Some((p.tx, p.ty)) }
@@ -60,6 +60,30 @@ pub fn Town.gatehouse_at(t: Town, tx: u64, ty: u64) -> Option<(u64, u64)> {
         }
     }
     .None
+}
+
+/// Whether a piece of the wall was on that tile and is down.
+priv fn Town.is_down(t: Town, tx: u64, ty: u64) -> bool { if t.piece_at(tx, ty) is .Some(k) { t.pieces[k].down } else { t.breached(tx, ty) } }
+/// The gate a tile belongs to and the tiles beside it that its gatehouse stands over, the gate first; or only the tile.
+fn Town.house_tiles(t: Town, tx: u64, ty: u64) -> Vec<(u64, u64)> {
+    let .Some(gate) = t.gatehouse_at(tx, ty) else { return [(tx, ty)] }
+    let out: Vec<(u64, u64)> = [gate]
+    for (x, y) in [(gate.0 + 1u64, gate.1), (gate.0.saturating_sub(1u64), gate.1), (gate.0, gate.1 + 1u64), (gate.0, gate.1.saturating_sub(1u64))] {
+        if t.gatehouse_at(x, y) == .Some(gate) && (t.piece_at(x, y) is .Some(_) || t.wall > 0u64 && t.steps(x, y) == t.ring()) { out.push((x, y)) }
+    }
+    out
+}
+/// The two beside a gate go down with it.
+priv fn World.sides_fall(mut w: World, town: u64, house: Vec<(u64, u64)>) {
+    for (x, y) in house {
+        if w.towns[town].piece_at(x, y) is .Some(k) {
+            let p = w.towns[town].pieces[k]
+            if !p.down { w.towns[town].pieces[k] = Piece { down: true, up: false, old: false, hurt: p.whole(), ..p } }
+        } else if !w.towns[town].breached(x, y) {
+            w.towns[town].wall_hurts.retain { h => h.tx != x || h.ty != y }
+            w.towns[town].wall_hurts.push(WallHurt { tx: x, ty: y, hurt: wall_toughness(if w.towns[town].wall >= 2u64 { .Stone } else { .Wood }), down: true })
+        }
+    }
 }
 
 /// The gate of this town nearest to a place, as a tile: a drawn gate piece, or one of the four of a ring.
@@ -163,23 +187,29 @@ pub fn World.foes_at_gap(w: World, town: u64, tx: u64, ty: u64) -> bool {
 /// Sets the gang to mend the gap at a tile, standing again at `at` in the world's seconds.
 pub fn World.begin_mend(mut w: World, land: Land, town: u64, tx: u64, ty: u64, at: u64) {
     let _ = land
-    let (tx, ty) = match w.towns[town].gatehouse_at(tx, ty) { .Some((gx, gy)) => (gx, gy), .None => (tx, ty) }
-    if w.towns[town].piece_at(tx, ty) is .Some(k) { w.towns[town].pieces[k].mending = at; return }
-    for i in 0..w.towns[town].wall_hurts.len() {
-        if w.towns[town].wall_hurts[i].tx == tx && w.towns[town].wall_hurts[i].ty == ty { w.towns[town].wall_hurts[i].mending = at }
+    for (x, y) in w.towns[town].house_tiles(tx, ty) {
+        if w.towns[town].piece_at(x, y) is .Some(k) { w.towns[town].pieces[k].mending = at; continue }
+        for i in 0..w.towns[town].wall_hurts.len() {
+            if w.towns[town].wall_hurts[i].tx == x && w.towns[town].wall_hurts[i].ty == y { w.towns[town].wall_hurts[i].mending = at }
+        }
     }
 }
 
 /// Mends a gap in a drawn wall or a wall built whole, or what was knocked off a piece: it stands again as it was.
 pub fn World.mend_breach(mut w: World, land: Land, town: u64, tx: u64, ty: u64) {
-    let (tx, ty) = match w.towns[town].gatehouse_at(tx, ty) { .Some((gx, gy)) => (gx, gy), .None => (tx, ty) }
-    if w.towns[town].piece_at(tx, ty) is .Some(k) {
-        let p = w.towns[town].pieces[k]
-        if !p.down { w.towns[town].pieces[k].hurt = 0u64; w.towns[town].pieces[k].mending = 0u64; return }
-        w.towns[town].pieces[k] = Piece { down: false, up: true, old: false, hurt: 0, mending: 0, done: w.now, ..p }
+    let again = false
+    for (x, y) in w.towns[town].house_tiles(tx, ty) {
+        if w.towns[town].piece_at(x, y) is .Some(k) {
+            let p = w.towns[town].pieces[k]
+            if !p.down { w.towns[town].pieces[k].hurt = 0u64; w.towns[town].pieces[k].mending = 0u64; continue }
+            w.towns[town].pieces[k] = Piece { down: false, up: true, old: false, hurt: 0, mending: 0, done: w.now, ..p }
+            again = true
+        } else { w.towns[town].wall_hurts.retain { h => h.tx != x || h.ty != y } }
+    }
+    if again {
         w.moves_done(land, town)
         w.towns[town].closed = w.closure(land, town)
-    } else { w.towns[town].wall_hurts = [h for h in w.towns[town].wall_hurts if h.tx != tx || h.ty != ty] }
+    }
     // With its last gap closed the wall withstands as much as ever.
     if !w.towns[town].gapped() { w.towns[town].hit = 0u64 }
 }
@@ -209,7 +239,9 @@ pub fn World.batter_wall(mut w: World, land: Land, town: u64, tx: u64, ty: u64, 
         let harm = p.hurt + points
         if harm >= p.whole() {
             let stood = w.towns[town].clone()
+            let house = w.towns[town].house_tiles(tx, ty)
             w.towns[town].pieces[k] = Piece { down: true, up: false, old: false, hurt: p.whole(), ..p }
+            if p.gate { w.sides_fall(town, house) }
             w.towns[town].closed = w.closure(land, town)
             w.masons_done(land, town)
             w.fall_with(land, town, tx, ty, stood)
@@ -227,10 +259,11 @@ pub fn World.batter_wall(mut w: World, land: Land, town: u64, tx: u64, ty: u64, 
     let harm = (if at is .Some(i) { w.towns[town].wall_hurts[i].hurt } else { 0u64 }) + points
     if at is .Some(i) {
         w.towns[town].wall_hurts[i].hurt = std.num.min<u64>(harm, whole)
-        if harm >= whole { let stood = w.towns[town].clone(); w.towns[town].wall_hurts[i].down = true; w.fall_with(land, town, tx, ty, stood); return true }
+        if harm >= whole { let stood = w.towns[town].clone(); w.towns[town].wall_hurts[i].down = true; if part == .Gate { w.sides_fall(town, w.towns[town].house_tiles(tx, ty)) }; w.fall_with(land, town, tx, ty, stood); return true }
     } else if harm >= whole {
         let stood = w.towns[town].clone()
         w.towns[town].wall_hurts.push(WallHurt { tx, ty, hurt: whole, down: true })
+        if part == .Gate { w.sides_fall(town, w.towns[town].house_tiles(tx, ty)) }
         w.fall_with(land, town, tx, ty, stood)
         return true
     } else {
@@ -254,5 +287,9 @@ fn World.mend_habit(mut w: World, land: Land, town: u64) {
     let gaps: Vec<(u64, u64)> = []
     for p in w.towns[town].pieces { if p.down && p.mending == 0u64 { gaps.push((p.tx, p.ty)) } }
     for h in w.towns[town].wall_hurts { if h.down && h.mending == 0u64 { gaps.push((h.tx, h.ty)) } }
-    for (tx, ty) in gaps { let _ = w.order(land, town, .Mend(tx, ty)) }
+    for (tx, ty) in gaps {
+        // One of a gate's three is mended with the others.
+        if (if w.towns[town].piece_at(tx, ty) is .Some(k) { w.towns[town].pieces[k].mending > 0u64 } else { for h in w.towns[town].wall_hurts { if h.tx == tx && h.ty == ty && h.mending > 0u64 { break true } } else { false } }) { continue }
+        let _ = w.order(land, town, .Mend(tx, ty))
+    }
 }

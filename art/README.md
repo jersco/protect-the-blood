@@ -62,6 +62,7 @@ picture compiles nothing.
 - **Gothic parts:** `gothic.py` has the pointed windows, doors, roses, spires, pinnacles and buttresses that the buildings
   and rooms share.
 - **Pictures in the panels:** `python3 icons.py ..` cuts them out of the sheet into `../assets/pictures`.
+  `python3 forged.py ..` paints the forged corners and the leather of the menus into the same folder.
 - **The look:** `mats.py` holds every material, the two looks and the sun. `ground.py` paints the land.
 - **Cut and packed:** `pack.py` has the renderer's matte say how much of each pixel is the thing, takes its shadow as
   how much darker the ground is than bare ground, saves the parts in a player's colour again as a pale layer the game

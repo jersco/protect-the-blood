@@ -1,0 +1,83 @@
+//! Where men on foot stand and go once two companies are at blows: on their own side of the line, in their
+//! place behind it, or round its end.
+
+namespace realm.show
+
+/// One front: where a foot man of a company would go, kept on his own side of the foe company's front
+/// line. The foe's front rank stands on that line; a man before it stays at least a quarter tile before
+/// it, at sword's length from the men on it. A man whose file has no foe before it — past the end of the
+/// foe's front — is not held by this line: he may wheel round the end of the shorter line. Neither is a
+/// man already behind that line (round the flank) pulled back across it.
+fn Field.kept_before_front(s: Field, i: u64, tx: f32, ty: f32, k: u64) -> (f32, f32) {
+    let me = s.all[i]
+    // Bows and staffs hold no line: whoever gets at them goes in among them.
+    if !me.closes() || me.rides() || !s.all[k].closes() { return (tx, ty) }
+    let .Some(fi) = s.company_for(s.all[k]) else { return (tx, ty) }
+    let f = s.companies[fi]
+    if f.side == me.is.side || !f.placed { return (tx, ty) }
+    let (fx, fy) = (f.ax - f.dx * f.front_back, f.ay - f.dy * f.front_back)
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    if (x - fx) * f.dx + (y - fy) * f.dy < -0.5 { return (tx, ty) }
+    let lat = (tx - fx) * (0.0 - f.dy) + (ty - fy) * f.dx
+    if std.f32.abs(lat) > f.halfw + 0.25 { return (tx, ty) }
+    let along = (tx - fx) * f.dx + (ty - fy) * f.dy
+    if along >= 0.25 { return (tx, ty) }
+    (tx + f.dx * (0.25 - along), ty + f.dy * (0.25 - along))
+}
+
+/// Life behind the front in melee: a man of the ranks behind shifts in his place — half a pace up and
+/// back along the company's facing, a little to the side — each on his own timing, so no two move at
+/// the same moment and nobody stands crouched still. The front two ranks press and strike instead.
+fn Field.sway_place(s: Field, i: u64, clock: f64) -> (f32, f32) {
+    let (sx, sy) = s.slot_pos(i)
+    let .Some(ci) = s.my_company(i) else { return (sx, sy) }
+    let c = s.companies[ci]
+    let me = s.all[i]
+    if c.drill != .Melee || !me.closes() || me.rides() || me.slot_back - c.front_back <= 0.55 { return (sx, sy) }
+    let ph = clock.to_f32() * (6.2831853 / (2.6 + me.seed() * 1.8)) + me.seed() * 12.0 + (me.roster % 7u64).to_f32() * 0.9
+    let fwd = std.f32.sin(ph) * 0.12
+    let lat = std.f32.cos(ph) * 0.06
+    (sx + c.dx * fwd - c.dy * lat, sy + c.dy * fwd + c.dx * lat)
+}
+
+/// How long two lines are at blows before the first men behind go round, and how much later whoever stands
+/// a tile further in follows them.
+priv const ROUND_AFTER: f64 = 1.1
+priv const ROUND_LATER: f64 = 1.3
+
+/// Nobody stands idle behind his own line: a man of the ranks behind, whose foe `k` is out of his reach, goes
+/// behind his fellows to the nearer end of the two lines, round it, and at whoever stands there. The outermost
+/// go first, the others after them one by one. Where to, as long as he is on that way.
+fn Field.goes_round(mut s: Field, i: u64, k: u64, clock: f64) -> Option<(f32, f32)> {
+    let me = s.all[i]
+    let ci = s.my_company(i)?
+    let c = s.companies[ci]
+    if c.drill != .Melee || me.rides() || !me.closes() || me.is.lift > 8.0 || bidding_against(c.bidding) is .None || !s.all[k].closes() { return .None }
+    let f = s.companies[s.company_for(s.all[k])?]
+    if f.side == me.is.side || !f.placed { return .None }
+    let (fx, fy) = (f.ax - f.dx * f.front_back, f.ay - f.dy * f.front_back)
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let aside = (x - fx) * (0.0 - f.dy) + (y - fy) * f.dx
+    let before = (x - fx) * f.dx + (y - fy) * f.dy
+    if me.wheels == 0.0 {
+        if me.slot_back - c.front_back <= 0.25 { return .None }
+        let inside = std.num.max<f32>(c.halfw - std.f32.abs(me.slot_aside), 0.0)
+        if clock - c.since < ROUND_AFTER + inside.to_f64() * ROUND_LATER + me.seed().to_f64() * 0.5 { return .None }
+        s.all[i].wheels = if aside < 0.0 { -1.0 } else { 1.0 }
+    }
+    let way = s.all[i].wheels
+    let to = std.num.max<f32>(f.halfw, c.halfw) + 0.6
+    // Two is past the end: from there straight at them.
+    if std.f32.abs(way) < 1.5 {
+        if before > 0.3 && aside * way < to - 0.12 {
+            let deep = std.num.max<f32>(before, 1.0)
+            return .Some((fx + f.dx * deep - f.dy * to * way, fy + f.dy * deep + f.dx * to * way))
+        }
+        s.all[i].wheels = way * 2.0
+        s.all[i].thinks = 0.0
+    }
+    let (dx, dy) = unit_of(s.bodies[k].x - x, s.bodies[k].y - y)
+    let near = me.reach() + s.bodies[k].wide - 0.295
+    if clock >= me.next && s.off(i, k) < near + 0.4 { return .None }
+    .Some((s.bodies[k].x - dx * near, s.bodies[k].y - dy * near))
+}

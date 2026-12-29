@@ -154,7 +154,9 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
     var bright = numbers.hour.sun.rgb * v.sun * face;
     // Blood is under skin: where the light ends it goes red.
     if (what == 0) { bright *= mix(vec3<f32>(1.12, 0.84, 0.74), vec3<f32>(1.0), smoothstep(0.05, 0.55, face)); }
-    let around = numbers.hour.sky.rgb * (0.42 + 0.58 * n.z) * open * 1.20 + numbers.hour.ground.rgb * (0.35 + 0.65 * (1.0 - n.z)) * (0.15 + 0.85 * open) * 0.85;
+    var around = numbers.hour.sky.rgb * (0.42 + 0.58 * n.z) * open * 1.20 + numbers.hour.ground.rgb * (0.35 + 0.65 * (1.0 - n.z)) * (0.15 + 0.85 * open) * 0.85;
+    // In a mountain's shadow people keep more of the sky than the ground does: they are told apart there too.
+    around *= 1.0 + 0.55 * (1.0 - v.sun);
     let away = 1.0 - max(dot(n, eye), 0.0);
     let edge = away * away * away;
     var light = own * (bright + around + v.lamp * (0.40 + 0.60 * open)) * (1.0 - 0.55 * mirrors);

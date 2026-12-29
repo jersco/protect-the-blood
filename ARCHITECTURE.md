@@ -129,6 +129,10 @@ and falls from `art/moves` (`moves.gen.blood`), a horse and rider in `riding`. `
 `flow` carries one movement into the next, `dying` is the last thing done on one's feet, `limp` hands the limbs to physics
 (`osmosis.Doll`) and back. `scene/folk.blood` puts them all into the draw, skeletons and the engines of a siege among them.
 
+What a shader of the game's own is given is declared once, in `scene/records.blood` (a person, a cell of the small map), and
+its WGSL (`scene/records.part.wgsl`) is made from that, as Life's numbers and records are: the bytes are filled by field name
+(`life.Record.put`), so the shader and its records cannot come apart.
+
 `arena/` is a practice ground without the game: a few on each side, with walls and trees, run as fast as it goes.
 `workshop/arena.mjs` draws what it wrote and judges how they move: pressed, jerky, idle, too close.
 

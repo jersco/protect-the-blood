@@ -67,18 +67,19 @@ def model(name, first, turn=0.0, size=1.0, level=0):
     way = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
     for number, pos, nrm, tri in read(os.path.join(HERE, 'sculpts', '%s.%d.glb' % (name, level))):
         if name == 'basin' and STUFF.get(number, first) == 'blood':
-            # The pool in the basin is the game's own shape (`bloodpool`), raised and sunk as it fills: the runs stay.
-            sunk = np.max(pos[tri][:, :, 1], axis=1) < 0.26
-            round_ = np.max(np.hypot(pos[tri][:, :, 0], pos[tri][:, :, 2]), axis=1) < 0.58
-            tri = tri[~(sunk & round_)]
-            if not len(tri):
-                continue
+            # No blood is baked into the basin: wet stone only. The pool and its runs are shapes of their own.
+            continue
         add(out, STUFF.get(number, first), pos @ way.T * size, nrm @ way.T, tri)
     return out
 
 
 def standing(n, level=0):
     return model(*STANDING[n], level=level)
+
+
+def pool_model(level=0):
+    """The blood surface of the basin (`SCULPT` 8 in sculpt.film), turned like the basin it stands in."""
+    return model('pool', 'blood', 45, 1.0, level=level)
 
 
 def beast(m, stuff, at, turn=0.0, size=0.5):

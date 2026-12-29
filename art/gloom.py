@@ -755,8 +755,12 @@ def gloom(n):
     return THINGS[int(n) % MANY]()
 
 
-def bloodpool():
-    """The blood in the basin as a shape of its own: a flat disc, raised and lowered in the basin as it fills or is spent."""
+def bloodstream():
+    """Two thin streams of blood from the mourner's eyes down his robe into the pool, in the basin's own place:
+    the eyes as `art/sculpt.film` made them, turned as the basin is turned there."""
     m = Model()
-    m.cylinder('blood', v(0, 0, 0), 0.52, 0.035, sides=20, taper=0.96)
+    for a, b, c in (((0.152, 1.00, 0.088), (0.19, 0.76, 0.14), (0.26, 0.16, 0.26)),
+                    ((0.088, 1.00, 0.152), (0.14, 0.76, 0.19), (0.26, 0.16, 0.26))):
+        m.capsule('blood', v(*a), v(*b), 0.013, 0.010)
+        m.capsule('blood', v(*b), v(*c), 0.010, 0.007)
     return m

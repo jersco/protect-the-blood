@@ -207,7 +207,8 @@ def gloom():
             for n in range(gloom_art.MANY)] + [
                 Thing('gloom.%d' % (gloom_art.MANY + n), lambda level=0, n=n: sculpt.standing(n, level), (2.0, 4.2, 2.0, 1.6), baked=True)
                 for n in range(len(sculpt.STANDING))] + [
-                Thing('bloodpool', gloom_art.bloodpool, (0.6, 0.3, 0.6, 0.3), baked=True)]
+                Thing('bloodpool', lambda level=0: sculpt.pool_model(level), (0.6, 0.3, 0.6, 0.3), baked=True),
+                Thing('bloodstream', gloom_art.bloodstream, (0.6, 1.4, 0.6, 0.3), baked=True)]
 
 
 def clutter():

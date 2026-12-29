@@ -36,7 +36,7 @@ GRAIN = ('sprouts', 'wheat', 'wheat_green')
 FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hexfire', 'hexcore', 'blood') + ('rock_black', 'char', 'ember', 'ash', 'moor', 'scales')
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
          'boulder', 'gold', 'stone', 'span', 'stair', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury',
-         'sanctum', 'gloom', 'bloodpool', 'clutter', 'hearth', 'bench', 'stump', 'pit', 'fish', 'banner')
+         'sanctum', 'gloom', 'bloodpool', 'bloodstream', 'clutter', 'hearth', 'bench', 'stump', 'pit', 'fish', 'banner')
 # Of leaves: each is made four times, from near to far, and turned about as it stands, so that no side of it is the sunny one.
 WOODS = ('tree', 'bush', 'berry', 'berry_picked', 'dead')
 # The same of blades: thin, and every one of them meant.
@@ -47,12 +47,12 @@ MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barr
         'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140), 'stair': (620, 110),
         'smelter': (3000, 240), 'smithy': (3000, 240), 'orchard': (4500, 340), 'piggery': (3000, 240), 'bakery': (3000, 240),
         'granary': (3000, 240), 'market': (4500, 360), 'armoury': (3000, 240), 'sanctum': (5200, 420),
-        'gloom': (1600, 220), 'bloodpool': (160, 40), 'clutter': (520, 90), 'hearth': (2600, 260), 'bench': (420, 60), 'stump': (260, 60), 'pit': (900, 160), 'fish': (180, 60), 'banner': (900, 170)}
+        'gloom': (1600, 220), 'bloodpool': (700, 120), 'bloodstream': (260, 60), 'clutter': (520, 90), 'hearth': (2600, 260), 'bench': (420, 60), 'stump': (260, 60), 'pit': (900, 160), 'fish': (180, 60), 'banner': (900, 170)}
 # What lies low and has no large faces: how far its corners may move, in tiles, and the pixels a part of it must show, for the
 # shape between near and far and for the one from afar.
 LOW = {'hearth': ((0.018, 20), (0.036, 50)), 'bench': ((0.012, 12), (0.030, 30)), 'stump': ((0.010, 12), (0.030, 40)),
        'pit': ((0.014, 12), (0.040, 60)), 'fish': ((0.004, 1), (0.010, 1)), 'banner': ((0.005, 1), (0.011, 1)),
-       'bloodpool': ((0.004, 4), (0.010, 8))}
+       'bloodpool': ((0.004, 4), (0.010, 8)), 'bloodstream': ((0.004, 4), (0.010, 8))}
 # How deep what stands on the ground goes into it, in tiles, so that slopes show no gap; and what is so low that its foot would show.
 DEEP, SHALLOW = -0.30, -0.035
 # How far its corners may move from near, where that is not as for all.

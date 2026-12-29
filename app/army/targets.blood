@@ -204,70 +204,6 @@ priv fn defend_troops(s: App, town: u64, tx: u64, ty: u64) -> rules.Troops {
     all
 }
 
-/// How much health, in the rules' tenths, a whole company of `t` has between them.
-priv fn pool_of(t: rules.Troops) -> u64 {
-    let n = 0u64
-    for u in rules.soldiery() { n += t.of(u) * u.whole() }
-    n
-}
-
-/// What `side` deals a tenth, in hundredths of health, against `other` as they stand: every blow a fixed number
-/// (`Unit.blow`), at the fixed pace of its kind (`Unit.between`). Shots from below a wall do `ranged_scale`
-/// hundredths of it (`rules.FROM_BELOW`); hands do nothing where they cannot reach.
-priv fn side_dps(side: rules.Troops, other: rules.Troops, ranged_scale: u64, melee_ok: bool) -> u64 {
-    let total = other.total()
-    if total == 0u64 { return 0u64 }
-    let dps = 0u64
-    for u in rules.soldiery() {
-        let n = side.of(u)
-        if n == 0u64 { continue }
-        if !u.shoots() && !melee_ok { continue }
-        let harm = 0u64
-        for v in rules.soldiery() { harm += other.of(v) * u.blow(v) }
-        let harm = harm / total
-        if u.shoots() && ranged_scale < 100u64 { harm = harm * ranged_scale / 100u64 }
-        if harm == 0u64 { continue }
-        dps += n * harm * 100u64 / std.num.max<u64>(u.between(), 1u64)
-    }
-    dps
-}
-
-/// How a fight between `att` and `def` comes out, by the fixed numbers alone: who breaks first, under a third
-/// left, and about how many of the attackers are still standing then. None where nobody can fell anybody.
-/// From below a wall the attackers' shots do a third of their harm, and their hands nothing, unless they climb.
-priv fn forecast(att: rules.Troops, def: rules.Troops, from_below: bool, att_climbs: bool) -> Option<(bool, u64)> {
-    let (at, dt) = (att.total(), def.total())
-    if at == 0u64 || dt == 0u64 { return .None }
-    let reach = !from_below || att_climbs
-    let att_dps = side_dps(att, def, if from_below { rules.FROM_BELOW } else { 100u64 }, reach)
-    let def_dps = side_dps(def, att, 100u64, reach)
-    if att_dps == 0u64 && def_dps == 0u64 { return .None }
-    let ap = pool_of(att) * 100u64
-    let dp = pool_of(def) * 100u64
-    let (ap0, dp0) = (ap, dp)
-    for _ in 0..4000u64 {
-        let hit_def = att_dps * 100u64
-        let hit_att = def_dps * 100u64
-        dp = dp.saturating_sub(hit_def)
-        ap = ap.saturating_sub(hit_att)
-        if ap * 3u64 <= ap0 { return .Some((false, 0u64)) }
-        if dp * 3u64 <= dp0 {
-            let back = std.num.max<u64>((at * ap + ap0 / 2u64) / ap0, 1u64)
-            return .Some((true, std.num.min<u64>(back, at)))
-        }
-    }
-    .Some((false, 0u64))
-}
-
-/// "Your 20 swordsmen would beat them and about 13 come back", for a win by `survivors` of `att`.
-priv fn win_words(att: rules.Troops, survivors: u64) -> str {
-    let total = att.total()
-    let (u, most) = most_kind(att)
-    let who = if most * 2u64 >= total { "$total ${units_low(u, total)}" } else { "$total soldiers" }
-    if survivors >= total { "Your $who would beat them, every one of them comes back." }
-    else { "Your $who would beat them and about $survivors come back." }
-}
-
 /// The nearest ground outside `town`'s wall from which the wall section at (`sx`, `sy`) is within bowshot, or
 /// none when there is no such ground: archers alone go there to shoot at men up on a wall.
 priv fn App.bow_ring_tile(s: App, town: u64, sx: u64, sy: u64, from: (u64, u64)) -> Option<(u64, u64)> {
@@ -369,20 +305,6 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
             } else {
                 plate = "$total soldiers"
             }
-            // What it takes to fell one of them, by the bows chosen: fixed numbers, and from below worse.
-            let att = s.chosen_told()
-            if att.bows() > 0u64 && total > 0u64 {
-                let shooter = if att.crossbowmen >= att.archers { rules.Unit.Crossbowman } else { rules.Unit.Archer }
-                let blows = shooter.blows_to_fell(u)
-                let blows = if kind is .WallMen {
-                    let harm = shooter.blow(u) * rules.FROM_BELOW / 100u64
-                    if harm > 0u64 { (u.whole() + harm - 1u64) / harm } else { blows }
-                } else { blows }
-                if blows > 0u64 {
-                    let shot = if shooter is .Crossbowman { if blows == 1u64 { "bolt" } else { "bolts" } } else if blows == 1u64 { "arrow" } else { "arrows" }
-                    plate = "$plate: $blows $shot to fell one"
-                }
-            }
         }
         .Wall => {
             let pct = w.wall_health_at(town, tx, ty) ?? 100u64
@@ -401,8 +323,8 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
         }
     }
     if plate == "" { return .None }
-    // What will happen, in one short sentence, by the fixed numbers: who breaks first, and about how many of
-    // yours come back. Nothing is rolled, and no percentage is spoken. And why not, when there is no way.
+    // What those chosen set out to do, in one short sentence, or why they cannot. How a fight will go is never told:
+    // that is for the player to judge and for the fight to show.
     let told = s.chosen_told()
     let bows = told.bows()
     let breakers = told.spearmen + told.pikemen + told.swordsmen + told.knights + told.riders + told.laddermen
@@ -428,23 +350,13 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
     } else {
         match kind {
             .Company => {
-                let .Some(i) = w.group_at(town, group) else { return .None }
-                words = match forecast(told, w.towns[town].groups[i].troops, false, true) {
-                    .Some((true, back)) => win_words(told, back),
-                    .Some((false, _)) => "They are too many for your soldiers.",
-                    .None => "Your soldiers go for these men.",
-                }
+                words = "Your soldiers go for these men."
             }
             .WallMen => {
                 if bows == 0u64 && !climbs {
                     words = "Your men cannot reach them on the wall."
                 } else {
-                    let .Some(i) = w.group_at(town, group) else { return .None }
-                    words = match forecast(told, w.towns[town].groups[i].troops, true, climbs) {
-                        .Some((true, _)) => if bows > 0u64 { "Your archers fell the men on the wall first." } else { "Your men climb to them and beat them there." },
-                        .Some((false, _)) => "Too few: the men on the wall hold.",
-                        .None => "Your soldiers go for the men on the wall.",
-                    }
+                    words = if bows > 0u64 { "Your archers shoot at the men on the wall first." } else { "Your men climb up to them." }
                 }
             }
             .Wall => {
@@ -455,11 +367,7 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
                     if bows > 0u64 && breakers == 0u64 && told.engines() == 0u64 {
                         words = "Their $who on the wall are covered by the stone: climb or bring a ram."
                     } else if bows > 0u64 {
-                        words = match forecast(told, defs, true, climbs) {
-                            .Some((true, _)) => "Your archers shoot at the men on the wall first, then the others break this $low.",
-                            .Some((false, _)) => "Too few archers: the men on the wall hold.",
-                            .None => "Your archers shoot at the men on the wall first, then the others break this $low.",
-                        }
+                        words = "Your archers shoot at the men on the wall first, while the others break this $low."
                     } else {
                         words = "Men on the wall shoot down while yours break this $low."
                         if part is .Some(.Stone) && told.rams == 0u64 && told.laddermen == 0u64 { words = "$words Swords take long on stone. A ram or ladders would help." }
@@ -479,11 +387,7 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
                     else { "Your soldiers tear down ${s.target_words(town, tx, ty)}." }
             }
             .TownHall => {
-                words = match forecast(told, w.towns[town].garrison(), false, true) {
-                    .Some((true, back)) => win_words(told, back),
-                    .Some((false, _)) => "Too few: they would hold.",
-                    .None => "Your soldiers attack ${w.towns[town].name}.",
-                }
+                words = "Your soldiers attack ${w.towns[town].name}."
             }
             .Horde => {
                 words = "Your soldiers go for them."

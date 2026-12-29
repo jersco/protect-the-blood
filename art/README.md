@@ -42,6 +42,7 @@ picture compiles nothing.
 - **The music:** `music/` has its notes and its players, see "Music" in `../README.md`.
 - **Turned buildings:** `python3 quarters.py ../assets/solids` after them fits the buildings to their lots, so that houses
   stand wall to wall, and works out how the sun reaches them turned each way. It does nothing twice.
+  After any `solid.py` run it, then `node ../workshop/forge/store.mjs` for the kept shapes and `node ../workshop/forge/outline.mjs` for the finger.
 - **The mood:** `solid.py` blackens stone with soot (`SOOT`) and leans and draws up the small houses (`CROOKED`), `gothic.py`
   makes needles of the spires (`NEEDLE`), and `surface.py` has the colours of the ashen ground.
 - **Only a shape:** the watchtower has no picture in the sheet. `portrait.py` draws the one its panels show from the shape,

@@ -34,6 +34,10 @@ pub struct Enters {
     pub bones: bool = false
     /// Of a horde in a town with nobody to meet it: their post is work (a house to hack at), not a stand.
     pub raid: bool = false
+    /// Of a horde on its way: their post goes on at so many tiles a second from when it was told, and they with it.
+    pub roams: bool = false, pub vx: f32 = 0.0, pub vy: f32 = 0.0, pub told: f64 = 0.0
+    /// How near somebody must come before a raider minds them more than what he came for; 0 is however far.
+    pub wary: f32 = 0.0
 }
 
 @derive(Copy, Eq)
@@ -72,6 +76,8 @@ pub struct Fighter {
     down: bool = false, eases: f32 = EASES
     /// The rules have felled them, and when; and the fight is over for them.
     doomed: f64 = 0.0, over: f64 = 0.0
+    /// Whether it was the rules that felled them, which know of it then.
+    ruled: bool = false
     /// How many heavy blows and spells of theirs there have been, whether the one a troll is at is a great one, and whether the ice that holds them breaks them.
     heavies: u64 = 0, great: bool = false, brittle: bool = false
     /// Until when the shock of a blow holds them, whoever struck and whoever was struck, and for how long.
@@ -149,6 +155,8 @@ pub struct Field {
     /// Whether the soldiers here decide blows and falls, man by man. Watching an old report again, where the
     /// rules have already said who falls, this is false and the field acts that out as it always has.
     pub decides: bool = true
+    /// Fights the rules decide round by round, which are only acted out here; and who of the hordes has fallen, by key.
+    pub acted: Vec<u64> = [], pub slain: Vec<u64> = []
     /// Who has fallen and what walls and buildings have taken since the news was last asked (news.blood).
     news_fallen: Vec<NewsFall> = [], news_battered: Vec<realm.rules.Battered> = []
     /// Neighbours by tile squares (drill.blood), rebuilt every step: who stands near whom, without
@@ -252,6 +260,7 @@ pub fn Field.meet(mut s: Field, there: Vec<Enters>, left: Vec<(u64, f32, f32)>, 
             s.all[i].is = Enters { x: was.x, y: was.y, lift: if stormed || s.all[i].up != .Ground { was.lift } else { e.lift }, stays: if stormed && was.lift > 8.0 { was.stays } else { e.stays }, sprang: was.sprang || e.sprang, ..e }
             s.all[i].over = 0.0
             s.all[i].doomed = 0.0
+            s.all[i].ruled = false
             if s.all[i].roster == 0u64 { s.all[i].roster = s.roster_next(e.side, e.group) }
             if s.all[i].maxhp == 0.0f32 { s.all[i].maxhp = max_hp_of(s.all[i].is) }
             if e.led { s.bodies[i].x = e.x; s.bodies[i].y = e.y }
@@ -296,12 +305,12 @@ priv fn Field.draws_up(mut s: Field, clock: f64) {
             x[k] += o.is.post_x; y[k] += o.is.post_y; n[k] += 1.0
         }
         let before: Option<Front> = for f in s.fronts { if f.fight == me.is.fight { break .Some(f) } } else { .None }
-        let was = before ?? Front { fight: me.is.fight, x: me.is.post_x, y: me.is.post_y, dx: 1.0, dy: 0.0, armies, began: clock, decides: s.decides, charge: if s.siege_at(me.is.fight) is .Some(_) { clock } else { 0.0 } }
+        let was = before ?? Front { fight: me.is.fight, x: me.is.post_x, y: me.is.post_y, dx: 1.0, dy: 0.0, armies, began: clock, charge: if s.siege_at(me.is.fight) is .Some(_) { clock } else { 0.0 } }
         if n[1u64] > 0.0 && n[2u64] > 0.0 && was.met == 0.0 {
             let (ax, ay, bx, by) = (x[1u64] / n[1u64], y[1u64] / n[1u64], x[2u64] / n[2u64], y[2u64] / n[2u64])
             let (dx, dy) = unit_of(bx - ax, by - ay)
-            out.push(Front { x: (ax + bx) / 2.0, y: (ay + by) / 2.0, dx, dy, armies, ..was })
-        } else { out.push(Front { armies: was.armies && armies, ..was }) }
+            out.push(Front { x: (ax + bx) / 2.0, y: (ay + by) / 2.0, dx, dy, armies, decides: s.is_ours(me.is.fight), ..was })
+        } else { out.push(Front { armies: was.armies && armies, decides: s.is_ours(me.is.fight), ..was }) }
     }
     s.fronts = out
 }
@@ -321,6 +330,7 @@ fn Field.dooms(mut s: Field, i: u64, clock: f64) {
     }
     // They change their numbers, not their places.
     if best != i { let key = s.all[i].is.key; s.all[i].is.key = s.all[best].is.key; s.all[best].is.key = key }
+    s.all[best].ruled = true
     s.all[best].doomed = clock + s.chance().to_f64() * 0.5
 }
 /// Who of the townsfolk in a fight falls next, by their number on the roll: whoever is hurt most and has a beast before them.
@@ -344,8 +354,9 @@ fn Field.front(s: Field, fight: u64) -> Option<u64> { for k in 0..s.fronts.len()
 /// Whether the soldiers of this fight decide it man by man, or act out what the rules have said.
 fn Field.decides_for(s: Field, fight: u64) -> bool {
     if s.front(fight) is .Some(k) { return s.fronts[k].decides }
-    s.decides
+    s.is_ours(fight)
 }
+priv fn Field.is_ours(s: Field, fight: u64) -> bool { s.decides && !s.acted.contains(fight) }
 fn Field.around(s: Field, fight: u64) -> Option<u64> { for k in 0..s.blocks.len() { if s.blocks[k].0 == fight { return .Some(k) } }; .None }
 
 /// All of it goes on to `clock`.
@@ -390,12 +401,6 @@ pub fn Field.leave(mut s: Field, side: u64, company: u64) {
     s.only(keep)
     s.companies = [c for c in s.companies if !(c.side == side && c.company == company)]
 }
-/// Drops a horde the rules have taken back: its beasts leave the field at once.
-pub fn Field.leave_horde(mut s: Field, id: u64) {
-    let kept = s.keeps(s.at)
-    let keep: Vec<bool> = [kept[i] && !(s.all[i].is.who is .Beast(_) && s.all[i].is.group == id) for i in 0..s.all.len()]
-    s.only(keep)
-}
 fn Field.only(mut s: Field, keep: Vec<bool>) {
     s.all = [s.all[k] for k in 0..keep.len() if keep[k]]
     s.bodies = [s.bodies[k] for k in 0..keep.len() if keep[k]]
@@ -424,7 +429,7 @@ priv fn Field.step(mut s: Field, clock: f64, secs: f32) {
         let me = s.all[i]
         if me.is.led { continue }
         if me.iced(clock) { continue }
-        if me.doomed > 0.0 && !s.decides_for(me.is.fight) && s.is_late(me, clock) { falls.push(i); continue }
+        if me.doomed > 0.0 && (me.ruled || !s.decides_for(me.is.fight)) && s.is_late(me, clock) { falls.push(i); continue }
         if me.down { continue }
         if me.casts() && me.over == 0.0 { s.casts_on(i, clock, secs) }
         if clock >= me.thinks && me.over == 0.0 { s.thinks(i, clock) }
@@ -469,6 +474,8 @@ priv fn Field.step(mut s: Field, clock: f64, secs: f32) {
 /// Whether somebody the rules have felled has stood on long enough: longer while nobody has come to blows yet.
 priv fn Field.is_late(s: Field, me: Fighter, clock: f64) -> bool {
     let from = me.doomed
+    // Arrows from a tower wait for no blow, nor does anything the rules have felled once the fight has moved on.
+    if me.is.who is .Beast(_) && s.has(me.foe) is .None || me.ruled && s.is_ours(me.is.fight) { return clock > me.doomed }
     if s.front(me.is.fight) is .Some(k) { if s.fronts[k].met == 0.0 { return clock > me.doomed + 7.0 }; from = std.f64.max(from, s.fronts[k].met) }
     clock > from + WAITS_TO_FALL
 }

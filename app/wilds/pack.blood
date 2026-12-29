@@ -1,0 +1,115 @@
+/// Those of a horde as they are seen: from when they come into sight until they are out of it the field has every one of
+/// them (show/war/field.blood), on the road, before a house, in a fight and on the way home. So nobody is handed over from
+/// one drawing to another, and nobody jumps: only what they are about changes.
+namespace realm
+
+/// Who of a horde is left, by their numbers in it. Whoever has fallen keeps their number, and nobody else gets it.
+fn App.pack_of(s: App, h: rules.Horde) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..std.num.max<u64>(h.came, h.many) {
+        if out.len() >= h.many { break }
+        if !s.field.slain.contains(beast_key(h.id, i)) { out.push(i) }
+    }
+    out
+}
+
+/// Whether anybody of a horde is to be seen, or was a moment ago.
+fn App.packs_about(s: App) -> bool { for h in s.world().hordes { if s.horde_seen(h) { return true } }; false }
+
+/// Where one of a horde is, on the map's tiles.
+fn App.beast_spot(s: App, h: rules.Horde, i: u64, at: f32) -> (f32, f32) {
+    if s.field.has(beast_key(h.id, i)) is .Some(k) { return (s.field.bodies[k].x, s.field.bodies[k].y) }
+    s.horde_man(h, i, at)
+}
+
+/// How near soldiers come before raiders leave a house for them: who came for one house keeps at it until they are at his
+/// back, who came for whatever there is takes them on from far off.
+priv fn wary_of(b: rules.Bent) -> f32 { match b { .Dash => 1.6, .Seeks => 3.5, .Rampage => 6.0 } }
+
+/// Over so many seconds of the world it is looked at how fast one of them goes.
+priv const PACED: f32 = 12.0
+
+/// Tells the field of every horde in sight.
+fn App.packs_enter(s: App, mut there: Vec<show.Enters>, mut left: Vec<(u64, f32, f32)>) {
+    let w = s.world()
+    let f = s.map.frame
+    let now = w.now
+    let at = (now - now.saturating_sub(5000u64)).to_f32() + s.since_whole()
+    for j in 0..w.hordes.len() {
+        let h = w.hordes[j]
+        let pack = s.pack_of(h)
+        if !s.horde_seen(h) {
+            for i in pack { let key = beast_key(h.id, i); if s.field.has(key) is .Some(k) { left.push((key, s.field.bodies[k].x, s.field.bodies[k].y)) } }
+            continue
+        }
+        let near = near_time(h, now)
+        let (dx, dy) = s.horde_facing(h)
+        let base = show.Enters { key: 0u64, fight: fight_with(h), side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x: 0.0, y: 0.0, post_x: 0.0, post_y: 0.0, dx, dy, gap: 0.9 }
+        let round = s.at_a_house(j)
+        let raid = s.raid_posts(j)
+        let beats = h.prey is .Some(tile) && (tile % f.size, tile / f.size) != w.towns[h.town].fire()
+        for n in 0..pack.len() {
+            let i = pack[n]
+            let key = beast_key(h.id, i)
+            let (x, y) = s.horde_man(near, i, at)
+            let e = show.Enters { key, x, y, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16(), ..base }
+            if h.fighting == 0u64 && !h.afield {
+                // On their way: their place in the pack goes on, and they with it.
+                let (bx, by) = s.horde_man(near, i, at + PACED)
+                let (vx, vy) = ((bx - x) * 60.0 / PACED, (by - y) * 60.0 / PACED)
+                let (ux, uy) = if vx * vx + vy * vy > 0.01 { show.unit_of(vx, vy) } else { (dx, dy) }
+                there.push(show.Enters { post_x: x, post_y: y, dx: ux, dy: uy, roams: true, vx, vy, told: s.handed.clock, wary: if h.mood == .Goes { 0.01 } else { 0.0 }, ..e })
+            } else if n < raid.len() {
+                // In a town: at work on a house, until somebody comes to fight them.
+                let (px, py, rx, ry) = raid[n]
+                there.push(show.Enters { post_x: px, post_y: py, dx: rx, dy: ry, raid: true, wary: if h.afield { wary_of(h.bent) } else { 0.0 }, ..e })
+            } else if n < round.len() {
+                let (px, py, rx, ry) = round[n]
+                there.push(show.Enters { post_x: px, post_y: py, dx: rx, dy: ry, gap: 0.4, stays: true, ahead: beats, ..e })
+            } else if h.afield && h.fighting == 0u64 {
+                // In a fight away from any house: whoever has nobody stays where they are.
+                let (px, py) = if s.field.has(key) is .Some(k) { (s.field.bodies[k].x, s.field.bodies[k].y) } else { (x, y) }
+                there.push(show.Enters { post_x: px, post_y: py, ..e })
+            } else {
+                let (px, py) = s.horde_man(h, i, h.fighting.to_f32() + 1000.0)
+                there.push(show.Enters { post_x: px, post_y: py, stays: h.wall, ahead: n < 6u64, ..e })
+            }
+        }
+    }
+    // A horde that is gone from the map and was not beaten has made off.
+    for e in s.field.all {
+        let .Beast(b) = e.is.who else { continue }
+        if w.horde_at(e.is.group) is .Some(_) { continue }
+        let slain = for n in w.news { if n.at + 600u64 > w.now && n.what is .Slew(c, _, _, _) | .Stood(c, _, _, _) && c == b { break true } } else { false }
+        if !slain { left.push((e.is.key, e.is.x, e.is.y)) }
+    }
+}
+
+/// Seconds of the world between two places of those who look for people about the fire.
+priv const PROWLS: u64 = 180u64
+
+/// The places of a horde that is at work in a town, one for each of them: all round the house it is breaking, their backs to
+/// whoever comes, for as long as it stands. The same house the rules have it at: what is seen to be hacked is what falls.
+/// Empty while it is on its way, at the wall, or has nothing to break.
+priv fn App.raid_posts(s: App, k: u64) -> Vec<(f32, f32, f32, f32)> {
+    let w = s.world()
+    let h = w.hordes[k]
+    if h.mood != .Comes || h.wall || !h.afield && (h.fighting == 0u64 || h.way.len() > 0u64) { return [] }
+    let .Some(tile) = h.prey else { return [] }
+    let (x, y) = (tile % s.play.land.size, tile / s.play.land.size)
+    let .Some(b) = w.building_on(h.town, x, y) else { return [] }
+    [(p.0, p.1, 0.0 - p.2, 0.0 - p.3) for p in show.round_a_house(w.towns[h.town].buildings[b].lot(), (h.tx, h.ty), h.many, h.beast == .Troll, w.walls())]
+}
+
+/// Where each of a horde stands that has nobody before it: all round the building it beats on, or here and there about the
+/// fire. Empty when it does neither.
+priv fn App.at_a_house(s: App, k: u64) -> Vec<(f32, f32, f32, f32)> {
+    let w = s.world()
+    let h = w.hordes[k]
+    if h.fighting == 0u64 || h.wall || h.way.len() > 0u64 || w.against(k).total() + w.mob(k) > 0u64 { return [] }
+    let .Some(tile) = h.prey else { return [] }
+    let at = (tile % s.play.land.size, tile / s.play.land.size)
+    if at == w.towns[h.town].fire() { return show.round_a_fire(at, h.many, w.now.saturating_sub(h.fighting) / PROWLS) }
+    let .Some(b) = w.building_on(h.town, at.0, at.1) else { return [] }
+    show.round_a_house(w.towns[h.town].buildings[b].lot(), (h.tx, h.ty), h.many, h.beast == .Troll, w.walls())
+}

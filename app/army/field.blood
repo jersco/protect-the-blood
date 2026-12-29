@@ -128,7 +128,7 @@ fn App.side_of(s: App, town: u64, id: u64) -> u64 {
 }
 fn horde_fight(id: u64) -> u64 { FIELD_FIGHT | 1u64 | (id << 1u64) }
 /// The fight a horde is in: in the field, or of rounds.
-fn fight_with(h: rules.Horde) -> u64 { if h.afield { horde_fight(h.id) } else { show.horde_rounds(h.id) } }
+fn fight_with(h: rules.Horde) -> u64 { if h.fighting > 0u64 && !h.afield { show.horde_rounds(h.id) } else { horde_fight(h.id) } }
 fn pair_fight(ta: u64, ia: u64, tb: u64, ib: u64) -> u64 {
     let (a, b) = ((ta << 40u64) | ia, (tb << 40u64) | ib)
     let lo = std.num.min<u64>(a, b)
@@ -154,14 +154,8 @@ fn face_share_of(way: f32) -> f32 {
 /// The field goes on from where it was by `dt` seconds of the wall clock, as many times faster as the world is played,
 /// and never in one longer step.
 fn App.field_runs(mut s: App, dt: f64, now: f64) {
-    // Old battles, razes and fights by night are acted out as the rules said; only a fight the field decides is its own.
-    let w = s.play.room.world
-    let tears = false
-    for t in w.towns { for g in t.groups { if g.tears() { tears = true } } }
-    let night = false
-    for h in w.hordes { if h.fighting > 0u64 && !h.afield { night = true } }
-    let old_fight = w.battles.len() > 0u64 || tears || night
-    s.field.decides = s.played.watching is .None && !old_fight
+    // Old battles, razes and fights by night are acted out as the rules said (`acted`); every other is the field's own.
+    s.field.decides = s.played.watching is .None
     if !s.handed.started { s.handed.started = true; s.handed.clock = now; s.field.goes_on(now); return }
     // The game's pace is sixty world seconds to one of ours: its field fights are watched in our own time, and
     // a replay at so many times as fast moves the field so many times as fast too.
@@ -454,7 +448,8 @@ fn App.field_gang(mut s: App) {
         s.handed.sides = [x for x in s.handed.sides if !(x.0 == t && x.1 == id)]
     }
     for id in s.handed.hordes.clone() {
-        if !afield_h.contains(id) { s.field.leave_horde(id); s.handed.hordes = [x for x in s.handed.hordes if x != id] }
+        // Its people stay where they are: from there they go on (app/wilds/pack.blood).
+        if !afield_h.contains(id) { s.handed.hordes = [x for x in s.handed.hordes if x != id] }
     }
     for (t, id) in afield_g {
         if s.handed.companies.contains((t, id)) { continue }
@@ -494,8 +489,13 @@ fn App.field_gang(mut s: App) {
     s.to_the_field()
     // The news the field has for the rules, as one order.
     let news = s.field.news()
+    for id in s.handed.hordes {
+        let .Some(k) = s.play.room.world.horde_at(id) else { continue }
+        let (tx, ty) = s.field_horde_tile(id, s.play.room.world.hordes[k].tx, s.play.room.world.hordes[k].ty)
+        news.hordes.push(rules.Culled { id, tx, ty, fallen: 0u64, by: s.play.room.world.me })
+    }
     if !news.nothing() {
-        let fell = news.hordes.len() > 0u64 || (for c in news.companies { if c.fallen.total() > 0u64 { break true } } else { false })
+        let fell = (for c in news.hordes { if c.fallen > 0u64 { break true } } else { false }) || (for c in news.companies { if c.fallen.total() > 0u64 { break true } } else { false })
         let hit = news.blows.len() > 0u64
         let _ = s.play.order(.Field(news))
         if hit { s.see_wrecks(false) }
@@ -545,7 +545,7 @@ fn App.to_the_field(mut s: App) {
     let w = s.world()
     let f = s.map.frame
     let any_afield = s.handed.companies.len() > 0u64 || s.handed.hordes.len() > 0u64
-    if !any_afield && s.field.all.len() == 0u64 && w.battles.len() == 0u64 && !(if for h in w.hordes { if h.fighting > 0u64 || h.afield { break true } } else { false } { true } else { false })
+    if !any_afield && s.field.all.len() == 0u64 && w.battles.len() == 0u64 && !s.packs_about()
         && !(if for t in w.towns { if for g in t.groups { if g.tears() || g.afield { break true } } else { false } { break true } } else { false } { true } else { false }) { s.field.sees_sieges([], s.beat); return }
     let there: Vec<show.Enters> = []
     let left: Vec<(u64, f32, f32)> = []
@@ -557,9 +557,8 @@ fn App.to_the_field(mut s: App) {
         if s.battle_seen(b) { blocks.push((show.battle_rounds(b.id), s.in_the_way(b.tx, b.ty, if b.assault && b.wall > 0u64 { [] } else { walls }))) }
     }
     for h in w.hordes {
-        if !s.horde_seen(h) || h.wall || !(h.fighting > 0u64 || h.afield) { continue }
-        let id = fight_with(h)
-        blocks.push(s.block_for(id, h.tx, h.ty, walls))
+        if !s.horde_seen(h) || h.wall { continue }
+        blocks.push(s.block_about(fight_with(h), h.tx, h.ty, walls, false))
     }
     let sieges: Vec<show.Besieged> = if away { [] } else { s.walls_stormed() }
     if !away {
@@ -677,43 +676,7 @@ fn App.to_the_field(mut s: App) {
                 there.push(show.Enters { fight: hf, side: 2u64, town: p.town, dx, dy, ..e })
             } else if s.field.has(key) is .Some(_) { left.push((key, e.post_x, e.post_y)) }
         }
-        let now = w.now
-        for j in 0..w.hordes.len() {
-            let h = w.hordes[j]
-            if !s.horde_seen(h) { continue }
-            let hf = fight_with(h)
-            let (dx, dy) = s.horde_facing(h)
-            let round = s.at_a_house(j)
-            let raid = s.raid_posts(j)
-            let beats = h.prey is .Some(tile) && (tile % f.size, tile / f.size) != w.towns[h.town].fire()
-            let near = near_time(h, now)
-            let at = (now - now.saturating_sub(5000u64)).to_f32() + s.since_whole()
-            for i in 0..h.many {
-                let key = beast_key(h.id, i)
-                if h.fighting == 0u64 && !h.afield { if s.field.has(key) is .Some(_) { let (x, y) = s.horde_man(near, i, at + 60.0); left.push((key, x, y)) }; continue }
-                let (x, y) = s.horde_man(near, i, at)
-                if i < raid.len() {
-                    // In a town and nobody met: at work on a house, until somebody comes to fight them.
-                    let (px, py, dx, dy) = raid[i]
-                    there.push(show.Enters { key, fight: hf, side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x, y, post_x: px, post_y: py, dx, dy, gap: 0.9, raid: true, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16() })
-                    continue
-                }
-                if i < round.len() {
-                    let (px, py, dx, dy) = round[i]
-                    there.push(show.Enters { key, fight: hf, side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x, y, post_x: px, post_y: py, dx, dy, gap: 0.4, stays: true, ahead: beats, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16() })
-                    continue
-                }
-                let (px, py) = s.horde_man(h, i, h.fighting.to_f32() + 1000.0)
-                there.push(show.Enters { key, fight: hf, side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x, y, post_x: px, post_y: py, dx, dy, gap: 0.9, stays: h.wall, ahead: i < 6u64, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16() })
-            }
-        }
-        // A horde that is gone from the map and was not beaten has made off.
-        for e in s.field.all {
-            let .Beast(b) = e.is.who else { continue }
-            if w.horde_at(e.is.group) is .Some(_) { continue }
-            let slain = for n in w.news { if n.at + 600u64 > w.now && n.what is .Slew(c, _, _, _) | .Stood(c, _, _, _) && c == b { break true } } else { false }
-            if !slain { left.push((e.is.key, e.is.x, e.is.y)) }
-        }
+        s.packs_enter(mut there, mut left)
     }
     s.field.sees_sieges(move sieges, s.handed.clock)
     let blood: Vec<show.Blooded> = []
@@ -730,37 +693,10 @@ fn App.to_the_field(mut s: App) {
             there[n].post_y = y
         }
     }
+    s.field.acted = []
+    for e in there { if e.fight & FIELD_FIGHT == 0u64 && !s.field.acted.contains(e.fight) { s.field.acted.push(e.fight) } }
     s.field.meet(there, left, move blocks, s.handed.clock)
     s.hide_the_fighting()
-}
-
-/// Seconds of the world between two places of those who look for people about the fire.
-priv const PROWLS: u64 = 180u64
-
-/// The places of a horde that is at work in a town, one for each of them: all round the house it is breaking, their backs to
-/// whoever comes, for as long as it stands. The same house the rules have it at: what is seen to be hacked is what falls.
-/// Empty while it is on its way, at the wall, or has nothing to break.
-priv fn App.raid_posts(s: App, k: u64) -> Vec<(f32, f32, f32, f32)> {
-    let w = s.world()
-    let h = w.hordes[k]
-    if h.mood != .Comes || h.wall || h.fighting == 0u64 || h.way.len() > 0u64 { return [] }
-    let .Some(tile) = h.prey else { return [] }
-    let (x, y) = (tile % s.play.land.size, tile / s.play.land.size)
-    let .Some(b) = w.building_on(h.town, x, y) else { return [] }
-    [(p.0, p.1, 0.0 - p.2, 0.0 - p.3) for p in show.round_a_house(w.towns[h.town].buildings[b].lot(), (h.tx, h.ty), h.many, h.beast == .Troll, w.walls())]
-}
-
-/// Where each of a horde stands that has nobody before it: all round the building it beats on, or here and there about the
-/// fire. Empty when it does neither.
-priv fn App.at_a_house(s: App, k: u64) -> Vec<(f32, f32, f32, f32)> {
-    let w = s.world()
-    let h = w.hordes[k]
-    if h.fighting == 0u64 || h.wall || h.way.len() > 0u64 || w.against(k).total() + w.mob(k) > 0u64 { return [] }
-    let .Some(tile) = h.prey else { return [] }
-    let at = (tile % s.play.land.size, tile / s.play.land.size)
-    if at == w.towns[h.town].fire() { return show.round_a_fire(at, h.many, w.now.saturating_sub(h.fighting) / PROWLS) }
-    let .Some(b) = w.building_on(h.town, at.0, at.1) else { return [] }
-    show.round_a_house(w.towns[h.town].buildings[b].lot(), (h.tx, h.ty), h.many, h.beast == .Troll, w.walls())
 }
 
 /// The stutter bench (`trace` step): every frame, one line for the field's bodies and one for the map men of the

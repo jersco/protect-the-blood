@@ -72,6 +72,9 @@ _Avoid_: active, in combat
 
 **Field**: all that is seen of the fights now going on, and of what they break.
 
+**Bidding**: what a company is told to do in the field: hold, go, fight, storm or raze.
+**Stance**: how far a company afield lets itself be drawn by a foe it was not sent against: stand, guard or chase.
+**Feat**: a stronger blow earned by the act itself, never by luck: behind, charge, braced, ambush, head, fifth.
 **Siege**: a wall that is stormed, as it is seen.
 _Avoid_: assault (where a player can read it)
 

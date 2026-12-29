@@ -20,7 +20,12 @@ struct Handed {
     /// Which fight each company afield is in, and the walls stormed there (storm.blood).
     fights: Vec<Fights> = []
     storms: Vec<Storming> = []
+    works: Vec<Works> = []
 }
+
+/// A company that breaks a building of town `of`, and the tile it came to it from.
+@derive(Copy)
+struct Works { town: u64, id: u64, of: u64, x: u64, y: u64, from: (u64, u64), struck: f64 = 0.0 }
 
 /// Nobody is in the field, and nothing of the world in its hand: another land, or another moment of this one.
 fn App.field_empties(mut s: App) {
@@ -39,8 +44,10 @@ priv fn App.enters(s: App, k: u64, key: u64) -> show.Enters {
     let (x, y) = f.at(now.x, now.y)
     let (px, py) = f.at(walk.to_x, walk.to_y)
     let up = walk.to_lift - s.map.under.surface.lift_at(f, walk.to_x, walk.to_y)
+    // Whoever the field has is where it has them, not where the map last drew them.
+    let (gx, gy) = if s.field.has(key) is .Some(i) { f.place(s.field.bodies[i].x, s.field.bodies[i].y) } else { (now.x, now.y) }
     show.Enters { key, fight: 0u64, side: 0u64, who: .Villager, town: 0u64, x, y, post_x: px, post_y: py, dx: 1.0, dy: 0.0
-        lift: if up > 2.0 { up } else { 0.0 }, post_lift: if up > 2.0 { up } else { 0.0 }, kind: s.map.world.cuts[walk.first.to_u64()].figure.to_u32().saturating_sub(1u32), seed: walk.sprite.seed, tint: walk.sprite.tint }
+        rise: s.map.under.surface.lift_at(f, gx, gy), lift: if up > 2.0 { up } else { 0.0 }, post_lift: if up > 2.0 { up } else { 0.0 }, kind: s.map.world.cuts[walk.first.to_u64()].figure.to_u32().saturating_sub(1u32), seed: walk.sprite.seed, tint: walk.sprite.tint }
 }
 
 /// What nobody goes through about a fight at `x`, `y`: houses, walls, water, rock and the fire.
@@ -296,12 +303,52 @@ fn App.bidding_for(s: App, town: u64, g: rules.Group) -> (show.Bidding, show.Sta
         .Shrine(k) => if k < w.shrines.len() { show.Bidding.Go { x: w.shrines[k].tx.to_f32(), y: w.shrines[k].ty.to_f32() } } else { show.Bidding.Go { x: g.tx.to_f32(), y: g.ty.to_f32() } }
         .Group(t2, id2) => if t2 == town && w.group_at(t2, id2) is .Some(j) { let o = w.towns[t2].groups[j]; show.Bidding.Go { x: o.tx.to_f32(), y: o.ty.to_f32() } } else { show.Bidding.Fight { side: 3u64 - own, company: id2 } }
         .Town(t2) => if for o in s.handed.storms { if o.by == town && o.town == t2 && !o.fallen { break true } } else { false } { for o in s.handed.storms { if o.by == town && o.town == t2 { break show.Bidding.Storm { tx: o.x, ty: o.y } } } else { show.Bidding.Storm { tx: w.towns[t2].tx, ty: w.towns[t2].ty } } } else if t2 < w.towns.len() { show.Bidding.Storm { tx: w.towns[t2].tx, ty: w.towns[t2].ty } } else { show.Bidding.Hold { x: g.tx.to_f32(), y: g.ty.to_f32(), dx: fx, dy: fy } }
-        .Raze(t2, x, y) => if t2 < w.towns.len() && w.wall_part_at(t2, x, y) is .Some(_) { show.Bidding.Storm { tx: x, ty: y } } else { show.Bidding.Raze { tx: x, ty: y } }
+        .Raze(t2, x, y) => if t2 < w.towns.len() && w.wall_part_at(t2, x, y) is .Some(_) { show.Bidding.Storm { tx: x, ty: y } } else if t2 >= w.towns.len() || w.building_at(t2, x, y) is .None { show.Bidding.Hold { x: g.tx.to_f32(), y: g.ty.to_f32(), dx: fx, dy: fy } } else { let (mx, my, half) = s.middle_of(t2, x, y); show.Bidding.Raze { x: mx, y: my, half } }
         .Horde(id) => if w.horde_at(id) is .Some(k) { let h = w.hordes[k]; show.Bidding.Go { x: h.tx.to_f32(), y: h.ty.to_f32() } } else { show.Bidding.Go { x: g.tx.to_f32(), y: g.ty.to_f32() } }
     }
     // On a wall it stands; else it goes as far as it was told to.
     let stance: show.Stance = if g.goal is .Wall(_, _) { .Stand } else { match g.stance { .Hold => .Stand, .Defend => .Guard, .Hunt => .Chase } }
     (bid, stance)
+}
+
+/// The middle of the building that stands there, and how far its walls are from it.
+priv fn App.middle_of(s: App, town: u64, x: u64, y: u64) -> (f32, f32, f32) {
+    let w = s.world()
+    let .Some(k) = w.building_at(town, x, y) else { return (x.to_f32(), y.to_f32(), 0.5) }
+    let lot = w.towns[town].buildings[k].lot()
+    ((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0, std.num.max<u64>(lot.x1 - lot.x0, lot.y1 - lot.y0).to_f32() / 2.0 + 0.5)
+}
+
+/// Where the men of a company afield stand who break a building, one place after another, and what it is. Reckoned from
+/// where they came to it, so that a place stays the same one.
+priv fn App.at_the_house(mut s: App, town: u64, g: rules.Group) -> (Vec<(f32, f32, f32, f32)>, Option<(u64, u64, u64)>) {
+    let .Raze(t, x, y) = g.goal else { return ([], .None) }
+    if t >= s.world().towns.len() || s.world().wall_part_at(t, x, y) is .Some(_) { return ([], .None) }
+    let .Some(k) = s.world().building_at(t, x, y) else { return ([], .None) }
+    let here = Works { town, id: g.id, of: t, x, y, from: (g.tx, g.ty) }
+    let known: Option<Works> = for o in s.handed.works { if o.town == town && o.id == g.id && o.of == t && o.x == x && o.y == y { break .Some(o) } } else { .None }
+    let one = known ?? here
+    if known is .None { s.handed.works = [o for o in s.handed.works if !(o.town == town && o.id == g.id)]; s.handed.works.push(here) }
+    (show.round_a_house(s.world().towns[t].buildings[k].lot(), one.from, g.troops.total(), false, s.world().walls()), .Some((t, x, y)))
+}
+
+/// So near, in tiles, a ram and a catapult reach the house their company is at.
+priv const RAM_NEAR: u64 = 3u64
+priv const THROWS_FROM: u64 = 9u64
+/// The engines of companies that break a building do their part of it, once a second, as the rules reckon it.
+priv fn App.engines_strike(mut s: App, mut news: rules.Afield) {
+    for n in 0..s.handed.works.len() {
+        let o = s.handed.works[n]
+        if s.handed.clock - o.struck < 1.0 { continue }
+        s.handed.works[n].struck = s.handed.clock
+        let w = s.world()
+        let .Some(i) = w.group_at(o.town, o.id) else { continue }
+        let g = w.towns[o.town].groups[i]
+        if !g.afield || g.goal != .Raze(o.of, o.x, o.y) || w.building_at(o.of, o.x, o.y) is .None { continue }
+        let far = rules.steps_apart(g.tx, g.ty, o.x, o.y)
+        let t = rules.Troops { rams: if far <= RAM_NEAR { g.troops.rams } else { 0u64 }, catapults: if far <= THROWS_FROM { g.troops.catapults } else { 0u64 } }
+        if t.total() > 0u64 { news.blows.push(rules.Battered { town: o.of, tx: o.x, ty: o.y, points: t.wreck(w.arms(o.town)), by: o.town }) }
+    }
 }
 
 /// Tells the field what each company afield is to do now.
@@ -488,6 +535,7 @@ fn App.field_gang(mut s: App) {
     s.to_the_field()
     // The news the field has for the rules, as one order.
     let news = s.field.news()
+    s.engines_strike(mut news)
     for id in s.handed.hordes {
         let .Some(k) = s.play.room.world.horde_at(id) else { continue }
         let (tx, ty) = s.field_horde_tile(id, s.play.room.world.hordes[k].tx, s.play.room.world.hordes[k].ty)
@@ -541,6 +589,14 @@ priv fn App.wall_unsaid(_s: App, b: life.Blocks, walls: Vec<(u64, u64)>) -> bool
 
 /// Tells the field who is there now. Whoever it has is hidden where the map would draw them.
 fn App.to_the_field(mut s: App) {
+    // The places of those who break a building, and how many of each company have theirs.
+    let houses: Vec<(u64, u64, Vec<(f32, f32, f32, f32)>, Option<(u64, u64, u64)>, u64)> = []
+    for (t, id) in s.handed.companies.clone() {
+        let .Some(i) = s.world().group_at(t, id) else { continue }
+        let g = s.world().towns[t].groups[i].clone()
+        let (places, what) = s.at_the_house(t, g)
+        if places.len() > 0u64 { houses.push((t, id, places, what, 0u64)) }
+    }
     let w = s.world()
     let f = s.map.frame
     let any_afield = s.handed.companies.len() > 0u64 || s.handed.hordes.len() > 0u64
@@ -616,6 +672,15 @@ fn App.to_the_field(mut s: App) {
             }
             // A company afield fights on the field's own level ground: a rise on the map is not a wall to stand on,
             // and the field takes any lift above zero for one, holding the man out of its step.
+            if !m.unit.shoots() && !m.unit.sorcerer() {
+                let mine: Option<u64> = for n in 0..houses.len() { if houses[n].0 == m.town && houses[n].1 == m.group { break .Some(n) } } else { .None }
+                if mine is .Some(n) && houses[n].4 < houses[n].2.len() {
+                    let (px, py, rx, ry) = houses[n].2[houses[n].4]
+                    houses[n].4 += 1u64
+                    there.push(show.Enters { fight: fid, side: company_side(w, m.town, g), post_x: px, post_y: py, dx: rx, dy: ry, gap: 1.0, stays: false, ahead: false, lift: 0.0, post_lift: 0.0, sprang: g.sprang, raid: true, breaks: houses[n].3, ..e })
+                    continue
+                }
+            }
             there.push(show.Enters { fight: fid, side: company_side(w, m.town, g), dx: fdx, dy: fdy, gap: 1.0, stays: false, ahead: false, lift: 0.0, post_lift: 0.0, sprang: g.sprang, ..e })
             continue
         }

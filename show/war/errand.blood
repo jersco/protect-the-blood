@@ -1,0 +1,116 @@
+/// What those who came to break something do by themselves when somebody comes at them: a company at a house, raiders at a
+/// door. As many of them turn as are more than a match for whoever comes, those at whose back he is and the nearest first,
+/// and the others go on with their work. Only when it takes nearly all of them do they all leave it, and a company then
+/// fights as a company does. Once nobody is at them any more they go back to it. Nobody has told them any of this: an
+/// order given meanwhile goes before it.
+namespace realm.show
+
+/// Who turns brings so many times the life of those who come.
+const TURNS_OUT: f32 = 1.25
+/// When it takes such a share of them, everybody goes.
+const ALL_OUT: f32 = 0.8
+/// So near, in tiles, somebody comes before soldiers at work on a building mind him, and those who are to hold their place.
+const MINDS_AT: f32 = 5.0
+const MINDS_HOLDING: f32 = 2.5
+/// So far off somebody still counts who shoots at one of them.
+const SHOT_FROM: f32 = 10.0
+/// For so many seconds after the last was at them they look about before they go back to work.
+const LOOKS_ABOUT: f64 = 1.5
+/// How often it is reckoned, in seconds.
+priv const RECKONED: f64 = 0.3
+
+/// Those who are at one thing together.
+priv struct Band { side: u64, group: u64, beasts: bool, fight: u64, men: Vec<u64> }
+
+/// Whether a soldier is at the work his company came for: nobody is his to fight just now.
+fn Field.at_work(s: Field, i: u64) -> bool {
+    let me = s.all[i]
+    me.is.raid && !me.turned && me.over == 0.0 && s.on_errand(i)
+}
+
+/// Whether somebody's company is at a building, and has not left it as a whole to fight.
+fn Field.on_errand(s: Field, i: u64) -> bool { s.my_company(i) is .Some(ci) && s.companies[ci].bidding is .Raze { .. } && !s.companies[ci].all_out }
+
+/// Whether somebody has left the work to those behind him and goes for whoever came: by himself, not in the ranks.
+fn Field.sent_out(s: Field, i: u64) -> bool { s.all[i].turned && s.on_errand(i) }
+
+/// Who of every company and band turns, and who works on.
+fn Field.shares_out(mut s: Field, clock: f64) {
+    if clock >= s.shared_at && clock < s.shared_at + RECKONED { return }
+    s.shared_at = clock
+    let bands: Vec<Band> = []
+    for i in 0..s.all.len() {
+        let me = s.all[i]
+        let beasts = me.is.who is .Beast(_)
+        let works = me.is.raid || !beasts && s.my_company(i) is .Some(ci) && s.companies[ci].bidding is .Raze { .. }
+        if !works || me.over > 0.0 || me.is.key == 0u64 { if me.turned { s.all[i].turned = false }; continue }
+        let at: Option<u64> = for n in 0..bands.len() { if bands[n].side == me.is.side && bands[n].group == me.is.group && bands[n].beasts == beasts { break .Some(n) } } else { .None }
+        if at is .Some(n) { bands[n].men.push(i) } else { bands.push(Band { side: me.is.side, group: me.is.group, beasts, fight: me.is.fight, men: [i] }) }
+    }
+    for b in bands { s.band_shares(b, clock) }
+}
+
+/// The life somebody has left.
+priv fn life_in(f: Fighter) -> f32 { f.hale * max_hp_of(f.is) }
+
+priv fn Field.band_shares(mut s: Field, b: Band, clock: f64) {
+    let ci: Option<u64> = if b.beasts { .None } else { s.my_company(b.men[0u64]) }
+    let holding = ci is .Some(c) && s.companies[c].stance == .Stand
+    // Whoever comes at them: near any of them, or at one of them from wherever he can.
+    let (comes, theirs): (Vec<u64>, f32) = ([], 0.0)
+    for k in 0..s.all.len() {
+        let o = s.all[k]
+        if o.is.fight != b.fight || o.is.side == b.side || o.over > 0.0 || o.is.key == 0u64 || s.foe_broken(k) { continue }
+        let near = for i in b.men {
+            let far = s.off(i, k)
+            let mine = o.foe == s.all[i].is.key
+            let minds = if b.beasts { s.all[i].is.wary } else if holding { MINDS_HOLDING } else { MINDS_AT }
+            if far < minds || mine && far < (if o.shoots() { SHOT_FROM } else { 2.2 }) { break true }
+        } else { false }
+        if near { comes.push(k); theirs += life_in(o) }
+    }
+    if comes.len() == 0u64 {
+        for i in b.men { if s.all[i].turned && clock - s.all[i].turned_at > LOOKS_ABOUT { s.all[i].turned = false; s.all[i].foe = 0u64; s.all[i].thinks = 0.0 } }
+        if ci is .Some(c) && s.companies[c].all_out && clock - s.companies[c].out_at > LOOKS_ABOUT { s.companies[c].all_out = false }
+        return
+    }
+    let ours = 0.0f32
+    for i in b.men { ours += life_in(s.all[i]) }
+    let need = theirs * TURNS_OUT
+    // All of them: a company goes in its ranks, raiders each by himself. It is not left again for one who falls.
+    let was_all = ci is .Some(c) && s.companies[c].all_out
+    let all = !holding && need >= ours * (if was_all { ALL_OUT * 0.6 } else { ALL_OUT })
+    if ci is .Some(c) {
+        if all != was_all { for i in b.men { s.all[i].thinks = 0.0 } }
+        s.companies[c].all_out = all
+        if all { s.companies[c].out_at = clock }
+    }
+    // Who goes first: whoever has him at his back, then those with bows, those who have turned already, those who found no
+    // room at the work, and of the others the nearest.
+    let left: Vec<(f32, u64)> = []
+    for i in b.men {
+        let me = s.all[i]
+        let (near, upon) = (99.0f32, false)
+        for k in comes { let far = s.off(i, k); if far < near { near = far }; if s.all[k].foe == me.is.key && far < 1.6 { upon = true } }
+        let first: f32 = if upon { -400.0 } else if !me.closes() { -300.0 } else if me.turned { -200.0 } else if !me.is.raid { -100.0 } else { 0.0 }
+        left.push((near + first, i))
+    }
+    left.sort_by({ a, z => if a.0 < z.0 || a.0 == z.0 && a.1 < z.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    let gone = 0.0f32
+    for (rank, i) in left {
+        let goes = all || rank < -300.5 || gone < need
+        if goes { gone += life_in(s.all[i]); s.all[i].turned_at = clock }
+        // One who has turned is not called back while they are still there: nobody runs to and fro.
+        if goes && !s.all[i].turned { s.all[i].turned = true; s.all[i].thinks = 0.0 }
+    }
+}
+
+/// Somebody at work goes to his place at it, and strikes at it from there.
+fn Field.works_on(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
+    let me = s.all[i]
+    if me.does is .At(_) | .Strikes { return (0.0, 0.0) }
+    let (dx, dy) = (me.is.post_x - s.bodies[i].x, me.is.post_y - s.bodies[i].y)
+    if dx * dx + dy * dy > 0.09 { return s.bound(i, me.is.post_x, me.is.post_y, 0.0, me.pace() * 1.1) }
+    if clock >= me.next { s.strikes(i, clock) }
+    (0.0, 0.0)
+}

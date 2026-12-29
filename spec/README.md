@@ -1,11 +1,12 @@
 # The rules and their numbers
 
-Every number the game is played by, on six pages. The words are written by hand; **the tables are written by the game's own code**, so they cannot say something else than what happens.
+Every number the game is played by, on seven pages. The words are written by hand; **the tables are written by the game's own code**, so they cannot say something else than what happens.
 
 | Page | What is on it |
 |---|---|
 | [soldiers.md](soldiers.md) | Every soldier: price, life, armour, weapon, reach, speed; which weapon bites which armour; how many blows fell whom; the forge |
 | [fighting.md](fighting.md) | How a fight goes: when companies go in, break, stand and go on; arrows and shields; the distances |
+| [targets.md](targets.md) | Who goes for whom by themselves: attacked at a building, through a breach, in the open; whom a man picks |
 | [flags.md](flags.md) | Flags to rally at, to patrol between and to go to one after another; the three stances; what a company is at |
 | [raiders.md](raiders.md) | Who comes at night, how many, what they go for, when they give up |
 | [walls.md](walls.md) | Walls, gates and towers: what they withstand, who fits on them, how far one shoots; how a storm goes |

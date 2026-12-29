@@ -13,7 +13,8 @@ pub struct Man {
     pub x: f32 = 0.0, pub y: f32 = 0.0, pub lift: f32 = 0.0, pub bx: f32 = 0.0, pub by: f32 = 0.0
     /// Where they were drawn when last caught up: the ground covered since is measured from here.
     pub px: f32 = 0.0, pub py: f32 = 0.0
-    pub since: f64 = 0.0, pub secs: f32 = 0.0, pub dx: f32 = 0.0, pub dy: f32 = 0.0, pub dl: f32 = 0.0
+    /// Until when they still catch up with their way; and how they went when last looked at.
+    pub since: f64 = 0.0, pub secs: f32 = 0.0, pub going: Option<life.Going> = .None
     /// Which way they looked then, as `life.Walk.faced`.
     pub faced: f32 = -1.0
     /// The turn they are at: from which way, to which, since when, and the seconds of it.
@@ -286,7 +287,6 @@ fn catch_up_all(mut world: life.World, mut files: Files, l: realm.rules.Land, w:
         world.walks[k].faced_at = turn.since
         world.walks[k].turns = turn.secs
         let at = life.walker(world.walks[k], world, 0.0, clock)
-        let secs = 0.0f32
         let (dx, dy, dl, since) = (0.0f32, 0.0f32, 0.0f32, clock)
         if m.fresh {
             // Out of the door of where they were trained.
@@ -302,19 +302,32 @@ fn catch_up_all(mut world: life.World, mut files: Files, l: realm.rules.Land, w:
             since = std.num.max<f64>(m.out_at, clock)
         } else {
             if m.bx == 0.0 && m.by == 0.0 { continue }
-            // Seen from the door on, however late the map was to show them.
-            if m.out { since = clock }
-            if std.f32.abs(m.bx - at.x) + std.f32.abs(m.by - at.y) < 0.75 && !m.unit.engine() {
-                // Bound where they were bound: what is left of the way goes on.
-                if m.secs > 0.0 && clock < m.since + m.secs.to_f64() { dx = m.dx; dy = m.dy; dl = m.dl; since = if m.out { clock } else { m.since }; secs = m.secs }
-                else { continue }
-            } else { dx = m.x - at.x; dy = m.y - at.y; dl = m.lift - at.lift }
+            dx = m.x - at.x; dy = m.y - at.y; dl = m.lift - at.lift
+            if !m.unit.engine() {
+                let far = ground_of((0.0, 0.0), (dx, dy))
+                if far > TOO_FAR { continue }
+                // Bound where they were bound: what is left of the time goes on. Else they hurry there.
+                let left = (m.since + m.secs.to_f64() - clock).to_f32()
+                let secs = if left > 0.1 && std.f32.abs(m.bx - at.x) + std.f32.abs(m.by - at.y) < 0.75 { left } else { std.num.max<f32>(2.0 * far / (if m.unit.hero() is .Some(_) { HURRY * 1.4 } else { HURRY }), 0.7) }
+                let .Some(going) = m.going else { continue }
+                let walk = life.Walk { faced: turn.from, faced_at: turn.since, turns: turn.secs, ..world.walks[k].goes_on(world, going, clock, secs) }
+                // A turn they were at goes on only if it has them look where they were seen to look; else it begins there.
+                if std.f32.abs(short_way(life.walker(walk, world, 0.0, clock).cut.x.to_f32() / 65535.0, going.faces)) > 0.01 {
+                    walk.faced = going.faces
+                    walk.faced_at = clock
+                    walk.turns = std.num.max<f32>(turn.secs, TURNS_IN)
+                    m.turn = Turning { from: going.faces, to: turn.to, since: clock, secs: walk.turns }
+                }
+                world.walks[k] = walk
+                files.men[i] = Man { since: world.walks[k].off_since, secs: world.walks[k].off_secs, px: m.x, py: m.y, ..m }
+                continue
+            }
         }
         let far = std.f32.sqrt(dx * dx + 4.0 * dy * dy)
         if m.unit.engine() { drawn_at[i] = (at.x + dx, at.y + dy); allow[i] = push_allow }
-        if far < 0.3 || far > TOO_FAR && !m.unit.engine() { continue }
-        if secs == 0.0 { secs = std.num.max<f32>(2.0 * far / (if m.unit.hero() is .Some(_) { HURRY * 1.4 } else if m.unit.engine() { std.num.max<f32>(engine_pace * 0.45, 1.0) } else { HURRY }), 0.7) }
-        files.men[i] = Man { since, secs, dx, dy, dl, px: at.x + dx, py: at.y + dy, ..m }
+        if far < 0.3 { continue }
+        let secs = std.num.max<f32>(2.0 * far / (if m.unit.hero() is .Some(_) { HURRY * 1.4 } else if m.unit.engine() { std.num.max<f32>(engine_pace * 0.45, 1.0) } else { HURRY }), 0.7)
+        files.men[i] = Man { since, secs, px: at.x + dx, py: at.y + dy, ..m }
         world.walks[k] = life.Walk { off_x: dx, off_y: dy, off_lift: dl, off_since: since, off_secs: secs, ..world.walks[k] }
     }
     // Engines of a company keep a ram's length apart while they catch up: where the lags coming off at
@@ -335,8 +348,6 @@ fn catch_up_all(mut world: life.World, mut files: Files, l: realm.rules.Land, w:
         let (ux, uy) = ((x2 - x1) / d, 2.0 * (y2 - y1) / d)
         let (px2, py2) = (ux * push, uy * push * 0.5)
         drawn_at[i] = (x2 + px2, y2 + py2)
-        files.men[i].dx = files.men[i].dx + px2
-        files.men[i].dy = files.men[i].dy + py2
         let .Some(k) = man.walk else { continue }
         world.walks[k].off_x = world.walks[k].off_x + px2
         world.walks[k].off_y = world.walks[k].off_y + py2
@@ -350,9 +361,9 @@ pub fn Map.files_at(m: Map, clock: f64) -> Files {
         let man = Man { fresh: false, casts: false, walk: .None, bx: 0.0, by: 0.0, ..one }
         if one.walk is .Some(k) {
             let walk = m.world.walks[k]
-            let now = life.walker(walk, m.world, clock - m.at, clock)
+            let now = walk.going(m.world, clock - m.at, clock)
             let bound = life.walker(life.Walk { off_secs: 0.0, ..walk }, m.world, clock - m.at, clock)
-            man = Man { faced: now.cut.x.to_f32() / 65535.0, x: now.x, y: now.y, lift: now.lift, bx: bound.x, by: bound.y, ..man }
+            man = Man { going: .Some(now), faced: now.faces, x: now.x, y: now.y, lift: now.lift, bx: bound.x, by: bound.y, ..man }
         }
         men.push(man)
     }

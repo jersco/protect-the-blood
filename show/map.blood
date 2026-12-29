@@ -316,7 +316,7 @@ priv struct Before {
     /// Your villagers: who does what, where each was, and which way they looked; and the soldiers likewise.
     roll: Roll = Roll {}
     folk: Vec<(u64, f32, f32)> = []
-    faces: Vec<(u64, f32)> = []
+    going: Vec<(u64, life.Going)> = []
     files: Files = Files {}
 }
 
@@ -329,12 +329,20 @@ pub fn Map.stood(m: Map, clock: f64) -> Whereabouts { Whereabouts { folk: m.wher
 /// Takes them out of a map that is about to be drawn again.
 priv fn Map.hand_over(mut m: Map, clock: f64, move stood: Whereabouts) -> Before {
     let nothing: life.Clouds = life.Clouds.of(0u64, 0u64, [])
-    let faces = m.faces(clock)
+    let going = m.going(clock)
+    // Whom a fight has moved goes on from where it left them, from a stand.
+    for k in 0..going.len() {
+        for (who, x, y) in stood.folk {
+            if who != going[k].0 { continue }
+            if std.f32.abs(x - going[k].1.x) + std.f32.abs(y - going[k].1.y) > 0.5 { going[k].1 = life.Going { x, y, vx: 0.0, vy: 0.0, ..going[k].1 } }
+            break
+        }
+    }
     Before {
         frame: .Some(m.frame), sprites: std.mem.replace(mut m.world.sprites, []), stands: std.mem.replace(mut m.stands, [])
         packed: std.mem.replace(mut m.packed, life.Packed {}), sky: .Some(std.mem.replace(mut m.sky, nothing)), fog: .Some(std.mem.replace(mut m.fog, Fog {})), stays: std.mem.replace(mut m.stays, Stays {}),
         ways: std.mem.replace(mut m.ways, Ways {}), banners: std.mem.replace(mut m.banners, Banners {})
-        roll: m.roll.again(), faces, folk: stood.folk, files: stood.files
+        roll: m.roll.again(), going, folk: stood.folk, files: stood.files
     }
 }
 
@@ -441,6 +449,8 @@ pub struct Show { pub all: bool = false, pub speed: u64 = 1, pub watch: Option<W
     pub look: bool = false
     /// The engine's clock.
     pub clock: f64 = 0.0
+    /// What has gone of the world's next second by that clock.
+    pub more: f32 = 0.0
     /// Your gathering flags to stand on the map now, by kind and tile: see rally.blood in show/people.
     pub rally: Vec<(realm.rules.Unit, (u64, u64))> = []
     /// Gates stormed in a battle of rounds, which the rules keep apart from other hurt walls: by tile, how much of
@@ -468,7 +478,7 @@ pub fn Map.next(mut m: Map, l: realm.rules.Land, w: realm.rules.World, show: Sho
 /// The same land and people drawn from nothing, with everybody where this map has them.
 pub fn Map.from_nothing(m: Map, l: realm.rules.Land, w: realm.rules.World, show: Show) -> Map {
     let stood = m.stood(show.clock)
-    redraw(l, Ground.new(l), w, show, Before { roll: m.roll.again(), faces: m.faces(show.clock), folk: stood.folk, files: stood.files }, BUDGET_ALL)
+    redraw(l, Ground.new(l), w, show, Before { roll: m.roll.again(), going: m.going(show.clock), folk: stood.folk, files: stood.files }, BUDGET_ALL)
 }
 
 priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, show: Show, move old: Before, budget: u64) -> Map {
@@ -613,6 +623,7 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     let left = budget
     let todo: Vec<u64> = []
     let solid = std.mem.replace(mut keep.solid, Solid {})
+    let folk_made: Vec<bool> = [false for _ in w.towns]
     let fountains: Vec<(f32, Option<f32>)> = [old.stays.fountain(i, w.towns[i].fountain, show.clock) for i in 0..w.towns.len()]
     for code in wants {
         if !(for (c, _) in keep.dirty_at { if c == code { break true } } else { false }) { keep.dirty_at.push((code, show.clock)) }
@@ -662,6 +673,7 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
                     solid = solid_out
                 }
                 keep.towns[i].folk = KeptFolk { stamp: folk_stamps[i], walkers: people, walks, bends, bends_from: 0u64 }
+                folk_made[i] = true
             } else if kind == 4u64 {
                 let was: Vec<(u64, f32, f32)> = if i == w.me { old.folk.clone() } else { [] }
                 let roll_in = std.mem.replace(mut keep.roll, Roll {})
@@ -669,6 +681,7 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
                 solid = solid_out
                 keep.roll = roll_out
                 keep.towns[i].folk = KeptFolk { stamp: folk_stamps[i], walkers: people, walks, bends, bends_from: 0u64 }
+                folk_made[i] = true
             }
         }
     }
@@ -679,7 +692,8 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     let dt = show.clock - keep.at
     if dt != 0.0 {
         for i in 0..keep.towns.len() {
-            if folk_clean[i] { carry_folk(mut keep.towns[i].folk, dt) }
+            // Also those whose turn to be made anew has not come: they walk on meanwhile.
+            if !folk_made[i] { carry_folk(mut keep.towns[i].folk, dt) }
         }
     }
     keep.at = show.clock
@@ -710,12 +724,6 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     }
     let gates = great_gates(mut world, mut walkers, mut keep.swings, keep.crumbling, l, w, seen, f, show.clock)
     keep.crumbling.sheds(mut world, mut walkers, gates, w, l.size, seen, f, show.clock)
-    for (who, faced) in old.faces {
-        for k in 0..walkers.len() {
-            let one = match walkers[k] { .Villager(p) => p.who, .Builder(b) => b.who, _ => 0u64 }
-            if one == who { world.walks[k].faced = faced; world.walks[k].faced_at = show.clock; break }
-        }
-    }
     // The standing picture, in the order it has always been made in: buildings, gloom, hearths, each town's
     // flights, wall and companies, dens, herald, drawn walls, shrines, crossings. Its shadows and lights on
     // the ground go before it, each part's in the order its makers always put them.
@@ -816,6 +824,15 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     }
     world.sprites = move sprites
     ground.relief.carry(f.tiles(), mut world)
+    // First everybody is as far along as this moment has them, and only then taken over from the last drawing.
+    on_the_road(mut world.walks, walkers, w, show.clock, show.more)
+    // Whoever was seen before goes on from there, at their pace and in their step.
+    for (who, was) in old.going {
+        for k in 0..walkers.len() {
+            let one = match walkers[k] { .Villager(p) => p.who, .Builder(b) => b.who, _ => 0u64 }
+            if one == who { world.walks[k] = world.walks[k].goes_on(world, was, show.clock); break }
+        }
+    }
     if show.watch is .None {
         catch_up_all(mut world, mut files, l, w, ground, f, show.clock); bear_boats(mut world, mut walkers, w, l.size)
         bear_banners(mut world, mut walkers, w, stands, mut banners, mut spots, show.clock)
@@ -893,12 +910,12 @@ pub fn Map.held(mut m: Map, secs: f64) {
     for k in 0..m.stays.stirred.len() { m.stays.stirred[k].1 += secs }
 }
 
-/// Which way each villager of yours looks at `clock`, as `life.Walk.faced`.
-pub fn Map.faces(m: Map, clock: f64) -> Vec<(u64, f32)> {
-    let out: Vec<(u64, f32)> = []
+/// How each villager of yours goes at `clock`.
+fn Map.going(m: Map, clock: f64) -> Vec<(u64, life.Going)> {
+    let out: Vec<(u64, life.Going)> = []
     for k in 0..m.walkers.len() {
         let who = match m.walkers[k] { .Villager(p) => p.who, .Builder(b) => b.who, _ => 0u64 }
-        if who != 0u64 { out.push((who, life.walker(m.world.walks[k], m.world, clock - m.at, clock).cut.x.to_f32() / 65535.0)) }
+        if who != 0u64 { out.push((who, m.world.walks[k].going(m.world, clock - m.at, clock))) }
     }
     out
 }

@@ -322,8 +322,28 @@ pub fn App.load(data: str) -> App {
     app
 }
 
-/// Everything the map draws, in one number.
-priv fn App.drawn(s: App, w: rules.World, year: Option<u64>, all: bool, speed: u64, watching: Option<show.Watch>, map: show.Map, roam: Option<(u64, u64)>, clock: f64) -> u64 {
+/// How well what is in view is seen, by its tiles: fog far off asks for no new drawing.
+priv fn App.sight_mix(s: App) -> u64 {
+    let f = s.map.frame
+    let size = f.size
+    if size == 0u64 || s.map.seen.len() != size * size { return s.map.fog.stamp }
+    let (cx, cy) = f.at(s.view.x + s.view.wide / 2.0, s.view.y + s.view.high / 2.0)
+    let (ax, ay) = f.place(0.0, 0.0)
+    let (bx, by) = f.place(1.0, 0.0)
+    let (dx, dy) = f.place(0.0, 1.0)
+    let tile = std.num.max(std.f32.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay)), std.f32.sqrt((dx - ax) * (dx - ax) + (dy - ay) * (dy - ay)))
+    let far = ((std.num.max(s.view.wide, s.view.high) / std.num.max(tile, 0.001) / 2.0).ceil() + 3.0).to_i64()
+    let n = 1469598103934665603u64
+    for y in std.num.max(cy.to_i64() - far, 0i64)..std.num.min(cy.to_i64() + far + 1i64, size.to_i64()) {
+        for x in std.num.max(cx.to_i64() - far, 0i64)..std.num.min(cx.to_i64() + far + 1i64, size.to_i64()) {
+            n = rules.mix(n, y.to_u64() * size + x.to_u64(), s.map.seen[y.to_u64() * size + x.to_u64()].to_u64() + 1u64)
+        }
+    }
+    n
+}
+
+/// Everything the map draws, in one number. `sight` is how well what is in view is seen (above).
+priv fn App.drawn(s: App, w: rules.World, year: Option<u64>, all: bool, speed: u64, watching: Option<show.Watch>, map: show.Map, roam: Option<(u64, u64)>, clock: f64, sight: u64) -> u64 {
     let n = rules.mix(1u64, if all { 1u64 } else { 2u64 }, speed)
     // Who has come to their new work begins it.
     for way in map.roll.ways { if way.secs > 0.0 && way.there == 0.0 { n = rules.mix(n, way.who, if clock >= way.since + way.secs.to_f64() { 31u64 } else { 37u64 }) } }
@@ -345,7 +365,7 @@ priv fn App.drawn(s: App, w: rules.World, year: Option<u64>, all: bool, speed: u
         let t = w.towns[i]
         // Of a town in the mist nothing is drawn but who marches out of it.
         if i != w.me && !map.shows(t) {
-            for g in t.groups { if g.next != 0u64 && !show.company_hidden(w.me, map.frame.size, i, g, map.seen) { n = rules.mix(n, g.id * 3u64 + 2u64, g.way[0u64]) } }
+            for g in t.groups { if g.next != 0u64 && !show.company_hidden(w.me, map.frame.size, i, g, map.seen) { n = rules.mix(n, g.id * 3u64 + 2u64, g.way[g.way.len() - 1u64]) } }
             continue
         }
         if i == w.me { n = rules.mix(n, show.scare(w, i), 89u64) }
@@ -367,7 +387,7 @@ priv fn App.drawn(s: App, w: rules.World, year: Option<u64>, all: bool, speed: u
         let near_hordes: Vec<u64> = [k for k in 0..w.hordes.len() if w.hordes[k].town == i && (w.hordes[k].fighting > 0u64 || w.hordes[k].mood == .Comes)]
         for g in t.groups {
             // A group on the march is drawn anew when where it is bound changes or it has to wait, and else walks on.
-            let where = if g.next == 0u64 { g.tx * 65536u64 + g.ty } else { g.way[0u64] * 2u64 + (if g.next > g.since + 6u64 * rules.PACE { 1u64 } else { 0u64 }) }
+            let where = if g.next == 0u64 || g.way.len() == 0u64 { g.tx * 65536u64 + g.ty } else { g.way[g.way.len() - 1u64] * 2u64 + (if g.next > g.since + 6u64 * rules.PACE { 1u64 } else { 0u64 }) }
             let going = if g.next == 0u64 { 0u64 } else if show.company_hidden(w.me, map.frame.size, i, g, map.seen) { 1u64 } else { 2u64 }
             n = rules.mix(n, g.id * 3u64 + going, where)
             if w.spans.len() > 0u64 && show.afloat(w, g, map.frame.size) { n = rules.mix(n, g.id, 43u64) }
@@ -389,19 +409,19 @@ priv fn App.drawn(s: App, w: rules.World, year: Option<u64>, all: bool, speed: u
     }
     // A fountain that was spent stirs and sinks for a second: drawn anew in steps while it does.
     for (town, began, _, _) in map.stays.stirred { if clock >= began && clock - began < 1.0 { n = rules.mix(n, town * 10u64 + ((clock - began) * 8.0).to_u64(), 97u64) } }
-    // What is seen among the patches, by their number and the fog's stamp: counting the seen ones again is a
-    // walk over every patch in the world, in every step.
+    // What is seen among the patches, by their number, and how well what is in view is seen: counting the seen
+    // ones again is a walk over every patch in the world, in every step.
     n = rules.mix(n, w.patches.len(), 71u64)
-    n = rules.mix(n, map.fog.stamp, 71u64)
+    n = rules.mix(n, sight, 71u64)
     // Who comes to the gate or goes, and that the banner is planted once they stand.
     for c in w.towns[w.me].callers { n = rules.mix(n, c.id, if w.now >= c.at + show.COMES_FOR * speed { 61u64 } else { 67u64 }) }
     for x in w.news { if x.town == w.me && x.at + show.GOES_FOR * speed > w.now && x.what is .Parted(_) | .Agreed(_) { n = rules.mix(n, x.at, 71u64) } }
     for r in w.rangers {
-        let where = if r.way.len() == 0u64 { r.tx * 65536u64 + r.ty } else { r.way[0u64] * 2u64 + r.way[r.way.len() - 1u64] % 2u64 }
-        n = rules.mix(n, r.id * 4u64 + r.town, where)
-        // The trail grows under a scout every step and changes nothing that is drawn.
-        n = rules.mix(n, r.way.len(), 5u64)
-        n = rules.mix(n, r.tx * 65536u64 + r.ty, if r.home { 1u64 } else { 2u64 })
+        // Where a scout is bound (or stands), not where he has got to: his walk carries him along his way until the
+        // next drawing, and his trail is drawn from the world as it stands, so his progress changes nothing a new
+        // drawing would buy.
+        let where = if r.way.len() == 0u64 { r.tx * 65536u64 + r.ty } else { r.way[r.way.len() - 1u64] }
+        n = rules.mix(n, r.id * 4u64 + r.town, where * 2u64 + (if r.home { 1u64 } else { 0u64 }))
     }
     n
 }
@@ -424,7 +444,8 @@ priv fn App.refresh(mut s: App, wall: f64) {
     // what is drawn changes in between. What the player has just ordered, a fight that ended, a fountain that stirs
     // and another land are drawn at once.
     let same_land = s.map.under.seed == s.play.land.seed
-    let stamp = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat)
+    let sight0 = s.sight_mix()
+    let stamp = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat, sight0)
     let ordered = s.play.given != s.redraw_given || s.map.stays.stirred.len() > 0u64
     // What is still to be made anew (`Map.pending`) is made a little at a time here, in the frames after the
     // first: each drawing spends a few hundred work, except what the player has just ordered, a fight that
@@ -468,7 +489,8 @@ priv fn App.refresh(mut s: App, wall: f64) {
         // for a frame where a piece was struck or built.
         if s.map.fresh() && s.view.wide > 0.0 { s.map.look(s.view) }
         // By what is seen on the new map, which may be more than on the last.
-        s.shown = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat)
+        let sight1 = s.sight_mix()
+        s.shown = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat, sight1)
         s.fog_seen = s.map.fog.stamp
         s.roaming.meet(show.grazers(s.play.land, s.play.room.world, s.map.seen), s.map.solid)
         // The notes of who walks where are made only when the walks changed: a round that made no people's
@@ -569,8 +591,13 @@ fn App.catch_up(mut s: App, wall: f64) {
     // the same in steps or all at once. A word from the player plays on to now, whole.
     let now = s.play.room.world.now
     let map_turn = s.heavy.stepped && (s.map.pending() || s.heavy.map_due) && s.heavy.last == 1u64 && wall - s.moment(now) < 0.5
+    // A step plays on what is owed since the last one, up to twice a second's worth at this pace: steps a second
+    // apart at the evening pace owe a minute of the world, and ten seconds at a time would leave the realm
+    // behind the clock however often they followed.
+    let owed = (std.f64.max(wall - s.moment(now), 0.0) * s.play.speed().to_f64()).to_u64()
+    let slice = std.num.min(std.num.max(TICK_SLICE, owed + TICK_SLICE), 2u64 * s.play.speed() + TICK_SLICE)
     let target = if s.heavy.stepped {
-        if map_turn { s.moment(now) } else { std.num.min(wall, s.moment(now + TICK_SLICE)) }
+        if map_turn { s.moment(now) } else { std.num.min(wall, s.moment(now + slice)) }
     } else { wall }
     if s.heavy.stepped && !map_turn && !s.play.paused { s.heavy.ticked = true; s.heavy.last = 1u64 }
     if s.play.run(thousandths(target), !s.hidden) { s.tells_since(was, wall) }

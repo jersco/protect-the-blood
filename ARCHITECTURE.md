@@ -102,30 +102,31 @@ with friends. Opened again it waits for a tap like the realm itself (`app/coming
 
 ## A fight in sight
 
-The rules say who fights, how many are left and how long it lasts; they know no single soldier. All else is made for the eye
-in one `show.Field`, and only has to come out the same: whoever the rules fell, falls by the next blow.
+A company is in the field (`Group.afield`, `Horde.afield`) as soon as it has a foe it may fight, or what it was sent against, within twelve tiles where the player can see it. Only that company: a town's other companies come by the guard's own rules, one after another, on foot, from where they are, and a storm no longer pulls in all who stand within the wall. While a company or horde is `afield` the rules do not walk it, open a battle with it, hack, shoot or rally for it, and the guard leaves it alone. A fight nobody sees still goes on in rounds (`rules/army/fights.blood`); when a fight in sight goes out of sight it is given back to the rounds with who is left.
 
-1. `App.to_the_field` (`app/army/field.blood`) tells it each second who is in a fight that is seen: soldiers, beasts and the
-   townsfolk who stand up to them, and what nobody goes through there (`life.Blocks`).
-2. `App.frame` moves it on (`Field.goes_on`) and draws it picture by picture (`life.frame_live`, `Field.put`), without
-   drawing the map anew. `files_now` and `folk_now` tell the map where its people are by then.
+A fight in sight is one simulation from the first arrow to the last man, entered long before contact and left long after. The soldiers decide every blow man by man (`show/war/`), and the rules keep the book: no numbers are rolled, a blow is `Unit.blow` from `rules/army/blows.blood`, and the same numbers reckon a fight nobody sees.
+
+1. A company is told to the field by `Field.told(side, company, Bidding, Stance)` (`show/war/company.blood`): where to hold, go, fight, storm or raze, and how far it lets itself be drawn (`Stand`, `Guard`, `Chase`).
+2. `App.field_gang` runs four times a second, not every frame. It sends the orders that bring a company in, hands the field the men of any company it has not got from where each is drawn with his facing, stops and hides their map walks, tells every company afield what it is at, and asks `Field.news()` for an `Afield`: who has fallen and by whom, where each company and horde stands, blows on walls and buildings, and whether a company is still engaged.
+3. The news comes into the world as the order `Order.Field(Afield)` (`rules/army/afield.blood`), so a realm told again hears the same. The fallen leave their companies and hordes as they do in rounds: soldiers lost, blood for the fountain, heroes falling, experience, reports, the feud, plunder, mood and the `Slew`/`Stood` news. Blows go through `batter_wall` and `batter`, leaving gaps and plunder. `engaged: false` gives the company back, to go on with its goal or home to its post; when the last foe is gone one report of the whole fight is written as `finish` writes one.
+4. The handover is seamless: the map's walk stops while the field has the man and is begun anew from where the field leaves him, with his pace, facing and pose, so nobody jumps and nobody flickers. A company leaves the field only after five seconds with no foe within twelve tiles. Starting or ending a fight draws nothing anew.
+5. The field's clock stops when the player pauses, and faster play runs it in more steps of the same length, never longer ones. Players' orders for a company afield go to `Field.told` at once and to the rules as its goal; the computer's lords and hordes have their goals told as `Bidding`s too.
 
 | In `show/war/` | What it does |
 |---|---|
-| `field`, `minds`, `blows` | who is in it; the lines, whom each goes for and how; strikes, hits and falls |
+| `company`, `drill`, `formation` | a company's anchor, line and places; `Bidding`, `Stance`, `Drill` |
+| `field`, `minds`, `blows`, `news` | who is in it; lines and whom each goes for; fixed blows and falls; the news told back |
 | `horde`, `mob` | what comes by night, and the townsfolk who meet it |
-| `missiles`, `fire`, `casting` | arrows, thrown fire, sorcery; what a spell does waits as a `Doom` for its time |
+| `missiles`, `fire`, `casting` | arrows, bolts and stones that fly and strike; thrown fire, sorcery; what a spell does waits as a `Doom` for its time |
 | `deaths`, `gore` | last moments, lying there, bones, dust; blood, limbs, sparks and splinters (`osmosis.Litter`) |
 | `gauges` | what is left of each, over their head; of houses and walls `app/army/gauges.blood` says it |
 | `parapet`, `climb`, `siege` | those up on a wall; each one's way up, along it and down; ladders, ram and tower, told from the gate |
 | `wrecks`, `breach` | houses and walls that break (`life.Answer.Breaks`): two states of damage, stones and dust at every hit; what falls is let go of as its own blocks, course by course from its top, and lies there (`osmosis.World`) |
 | `heard` | what of all this makes a noise, and where; `app/sound/noises.blood` plays the nearest and weightiest of it |
 
-`app/army/wrecks.blood` says each second what stands and how much of it is gone (`Field.sees_built`), and fades what the map
-has of it. Fire and spells are `life.Flare`s, which Life works out as bodies in the air.
+`app/army/field.blood` hands men and hordes between the map and the field and carries the news to the rules as orders. `app/army/wrecks.blood` says each second what stands and how much of it is gone (`Field.sees_built`), and fades what the map has of it. Fire and spells are `life.Flare`s, which Life works out as bodies in the air.
 
-How a body holds itself is worked out once for each person (`scene/pose.blood`): standing, walking and work in `doing`, blows
-and falls from `art/moves` (`moves.gen.blood`), a horse and rider in `riding`. `footing` keeps feet where they were put,
+How a body holds itself is worked out once for each person (`scene/pose.blood`): standing, walking and work in `doing`, blows and falls from `art/moves` (`moves.gen.blood`), a horse and rider in `riding`. `footing` keeps feet where they were put,
 `flow` carries one movement into the next, `dying` is the last thing done on one's feet, `limp` hands the limbs to physics
 (`osmosis.Doll`) and back. `scene/folk.blood` puts them all into the draw, skeletons and the engines of a siege among them.
 
@@ -161,5 +162,8 @@ The rules keep the cells the people have trod (`Town.trod`).
 - A saved world is carried on, never thrown away.
 - What a player may not know is not sent to them (`World.seen_by`), and is a private field.
 - Physics is for the eye; rules decide.
+- Nothing in a fight is rolled: the same blow numbers serve the field and the rounds nobody sees; `chance` is where a thing is seen to look, never who falls.
+- One owner of a man's place at a time: the map's walk stops while the field has him and begins anew from where the field leaves him; no step at a handover is longer than his pace.
+- Starting or ending a fight, and every handover, draws nothing anew and does no work over all tiles or towns in a frame.
 - A file holds one idea and says in its first line which. Tests lie beside what they test.
 - Words mean one thing: [GLOSSARY.md](GLOSSARY.md).

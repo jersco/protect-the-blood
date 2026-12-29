@@ -58,8 +58,11 @@ _Avoid_: event, visitor (in rules)
 
 **Omen**: word in the afternoon of who will come at dusk.
 
-**Battle**: soldiers against soldiers, in rounds the rules throw dice for.
+**Battle**: a fight nobody sees, worked out in rounds by the rules from the same fixed blow numbers as a fight in sight.
 _Avoid_: fight (for that)
+
+**Afield**: a company or horde that is in the field, where its soldiers decide the fight man by man; while it is afield the rules do not walk it, fight with it, hack, shoot or rally for it, and the guard leaves it alone.
+_Avoid_: active, in combat
 
 **Duel**: a fight between single fighters, beat by beat, that can be played by hand.
 
@@ -93,9 +96,15 @@ _Avoid_: health bar, HP (where a player can read it)
 
 **Practice ground**: the arena: small fights run without the game about them, to see how people move.
 
+**News of the field**: what the field tells the rules in `Afield`: who fell and who felled them, where each company and horde stands, what walls and buildings took, and whether a company is still engaged. It is brought in as an order.
+_Avoid_: report (that is the account of a fight kept for the player)
+
+**Handover**: the moment a man passes between his map walk and the field. One owner of his place at a time; he goes over from exactly where he is drawn, with his pace, facing and pose, and every hand-over is seamless.
+_Avoid_: switch, spawn, despawn
+
 ## Time and playing
 
-**Order**: anything a town can be told to do. It is refused for a reason or carried out.
+**Order**: anything a town can be told to do. It is refused for a reason or carried out. The news of the field is one too (`Order.Field`), so a realm told again comes out the same.
 _Avoid_: command, action
 
 **Wall clock**: the time where the player is; the world has seconds of its own.

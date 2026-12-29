@@ -85,6 +85,9 @@ pub struct Fighter {
     /// In their company: where they stand about its anchor, in tiles, and their number in it when it was taken in
     /// (0 has none yet). Dressed ranks are rebuilt from those who stand, so a gap is filled by the man behind.
     slot_aside: f32 = 0.0, slot_back: f32 = 0.0, roster: u64 = 0
+    /// What a blow has taken, in the points the rules count to fell somebody (`takes` a hundred times), and
+    /// how many fell them; used only where the field decides (blows.blood).
+    sore: f32 = 0.0, maxhp: f32 = 0.0
 }
 
 /// Somebody who has fallen: a body that physics has, or a beast that slides a little way and dies as its shape does.
@@ -101,7 +104,7 @@ struct Ball { flight: Flight, reach: f32, side: u64, fight: u64, great: bool = f
 /// Where two sides meet: its middle, the way from the first side to the second, and how far things have come. `charge` is
 /// when the word was given, `met` when the first blow landed.
 @derive(Copy)
-struct Front { fight: u64, x: f32, y: f32, dx: f32, dy: f32, armies: bool, began: f64, charge: f64 = 0.0, met: f64 = 0.0 }
+struct Front { fight: u64, x: f32, y: f32, dx: f32, dy: f32, armies: bool, began: f64, charge: f64 = 0.0, met: f64 = 0.0, decides: bool = true }
 
 /// Where a great blow struck the ground last, in tiles, and how many there have been.
 @derive(Copy)
@@ -123,6 +126,9 @@ pub struct Field {
     pub flashes: bool = false
     /// Companies told to the field (`Field.told`, drill.blood), by their side and number.
     companies: Vec<Company> = []
+    /// Whether the soldiers here decide blows and falls, man by man. Watching an old report again, where the
+    /// rules have already said who falls, this is false and the field acts that out as it always has.
+    pub decides: bool = true
 }
 
 /// A person is so tall, in tiles.
@@ -211,6 +217,7 @@ pub fn Field.meet(mut s: Field, there: Vec<Enters>, left: Vec<(u64, f32, f32)>, 
             s.all[i].over = 0.0
             s.all[i].doomed = 0.0
             if s.all[i].roster == 0u64 { s.all[i].roster = s.roster_next(e.side, e.group) }
+            if s.all[i].maxhp == 0.0f32 { s.all[i].maxhp = max_hp_of(s.all[i].is) }
             if e.led { s.bodies[i].x = e.x; s.bodies[i].y = e.y }
             continue
         }
@@ -220,7 +227,7 @@ pub fn Field.meet(mut s: Field, there: Vec<Enters>, left: Vec<(u64, f32, f32)>, 
         s.bodies.push(life.Body { x: e.x, y: e.y, wide: wide_of(e), weight: weight_of(e), firm: e.led })
         let roster = s.roster_next(e.side, e.group)
         s.all.push(Fighter { is: e, arms: if e.who == .Villager { .Halberd } else if e.who == .Beast(.Outlaw) && e.seed % 4u16 == 0u16 { .Bow } else if e.who is .Beast(_) { .None } else { realm.scene.arms_of(e.kind, e.seed) }
-            way: std.f32.atan2(e.dy, e.dx), round: if lot % 2u64 == 0u64 { 1.0 } else { -1.0 }, roster, next: clock + (lot % 97u64).to_f64() / 160.0, steps: (lot % 89u64).to_f32() / 89.0 })
+            way: std.f32.atan2(e.dy, e.dx), round: if lot % 2u64 == 0u64 { 1.0 } else { -1.0 }, roster, maxhp: max_hp_of(e), next: clock + (lot % 97u64).to_f64() / 160.0, steps: (lot % 89u64).to_f32() / 89.0 })
     }
     for i in 0..still.len() {
         if still[i] { continue }
@@ -231,7 +238,7 @@ pub fn Field.meet(mut s: Field, there: Vec<Enters>, left: Vec<(u64, f32, f32)>, 
             s.all[i].is.post_x = x
             s.all[i].is.post_y = y
         } else if s.all[i].is.led { s.all[i].over = clock - 60.0 }
-        else if s.all[i].doomed == 0.0 && s.all[i].over == 0.0 { s.dooms(i, clock) }
+        else if s.all[i].doomed == 0.0 && s.all[i].over == 0.0 && !s.decides_for(s.all[i].is.fight) { s.dooms(i, clock) }
     }
     s.draws_up(clock)
     s.dresses_companies(clock)
@@ -253,7 +260,7 @@ priv fn Field.draws_up(mut s: Field, clock: f64) {
             x[k] += o.is.post_x; y[k] += o.is.post_y; n[k] += 1.0
         }
         let before: Option<Front> = for f in s.fronts { if f.fight == me.is.fight { break .Some(f) } } else { .None }
-        let was = before ?? Front { fight: me.is.fight, x: me.is.post_x, y: me.is.post_y, dx: 1.0, dy: 0.0, armies, began: clock, charge: if s.siege_at(me.is.fight) is .Some(_) { clock } else { 0.0 } }
+        let was = before ?? Front { fight: me.is.fight, x: me.is.post_x, y: me.is.post_y, dx: 1.0, dy: 0.0, armies, began: clock, decides: s.decides, charge: if s.siege_at(me.is.fight) is .Some(_) { clock } else { 0.0 } }
         if n[1u64] > 0.0 && n[2u64] > 0.0 && was.met == 0.0 {
             let (ax, ay, bx, by) = (x[1u64] / n[1u64], y[1u64] / n[1u64], x[2u64] / n[2u64], y[2u64] / n[2u64])
             let (dx, dy) = unit_of(bx - ax, by - ay)
@@ -265,6 +272,8 @@ priv fn Field.draws_up(mut s: Field, clock: f64) {
 
 /// Somebody of a company has been felled: whoever of its kind stands closest to a foe, for it is them who would be.
 fn Field.dooms(mut s: Field, i: u64, clock: f64) {
+    // Where the field decides, blows fell men; nobody is swapped or waited out here.
+    if s.decides_for(s.all[i].is.fight) { return }
     let best = i
     // And of those rather whoever has least left.
     let near = s.foe_off(i) + 1.6 * s.all[i].hale
@@ -280,6 +289,7 @@ fn Field.dooms(mut s: Field, i: u64, clock: f64) {
 }
 /// Who of the townsfolk in a fight falls next, by their number on the roll: whoever is hurt most and has a beast before them.
 pub fn Field.falls_next(s: Field, fight: u64, roll: Roll) -> Option<u64> {
+    if s.decides_for(fight) { return .None }
     let (near, best): (f32, Option<u64>) = (1000.0, .None)
     for i in 0..s.all.len() {
         let o = s.all[i]
@@ -295,6 +305,11 @@ fn Field.off(s: Field, i: u64, k: u64) -> f32 {
     std.f32.sqrt(dx * dx + dy * dy + up * up)
 }
 fn Field.front(s: Field, fight: u64) -> Option<u64> { for k in 0..s.fronts.len() { if s.fronts[k].fight == fight { return .Some(k) } }; .None }
+/// Whether the soldiers of this fight decide it man by man, or act out what the rules have said.
+fn Field.decides_for(s: Field, fight: u64) -> bool {
+    if s.front(fight) is .Some(k) { return s.fronts[k].decides }
+    s.decides
+}
 fn Field.around(s: Field, fight: u64) -> Option<u64> { for k in 0..s.blocks.len() { if s.blocks[k].0 == fight { return .Some(k) } }; .None }
 
 /// All of it goes on to `clock`.
@@ -359,7 +374,7 @@ priv fn Field.step(mut s: Field, clock: f64, secs: f32) {
         let me = s.all[i]
         if me.is.led { continue }
         if me.iced(clock) { continue }
-        if me.doomed > 0.0 && s.is_late(me, clock) { falls.push(i); continue }
+        if me.doomed > 0.0 && !s.decides_for(me.is.fight) && s.is_late(me, clock) { falls.push(i); continue }
         if me.down { continue }
         if me.casts() && me.over == 0.0 { s.casts_on(i, clock, secs) }
         if clock >= me.thinks && me.over == 0.0 { s.thinks(i, clock) }
@@ -372,6 +387,13 @@ priv fn Field.step(mut s: Field, clock: f64, secs: f32) {
     }
     // Nobody stands on for ever whom the rules have felled.
     for i in falls { let me = s.all[i]; s.all[i].doomed = clock; s.falls(i, 0.0 - std.f32.cos(me.way), 0.0 - std.f32.sin(me.way), 1.6, .Arrow, clock) }
+    // Where the field decides, whoever a spell or the fire has taken the last of falls here.
+    for i in 0..s.all.len() {
+        let me = s.all[i]
+        if me.maxhp > 0.0f32 && me.sore >= me.maxhp && !me.down && !me.iced(clock) && me.over == 0.0 && me.is.key != 0u64 && s.decides_for(me.is.fight) {
+            s.falls(i, 0.0 - std.f32.cos(me.way), 0.0 - std.f32.sin(me.way), 1.8, .Point, clock)
+        }
+    }
     s.buries()
     if s.sieges.len() > 0u64 { s.sieges_go(clock, secs) }
     s.climbs_over(secs)

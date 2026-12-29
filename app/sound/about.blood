@@ -1,15 +1,36 @@
 /// What is heard of a place when the eye is close: pigs in their sty, talk by the fire, the saw at the lumber camp, the
 /// millstone of the bakery, bargaining at the market; one of them at a time, with a silence of its own length after each
-/// (much.blood). And the tree the woodcutters were at comes down when they go on to the next.
+/// (much.blood). A piggery or a fire is heard again only after a longer wait (`PAIR_GAP`). The millstone fades in and
+/// out by itself: if it goes on, the next begins `MILL_OVER` before the last ends. And the tree the woodcutters were at
+/// comes down when they go on to the next.
 namespace realm
 
 /// How loud it is right under the eye, and the tree.
 const ABOUT_LOUD: f64 = 0.22
 const FELLED_LOUD: f64 = 0.30
+/// Seconds a piggery or the fire of a town waits before it is heard again: at least the first, up to the second more.
+const PAIR_GAP: (f64, f64) = (15.0, 30.0)
+/// Seconds the next millstone begins before the last one ends. The file fades in and out by itself (art/sounds/README.md).
+const MILL_OVER: f64 = 0.6
+/// Marks the key of a building among the keys of the places that are resting, which are a town's number.
+const KEY_BUILDING: u64 = 1u64 << 63u64
 
 /// What a building sounds of while there is work in it: by day, but for the pigs.
 priv fn sound_of(kind: rules.Kind, light: f64) -> Option<str> {
     match kind { .Piggery => .Some("pig"), .LumberCamp if light > 0.5 => .Some("saw"), .Bakery if light > 0.3 => .Some("millstone"), .Market if light > 0.5 => .Some("market"), _ => .None }
+}
+
+/// Whether this place is still waiting before it is heard again.
+fn Noises.place_rests(n: Noises, key: u64, wall: f64) -> bool {
+    for (k, until) in n.waiting { if k == key && wall < until { return true } }
+    false
+}
+/// Keeps this place quiet until `until`, and forgets those that have waited long enough.
+fn Noises.place_waits(mut n: Noises, key: u64, until: f64, wall: f64) {
+    let kept: Vec<(u64, f64)> = []
+    for (k, u) in n.waiting { if u > wall && k != key { kept.push((k, u)) } }
+    kept.push((key, until))
+    n.waiting = kept
 }
 
 /// Called about once a second.
@@ -18,32 +39,46 @@ fn App.about_place(mut s: App, v: ui.DoorView, wall: f64, mut cmds: ui.Cmds<Msg>
     s.woodcutters(v, heard, wall, mut cmds)
     if heard == 0.0 || s.noises.crowd > 0.0 || !s.noises.awake || wall < s.noises.about { return }
     let (light, m) = (daylight(s.hour()), s.measure())
-    let all: Vec<(str, f64)> = []
+    let all: Vec<(str, f64, u64)> = []
     let f = s.map.frame
-    for t in s.world().towns {
+    let w = s.world()
+    for ti in 0..w.towns.len() {
+        let t = w.towns[ti]
         let (fx, fy) = t.fire()
-        if s.map.seen[fy * f.size + fx] == 0u8 { continue }
-        let (x, y) = f.place(fx.to_f32(), fy.to_f32())
-        all.push(("talk", loudness(v, x, y)))
-        for b in t.buildings {
+        if s.map.seen[fy * f.size + fx] != 0u8 && !s.noises.place_rests(ti, wall) {
+            let (x, y) = f.place(fx.to_f32(), fy.to_f32())
+            all.push(("talk", loudness(v, x, y), ti))
+        }
+        for bi in 0..t.buildings.len() {
+            let b = t.buildings[bi]
             if b.ready > 0u64 || b.asleep { continue }
             let Option.Some(name) = sound_of(b.kind, light) else { continue }
+            let key = KEY_BUILDING | (ti << 32u64) | bi
+            if (name == "pig" || name == "talk") && s.noises.place_rests(key, wall) { continue }
             let (mx, my) = b.lot().middle()
             let (x, y) = f.place(mx.to_f32(), my.to_f32())
-            all.push((name, loudness(v, x, y)))
+            all.push((name, loudness(v, x, y), key))
         }
     }
     // The nearest, but not the same twice while there is another.
-    let (best, least) = ("", TOO_QUIET)
-    for (name, level) in all {
+    let (best, least, key) = ("", TOO_QUIET, 0u64)
+    for (name, level, k) in all {
         if noise_made(name).0 == 0u64 { continue }
         let worth = if name == s.noises.about_was { level * 0.3 } else { level }
-        if worth > least { least = worth; best = name.clone() }
+        if worth > least { least = worth; best = name.clone(); key = k }
     }
     if best.len() == 0u64 { return }
-    s.noises.about = wall + s.noises.within(m.about)
+    let (many, secs) = noise_made(best)
+    if many == 0u64 { return }
+    let still = wall < s.noises.about_end && s.noises.about_was == best
+    s.noises.about_end = wall + secs
+    let pause = s.noises.within(m.about)
+    // The millstone fades in and out by itself: if it goes on, the next begins `MILL_OVER` before the last ends.
+    let goes_on = best == "millstone" && (still || pause < secs)
+    s.noises.about = wall + if goes_on { secs - MILL_OVER } else { pause }
     let level = if best == s.noises.about_was { least / 0.3 } else { least }
     s.noises.about_was = best.clone()
+    if best == "pig" || best == "talk" { s.noises.place_waits(key, wall + s.noises.within(PAIR_GAP), wall) }
     s.noises.plays(best, std.f64.min(level, 1.0) * heard * ABOUT_LOUD * m.gain, m.voices, wall, mut cmds)
 }
 

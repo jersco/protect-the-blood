@@ -55,7 +55,7 @@ priv const SQUARES: [[u8; ${ACROSS * ACROSS * 2}]; ${all.length}] = [
 ${all.map((o) => `    [${o.squares.join(', ')}],`).join('\n')}
 ]
 /// Which shape each is, and the ground it covers: from where, and how far each way.
-priv const COVERS: [(str, f32, f32, f32, f32); ${all.length}] = [
+const COVERS: [(str, f32, f32, f32, f32); ${all.length}] = [
 ${all.map((o) => `    ("solids/${o.name}", ${o.box.map(f).join(', ')}),`).join('\n')}
 ]
 /// Tells the painter's fingers of them.

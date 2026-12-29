@@ -83,14 +83,14 @@ priv fn App.company_share(s: App, town: u64, id: u64) -> f32 {
     1.0
 }
 
-/// What share of this soldier is left: a hero's own, a fighter in the field's own, else its company's.
-priv fn App.bar_frac(s: App, m: show.Man) -> f32 {
+/// What share of this soldier is left: a hero's own, a fighter in the field's own, else `share`, its company's.
+priv fn App.bar_frac(s: App, m: show.Man, share: f32) -> f32 {
     if m.unit == .King || m.unit == .Assassin {
         let who = if m.unit == .King { rules.Hero.King } else { rules.Hero.Assassin }
         for c in s.in_the_field() { if c.town == m.town && c.who == who { return std.num.clamp<f32>(c.hale.to_f32() / 100.0, 0.0, 1.0) } }
     }
     if s.field.hale_of(m.who) is .Some((hale, _)) { return std.num.clamp<f32>(hale, 0.0, 1.0) }
-    s.company_share(m.town, m.group)
+    share
 }
 
 /// The soldier of company `id` standing nearest (`x`, `y`), within a few points.
@@ -106,19 +106,6 @@ priv fn App.man_at_place(s: App, id: u64, x: f32, y: f32) -> Option<show.Man> {
         if d < near { near = d; best = .Some(m) }
     }
     best
-}
-
-/// Whether the soldier standing at (`x`, `y`) is among those told of company `id` (few.blood).
-priv fn App.stand_told(s: App, id: u64, x: f32, y: f32) -> bool {
-    if s.few_now() is .Some(_) {
-        let .Some(f) = s.hand.few else { return true }
-        if f.id != id { return true }
-        let .Some(m) = s.man_at_place(id, x, y) else { return true }
-        return f.men.contains(m.who)
-    }
-    if s.hand.part.len() == 0u64 { return true }
-    let .Some(m) = s.man_at_place(id, x, y) else { return true }
-    m.nth * m.per < s.told_troops(id).of(m.unit)
 }
 
 /// A slim bar over the head of each soldier told to go, filled by what is left of them, and over a foe struck in the last
@@ -154,6 +141,10 @@ fn App.marks(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) -> life.World {
     if s.hand.foe is .None { if s.hand.aim is .Some(a) { out.sprites.push(life.mark(if a.lot { .Lot } else { .Ring }, MARK_PX, a.x, a.y, a.lift, a.wide, pull_light(a.kind), came_at(aimed))) } }
     s.target_marks(mut out, mut v)
     for one in s.waves_now(mut v, MARK_PX) { out.sprites.push(one) }
+    // Each marked company's share, worked out once for all its bars.
+    let shares: Vec<(u64, u64, f32)> = []
+    for id in s.hand.chosen { shares.push((s.world().me, id, s.company_share(s.world().me, id))) }
+    if other is .Some((t, oid)) { shares.push((t, oid, s.company_share(t, oid))) }
     let last: (f32, f32) = (-1.0, -1.0)
     for i in s.map.stays.grown..s.map.stands.len() {
         let .Company(t, id) = s.map.stands[i] else { continue }
@@ -162,13 +153,14 @@ fn App.marks(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) -> life.World {
         // One for the body, the coat and the hair of each.
         if (p.x, p.y) == last || p.ahead >= show.ALOFT { continue }
         last = (p.x, p.y)
-        if t == s.world().me && !s.stand_told(id, p.x, p.y) { continue }
         let m = s.man_at_place(id, p.x, p.y)
+        if t == s.world().me && !(m is .Some(mm) && s.man_told(mm) || m is .None) { continue }
         let hero = m is .Some(mm) && (mm.unit == .King || mm.unit == .Assassin)
+        let share = (for one in shares { if one.0 == t && one.1 == id { break one.2 } } else { 1.0f32 })
         let (frac, tint) = if t == s.world().me {
-            let f = if m is .Some(mm) { s.bar_frac(mm) } else { s.company_share(t, id) }
+            let f = if m is .Some(mm) { s.bar_frac(mm, share) } else { share }
             (f, bar_light(f))
-        } else { (s.company_share(t, id), FOE_MARK) }
+        } else { (share, FOE_MARK) }
         out.sprites.push(bar_at(hero, p.x, p.y, p.lift, camera.scale.x, frac, tint, came))
     }
     // A bar over each walker told to go, and over a foe struck in the last 3 seconds; the rest have none.
@@ -179,11 +171,12 @@ fn App.marks(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) -> life.World {
         let foe_co = other is .Some((ot, oid)) && ot == t && oid == id
         let man = s.man_at_walk(k)
         let bar: Option<life.Sprite> = .None
-        if own && s.is_told(id, k) {
-            let (frac, hero) = if man is .Some(m) { (s.bar_frac(m), m.unit == .King || m.unit == .Assassin) } else { (s.company_share(t, id), false) }
+        let share = (for one in shares { if one.0 == t && one.1 == id { break one.2 } } else { 1.0f32 })
+        if own && !(man is .Some(m) && !s.man_told(m)) {
+            let (frac, hero) = if man is .Some(m) { (s.bar_frac(m, share), m.unit == .King || m.unit == .Assassin) } else { (share, false) }
             bar = .Some(bar_at(hero, s.map.world.walks[k].sprite.x, s.map.world.walks[k].sprite.y, s.map.world.walks[k].sprite.lift, camera.scale.x, frac, bar_light(frac), came))
         } else if foe_co {
-            bar = .Some(bar_at(false, s.map.world.walks[k].sprite.x, s.map.world.walks[k].sprite.y, s.map.world.walks[k].sprite.lift, camera.scale.x, s.company_share(t, id), FOE_MARK, came))
+            bar = .Some(bar_at(false, s.map.world.walks[k].sprite.x, s.map.world.walks[k].sprite.y, s.map.world.walks[k].sprite.lift, camera.scale.x, share, FOE_MARK, came))
         } else if man is .Some(m) && m.town != me {
             if s.field.hale_of(m.who) is .Some((hale, hurt)) && hurt > -8.0 && s.beat - hurt <= 3.0 {
                 bar = .Some(bar_at(false, s.map.world.walks[k].sprite.x, s.map.world.walks[k].sprite.y, s.map.world.walks[k].sprite.lift, camera.scale.x, std.num.clamp<f32>(hale, 0.0, 1.0), FOE_MARK, came))

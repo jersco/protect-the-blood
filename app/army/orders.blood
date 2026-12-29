@@ -11,15 +11,16 @@ pub struct Aim { x: f32, y: f32, lift: f32, wide: f32, lot: bool, kind: PullKind
 pub struct Pending {
     pub goal: rules.Goal,
     pub face: u64 = 0u64,
-    pub ids: Vec<u64> = [],
+    /// Every company chosen, and how many of it are told, as it stood when the order was given.
+    pub ids: Vec<(u64, rules.Troops)> = [],
     pub told: Vec<u64> = [],
     pub went: Vec<u64> = [],
     pub plan: Vec<(u64, rules.Goal, rules.Keep)> = [],
     pub at: u64 = 0u64,
     pub stage: u64 = 0u64,
-    pub many: bool = false,
-    pub only: Option<rules.Unit> = .None,
-    pub few: Option<rules.Troops> = .None,
+    /// Several whole companies: they are told only when they are drawn up. And whether it is a handful out of one.
+    pub whole: bool = false,
+    pub few: bool = false,
     pub no: str = "",
 }
 
@@ -47,13 +48,17 @@ pub enum TroopsMsg {
     Face(f32, f32, f32, u64)
     /// A held ring over the map, centred there with this radius in the map's points, let go: every company it reached is chosen.
     Ringed(f32, f32, f32)
-    /// The shield key (all soldiers), with what is in view: each press steps on from all, to those in view, to those standing
-    /// idle, and then lets go.
-    Army(life.MeshView)
+    /// The shield key: the low row of all your companies is opened, or folded away.
+    ArmyRow
+    /// From that row, one company by its number: chosen alone, and the eye goes there (in `App.update`); pressed again
+    /// while it alone is chosen, the next company of the row.
+    Pick(u64)
+    /// From that row, held: that company joins those chosen, or leaves them if it was among them.
+    AddCo(u64)
     /// The chosen strip's further keys are unfolded, or folded away.
     More
-    /// Of those chosen only one kind is told where to go, or all of them.
-    Only(Option<rules.Unit>)
+    /// Of those chosen, this kind alone is told where to go, or no longer; fewer or more of it by one; and all of them again.
+    Kind(rules.Unit), KindLess(rules.Unit), KindMore(rules.Unit), KindClear
     /// Where all of them are, to stand there; home; and let be.
     Stay, Home, LetGo
     /// Every company there is.
@@ -81,7 +86,7 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             if found.len() == 0u64 && s.hand.chosen.len() > 0u64 { return }
             if !more { s.hand.chosen.clear() }
             for id in found { if !s.hand.chosen.contains(id) { s.hand.chosen.push(id) } }
-            s.hand.only = .None
+            s.hand.part = []
             s.hand.refusal = ""
             s.hand.picked = .None
             s.hand.few = .None
@@ -123,7 +128,7 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             let .Some(one) = id else { return }
             s.hand.chosen = [one]
             s.hand.few = .None
-            s.hand.only = .None
+            s.hand.part = []
             s.hand.refusal = ""
             s.hand.picked = .None
             s.hand.store = .None
@@ -151,16 +156,38 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             for (id, _, _) in s.ring_reached(x, y, r) { if !reached.contains(id) { reached.push(id) } }
             if reached.len() > 0u64 {
                 for id in reached { if !s.hand.chosen.contains(id) { s.hand.chosen.push(id) } }
-                s.hand.only = .None
+                s.hand.part = []
                 s.hand.few = .None
                 s.hand.picked = .None
                 s.hand.refusal = ""
                 s.builds.stamped = []
             }
         }
-        .Army(view) => s.army_step(view)
+        .ArmyRow => { s.hand.army_open = !s.hand.army_open }
+        .Pick(id) => s.pick_company(id)
+        .AddCo(id) => s.add_company(id)
         .More => { s.hand.more = !s.hand.more }
-        .Only(kind) => { s.hand.only = kind; s.hand.few = .None; s.hand.refusal = "" }
+        .Kind(u) => {
+            let at = for k in 0..s.hand.part.len() { if s.hand.part[k].0 == u { break k } } else { s.hand.part.len() }
+            if at < s.hand.part.len() { s.hand.part = [s.hand.part[k] for k in 0..s.hand.part.len() if k != at] }
+            else { let n = s.chosen_troops_of(s.hand.chosen.clone()).of(u); if n > 0u64 { s.hand.part.push((u, n)) } }
+            s.hand.few = .None
+            s.hand.refusal = ""
+        }
+        .KindLess(u) => {
+            let at = for k in 0..s.hand.part.len() { if s.hand.part[k].0 == u { break k } } else { s.hand.part.len() }
+            if at < s.hand.part.len() { if s.hand.part[at].1 > 1u64 { s.hand.part[at] = (u, s.hand.part[at].1 - 1u64) } else { s.hand.part = [s.hand.part[k] for k in 0..s.hand.part.len() if k != at] } }
+            s.hand.refusal = ""
+        }
+        .KindMore(u) => {
+            let at = for k in 0..s.hand.part.len() { if s.hand.part[k].0 == u { break k } } else { s.hand.part.len() }
+            let most = s.chosen_troops_of(s.hand.chosen.clone()).of(u)
+            if at < s.hand.part.len() { if s.hand.part[at].1 < most { s.hand.part[at] = (u, s.hand.part[at].1 + 1u64) } }
+            else if most > 0u64 { s.hand.part.push((u, 1u64)) }
+            s.hand.few = .None
+            s.hand.refusal = ""
+        }
+        .KindClear => { s.hand.part = []; s.hand.few = .None; s.hand.refusal = "" }
         .Half => { s.halve(false); s.hand.refusal = "" }
         .One => { s.halve(true); s.hand.refusal = "" }
         .Split => s.split()
@@ -173,48 +200,55 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
         .Home => s.head(.Home)
         .All => {
             s.hand.chosen = [g.id for g in s.play.room.world.towns[s.play.room.world.me].groups if g.troops.total() > 0u64]
-            s.hand.only = .None
+            s.hand.part = []
             s.hand.refusal = ""
             s.hand.picked = .None
             s.hand.store = .None
             s.builds.stamped = []
         }
-        .LetGo => { s.hand.chosen.clear(); s.hand.few = .None; s.hand.only = .None; s.hand.refusal = ""; s.hand.foe = .None; s.hand.pending = .None }
+        .LetGo => { s.hand.chosen.clear(); s.hand.few = .None; s.hand.part = []; s.hand.refusal = ""; s.hand.foe = .None; s.hand.pending = .None }
     }
 }
 
-/// Whether two lists of company numbers hold the same companies, in any order.
-priv fn same_set(a: Vec<u64>, b: Vec<u64>) -> bool {
-    a.len() == b.len() && (for id in a { if !b.contains(id) { break false } } else { true })
+/// All your companies as the shield key's row shows them: fighting first, then standing idle, then on the march.
+fn App.army_list(s: App) -> Vec<rules.Group> {
+    let me = s.world().me
+    let keyed: Vec<(u64, u64, rules.Group)> = []
+    for g in s.world().towns[me].groups {
+        if g.troops.total() > 0u64 { let n = keyed.len(); keyed.push((s.company_rank(g), n, g.clone())) }
+    }
+    keyed.sort_by({ a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } })
+    [g.clone() for (_, _, g) in keyed]
 }
 
-/// The shield key stepped on: from all soldiers, to those in view, to those standing idle, and then let go.
-fn App.army_step(mut s: App, view: life.MeshView) {
+/// From the shield row: this company alone is chosen, or, pressed again while it alone is chosen, the next of the row.
+fn App.pick_company(mut s: App, id: u64) {
     let me = s.play.room.world.me
-    let all: Vec<u64> = [g.id for g in s.play.room.world.towns[me].groups if g.troops.total() > 0u64]
-    if all.len() == 0u64 { return }
-    let seen = s.companies_in(view)
-    let inview: Vec<u64> = [id for id in all if seen.contains(id)]
-    let idle: Vec<u64> = [g.id for g in s.play.room.world.towns[me].groups if g.troops.total() > 0u64 && g.next == 0u64 && g.battle == 0u64]
-    let steps: Vec<Vec<u64>> = [all.clone()]
-    if !same_set(inview, all) { steps.push(inview.clone()) }
-    if !same_set(idle, all) && !same_set(idle, inview) { steps.push(idle) }
-    steps.push([])
-    let found: Option<u64> = for i in 0..steps.len() { if same_set(s.hand.chosen, steps[i]) { break .Some(i) } } else { .None }
-    let next = match found { .Some(i) => (i + 1u64) % steps.len(), .None => 0u64 }
-    s.hand.chosen = steps[next].clone()
-    s.hand.only = .None
+    if s.play.room.world.group_at(me, id) is .None { return }
+    let pick = id
+    if s.hand.chosen.len() == 1u64 && s.hand.chosen[0u64] == id {
+        let list = s.army_list()
+        let at = for k in 0..list.len() { if list[k].id == id { break k } } else { list.len() }
+        if at < list.len() && list.len() > 0u64 { pick = list[(at + 1u64) % list.len()].id }
+    }
+    s.hand.chosen = [pick]
+    s.hand.part = []
     s.hand.few = .None
     s.hand.picked = .None
-    s.hand.store = .None
     s.hand.refusal = ""
     s.builds.stamped = []
 }
 
-/// Whether those chosen are every soldier there is, for the eye to step through them at the shield key.
-fn App.army_all(s: App) -> bool {
-    let all: Vec<u64> = [g.id for g in s.play.room.world.towns[s.play.room.world.me].groups if g.troops.total() > 0u64]
-    same_set(s.hand.chosen, all)
+/// From the shield row, held: this company joins those chosen, or leaves them if it was among them.
+fn App.add_company(mut s: App, id: u64) {
+    let me = s.play.room.world.me
+    if s.play.room.world.group_at(me, id) is .None { return }
+    if s.hand.chosen.contains(id) { s.hand.chosen = [one for one in s.hand.chosen if one != id] }
+    else { let more = s.hand.chosen.clone(); more.push(id); s.hand.chosen = more }
+    if s.hand.chosen.len() != 1u64 { s.hand.few = .None }
+    s.hand.picked = .None
+    s.hand.refusal = ""
+    s.builds.stamped = []
 }
 
 /// Sends everybody chosen, or those of one kind among them, who then are the ones chosen. Several go as one body, each to a
@@ -227,7 +261,7 @@ pub fn App.head(mut s: App, goal: rules.Goal, face: u64 = 0) {
     if s.hand.chosen.len() == 0u64 { return }
     let go = s.mark_sent(goal)
     s.hand.refusal = ""
-    s.hand.pending = .Some(Pending { goal: go, face, ids: s.hand.chosen.clone(), many: s.hand.chosen.len() > 1u64, only: s.hand.only, few: s.few_now() })
+    s.hand.pending = .Some(Pending { goal: go, face, ids: [(id, s.told_troops(id)) for id in s.hand.chosen], whole: s.hand.chosen.len() > 1u64 && s.hand.part.len() == 0u64 && s.few_now() is .None, few: s.few_now() is .Some(_) })
 }
 
 /// One step of an order being carried out: tell the next company, join the next handful, or tell the next of those
@@ -238,11 +272,11 @@ pub fn App.send_pending_slice(mut s: App) {
     if p.stage == 0u64 {
         // Telling each of them in turn; whole companies sent together are only told at the drawing-up.
         if p.at < p.ids.len() {
-            let id = p.ids[p.at]
+            let (id, troops) = p.ids[p.at]
             p.at += 1u64
-            if p.many && p.only is .None && p.few is .None { p.told.push(id) }
+            if p.whole { p.told.push(id) }
             else {
-                match s.tell_p(id, p.goal, p.only, p.few) { .Ok(now) => p.told.push(now), .Err(why) => if why != "" { p.no = why } }
+                match s.tell_p(id, p.goal, troops, p.few) { .Ok(now) => p.told.push(now), .Err(why) => if why != "" { p.no = why } }
             }
             s.hand.pending = .Some(p)
             return
@@ -310,28 +344,25 @@ pub fn App.send_pending_slice(mut s: App) {
     s.hand.refusal = p.no.clone()
     if p.told.len() > 0u64 {
         s.hand.chosen = p.told.clone()
-        s.hand.only = .None
+        s.hand.part = []
     }
 }
 
-/// Tells one company, or the chosen kind or few in it, where to go. Gives the number of who goes, or why nobody does.
-priv fn App.tell_p(mut s: App, id: u64, goal: rules.Goal, only: Option<rules.Unit>, few: Option<rules.Troops>) -> Result<u64, str> {
+/// Tells `troops` of one company, a `few` out of its ranks or not, where to go. Gives the number of who goes, or why nobody does.
+priv fn App.tell_p(mut s: App, id: u64, goal: rules.Goal, troops: rules.Troops, few: bool) -> Result<u64, str> {
     let me = s.play.room.world.me
     let .Some(i) = s.play.room.world.group_at(me, id) else { return .Err("") }
     let all = s.play.room.world.towns[me].groups[i].troops
-    let troops = if few is .Some(f) { f } else if only is .Some(u) { rules.Troops {}.with(u, all.of(u)) } else { all }
     if troops.total() == 0u64 { return .Err("") }
-    if few is .Some(_) { s.fall_out(id) }
+    if few { s.fall_out(id) }
     if s.play.order(.Send(.Group(id), troops, goal)) is .Some(no) { return .Err(why_not(no)) }
     s.dirty = true
     .Ok(if troops == all { id } else { s.play.room.world.groups_made })
 }
 
-/// Tells one company, or the chosen kind in it, where to go. Gives the number of who goes, or why nobody does.
+/// Tells one company, or those of it that are told (few.blood), where to go. Gives the number of who goes, or why nobody does.
 priv fn App.tell(mut s: App, id: u64, goal: rules.Goal) -> Result<u64, str> {
-    let only = s.hand.only
-    let few = s.few_now()
-    s.tell_p(id, goal, only, few)
+    s.tell_p(id, goal, s.told_troops(id), s.few_now() is .Some(_))
 }
 
 /// Hears the hand over the map: a frame, and a mouse with its right button. In the box that `camera` moves.

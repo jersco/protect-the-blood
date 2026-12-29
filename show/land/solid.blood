@@ -136,30 +136,63 @@ pub fn Solid.bend(s: Solid, f: Frame, line: Vec<(f32, f32)>) -> Vec<(f32, f32)> 
     let close = s.close_posts(x0, y0, x1, y1)
     if close.len() == 0u64 { return line.clone() }
     let n = raw.len()
+    let tang: Vec<(f32, f32)> = Vec.with_capacity<(f32, f32)>(n)
+    for i in 0..n {
+        let a = raw[if i == 0u64 { 0u64 } else { i - 1u64 }]
+        let b = raw[if i + 1u64 < n { i + 1u64 } else { n - 1u64 }]
+        let tx = b.0 - a.0
+        let ty = b.1 - a.1
+        let long = std.f32.sqrt(tx * tx + ty * ty)
+        if long > 0.0001 { tx = tx / long; ty = ty / long } else { tx = 1.0; ty = 0.0 }
+        tang.push((tx, ty))
+    }
+    // Which side of each thing the way goes round: one side for the whole of it, the open one.
+    let choice: Vec<f32> = Vec.with_capacity<f32>(close.len())
+    for q in close {
+        let keep = q.thick + BEND_CLEAR
+        let swing = keep * BEND_SWERVE
+        let near = 0u64
+        let least = 1.0e9f32
+        for i in 0..n { let (rx, ry) = (raw[i].0 - q.x, raw[i].1 - q.y); if rx * rx + ry * ry < least { least = rx * rx + ry * ry; near = i } }
+        let (px, py) = raw[near]
+        let (tx, ty) = tang[near]
+        let (rx, ry) = (px - q.x, py - q.y)
+        let side = tx * ry - ty * rx
+        let first: f32 = if side < -0.0001 { -1.0 } else if side > 0.0001 { 1.0 } else if s.free_at(px - ty * keep, py + tx * keep) { 1.0 } else { -1.0 }
+        let picked = first
+        let found = false
+        for c in [first, 0.0 - first] {
+            let along = rx * tx + ry * ty
+            let k = std.num.clamp<f32>((along / swing) * (along / swing), 0.0, 1.0)
+            let want = (keep - side * c) * (1.0 - k) * (1.0 - k)
+            let (cx, cy) = (px + (0.0 - ty) * c * want, py + tx * c * want)
+            if !found && s.free_at(cx, cy) && (cx - q.x) * (cx - q.x) + (cy - q.y) * (cy - q.y) >= q.thick * q.thick { picked = c; found = true }
+        }
+        choice.push(picked)
+    }
     let act: Vec<bool> = Vec.filled<bool>(n, false)
     let pos: Vec<(f32, f32)> = Vec.with_capacity<(f32, f32)>(n)
     for i in 0..n {
         let (px, py) = raw[i]
-        let a = raw[if i == 0u64 { 0u64 } else { i - 1u64 }]
-        let b = raw[if i + 1u64 < n { i + 1u64 } else { n - 1u64 }]
-        let (ax, ay) = (b.0 - a.0, b.1 - a.1)
-        let tx = ax; let ty = ay
-        let long = std.f32.sqrt(tx * tx + ty * ty)
-        if long > 0.0001 { tx = tx / long; ty = ty / long } else { tx = 1.0; ty = 0.0 }
-        let sx = 0.0f32; let sy = 0.0f32
+        let (tx, ty) = tang[i]
+        let sx = 0.0f32
+        let sy = 0.0f32
         let fit = false
-        for q in close {
+        for j in 0..close.len() {
+            let q = close[j]
+            let c = choice[j]
             let keep = q.thick + BEND_CLEAR
             let swing = keep * BEND_SWERVE
             let (rx, ry) = (px - q.x, py - q.y)
             let along = rx * tx + ry * ty
             if along <= 0.0 - swing || along >= swing { continue }
-            let side = tx * ry - ty * rx
-            if std.f32.abs(side) >= keep { continue }
+            let signed = (tx * ry - ty * rx) * c
+            if signed >= keep || signed <= 0.0 - keep { continue }
             fit = true
             let fall = 1.0 - (along / swing) * (along / swing)
-            let want = (keep - std.f32.abs(side)) * fall * fall
-            if side >= 0.0 { sx += (0.0 - ty) * want; sy += tx * want } else { sx += ty * want; sy += (0.0 - tx) * want }
+            let want = (keep - signed) * fall * fall
+            sx += (0.0 - ty) * c * want
+            sy += tx * c * want
         }
         act[i] = fit
         pos.push((px + sx, py + sy))
@@ -167,16 +200,19 @@ pub fn Solid.bend(s: Solid, f: Frame, line: Vec<(f32, f32)>) -> Vec<(f32, f32)> 
     for i in 0..n {
         if !act[i] { continue }
         let (px, py) = raw[i]
-        let (cx0, cy0) = pos[i]
-        let cx = cx0; let cy = cy0
-        let dx = cx - px; let dy = cy - py
-        for _ in 0..8u64 {
-            if s.free_at(cx, cy) && clear_of(close, cx, cy) { break }
-            dx *= 0.5; dy *= 0.5
-            cx = px + dx; cy = py + dy
+        let (dx, dy) = (pos[i].0 - px, pos[i].1 - py)
+        // Where the way would go is shut or still in a thing: not so far off its middle.
+        let chose = false
+        for k in 0..8u64 {
+            let k_scale: f32 = match k {
+                0u64 => 1.0, 1u64 => 1.2, 2u64 => 0.8, 3u64 => 1.5, 4u64 => 0.5, 5u64 => 2.0, 6u64 => 0.25, _ => 0.0
+            }
+            let (cx, cy) = (px + dx * k_scale, py + dy * k_scale)
+            if s.free_at(cx, cy) && clear_of(close, cx, cy) { pos[i] = (cx, cy); chose = true; break }
         }
-        if !clear_of(close, cx, cy) {
-            // Just out from the nearest of them, if there is open ground there.
+        if !chose {
+            // Straight out from the nearest of them, if there is open ground there.
+            let (ax1, ay1) = (px, py); let cx = ax1; let cy = ay1
             for q in close {
                 let (rx, ry) = (cx - q.x, cy - q.y)
                 let far = std.f32.sqrt(rx * rx + ry * ry)
@@ -186,8 +222,8 @@ pub fn Solid.bend(s: Solid, f: Frame, line: Vec<(f32, f32)>) -> Vec<(f32, f32)> 
                     if s.free_at(nx, ny) { cx = nx; cy = ny }
                 }
             }
+            pos[i] = (cx, cy)
         }
-        pos[i] = (cx, cy)
     }
     let out: Vec<(f32, f32)> = [f.place(pos[0u64].0, pos[0u64].1)]
     for i in 1..n {

@@ -21,7 +21,7 @@ pub struct Tidings {
 
 /// What has become of a horde: where it is, and how many of it fell to a town.
 @derive(Copy, Eq, std.Json)
-pub struct Culled { pub id: u64, pub tx: u64, pub ty: u64, pub fallen: u64, pub by: u64 }
+pub struct Culled { pub id: u64, pub tx: u64, pub ty: u64, pub fallen: u64, pub by: u64, pub engaged: bool = true }
 
 /// Blows a town's building or piece of wall has taken, in points of its toughness.
 @derive(Copy, Eq, std.Json)
@@ -36,3 +36,340 @@ pub struct Afield {
 }
 
 pub fn Afield.nothing(a: Afield) -> bool { a.companies.len() + a.hordes.len() + a.blows.len() == 0u64 }
+
+/// A company in a field fight, by its town and number.
+@derive(Copy, Eq, std.Json)
+pub struct Member { pub town: u64, pub id: u64 }
+
+/// A fight in field kept as it is told of, so that its end can be written down as a battle's end is: who came and stood,
+/// what was lost on each side, the wall, and what was taken.
+@derive(std.Json)
+pub struct FieldFight {
+    pub id: u64
+    pub attacker: u64
+    pub defender: u64
+    pub tx: u64
+    pub ty: u64
+    pub assault: bool
+    pub shrine: Option<u64> = .None
+    pub began: u64
+    pub came: Troops = Troops {}
+    pub stood: Troops = Troops {}
+    pub wall_level: u64 = 0
+    pub wall_was: u64 = 0
+    pub wall: u64 = 0
+    pub rounds: Vec<Round> = []
+    pub taken: Goods = Goods {}
+    pub att_lost: Troops = Troops {}
+    pub def_lost: Troops = Troops {}
+    /// Members of the fight on either side, by town and company number.
+    pub members: Vec<Member> = []
+    /// Whether those who came mean to sack the place, rather than one building of it.
+    pub sacks: bool = true
+}
+
+
+fn World.field_fight_between(w: World, a: u64, b: u64) -> Option<u64> {
+    for k in 0..w.field_fights.len() { if w.field_fights[k].attacker == a && w.field_fights[k].defender == b || w.field_fights[k].attacker == b && w.field_fights[k].defender == a { return .Some(k) } }
+    .None
+}
+
+/// Whether a goal of `town`'s goes for `other` as a town or one of its buildings.
+fn World.attacks_town(w: World, town: u64, other: u64) -> bool {
+    for g in w.towns[town].groups {
+        match g.goal { .Town(t) | .Raze(t, _, _) => if t == other && !g.beaten { return true }, _ => {} }
+    }
+    false
+}
+
+/// Whether a goal of `town`'s goes for a company of `other`.
+fn World.attacks_group(w: World, town: u64, other: u64) -> bool {
+    for g in w.towns[town].groups {
+        match g.goal { .Group(t, _) => if t == other && !g.beaten { return true }, _ => {} }
+    }
+    false
+}
+
+/// Who is at whose throat in a fight of two towns, the one who came for the other first, or else the one who felled.
+priv fn World.field_sides(w: World, t: u64, bt: u64) -> (u64, u64) {
+    let mine = w.attacks_town(t, bt)
+    let theirs = w.attacks_town(bt, t)
+    if mine && !theirs { return (t, bt) }
+    if theirs && !mine { return (bt, t) }
+    let my_group = w.attacks_group(t, bt)
+    let their_group = w.attacks_group(bt, t)
+    if my_group && !their_group { return (t, bt) }
+    if their_group && !my_group { return (bt, t) }
+    (bt, t)
+}
+
+/// Whether news of `theirs` concerns `town`: its own, its foe's, or a town it is at war with.
+priv fn World.field_concerned(w: World, town: u64, theirs: u64, by: Option<u64>) -> bool {
+    if town == theirs || by == .Some(town) || w.at_war(town, theirs) { return true }
+    if by is .Some(bt) && (w.at_war(town, bt) || w.attacks_town(town, bt) || w.attacks_group(town, bt) || w.attacks_town(bt, town) || w.attacks_group(bt, town)) { return true }
+    w.attacks_town(town, theirs) || w.attacks_group(town, theirs) || w.attacks_town(theirs, town) || w.attacks_group(theirs, town)
+}
+
+/// Whether news of a horde concerns `town`: it is at it, or `by` is.
+priv fn World.horde_concerned(w: World, town: u64, attacker: u64, htown: u64) -> bool {
+    town == htown || town == attacker || w.at_war(town, htown) || w.at_war(town, attacker) || w.attacks_town(town, htown) || w.attacks_town(htown, town)
+}
+
+/// Why the news of a field may not be brought into the world now, if it may not.
+pub fn World.field_news_refusal(w: World, town: u64, a: Afield) -> Option<Refused> {
+    if town >= w.towns.len() { return .Some(.Nobody) }
+    let left: Vec<(u64, u64, Troops)> = []
+    for t in a.companies {
+        if t.town >= w.towns.len() { return .Some(.Nobody) }
+        let .Some(i) = w.group_at(t.town, t.id) else { return .Some(.Nobody) }
+        if t.tx >= 1u64 << 40u64 || t.ty >= 1u64 << 40u64 { return .Some(.Nobody) }
+        if t.by is .Some(bt) && (bt >= w.towns.len() || bt == t.town) { return .Some(.Nobody) }
+        if !w.field_concerned(town, t.town, t.by) && !w.towns[t.town].groups[i].afield { return .Some(.Nobody) }
+        let there = w.towns[t.town].groups[i].troops
+        if t.fallen.total() > 0u64 {
+            for (ot, oi, many) in left { if ot == t.town && oi == t.id { there = there.less(many) } }
+        }
+        if !there.has(t.fallen) { return .Some(.NoHands) }
+        left.push((t.town, t.id, t.fallen))
+    }
+    for c in a.hordes {
+        let .Some(k) = w.horde_at(c.id) else { return .Some(.Nobody) }
+        if c.by >= w.towns.len() || c.fallen > w.hordes[k].many { return .Some(if c.fallen > w.hordes[k].many { .NoHands } else { .Nobody }) }
+        if !w.horde_concerned(town, c.by, w.hordes[k].town) { return .Some(.Nobody) }
+    }
+    for b in a.blows {
+        if b.town >= w.towns.len() || b.by >= w.towns.len() || b.town == b.by { return .Some(.Nobody) }
+        if !(town == b.by || town == b.town || w.at_war(town, b.by) || w.at_war(town, b.town) || w.attacks_town(town, b.by) || w.attacks_town(town, b.town) || w.attacks_town(b.by, town) || w.attacks_town(b.town, town)) { return .Some(.Nobody) }
+    }
+    .None
+}
+
+/// A fight of two towns in the field, made when first told of; `cur` is the company first heard of, if any.
+fn World.field_fight_for(mut w: World, first: Option<(u64, u64, Troops)>, a: u64, b: u64, tx: u64, ty: u64, assault: bool, sacks: bool) -> u64 {
+    if w.field_fight_between(a, b) is .Some(k) { return k }
+    w.field_fights_made += 1u64
+    let wall = if assault { w.towns[b].wall_left(w.now) } else { 0u64 }
+    let level = if assault { w.towns[b].guarded() } else { 0u64 }
+    w.field_fights.push(FieldFight { id: w.field_fights_made, attacker: a, defender: b, tx, ty, assault, began: w.now, wall_level: level, wall_was: wall, wall, sacks })
+    let k = w.field_fights.len() - 1u64
+    if a != b { w.fall_out(a, b) }
+    // Those of either side already in the field are in it.
+    for (side, town) in [(1u64, a), (0u64, b)] {
+        let ids: Vec<u64> = [g.id for g in w.towns[town].groups if g.afield]
+        for id in ids {
+            if w.group_at(town, id) is .Some(i) {
+                let troops = w.towns[town].groups[i].troops
+                w.field_add(k, side, town, id, troops)
+            }
+        }
+    }
+    if first is .Some((town, id, troops)) {
+        let side = if town == a { 1u64 } else if town == b { 0u64 } else { 2u64 }
+        if side < 2u64 { w.field_add(k, side, town, id, troops) }
+    }
+    k
+}
+
+/// Adds the soldiers of a company to what came or stood in a field fight.
+fn World.field_add(mut w: World, k: u64, side: u64, town: u64, id: u64, troops: Troops) {
+    for one in w.field_fights[k].members { if one.town == town && one.id == id { return } }
+    w.field_fights[k].members.push(Member { town, id })
+    if side == 1u64 { w.field_fights[k].came = w.field_fights[k].came.and(troops) }
+    else if side == 2u64 { w.field_fights[k].stood = w.field_fights[k].stood.and(troops) }
+}
+
+/// The soldiers of `town` now standing in the field, for what a hero of it learns of a fight.
+fn World.field_side(w: World, town: u64) -> Troops {
+    let all = Troops {}
+    if town < w.towns.len() {
+        for g in w.towns[town].groups { if g.afield { all = all.and(g.troops) } }
+        if all.total() == 0u64 { for g in w.towns[town].groups { if g.troops.heroes() > 0u64 { all = all.and(g.troops) } } }
+    }
+    all
+}
+
+/// Whether a fight has already been noted for this order.
+priv fn touch_has(olds: Vec<(u64, Troops, Troops, u64)>, id: u64) -> bool {
+    for (fid, _, _, _) in olds { if fid == id { return true } }
+    false
+}
+
+/// Brings the news of a field into the world: the fallen out of their companies and hordes with what belongs to them, blows
+/// on walls and buildings as an axe gives them, the place each company and horde stands on, and those the field gives back.
+pub fn World.field_news_order(mut w: World, land: Land, town: u64, a: Afield) {
+    let any_ended = for t in a.companies { if !t.engaged { break true } } else { for c in a.hordes { if !c.engaged { break true } } else { false } }
+    let touched: Vec<u64> = []
+    let olds: Vec<(u64, Troops, Troops, u64)> = []
+    for t in a.companies {
+        let .Some(i) = w.group_at(t.town, t.id) else { continue }
+        let before = w.towns[t.town].groups[i].troops
+        let fallen = t.fallen
+        let k: Option<u64> = .None
+        if t.by is .Some(bt) && bt != t.town { let (aa, bb) = w.field_sides(t.town, bt); k = .Some(w.field_fight_for(.Some((t.town, t.id, before)), aa, bb, t.tx, t.ty, false, false)) }
+        if k is .None { for n in 0..w.field_fights.len() { let f = w.field_fights[n]; if f.attacker == t.town || f.defender == t.town { k = .Some(n); break } } }
+        if k is .Some(n) {
+            let side = if w.field_fights[n].attacker == t.town { 1u64 } else if w.field_fights[n].defender == t.town { 0u64 } else { 2u64 }
+            if side < 2u64 { w.field_add(n, side, t.town, t.id, before) }
+            let fid = w.field_fights[n].id
+            if !olds.contains((fid, Troops {}, Troops {}, 0u64)) && !touch_has(olds.clone(), fid) { olds.push((fid, w.field_fights[n].att_lost, w.field_fights[n].def_lost, w.field_fights[n].wall)); touched.push(fid) }
+        }
+        // The company is where the field has it.
+        w.towns[t.town].groups[i].tx = t.tx
+        w.towns[t.town].groups[i].ty = t.ty
+        w.towns[t.town].groups[i].climb = .None
+        w.towns[t.town].groups[i].way = []
+        w.towns[t.town].groups[i].next = 0u64
+        w.towns[t.town].groups[i].hacks = 0u64
+        w.towns[t.town].treads(land.size, t.tx, t.ty, w.towns[t.town].groups[i].look() == RIDER_LOOK)
+        if fallen.total() > 0u64 {
+            w.towns[t.town].settle(w.now)
+            w.towns[t.town].groups[i].troops = w.towns[t.town].groups[i].troops.less(fallen)
+            w.soldiers_lost(t.town, fallen.total())
+            w.fountain_fill(t.tx, t.ty, fallen.total())
+            let began = if k is .Some(n) { w.field_fights[n].began } else { w.now }
+            if fallen.heroes() > 0u64 { w.heroes_fall(t.town, fallen, (t.tx, t.ty), .Army, t.by, began) }
+            if t.by is .Some(bt) && bt != t.town && bt < w.towns.len() {
+                w.fall_out(t.town, bt)
+                let side = w.field_side(bt)
+                w.earns(bt, side, w.arms(bt), fallen.total())
+            }
+            if k is .Some(n) {
+                let f = w.field_fights[n].clone()
+                if f.attacker == t.town { w.field_fights[n].att_lost = f.att_lost.and(fallen) } else if f.defender == t.town { w.field_fights[n].def_lost = f.def_lost.and(fallen) }
+            }
+        }
+        if !t.engaged {
+            w.towns[t.town].groups[i].afield = false
+            if w.towns[t.town].groups[i].troops.total() == 0u64 {
+                w.destroyed(t.town, t.id)
+            } else if w.towns[t.town].groups[i].post is .Some(_) {
+                w.send_back(land, t.town, t.id)
+            } else {
+                w.aim(land, t.town, t.id)
+                w.settle_in(t.town, t.id)
+            }
+        } else {
+            w.towns[t.town].groups[i].afield = true
+            w.towns[t.town].groups[i].battle = 0u64
+        }
+    }
+    for c in a.hordes {
+        let .Some(k) = w.horde_at(c.id) else { continue }
+        let fallen = std.num.min<u64>(c.fallen, w.hordes[k].many)
+        w.hordes[k].tx = c.tx
+        w.hordes[k].ty = c.ty
+        if fallen > 0u64 {
+            w.hordes[k].many -= fallen
+            w.fountain_fill(c.tx, c.ty, fallen)
+            let side = w.field_side(c.by)
+            w.earns(c.by, side, w.arms(c.by), fallen)
+        }
+        if !c.engaged {
+            w.hordes[k].afield = false
+            if w.hordes[k].many > 0u64 && w.hordes[k].next == 0u64 { w.hordes[k].next = std.num.max<u64>(w.now, 1u64) }
+        }
+        if w.hordes[k].many == 0u64 { w.routed(land, k) }
+    }
+    for b in a.blows {
+        let n: Option<u64> = w.field_fight_between(b.by, b.town)
+        if n is .None {
+            let assault = w.wall_part_at(b.town, b.tx, b.ty) is .Some(_) && w.towns[b.town].wall_left(w.now) > 0u64
+            let sacks = for g in w.towns[b.by].groups { if !g.beaten && g.goal is .Town(t) && t == b.town { break true } } else { false }
+            n = .Some(w.field_fight_for(.None, b.by, b.town, b.tx, b.ty, assault, sacks))
+        }
+        let .Some(k) = n else { continue }
+        let fid = w.field_fights[k].id
+        if !touch_has(olds.clone(), fid) { olds.push((fid, w.field_fights[k].att_lost, w.field_fights[k].def_lost, w.field_fights[k].wall)); touched.push(fid) }
+        let raze = w.building_at(b.town, b.tx, b.ty) is .Some(_) && !(w.wall_part_at(b.town, b.tx, b.ty) is .Some(_))
+        let (who, at) = (b.by, (b.tx, b.ty))
+        if w.building_at(b.town, b.tx, b.ty) is .Some(bi) {
+            let bld = w.towns[b.town].buildings[bi]
+            if w.frail(b.town, bld) {
+                w.fall_out(who, b.town)
+                if w.batter(land, b.town, bi, b.points) is .Some(kind) {
+                    // Who came for it carries off a part of what it held.
+                    let carry = 0u64
+                    let gid = 0u64
+                    for g in w.towns[who].groups.clone() {
+                        if g.afield || g.goal == .Raze(b.town, b.tx, b.ty) { if g.troops.carry() / 2u64 > carry { carry = g.troops.carry() / 2u64; gid = g.id } }
+                    }
+                    if gid == 0u64 { for g in w.towns[who].groups.clone() { if g.afield { carry = std.num.max<u64>(carry, g.troops.carry() / 2u64); gid = g.id; break } } }
+                    let took = w.plunder(b.town, std.num.max<u64>(carry, 1u64))
+                    if gid > 0u64 {
+                        if w.group_at(who, gid) is .Some(gi) {
+                            let load = w.towns[who].groups[gi].load
+                            for r in resources() { load = load.with(r, load.of(r) + took.of(r)) }
+                            w.towns[who].groups[gi].load = load
+                        } else { w.towns[who].gain(took, w.now) }
+                    } else { w.towns[who].gain(took, w.now) }
+                    w.towns[b.town].closed = w.closure(land, b.town)
+                    w.masons_done(land, b.town)
+                    if gid > 0u64 { w.after_fall(land, who, gid, b.town, b.tx, b.ty, false) }
+                    w.tell(who, .Razed(b.town, kind, took.total()))
+                    w.tell(b.town, .Burnt(who, kind))
+                }
+            }
+        } else if w.wall_part_at(b.town, b.tx, b.ty) is .Some(_) {
+            w.fall_out(who, b.town)
+            if w.batter_wall(land, b.town, b.tx, b.ty, b.points) {
+                let ids: Vec<u64> = [g.id for g in w.towns[who].groups if g.goal == .Raze(b.town, b.tx, b.ty) || g.afield]
+                for id in ids { w.after_fall(land, who, id, b.town, b.tx, b.ty, true); break }
+            }
+        }
+        if raze { w.field_fights[k].sacks = false }
+        if w.field_fights[k].assault { w.field_fights[k].wall = w.towns[b.town].wall_left(w.now) }
+    }
+    // One round for what this news did to each fight, so that the report tells it as battle rounds are told.
+    for id in touched {
+        let n: Option<u64> = for i in 0..w.field_fights.len() { if w.field_fights[i].id == id { break .Some(i) } } else { .None }
+        let .Some(k) = n else { continue }
+        for (fid, wa, wd, ww) in olds.clone() {
+            if fid != id { continue }
+            let f = w.field_fights[k]
+            let round = Round { attackers_lost: f.att_lost.less(wa), defenders_lost: f.def_lost.less(wd), wall: f.wall }
+            if round.attackers_lost.total() + round.defenders_lost.total() + round.wall > 0u64 || ww != f.wall { w.field_fights[k].rounds.push(round) }
+        }
+    }
+    // The last foe is gone: write the one report of the whole fight.
+    if any_ended {
+        let ids: Vec<u64> = [f.id for f in w.field_fights]
+        for id in ids {
+            let n: Option<u64> = for i in 0..w.field_fights.len() { if w.field_fights[i].id == id { break .Some(i) } } else { .None }
+            let .Some(k) = n else { continue }
+            let f = w.field_fights[k].clone()
+            let still = false
+            for one in f.members { if w.group_at(one.town, one.id) is .Some(gi) && w.towns[one.town].groups[gi].afield { still = true } }
+            if still { continue }
+            let att_left = f.came.less(f.att_lost)
+            let def_left = f.stood.less(f.def_lost)
+            let won = att_left.total() > 0u64 && def_left.total() == 0u64 && f.wall == 0u64
+            let taken = f.taken
+            let arrived = att_left
+            if won && f.assault && f.sacks {
+                w.towns[f.defender].sacked = std.num.max<u64>(w.now, 1u64)
+                let left = w.sack(land, f.defender, f.attacker, arrived, f.began)
+                let fallen = arrived.less(left)
+                if fallen.total() > 0u64 {
+                    w.soldiers_lost(f.attacker, fallen.total())
+                    w.fountain_fill(f.tx, f.ty, fallen.total())
+                }
+                arrived = left
+                if left.total() > 0u64 {
+                    taken = w.plunder(f.defender, left.carry())
+                    w.torch(land, f.defender, (f.tx, f.ty), left.total() * 20u64)
+                }
+            }
+            let report = Report { id: 0u64, at: w.now, attacker: f.attacker, defender: f.defender, shrine: f.shrine
+                attackers: f.came, defenders: f.stood, wall_level: f.wall_level, wall: f.wall_was, rounds: told(f.rounds), taken, won }
+            let number = w.keep(move report)
+            w.tell(f.defender, .Attacked(f.attacker, number))
+            w.tell(f.attacker, .Raided(f.defender, number))
+            let _ = (try w.field_fights.remove(k)).ok()
+            if f.assault { w.next_storms(f.defender) }
+            w.back_to_post(land)
+            w.guard_town(land, f.attacker)
+            w.guard_town(land, f.defender)
+            w.hold_shrines()
+        }
+    }
+}

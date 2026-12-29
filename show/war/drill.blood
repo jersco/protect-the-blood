@@ -15,8 +15,10 @@ priv const STEP_OUT: f32 = 0.12
 priv const RECOVERS: f32 = 1.2
 /// How far off a foe counts as near enough to dress toward, in tiles.
 priv const FOE_NEAR: f32 = 12.0
-/// How far apart the anchors of two companies stand when their first ranks meet, in tiles.
-priv const CONTACT: f32 = 0.62
+/// How far apart the anchors of two companies stand when their first ranks meet, in tiles: far enough that
+/// both front ranks stand at a sword's length with ground showing between the lines, neither soaking into
+/// the other.
+priv const CONTACT: f32 = 0.78
 /// How fast a company turns, in radians a second.
 priv const TURNS: f32 = 2.6
 
@@ -133,7 +135,11 @@ fn Field.dresses_companies(mut s: Field, clock: f64) {
             let i = members[n]
             if s.all[i].roster == 0u64 { s.all[i].roster = s.roster_next(c0.side, c0.company) }
             let foot = match s.all[i].is.who { .Soldier(u) => u.hero() is .None && !u.mounted() && !u.engine(), _ => false }
-            s.all[i].slot_aside = s.all[i].home_aside
+            // Open order for melee (eased in `drills_go`): the foot who fight by hand stand wider between
+            // files and between ranks as the foe comes close, so each man is seen by himself and the front
+            // stays one front. Ranks behind the hand-fighters keep the same spacing chain.
+            let op = s.companies[ci].open
+            s.all[i].slot_aside = if foot && s.all[i].closes() { s.all[i].home_aside * (1.0 + 0.45 * op) } else { s.all[i].home_aside }
             if foot {
                 // His file: how many who stand in it are before him now.
                 let ahead = 0u64
@@ -142,7 +148,7 @@ fn Field.dresses_companies(mut s: Field, clock: f64) {
                     let ofoot = match s.all[oidx].is.who { .Soldier(u) => u.hero() is .None && !u.mounted() && !u.engine(), _ => false }
                     if ofoot && std.f32.abs(s.all[oidx].home_aside - s.all[i].home_aside) < 0.01 && s.all[oidx].home_back < s.all[i].home_back - 0.01 { ahead += 1u64 }
                 }
-                s.all[i].slot_back = s.companies[ci].front_back + ahead.to_f32() * (11.6 / POINT_DIV)
+                s.all[i].slot_back = s.companies[ci].front_back + ahead.to_f32() * (11.6 / POINT_DIV) * (1.0 + 0.3 * op)
             } else { s.all[i].slot_back = s.all[i].home_back }
             halfw = std.num.max<f32>(halfw, std.f32.abs(s.all[i].slot_aside))
             depth = std.num.max<f32>(depth, s.all[i].slot_back)
@@ -448,6 +454,11 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
             }
         }
         let drill = s.companies[ci].drill
+        // Open order comes on as the advance nears the foe and stays through melee, easing over about a
+        // second and a half either way; marching and reforming close it again.
+        let open_want: f32 = if (drill == .Advance || drill == .Melee) && foe_d < 4.5 { 1.0 } else { 0.0 }
+        let open_now = s.companies[ci].open
+        s.companies[ci].open = if open_now < open_want { std.num.min<f32>(open_now + secs / 1.5, open_want) } else { std.num.max<f32>(open_now - secs / 1.5, open_want) }
         let c = s.companies[ci]
         // Where the anchor goes now, at what pace, and which way it faces.
         let (gox, goy, gofx, gofy, pacek) = if drill == .Broken {
@@ -657,6 +668,42 @@ fn Field.beast_line_thinks(mut s: Field, i: u64, clock: f64) -> bool {
     true
 }
 
+/// One front: where a foot man of a company would go, kept on his own side of the foe company's front
+/// line. The foe's front rank stands on that line; a man before it stays at least a quarter tile before
+/// it, at sword's length from the men on it. A man whose file has no foe before it — past the end of the
+/// foe's front — is not held by this line: he may wheel round the end of the shorter line. Neither is a
+/// man already behind that line (round the flank) pulled back across it.
+priv fn Field.kept_before_front(s: Field, i: u64, tx: f32, ty: f32, k: u64) -> (f32, f32) {
+    let me = s.all[i]
+    if !me.closes() || me.rides() { return (tx, ty) }
+    let .Some(fi) = s.company_for(s.all[k]) else { return (tx, ty) }
+    let f = s.companies[fi]
+    if f.side == me.is.side || !f.placed { return (tx, ty) }
+    let (fx, fy) = (f.ax - f.dx * f.front_back, f.ay - f.dy * f.front_back)
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    if (x - fx) * f.dx + (y - fy) * f.dy < -0.5 { return (tx, ty) }
+    let lat = (tx - fx) * (0.0 - f.dy) + (ty - fy) * f.dx
+    if std.f32.abs(lat) > f.halfw + 0.25 { return (tx, ty) }
+    let along = (tx - fx) * f.dx + (ty - fy) * f.dy
+    if along >= 0.25 { return (tx, ty) }
+    (tx + f.dx * (0.25 - along), ty + f.dy * (0.25 - along))
+}
+
+/// Life behind the front in melee: a man of the ranks behind shifts in his place — half a pace up and
+/// back along the company's facing, a little to the side — each on his own timing, so no two move at
+/// the same moment and nobody stands crouched still. The front two ranks press and strike instead.
+priv fn Field.sway_place(s: Field, i: u64, clock: f64) -> (f32, f32) {
+    let (sx, sy) = s.slot_pos(i)
+    let .Some(ci) = s.my_company(i) else { return (sx, sy) }
+    let c = s.companies[ci]
+    let me = s.all[i]
+    if c.drill != .Melee || !me.closes() || me.rides() || me.slot_back - c.front_back <= 0.55 { return (sx, sy) }
+    let ph = clock.to_f32() * (6.2831853 / (2.6 + me.seed() * 1.8)) + me.seed() * 12.0 + (me.roster % 7u64).to_f32() * 0.9
+    let fwd = std.f32.sin(ph) * 0.12
+    let lat = std.f32.cos(ph) * 0.06
+    (sx + c.dx * fwd - c.dy * lat, sy + c.dy * fwd + c.dx * lat)
+}
+
 /// How a soldier of a company goes, and when he strikes: to his place, or to whoever is before it, never
 /// more than a tile and a half from his place; bows shoot from their range over the line, and fall back
 /// behind it when a foe is closer than two tiles.
@@ -737,9 +784,20 @@ fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
     if busy {
         let (_, lands) = me.blow_secs()
         let t = (clock - me.began).to_f32()
+        // Drilled foot fight at the field's quicker pace (blows.blood): once the next blow is due and
+        // this swing is most of the way to where it lands, land it there and swing again, rather than
+        // waiting out the whole figure. A swing interrupted by a hit or a block is not hurried.
+        if !me.rides() && me.closes() && clock >= me.next && t >= lands * 0.6 && !(me.does is .At(.Hit | .Jolt | .Block | .Parry)) && far < reach + 0.32 {
+            if !me.struck { s.all[i].struck = true; s.lands_on(i, clock) }
+            s.strikes(i, clock)
+            return (0.0, 0.0)
+        }
         if me.does is .At(.Hit | .Jolt | .Block | .Parry) || t > lands || far < reach * 0.78 { return (0.0, 0.0) }
         let (dx, dy) = unit_of(s.bodies[k].x - x, s.bodies[k].y - y)
-        return (dx * 0.7, dy * 0.7)
+        let (tx, ty) = s.kept_before_front(i, x + dx * 0.3, y + dy * 0.3, k)
+        let (ux, uy) = unit_of(tx - x, ty - y)
+        if tx == x && ty == y { return (0.0, 0.0) }
+        return (ux * 0.7, uy * 0.7)
     }
     let engaged = far <= reach + 0.45 || c.drill == .Melee || (match c.bidding { .Storm { .. } => s.all[k].is.lift > me.is.lift + 8.0, _ => false })
     if !engaged { return s.bound(i, sx, sy, 0.0, me.pace() * 1.05) }
@@ -753,27 +811,36 @@ fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
         let open_way = if s.around(me.is.fight) is .Some(b) { s.blocks[b].1.clear(x, y, s.bodies[k].x, s.bodies[k].y, 0.3) } else { true }
         // Riders keep their charge: their places are behind the foot and they ride out from them.
         let in_rank = !me.rides() && bidding_against(c.bidding) is .Some(_) && open_way
-        // The front two ranks fight: the first closes right up to whoever is before it (and round
-        // the end of a shorter front), the second strikes over its shoulder; deeper ranks keep
-        // their files dressed until their turn at the front comes.
+        // One front fights: the first rank may leave its place by half a tile toward whoever is before
+        // it, the second by three tenths (it strikes over the first man's shoulder when that man has
+        // stepped in); deeper ranks keep their files dressed until their turn at the front comes, and
+        // nobody of them goes past the foe's front line (below).
         let rank = me.slot_back - c.front_back
-        let gate: f32 = if rank <= 0.01 { 1.2 } else if rank <= 0.35 { 0.55 } else { STEP_OUT }
+        let gate: f32 = if rank <= 0.01 { 0.5 } else if rank <= 0.55 { 0.3 } else { STEP_OUT }
         if in_rank {
             let (ox, oy) = (s.bodies[k].x - sx, s.bodies[k].y - sy)
             if std.f32.sqrt(ox * ox + oy * oy) > reach + gate {
-                return s.bound(i, sx, sy, 0.0, me.pace() * (if c.drill == .Melee { 1.0f32 } else { 1.05f32 }))
+                let (wx, wy) = s.sway_place(i, clock)
+                return s.bound(i, wx, wy, 0.0, me.pace() * (if c.drill == .Melee { 1.0f32 } else { 1.05f32 }))
             }
         }
         let leave: f32 = if in_rank { gate } else if bidding_against(c.bidding) is .Some(_) && open_way { 99.0 } else { SLOT_LEAVE }
         let d = far2(sx, sy, tx, ty)
         let (tx, ty) = if d > leave { (sx + (tx - sx) / d * leave, sy + (ty - sy) / d * leave) } else { (tx, ty) }
+        let (tx, ty) = s.kept_before_front(i, tx, ty, k)
         if clock >= me.next && (far < reach + 0.32 || (match c.bidding { .Storm { .. } => s.all[k].is.lift > me.is.lift + 8.0, _ => false })) { s.strikes(i, clock); return (0.0, 0.0) }
         let much: f32 = match c.drill { .March | .Advance => 1.08, _ => 1.0 }
         return s.bound(i, tx, ty, 0.0, me.pace() * much)
     }
     if clock >= me.next { s.strikes(i, clock); return (0.0, 0.0) }
     if far < reach * 0.78 { return s.bound(i, sx, sy, 0.0, me.pace() * 0.6) }
-    // Waiting for the next blow within reach: keep stepping in and out a little, never still.
+    // Ranks behind the front two keep their shifting place; the front two, waiting for the next blow
+    // within reach, keep stepping in and out a little, never still — and never past the foe's front.
+    if me.slot_back - c.front_back > 0.55 && !me.rides() {
+        let (wx, wy) = s.sway_place(i, clock)
+        return s.bound(i, wx, wy, 0.0, me.pace() * 0.5)
+    }
     let (dx, dy) = unit_of(s.bodies[k].x - x, s.bodies[k].y - y)
-    s.bound(i, s.bodies[k].x - dx * (reach - 0.08), s.bodies[k].y - dy * (reach - 0.08), 0.0, me.pace() * 0.35)
+    let (tx, ty) = s.kept_before_front(i, s.bodies[k].x - dx * (reach - 0.08), s.bodies[k].y - dy * (reach - 0.08), k)
+    s.bound(i, tx, ty, 0.0, me.pace() * 0.35)
 }

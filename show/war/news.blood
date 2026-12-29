@@ -1,0 +1,148 @@
+/// The news of the field: what has become of the companies in it since it was last asked, as an order
+/// brings it to the rules (`rules/army/afield.blood`) — who fell, where each stands, what walls and
+/// buildings took. A company is no longer engaged when no foe has been within twelve tiles for five
+/// seconds and everybody is back in place; then it is the rules' again.
+namespace realm.show
+
+/// Somebody the field has felled, kept until the news is asked: who they were, where, and by whom.
+struct NewsFall {
+    town: u64, side: u64, company: u64, who: Who, x: f32, y: f32, fight: u64, by: Option<u64> = .None
+}
+
+/// What a blow hacking at a wall, gate or house takes off it, in points: as the rules count a stroke
+/// (`Troops.wreck` in raze.blood, a blow a second at the world's usual pace).
+priv fn hack_points(f: Fighter) -> u64 {
+    let d = deals_of(f)
+    std.num.max<u64>(d / 2u64, 1u64)
+}
+/// A tile from a place in tiles, never below nothing.
+priv fn news_tile(v: f32) -> u64 { std.f32.floor(std.num.max<f32>(v, 0.0)).to_u64() }
+
+/// Notes a fall for the news, where the field decides the fight.
+fn Field.notes_fall(mut s: Field, k: u64) {
+    let me = s.all[k]
+    if me.is.key == 0u64 || !s.decides_for(me.is.fight) { return }
+    let by: Option<u64> = if s.has(me.felled_by) is .Some(a) { .Some(s.all[a].is.town) } else { .None }
+    s.news_fallen.push(NewsFall { town: me.is.town, side: me.is.side, company: me.is.group, who: me.is.who, x: s.bodies[k].x, y: s.bodies[k].y, fight: me.is.fight, by })
+}
+
+/// Notes blows on a wall, gate or building near `x`, `y` in tiles, by town `by_idx`'s fighter: the town
+/// that owns it is the foe nearest there, as it stands.
+fn Field.notes_batter(mut s: Field, by_idx: u64, x: f32, y: f32, points: u64) {
+    if points == 0u64 { return }
+    let at = s.all[by_idx]
+    if !s.decides_for(at.is.fight) { return }
+    let owner = 0u64
+    let near = 3.5f32
+    for j in 0..s.all.len() {
+        let o = s.all[j]
+        if o.is.fight != at.is.fight || o.is.side == at.is.side || o.over > 0.0 || o.is.key == 0u64 { continue }
+        let d = far2(x, y, s.bodies[j].x, s.bodies[j].y)
+        if d < near { near = d; owner = o.is.town }
+    }
+    if owner == 0u64 && at.is.who is .Beast(_) { owner = at.is.town }
+    let (tx, ty, by) = (news_tile(x), news_tile(y), at.is.town)
+    for n in 0..s.news_battered.len() {
+        let b = s.news_battered[n]
+        if b.town == owner && b.tx == tx && b.ty == ty && b.by == by {
+            s.news_battered[n] = realm.rules.Battered { points: b.points + points, ..b }
+            return
+        }
+    }
+    s.news_battered.push(realm.rules.Battered { town: owner, tx, ty, points, by })
+}
+
+/// A ram has struck the gate: what it takes off it, as the rules count a ram (`Troops.wreck`).
+fn Field.notes_ram(mut s: Field, g: Besieged, key: u64) {
+    if !s.decides_for(g.fight) { return }
+    let by = 0u64
+    if s.has(key) is .Some(i) { by = s.all[i].is.town }
+    if by == 0u64 {
+        for o in s.all { if o.is.fight == g.fight && o.is.side == 1u64 && o.is.town > 0u64 { by = o.is.town; break } }
+    }
+    let owner = 0u64
+    for o in s.all { if o.is.fight == g.fight && o.is.side == 2u64 && o.is.town > 0u64 { owner = o.is.town; break } }
+    let (tx, ty) = (news_tile(g.x), news_tile(g.y))
+    for n in 0..s.news_battered.len() {
+        let b = s.news_battered[n]
+        if b.town == owner && b.tx == tx && b.ty == ty && b.by == by {
+            s.news_battered[n] = realm.rules.Battered { points: b.points + 110u64, ..b }
+            return
+        }
+    }
+    s.news_battered.push(realm.rules.Battered { town: owner, tx, ty, points: 110u64, by })
+}
+
+/// Whether any foe is within twelve tiles of a company's anchor.
+fn Field.foe_near_company(s: Field, ci: u64) -> bool {
+    let c = s.companies[ci]
+    for j in 0..s.all.len() {
+        let o = s.all[j]
+        if o.is.fight != c.fight || o.is.side == c.side || o.over > 0.0 || o.is.key == 0u64 { continue }
+        if far2(c.ax, c.ay, s.bodies[j].x, s.bodies[j].y) < FOE_NEAR + c.halfw { return true }
+    }
+    false
+}
+
+/// The news since it was last asked. Asking again tells the same of where companies stand, and nothing
+/// of who fell in between.
+pub fn Field.news(mut s: Field) -> realm.rules.Afield {
+    let out = realm.rules.Afield {}
+    let falls = std.mem.take(mut s.news_fallen)
+    let battered = std.mem.take(mut s.news_battered)
+    out.blows = battered
+    // Companies told to the field.
+    for ci in 0..s.companies.len() {
+        let c = s.companies[ci]
+        let near = s.foe_near_company(ci)
+        if near { s.companies[ci].seen_foe = s.at }
+        let members = s.members_of(ci)
+        let alive = members.len()
+        let engaged = if alive == 0u64 { false }
+            else if near || s.at - s.companies[ci].seen_foe < 5.0 { true }
+            else if !s.dressed(ci, members) { true } else { false }
+        let fallen = realm.rules.Troops {}
+        let by: Option<u64> = .None
+        let (lx, ly) = (c.ax, c.ay)
+        for f in falls {
+            if f.side != c.side || f.company != c.company || f.town != c.town { continue }
+            let .Soldier(u) = f.who else { continue }
+            fallen = fallen.with(u, fallen.of(u) + 1u64)
+            if by is .None { by = f.by }
+            lx = f.x
+            ly = f.y
+        }
+        let (ax, ay) = if alive > 0u64 { (c.ax, c.ay) } else { (lx, ly) }
+        out.companies.push(realm.rules.Tidings { town: c.town, id: c.company, tx: news_tile(ax), ty: news_tile(ay), fallen, by, engaged })
+    }
+    // Soldiers who fell with nobody told of their company, gathered by side and number.
+    let told: Vec<(u64, u64, u64)> = [(s.companies[k].side, s.companies[k].company, s.companies[k].town) for k in 0..s.companies.len()]
+    for f in falls {
+        let .Soldier(u) = f.who else { continue }
+        if told.contains((f.side, f.company, f.town)) { continue }
+        let at: Option<u64> = for n in 0..out.companies.len() { if out.companies[n].id == f.company && out.companies[n].town == f.town { break .Some(n) } } else { .None }
+        let fallen = realm.rules.Troops {}.with(u, 1u64)
+        let by = f.by
+        if at is .Some(n) {
+            let old = out.companies[n]
+            out.companies[n] = realm.rules.Tidings { fallen: old.fallen.and(fallen), by: if old.by is .Some(_) { old.by } else { by }, ..old }
+        } else {
+            out.companies.push(realm.rules.Tidings { town: f.town, id: f.company, tx: news_tile(f.x), ty: news_tile(f.y), fallen, by, engaged: true })
+        }
+    }
+    // Beasts, by their horde.
+    let done: Vec<(u64, u64)> = []
+    for f in falls {
+        let .Beast(_) = f.who else { continue }
+        let by_town = if f.by is .Some(t) { t } else { f.town }
+        if done.contains((f.company, by_town)) { continue }
+        done.push((f.company, by_town))
+        let culled = realm.rules.Culled { id: f.company, tx: news_tile(f.x), ty: news_tile(f.y), fallen: 0u64, by: by_town }
+        for g in falls {
+            let .Beast(_) = g.who else { continue }
+            if g.company == f.company && (if g.by is .Some(t) { t } else { g.town }) == by_town { culled.fallen += 1u64 }
+        }
+        out.hordes.push(culled)
+    }
+    out
+}

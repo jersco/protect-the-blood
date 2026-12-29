@@ -18,6 +18,12 @@ priv struct Caller {
     /// Orders in this second, and which second it is.
     second: u64
     asked: u64
+    /// A realm of their own being handed over, piece by piece: its mark, the name it goes by, how much is coming,
+    /// and what has come so far.
+    offer_lift: str = ""
+    offer_name: str = ""
+    offer_whole: u64 = 0
+    offer: str = ""
 }
 
 pub struct Hall {
@@ -30,6 +36,9 @@ pub struct Hall {
     lands: Vec<(u64, realm.rules.Land)>
     /// What goes out: to whom, and the words.
     pub out: Vec<(u64, str)>
+    /// Realms handed over in this running of the server: who handed each, its mark, and its invitation. A line cut
+    /// after the server took a realm and before its player heard is not taken for a second realm.
+    lifted: Vec<(u64, str, str)>
     pub lines: Vec<str>
     /// Passes for other devices: the pass, whose it is, and until when it is good.
     passes: Vec<(str, u64, str, u64)>
@@ -45,10 +54,13 @@ priv const TELLS: u64 = 90u64
 priv const CLOCK: u64 = 2000u64
 /// How long a pass is good.
 priv const PASSES: u64 = 600000u64
+/// The most that is taken for a realm handed over, and the most in one piece of it.
+priv const MOST_OFFER: u64 = 4194304u64
+priv const BIGGEST_PIECE: u64 = 16384u64
 
 pub fn open_hall(move store: Store) -> Hall needs { std.sys.Fs } fails { bsqlite.Error } {
     let asleep: Vec<(u64, u64)> = [(m.id, m.wake) for m in store.sleepers()?]
-    Hall { store, lives: [], callers: [], asleep, lands: [], out: [], lines: [], passes: [], jobs: [], logged: 0u64 }
+    Hall { store, lives: [], callers: [], asleep, lands: [], out: [], lifted: [], lines: [], passes: [], jobs: [], logged: 0u64 }
 }
 
 pub fn Hall.count(h: Hall) -> (u64, u64, u64) { (h.callers.len(), h.lives.len(), h.asleep.len()) }
@@ -108,6 +120,8 @@ pub fn Hall.said(mut h: Hall, line: u64, words: str, now: u64) needs { std.sys.F
         .List => h.list(line, i, now)
         .Share => h.share(line, i, now)
         .Begin { name, tempo, towns } => h.begin(line, i, name, tempo, towns, now)
+        .Offer { lift, name, whole, piece } => h.offer(line, i, lift, name, whole, piece, now)
+        .Part { lift, piece } => h.part(line, i, lift, piece, now)
         .Enter { invite } => h.enter(line, i, invite, now)
         .Away => h.steps_out(line, now)
         .Leave => h.leave(line, i, now)
@@ -195,15 +209,21 @@ priv fn Hall.land_for(mut h: Hall, towns: u64) -> realm.rules.Land {
     land
 }
 
-priv fn Hall.begin(mut h: Hall, line: u64, i: u64, name: str, tempo: realm.room.Tempo, towns: u64, now: u64) needs { std.sys.Fs, std.sys.Random } {
-    let r = chance(13u64)
-    if r.len() != 13u64 { h.sorry(line, "No realm could be made just now."); return }
+/// A match's dice and invitation, from thirteen chance bytes.
+priv fn invite_code(r: Vec<u8>) -> (u64, str) {
     let dice = 1u64
     for b in 0..8u64 { dice = dice.wrapping_mul(257u64) ^ r[b].to_u64() }
     let letters = "abcdefghjkmnpqrstuvwxyz23456789"
     let invite = ""
     let n = dice
     for b in 5..13u64 { n = n.wrapping_mul(1099511628211u64) ^ r[b].to_u64(); let at = (n >> 17u64) % letters.len(); invite = "$invite${letters[at..(at + 1u64)]}" }
+    (dice, invite)
+}
+
+priv fn Hall.begin(mut h: Hall, line: u64, i: u64, name: str, tempo: realm.room.Tempo, towns: u64, now: u64) needs { std.sys.Fs, std.sys.Random } {
+    let r = chance(13u64)
+    if r.len() != 13u64 { h.sorry(line, "No realm could be made just now."); return }
+    let (dice, invite) = invite_code(r)
     let name = fit(name, 32u64, "A realm")
     let towns = std.num.clamp<u64>(towns, 2u64, realm.rules.TOWNS)
     let land = h.land_for(towns)
@@ -212,6 +232,71 @@ priv fn Hall.begin(mut h: Hall, line: u64, i: u64, name: str, tempo: realm.room.
     let room = realm.room.new_room(land, tempo, dice | 1u64, now)
     let made: Option<u64> = try { let id = h.store.add_match(invite, name, now)?; h.store.begin(id, land, room)?; .Some(id) } catch { _ => .None }
     let .Some(id) = made else { h.lines.push("a match could not be written down"); h.sorry(line, "No realm could be made just now."); return }
+    h.lives.push(Live.awake(move Match { id, invite: invite.clone(), name, land, room }, now))
+    h.enter(line, i, invite, now)
+}
+
+/// The first piece of a realm of one's own, handed over to go on with friends. What is sent is checked before
+/// anything is made of it, and believed for nothing but this one realm: its pace and dice are the server's, its
+/// seats are made fresh here, and only the giver's town is ever theirs.
+priv fn Hall.offer(mut h: Hall, line: u64, i: u64, lift: str, name: str, whole: u64, piece: str, now: u64) needs { std.sys.Fs, std.sys.Random } {
+    let player = h.callers[i].player
+    // The same realm sent again after a cut line: it is already a match, and its giver goes back into it.
+    let taken = ""
+    for (p, l, invite) in h.lifted { if p == player && l == lift { taken = invite.clone() } }
+    h.callers[i].offer_lift = ""
+    h.callers[i].offer_name = ""
+    h.callers[i].offer_whole = 0u64
+    h.callers[i].offer = ""
+    if taken != "" { h.enter(line, i, taken, now); return }
+    if whole > MOST_OFFER || piece.len() > BIGGEST_PIECE { h.sorry(line, "That realm is too large to hand over to the server."); return }
+    if lift == "" || lift.len() > 64u64 || whole == 0u64 || piece.len() > whole { h.sorry(line, "That realm could not be read, so it cannot go on with friends."); return }
+    h.callers[i].offer_lift = lift.clone()
+    h.callers[i].offer_name = name.clone()
+    h.callers[i].offer_whole = whole
+    h.callers[i].offer = piece.clone()
+    if piece.len() == whole { h.take_offer(line, i, now) }
+}
+
+/// A further piece of a realm being handed over. One that belongs to nothing being taken is let go of in silence:
+/// its sender was already told, when the piece before it went wrong.
+priv fn Hall.part(mut h: Hall, line: u64, i: u64, lift: str, piece: str, now: u64) needs { std.sys.Fs, std.sys.Random } {
+    if h.callers[i].offer_lift != lift || lift == "" { return }
+    if piece.len() > BIGGEST_PIECE { h.callers[i].offer_lift = ""; h.callers[i].offer = ""; h.sorry(line, "That realm is too large to hand over to the server."); return }
+    let was = h.callers[i].offer.clone()
+    let whole = h.callers[i].offer_whole
+    if was.len() + piece.len() > whole { h.callers[i].offer_lift = ""; h.callers[i].offer = ""; h.sorry(line, "That realm could not be read, so it cannot go on with friends."); return }
+    h.callers[i].offer = "$was$piece"
+    if was.len() + piece.len() == whole { h.take_offer(line, i, now) }
+}
+
+/// A handed-over realm is all come: read it, and if the server can carry it on, begin a match from it with the
+/// giver seated in the town they had. The giver goes into it as with any invitation, and is told as anyone is.
+priv fn Hall.take_offer(mut h: Hall, line: u64, i: u64, now: u64) needs { std.sys.Fs, std.sys.Random } {
+    let text = h.callers[i].offer.clone()
+    let name = h.callers[i].offer_name.clone()
+    let lift = h.callers[i].offer_lift.clone()
+    let player = h.callers[i].player
+    let who = h.callers[i].name.clone()
+    h.callers[i].offer_lift = ""
+    h.callers[i].offer_name = ""
+    h.callers[i].offer_whole = 0u64
+    h.callers[i].offer = ""
+    let read: Option<(realm.rules.Land, realm.rules.World)> = realm.room.read_offer(text)
+    let .Some((land, world)) = read else { h.sorry(line, "That realm could not be read, so it cannot go on with friends."); return }
+    if world.rules != realm.rules.RULES { h.sorry(line, "That realm was saved by another version of the game, and cannot go on with friends."); return }
+    if world.over() { h.sorry(line, "That realm is over, so it cannot go on with friends."); return }
+    let r = chance(13u64)
+    if r.len() != 13u64 { h.sorry(line, "No realm could be made just now."); return }
+    let (dice, invite) = invite_code(r)
+    let name = fit(name, 32u64, "A realm")
+    let room: Option<realm.room.Room> = realm.room.handed_over(world, land, player, who, dice | 1u64, now)
+    let .Some(room) = room else { h.sorry(line, "That realm could not be read, so it cannot go on with friends."); return }
+    let town = room.seats[0u64].town
+    let _ = land.lay(room.world.spans)
+    let made: Option<u64> = try { let id = h.store.add_match(invite.clone(), name.clone(), now)?; h.store.begin(id, land, room)?; h.store.seated(id, player, .Some(town))?; .Some(id) } catch { _ => .None }
+    let .Some(id) = made else { h.lines.push("a handed-over match could not be written down"); h.sorry(line, "No realm could be made just now."); return }
+    h.lifted.push((player, lift, invite.clone()))
     h.lives.push(Live.awake(move Match { id, invite: invite.clone(), name, land, room }, now))
     h.enter(line, i, invite, now)
 }

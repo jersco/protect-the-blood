@@ -102,7 +102,9 @@ priv const FIELD_FIGHT: u64 = 0x4000_0000_0000_0000u64
 
 /// The side a company fights on in the field: two against a horde, and of two towns the lower is side one and the
 /// higher side two. Side one also holds beasts, side two a town's own companies and townsfolk.
-fn company_side(w: rules.World, town: u64, g: rules.Group) -> u64 {
+/// A company keeps the side it was told on, `was`, until there is somebody it would be on another one against: those who run
+/// before it are no reason to change sides.
+fn company_side(w: rules.World, town: u64, g: rules.Group, was: Option<u64>) -> u64 {
     if storm_side(w, town, g) is .Some(side) { return side }
     match g.goal {
         .Horde(id) => if w.horde_at(id) is .Some(_) { return 2u64 },
@@ -114,7 +116,7 @@ fn company_side(w: rules.World, town: u64, g: rules.Group) -> u64 {
         if h.town != town || h.many == 0u64 || w.gets_away(h) { continue }
         if rules.steps_apart(g.tx, g.ty, h.tx, h.ty) <= 12u64 && (h.afield || w.stands_to(k, g)) { return 2u64 }
     }
-    let .Some(i) = w.group_at(town, g.id) else { return 1u64 }
+    let .Some(i) = w.group_at(town, g.id) else { return was ?? 1u64 }
     let best: Option<u64> = .None
     let least = 13u64
     for o in 0..w.towns.len() {
@@ -126,15 +128,17 @@ fn company_side(w: rules.World, town: u64, g: rules.Group) -> u64 {
             if far <= least && far <= 12u64 && w.quarrel(town, i, o, j) { least = far; best = .Some(o) }
         }
     }
-    match best { .Some(o) => if town < o { 1u64 } else { 2u64 }, .None => 1u64 }
+    match best { .Some(o) => if town < o { 1u64 } else { 2u64 }, .None => was ?? 1u64 }
 }
 
 /// Which side the company `id` of `town` fights on now.
 fn App.side_of(s: App, town: u64, id: u64) -> u64 {
     let w = s.world()
     let .Some(i) = w.group_at(town, id) else { return 1u64 }
-    company_side(w, town, w.towns[town].groups[i])
+    company_side(w, town, w.towns[town].groups[i], s.side_was(town, id))
 }
+/// The side it was told on when it was taken into the field.
+fn App.side_was(s: App, town: u64, id: u64) -> Option<u64> { for (t, i, side) in s.handed.sides { if t == town && i == id { return .Some(side) } }; .None }
 fn horde_fight(id: u64) -> u64 { FIELD_FIGHT | 1u64 | (id << 1u64) }
 /// The fight a horde is in: in the field, or of rounds.
 fn fight_with(h: rules.Horde) -> u64 { if h.fighting > 0u64 && !h.afield { show.horde_rounds(h.id) } else { horde_fight(h.id) } }
@@ -297,7 +301,7 @@ fn App.bidding_for(s: App, town: u64, g: rules.Group) -> (show.Bidding, show.Sta
         let n = std.f32.sqrt(ax * ax + ay * ay)
         if n > 0.01 { fx = ax / n; fy = ay / n }
     }
-    let own = company_side(w, town, g)
+    let own = company_side(w, town, g, s.side_was(town, g.id))
     let bid: show.Bidding = match g.goal {
         .Home => { let t = w.towns[town]; show.Bidding.Go { x: t.tx.to_f32(), y: t.ty.to_f32() } }
         .Tile(x, y) => show.Bidding.Hold { x: x.to_f32(), y: y.to_f32(), dx: fx, dy: fy }
@@ -359,12 +363,21 @@ fn App.field_tells(mut s: App) {
     for t in 0..s.play.room.world.towns.len() {
         for g in s.play.room.world.towns[t].groups {
             if !g.afield { continue }
-            let side = company_side(s.world(), t, g)
+            let side = company_side(s.world(), t, g, s.side_was(t, g.id))
             let (bid, stance) = s.bidding_for(t, g)
             list.push((side, g.id, bid, stance, s.play.room.world.towns[t].bot))
         }
     }
     for (side, id, bid, stance, bot) in list { s.field.told(side, id, bid, stance, bot) }
+    // Who has come to be on another side is no longer on the old one: nobody is there twice.
+    for (t, id) in s.handed.companies.clone() {
+        let (was, now) = (s.side_was(t, id), s.side_of(t, id))
+        if was is .Some(old) && old != now {
+            s.field.leave(old, id)
+            s.handed.sides = [x for x in s.handed.sides if !(x.0 == t && x.1 == id)]
+            s.handed.sides.push((t, id, now))
+        }
+    }
 }
 
 /// Stops a map walk where it is drawn and hides it while the field has the man.
@@ -689,13 +702,13 @@ priv fn App.enter_all(mut s: App, houses: Vec<(u64, u64, Vec<(f32, f32, f32, f32
                 if mine is .Some(n) && nth < houses[n].2.len() {
                     let (px, py, rx, ry) = houses[n].2[nth]
                     if m.unit == .Ladderman { e.kind = 5u32 }
-                    there.push(show.Enters { fight: fid, side: company_side(w, m.town, g), post_x: px, post_y: py, dx: rx, dy: ry, gap: 1.0, stays: false, ahead: false, lift: 0.0, post_lift: 0.0, sprang: g.sprang, raid: true, breaks: houses[n].3, ..e })
+                    there.push(show.Enters { fight: fid, side: company_side(w, m.town, g, s.side_was(m.town, g.id)), post_x: px, post_y: py, dx: rx, dy: ry, gap: 1.0, stays: false, ahead: false, lift: 0.0, post_lift: 0.0, sprang: g.sprang, raid: true, breaks: houses[n].3, ..e })
                     continue
                 }
             }
             // A ladder is left where it stood: nobody carries one about in a town they are in already.
             if m.unit == .Ladderman && in_through_a_gap(w, m.town, g) { e.kind = 5u32 }
-            there.push(show.Enters { fight: fid, side: company_side(w, m.town, g), dx: fdx, dy: fdy, gap: 1.0, stays: false, ahead: false, lift: 0.0, post_lift: 0.0, sprang: g.sprang, ..e })
+            there.push(show.Enters { fight: fid, side: company_side(w, m.town, g, s.side_was(m.town, g.id)), dx: fdx, dy: fdy, gap: 1.0, stays: false, ahead: false, lift: 0.0, post_lift: 0.0, sprang: g.sprang, ..e })
             continue
         }
         if (m.casts || muster.contains((m.town << 40u64) | m.group)) && !away && w.group_at(m.town, m.group) is .Some(i) {

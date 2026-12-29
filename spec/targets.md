@@ -64,6 +64,8 @@ Each looks about three times a second. The nearest is best, and this moves someb
 |---|---|---|
 | Another company is upon one that was sent farther at | 2.5 tiles | `UPON` |
 | Who is shot at goes after the bows, from its post, for | 11.0 tiles | `ANSWERS` |
+| And so far to help others of its side who are hand to hand, until there are so many of them to each foe | 2 | `HELPED_BY` |
+| It goes round a house or through a gate where that way is at most so many times the straight one | 1.6 | `WAY_ROUND` |
 | A bow is turned on whoever comes nearer than | 4.0 tiles | `COMES_NEAR` |
 | The arrows of a volley go over | 0.25 s | `RIPPLES` |
 | Arrows from high ground go farther by | 33 % | `FROM_ABOVE` |

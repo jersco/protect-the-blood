@@ -110,33 +110,50 @@ fn named_choices(mut v: ui.View<Msg>, e: vein.Env, key: str, name: str, choices:
 /// A row of choices, each as wide as its share: engraved plates, the chosen one lit with a gold line at its foot.
 fn choices_row(mut v: ui.View<Msg>, e: vein.Env, key: str, choices: Vec<Choice>, chosen: u64) {
     v.row(key, ui.Box { w: .Fill, align: .Center, gap: GAP }) { mut v =>
+        let several = vein.bare.choice(mut v, e, choices.len(), chosen, { i => choices[i].tap.clone() }, vein.bare.ChooseSpec { thumb: false })
         for i in 0..choices.len() {
             let c = choices[i].clone()
-            let on = i == chosen
             let said = if c.said != "" { c.said.clone() } else { c.words.clone() }
-            key_press(mut v, e, c.key.clone(), said, ui.Box { w: .Fill, h: .Fixed(KEY_H) }, c.tap.clone(), KeyLook { index: if on { CHOSEN } else { 1u64 }, off: c.off }) { mut v =>
+            several.option(mut v, e.disabled(c.off), i, said, ui.Box { w: .Fill, h: .Fixed(KEY_H) }) { mut v, move s =>
+                plated(mut v, e, s, if i == chosen { CHOSEN } else { 1u64 })
                 v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    vein.span(mut v, e, "words", c.words.clone(), .Subheadline, if on { .Primary } else { .Secondary }, 0.7)
+                    vein.span(mut v, e, "words", c.words.clone(), .Subheadline, if c.off { .Tertiary } else if i == chosen { .Primary } else { .Secondary }, 0.7)
                 }
             }
         }
     }
 }
 
+/// Has the plate of a key drawn under what is open, sinking as it is pressed: `index` as a `KeyLook`'s.
+priv fn plated(mut v: ui.View<Msg>, e: vein.Env, s: vein.bare.State, index: u64) {
+    s.paint(mut v, e, vein.moves(KEY), index)
+    v.follow(s.press, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: KEY_SINK }])
+}
+
+const BOLT_WIDE: f32 = 80.0
+const BOLT_KNOB: f32 = 30.0
+const BOLT_RUN: f32 = BOLT_WIDE - BOLT_KNOB - 6.0
+
 /// Yes or no: its words, a line under them, and a bolt at the right, slid to the red when it is on. The whole row
-/// is pressed.
-struct Bolt { key: str, title: str, detail: str = "", said: str, on: bool, tap: Msg }
+/// is pressed, and the bolt can be drawn by a finger.
+struct Bolt { key: str, title: str, detail: str = "", on: bool, tap: Msg }
 
 fn bolt_row(mut v: ui.View<Msg>, e: vein.Env, b: Bolt) {
-    let Bolt { key, title, detail, said, on, tap } = b
-    key_press(mut v, e, key, said, ui.Box { w: .Fill, min_h: 54.0 }, tap.clone(), KeyLook { index: 1u64 }) { mut v =>
+    let Bolt { key, title, detail, on, tap } = b
+    vein.bare.toggle(mut v, e, key, title, ui.Box { w: .Fill, min_h: 54.0 }, on, { _to => tap.clone() }, vein.bare.ToggleSpec { travel: BOLT_RUN }) { mut v, move s =>
+        plated(mut v, e, s, 1u64)
         v.row("in", ui.Box { w: .Fill, min_h: 54.0, align: .Center, gap: GAP, pad: ui.Insets { left: EDGE, top: GAP, right: GAP, bottom: GAP } }) { mut v =>
             v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 vein.span(mut v, e, "title", title, .Headline, .Primary, 0.75)
                 if detail != "" { vein.text(mut v, e, "detail", detail, SMALL, .Secondary) }
             }
-            v.col("bolt", ui.Box { w: .Fixed(80.0), h: .Fixed(40.0) }) { mut v =>
+            v.row("bolt", ui.Box { w: .Fixed(BOLT_WIDE), h: .Fixed(40.0), align: .Center, pad: ui.Insets.all(3.0) }) { mut v =>
                 v.painted(ui.Painted { painter: BOLT, index: if on { 1u64 } else { 0u64 } })
+                s.swipe(mut v)
+                v.col("knob", ui.Box { w: .Fixed(BOLT_KNOB), h: .Fill }) { mut v =>
+                    v.painted(ui.Painted { painter: KNOB, index: if on { 1u64 } else { 0u64 } })
+                    s.thumb(mut v)
+                }
                 v.decorative()
             }
         }
@@ -165,11 +182,13 @@ fn price_line<Msg>(mut v: ui.View<Msg>, e: vein.Env, price: rules.Price, wait: s
 }
 
 /// How many of something there are: its picture and words, and at the right − the number +. `aside` stands beside the
-/// title, and `bad` reddens the line under it. A key that is `off` shakes its head.
-struct Stepper { key: str, picture: str, title: str, aside: str = "", aside_bad: bool = false, detail: str, bad: bool = false, n: u64, most: u64, less: Msg, more: Msg, less_said: str, more_said: str, less_off: bool, more_off: bool }
+/// title, and `bad` reddens the line under it. It goes from `least` to `most` by `by`, and up no further while it is `stuck`.
+struct Stepper { key: str, picture: str, title: str, aside: str = "", aside_bad: bool = false, detail: str, bad: bool = false, n: u64, least: u64 = 0u64, most: u64, by: u64 = 1u64, stuck: bool = false, less_said: str, more_said: str }
 
-fn stepper(mut v: ui.View<Msg>, e: vein.Env, p: Stepper) {
-    let Stepper { key, picture, title, aside, aside_bad, detail, bad, n, most, less, more, less_said, more_said, less_off, more_off } = p
+/// `send` gets the new count. Held, a step repeats.
+fn stepper(mut v: ui.View<Msg>, e: vein.Env, p: Stepper, send: |u64| -> Msg) {
+    let Stepper { key, picture, title, aside, aside_bad, detail, bad, n, least, most, by, stuck, less_said, more_said } = p
+    let how = vein.StepSpec { min: std.num.min<u64>(least, n).to_i64(), max: (if stuck { n } else { std.num.max<u64>(most, n) }).to_i64(), by: by.to_i64(), less: less_said.clone(), more: more_said.clone() }
     v.row(key, ui.Box { w: .Fill, min_h: 54.0, align: .Center, gap: GAP }) { mut v =>
         icon(mut v, "picture", picture, ROW_PICTURE)
         v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
@@ -179,14 +198,22 @@ fn stepper(mut v: ui.View<Msg>, e: vein.Env, p: Stepper) {
             }
             if detail != "" { vein.text(mut v, e, "detail", detail, SMALL, if bad { .Red } else { .Secondary }) }
         }
-        v.row("count", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
-            key_at(mut v, e, Key { key: "less", words: "−", said: less_said.clone(), tap: less.clone(), off: less_off, square: TOUCH }, .Sign)
-            v.col("number", ui.Box { w: .Fixed(56.0), h: .Fixed(TOUCH), align: .Center, justify: .Center }) { mut v =>
-                v.painted(ui.Painted { painter: GROOVE })
-                figure(mut v, e, "n", "$n", .Headline, .Primary)
-                figure(mut v, e, "most", "of $most", SMALL, .Secondary)
+        vein.bare.stepper(mut v, e, "steps", title, ui.Box { w: .Hug }, n.to_i64(), { to => send(to.to_u64()) }, how) { mut v, move st =>
+            v.row("count", ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+                st.less(mut v, e, ui.Box.fixed(TOUCH, TOUCH)) { mut v, move s => plated(mut v, e, s, 1u64); step_sign(mut v, e, "−", s.disabled) }
+                v.col("number", ui.Box { w: .Fixed(56.0), h: .Fixed(TOUCH), align: .Center, justify: .Center }) { mut v =>
+                    v.painted(ui.Painted { painter: GROOVE })
+                    figure(mut v, e, "n", "$n", .Headline, .Primary)
+                    figure(mut v, e, "most", "of $most", SMALL, .Secondary)
+                }
+                st.more(mut v, e, ui.Box.fixed(TOUCH, TOUCH)) { mut v, move s => plated(mut v, e, s, 1u64); step_sign(mut v, e, "+", s.disabled) }
             }
-            key_at(mut v, e, Key { key: "more", words: "+", said: more_said.clone(), tap: more.clone(), off: more_off, square: TOUCH }, .Sign)
         }
     }
+}
+
+/// The sign on a step, faint where it goes no further.
+priv fn step_sign(mut v: ui.View<Msg>, e: vein.Env, words: str, off: bool) {
+    let (mark, _) = marked(words)
+    mid_sign(mut v, mark, e.color(if off { .Tertiary } else { .Primary }))
 }

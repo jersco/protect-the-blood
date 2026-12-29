@@ -1,99 +1,45 @@
-/// How a key's paint-time motion runs on by the clock: its press, hover, touch and sparks.
+/// What the iron and brass of a key show of the finger and the mouse, from what Vein tells a painter that `moves`.
 namespace realm
 
-// The numbers a key's paint-time motion uses, in seconds and points. A press is a spring of 0.20 s with a small
-// bounce, and letting go springs back on the same spring. Hover brightens in 0.10 s and its glint runs once in 0.35 s;
-// a touch glow spreads and fades in 0.25 s. A strong key's release throws its diamonds out and back and drops seven
-// sparks over 0.35 s, and a refused key shakes three points for three swings in 0.22 s.
+// Seconds and points. The press itself is `theme.motion.touch`: a spring of 0.20 s with a small bounce.
 const KEY_SINK: f32 = 1.5
 const SLAB_SINK: f32 = 1.0
 const KEY_SPRING_SECS: f32 = 0.20
 const KEY_SPRING_BOUNCE: f32 = 0.40
-const KEY_MOVE_SECS: f32 = 0.24
 const KEY_HOVER_SECS: f32 = 0.10
 const KEY_GLINT_SECS: f32 = 0.35
 const KEY_TOUCH_SECS: f32 = 0.25
 const KEY_SPARK_SECS: f32 = 0.35
+/// By then all of the above has arrived.
+const KEY_STILL_SECS: f32 = 0.45
 const KEY_SPARKS: u64 = 7u64
-const KEY_SHAKE_POINTS: f32 = 3.0
-const KEY_SHAKE_SECS: f32 = 0.22
-const KEY_SHAKE_SWINGS: f32 = 3.0
 const TOUCH_GLOW_COLOR: u32 = 0xffc978u32
 const SPARK_COLOR: u32 = 0xffe3a0u32
 const GLINT_COLOR: u32 = 0xfff0c0u32
 
-// What a key painted as a moving box is doing, high above the style in `Painted.index`. The low byte is the style the
-// painter has always used (1 plain, 2 strong for KEY, and so on).
-const KSTATE_PRESSED: u64 = 0x100u64
-const KSTATE_HOVERED: u64 = 0x200u64
-const KSTATE_REFUSED: u64 = 0x400u64
-const KSTATE_MANAGED: u64 = 0x1000u64
+/// Beside the look in `Painted.index`: a key that will be turned down throws no sparks.
+const REFUSED: u64 = 0x100u64
 
 /// The middle of three numbers: for colors and fades that mix between states.
 fn key_clamp(x: f32) -> f32 { std.num.clamp<f32>(x, 0.0, 1.0) }
-
-fn key_since(now: f32, then: f32) -> f32 { if now >= then { now - then } else { now + 1000.0 - then } }
 fn key_ease_out(x: f32) -> f32 { let k = key_clamp(x); 1.0 - (1.0 - k) * (1.0 - k) }
 
-priv fn key_press_at(down: bool, base: f32, t: f32) -> f32 {
-    if t >= KEY_MOVE_SECS { return if down { 1.0 } else { 0.0 } }
-    if !(t > 0.0) { return key_clamp(base) }
-    let spring = motion.Spring { duration: KEY_SPRING_SECS, bounce: KEY_SPRING_BOUNCE }
-    let target = if down { 1.0 } else { 0.0 }
-    key_clamp(motion.sample(spring, base, 0.0, target, t).x)
+/// Which look a key has: 0 none, 1 any, 2 strong, `CHOSEN`.
+fn key_style(p: ui.Painted) -> u64 { p.index & 0xFFu64 }
+
+/// How bright the mouse makes it, from 0 to 1.
+fn key_hover(p: ui.Painted) -> f32 { let k = key_clamp(p.pointed / KEY_HOVER_SECS); if p.hovered { k } else { 1.0 - k } }
+
+/// How far its glint has run, while it does.
+fn key_glint(p: ui.Painted) -> Option<f32> { if p.hovered && p.pointed < KEY_GLINT_SECS { .Some(p.pointed / KEY_GLINT_SECS) } else { .None } }
+
+/// How far the glow under the finger has spread, while it does.
+fn key_glow(p: ui.Painted) -> Option<f32> { if p.touched < KEY_TOUCH_SECS { .Some(p.touched / KEY_TOUCH_SECS) } else { .None } }
+
+/// How far a strong key's sparks have flown since it was let go, while they do.
+fn key_spark(p: ui.Painted) -> Option<f32> {
+    if !p.pressed && !p.disabled && p.index == 2u64 && p.let_go < KEY_SPARK_SECS { .Some(p.let_go / KEY_SPARK_SECS) } else { .None }
 }
 
-/// What the painter of a key reads from its `Painted`: the state and the elapsed times for its motion.
-struct KeyMotion {
-    style: u64
-    managed: bool
-    press: f32
-    hovered: bool
-    hover_bright: f32
-    hover_age: f32
-    touch_x: f32
-    touch_y: f32
-    touch_age: f32
-    spark_age: f32
-    active: bool
-}
-
-fn key_motion(p: ui.Painted) -> KeyMotion {
-    let managed = (p.index & KSTATE_MANAGED) != 0u64
-    let style = if managed { p.index & 0xFFu64 } else { p.index }
-    if !managed {
-        return KeyMotion {
-            style, managed: false, press: key_clamp(p.press), hovered: p.hovered
-            hover_bright: if p.hovered { 1.0 } else { 0.0 }, hover_age: 100.0
-            touch_x: -100.0, touch_y: 0.0, touch_age: 100.0, spark_age: 100.0, active: false
-        }
-    }
-    let calm = p.t == 0.0 && p.since >= 1000.0
-    let cur_p = (p.index & KSTATE_PRESSED) != 0u64
-    let cur_h = (p.index & KSTATE_HOVERED) != 0u64
-    let refused = (p.index & KSTATE_REFUSED) != 0u64
-    let press = if calm { if cur_p { 1.0 } else { 0.0 } } else { key_press_at(cur_p, p.press, p.since) }
-    let hover_age = if calm || !cur_h { 100.0 } else { p.radius + p.since }
-    let hover_bright = if calm {
-        if cur_h { 1.0 } else { 0.0 }
-    } else if cur_h {
-        key_clamp((p.radius + p.since) / KEY_HOVER_SECS)
-    } else {
-        key_clamp(1.0 - (p.radius + p.since) / KEY_HOVER_SECS)
-    }
-    let touched = p.touch_x > -50.0
-    let touch_age = if calm || !touched { 100.0 } else { p.night + p.since }
-    let spark_age = if calm || p.disabled || refused || style != 2u64 || p.painter != KEY || cur_p {
-        100.0
-    } else if p.on < KEY_SPARK_SECS {
-        p.on + p.since
-    } else { 100.0 }
-    let press_live = !calm && p.since < KEY_MOVE_SECS && (if cur_p { p.press < 0.9999 } else { p.press > 0.0001 })
-    let hover_live = !calm && (if cur_h { hover_age < KEY_GLINT_SECS } else { p.radius + p.since < KEY_HOVER_SECS })
-    let touch_live = !calm && touched && touch_age < KEY_TOUCH_SECS
-    let spark_live = !calm && spark_age < KEY_SPARK_SECS
-    KeyMotion {
-        style, managed: true, press, hovered: cur_h, hover_bright, hover_age, touch_x: p.touch_x, touch_y: p.touch_y
-        touch_age, spark_age, active: press_live || hover_live || touch_live || spark_live
-    }
-}
+/// A key on which all has arrived asks for no more frames until something happens to it.
+fn key_rest(mut g: ui.canvas.Ctx, p: ui.Painted) { if p.quiet(KEY_STILL_SECS) { g.rest() } }

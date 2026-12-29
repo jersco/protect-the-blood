@@ -45,9 +45,12 @@ fn App.making(s: App) -> Vec<Making> {
     }
     let w = s.world()
     let out = false
+    // Who comes for the town is told once: here, unless the card at the foot tells it.
+    let below = s.card_now() is .Night(t) && t.comes
     for k in 0..w.hordes.len() {
         let h = w.hordes[k]
         if h.town != me || h.mood != .Comes && h.mood != .Stalks { continue }
+        if below { out = true; continue }
         all.push(Making { name: if h.mood == .Stalks { "${horde_words(h.beast, h.many)}: an ambush" } else if h.fighting > 0u64 { "${horde_words(h.beast, h.many)} at your town" } else { "${horde_words(h.beast, h.many)} after ${s.prey_words(h)}" }, done: if h.fighting > 0u64 || h.mood == .Stalks { 0u64 } else { w.horde_there(s.play.land, k) }, kind: .Threat })
         out = true
     }
@@ -96,56 +99,78 @@ priv fn notice_icon(mut v: ui.View<Msg>, kind: MakingKind, side: f32) {
     }
 }
 
-/// What is under way, as one chip at the left under the stores, and its list when unfolded. A warning for the king
-/// stays a slab above it. `n` is what was said last, so that a notice on its way out says the same.
+/// How wide a notice under the stores may be: on a phone the round keys at the right stay free.
+priv fn notice_width(mut v: ui.View<Msg>, e: vein.Env) -> f32 {
+    let wide = panel_width(mut v, e)
+    if v.width() < 600.0 { wide - TOUCH - GAP } else { wide }
+}
+
+/// What is under way: one notice under the stores, or all of it as a list in the same place when it is unfolded. A
+/// warning for the king stands above it, until it is put away. `n` is what was said last, so that a notice on its way
+/// out says the same.
 fn App.notice_body(s: App, mut v: ui.View<Msg>, e: vein.Env, n: Noticed, shown: bool) {
-    if n.hunted {
-        let at = n.at
-        slab(mut v, e, "hunted", "An assassin has found your king", "They are at his fire. Play the king yourself, or he fights alone.") { mut v =>
-            v.row("when", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
-                vein.text(mut v, e, "name", "They strike in", .Subheadline, .Primary)
-                v.spacer("gap", .Fill, .Fixed(1.0))
-                vein.ticking(mut v, e, "left", .Down(s.moment(at)), .Subheadline, .Secondary)
-            }
-            vein.button(mut v, e, "meet", "Draw your sword", .Roam(.Take(.King)), vein.ButtonSpec { style: .Prominent, fill: true })
+    let most = notice_width(mut v, e)
+    v.col("notices", ui.Box { w: .Fixed(most), gap: GAP }) { mut v =>
+        if n.hunted {
+            if s.told(.Hunt) { notice_line(mut v, e, "hunt", most, "An assassin has found your king", .Threat, s.moment(n.at), 0u64, .Fold(.Hunt)) }
+            else { folder(mut v, e, "hunted", "crown", "An assassin has found your king", "They are at his fire. Play the king yourself, or he fights alone.", .Fold(.Hunt)) { mut v =>
+                v.row("when", ui.Box { w: .Fill, align: .Center, gap: GAP }) { mut v =>
+                    vein.text(mut v, e, "name", "They strike in", .Subheadline, .Primary)
+                    vein.ticking(mut v, e, "left", .Down(s.moment(n.at)), .Subheadline, .Red)
+                }
+                key_row(mut v, e, "do", [Key { key: "meet", words: "Draw your sword", said: "Draw your sword", tap: .Roam(.Take(.King)), strong: true }])
+            } }
         }
-    }
-    if !n.on { return }
-    let threat = n.threat
-    let more = n.more
-    let said = if more == 0u64 { "${n.name}, under way" } else { "${n.name}, under way, and $more more" }
-    // Beside the frame meter, whose place the system gives it, and not under it.
-    let aside = if s.kept.settings.meter { 176.0 } else { 0.0 }
-    v.col("under", ui.Box { w: .Fill, gap: GAP, pad: ui.Insets { left: aside, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        key_press(mut v, e, "news", said, ui.Box { w: .Hug, max_w: 260.0, h: .Fixed(TOUCH) }, if threat { .Go(.Danger) } else if n.kind == .Caller { .Go(.Gate) } else { .Fold(.News) }, KeyLook { index: if threat { 2u64 } else { 1u64 } }) { mut v =>
-            v.row("line", ui.Box { h: .Fill, align: .Center, gap: GAP, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } }) { mut v =>
-                notice_icon(mut v, n.kind, 22.0)
-                let name_ink = v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(if threat { .Red } else { .Primary })) })
-                v.text_box("name", n.name.clone(), .Fill, .Hug, name_ink, 1u64)
-                if n.done > 0u64 { vein.ticking(mut v, e, "left", .Down(s.moment(n.done)), .Subheadline, .Secondary) }
-                if more > 0u64 { vein.span(mut v, e, "more", "+$more", .Subheadline, .Secondary) }
-            }
+        if !n.on { return }
+        let all = if shown && s.told(.News) { s.making() } else { [] }
+        if all.len() > 1u64 { s.news_slab(mut v, e, all); return }
+        // Beside the frame meter, whose place the system gives it, and not under it.
+        let aside = if s.kept.settings.meter { 176.0 } else { 0.0 }
+        let tap: Msg = if n.threat { .Go(.Danger) } else if n.kind == .Caller { .Go(.Gate) } else if n.more > 0u64 { .Fold(.News) } else { .Go(.Home) }
+        v.row("under", ui.Box { w: .Fill, pad: ui.Insets { left: aside, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            notice_line(mut v, e, "news", most - aside, n.name.clone(), n.kind, if n.done > 0u64 { s.moment(n.done) } else { 0.0 }, n.more, tap)
         }
-        if shown && s.told(.News) { s.news_slab(mut v, e, s.making()) }
     }
 }
 
-/// What is under way in full: up to six lines of name and time, and how many more there are.
-priv fn App.news_slab(s: App, mut v: ui.View<Msg>, e: vein.Env, all: Vec<Making>) {
-    v.stack("list", ui.Box { w: .Fill, max_w: 300.0 }) { mut v =>
-        v.painted(ui.Painted { painter: SLAB, index: 1u64 })
-        iron(mut v, e)
-        v.col("in", ui.Box { w: .Fill, gap: GAP, pad: edged() }) { mut v =>
-            for i in 0..std.num.min<u64>(all.len(), 6u64) {
-                let one = all[i]
-                v.row("made$i", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
-                    vein.text(mut v, e, "name", one.name.clone(), .Subheadline, if one.kind == .Threat { .Red } else { .Primary })
-                    v.spacer("gap", .Fill, .Fixed(1.0))
-                    if one.done > 0u64 { vein.ticking(mut v, e, "left", .Down(s.moment(one.done)), .Subheadline, .Secondary) }
-                }
+/// One notice under the stores: its picture, all its words on one line or two, how long it is still, and a key with how
+/// many more there are, which unfolds them. `until` is the wall clock's moment, or 0 where nothing is waited for.
+priv fn notice_line(mut v: ui.View<Msg>, e: vein.Env, key: str, most: f32, name: str, kind: MakingKind, until: f64, more: u64, move tap: Msg) {
+    let threat = kind == .Threat
+    let font = e.font(.Subheadline)
+    let beside = 2.0 * EDGE + 22.0 + GAP + (if until > 0.0 { 50.0 + GAP } else { 0.0 })
+    let room = most - beside - (if more > 0u64 { TOUCH + TIGHT } else { 0.0 })
+    let words = std.f32.ceil(v.measure_text(name, font)) + 2.0
+    let long = words > room
+    let high = if long { 56.0 } else { TOUCH }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(high), align: .Center, gap: TIGHT }) { mut v =>
+        key_press(mut v, e, "line", if more == 0u64 { "$name, under way" } else { "$name, under way, and $more more" }, ui.Box { w: .Fixed(beside + if long { room } else { words }), h: .Fixed(high) }, move tap, KeyLook { index: if threat { 2u64 } else { 1u64 } }) { mut v =>
+            v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: GAP, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 0.0 } }) { mut v =>
+                notice_icon(mut v, kind, 22.0)
+                v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { font: font.shrinks(0.8), color: .Some(e.color(.Primary)) }), 2u64)
+                if until > 0.0 { vein.ticking(mut v, e, "left", .Down(until), .Subheadline, if threat { .Primary } else { .Secondary }) }
             }
-            if all.len() > 6u64 { vein.text(mut v, e, "more", "and ${all.len() - 6u64} more", .Caption, .Secondary) }
         }
+        if more > 0u64 {
+            key_press(mut v, e, "more", "Show all that is under way", ui.Box { w: .Fixed(TOUCH), h: .Fixed(high) }, .Fold(.News), KeyLook { index: 1u64 }) { mut v =>
+                v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "n", "+$more", .Subheadline, .Primary, 0.75) }
+            }
+        }
+    }
+}
+
+/// All that is under way: up to six lines with a picture, all the words and the time, and how many more there are.
+priv fn App.news_slab(s: App, mut v: ui.View<Msg>, e: vein.Env, all: Vec<Making>) {
+    folder(mut v, e, "list", "", "Under way", "", .Fold(.News)) { mut v =>
+        for i in 0..std.num.min<u64>(all.len(), 6u64) {
+            let one = all[i]
+            v.row("made$i", ui.Box { w: .Fill, min_h: LINE_H, align: .Center, gap: GAP }) { mut v =>
+                notice_icon(mut v, one.kind, 22.0)
+                v.text_box("name", one.name.clone(), .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(if one.kind == .Threat { .Red } else { .Primary })) }), 3u64)
+                if one.done > 0u64 { vein.ticking(mut v, e, "left", .Down(s.moment(one.done)), .Subheadline, .Secondary) }
+            }
+        }
+        if all.len() > 6u64 { vein.text(mut v, e, "more", "and ${all.len() - 6u64} more", .Caption, .Secondary) }
     }
 }
 

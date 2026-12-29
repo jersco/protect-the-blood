@@ -162,15 +162,24 @@ priv fn capped(s: str) -> str {
     "${s[0u64..1u64].upper()}${s[1u64..s.len()]}"
 }
 
+/// Whether a man of `town`'s company stands on a tile of its wall, as drawn now.
+priv fn on_wall_tile(s: App, town: u64, group: u64) -> Option<(u64, u64)> {
+    for m in s.files_now(s.beat).men {
+        if m.town != town || m.group != group || (m.x == 0.0 && m.y == 0.0) { continue }
+        if s.map.frame.tile(m.x, m.y) is .Some((x, y)) && s.world().wall_part_at(town, x, y) is .Some(_) { return .Some((x, y)) }
+    }
+    .None
+}
+
+/// Whether a company is up on a wall: standing there by order, or drawn there in a fight at it.
+priv fn up_on_wall(s: App, town: u64, group: u64) -> bool {
+    if s.world().group_at(town, group) is .Some(i) && s.world().towns[town].groups[i].is_up() { return true }
+    on_wall_tile(s, town, group) is .Some(_)
+}
+
 /// Whether men of `town` stand up on, or climb to, the wall section at (`tx`, `ty`) or one beside it.
 priv fn defends_section(s: App, town: u64, tx: u64, ty: u64) -> bool {
-    for g in s.world().towns[town].groups {
-        if g.is_up() {
-            if g.goal is .Wall(gx, gy) && rules.steps_apart(gx, gy, tx, ty) <= 1u64 { return true }
-        }
-        if g.climb is .Some(c) && (c.x, c.y) == (tx, ty) { return true }
-    }
-    false
+    up_groups_near(s, town, tx, ty).len() > 0u64
 }
 
 /// The tile of the wall a company up on one stands on, goes to or came from.
@@ -180,13 +189,22 @@ priv fn section_of(g: rules.Group) -> (u64, u64) {
     (g.tx, g.ty)
 }
 
-/// The companies of `town` up on the wall at, or beside, (`tx`, `ty`).
+/// The companies of `town` up on the wall at, or beside, (`tx`, `ty`): standing there by order, or drawn there
+/// in a fight at it, high over the ground.
 priv fn up_groups_near(s: App, town: u64, tx: u64, ty: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     for g in s.world().towns[town].groups {
-        if !g.is_up() { continue }
-        let (x, y) = section_of(g)
-        if rules.steps_apart(x, y, tx, ty) <= 1u64 { out.push(g.id) }
+        if g.is_up() {
+            let (x, y) = section_of(g)
+            if rules.steps_apart(x, y, tx, ty) <= 1u64 && !out.contains(g.id) { out.push(g.id) }
+            continue
+        }
+        let there = false
+        for m in s.files_now(s.beat).men {
+            if m.town != town || m.group != g.id || (m.x == 0.0 && m.y == 0.0) { continue }
+            if s.map.frame.tile(m.x, m.y) is .Some((mx, my)) && s.world().wall_part_at(town, mx, my) is .Some(_) && rules.steps_apart(mx, my, tx, ty) <= 3u64 { there = true; break }
+        }
+        if there && !out.contains(g.id) { out.push(g.id) }
     }
     out
 }
@@ -336,12 +354,13 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
     }
     let kind = if kind is .Company {
         let .Some(i) = w.group_at(town, group) else { return .None }
-        if w.towns[town].groups[i].is_up() { TargetKind.WallMen } else { kind }
+        if up_on_wall(s, town, group) { TargetKind.WallMen } else { kind }
     } else { kind }
     // The tile the ring of bowshot ground is drawn around, for men up on a wall.
     if kind is .WallMen {
         let .Some(i) = w.group_at(town, group) else { return .None }
-        let sec = section_of(w.towns[town].groups[i])
+        let g = w.towns[town].groups[i]
+        let sec = if g.goal is .Wall(_, _) || g.climb is .Some(_) { section_of(g) } else { on_wall_tile(s, town, group) ?? (g.tx, g.ty) }
         tx = sec.0
         ty = sec.1
     }
@@ -681,7 +700,7 @@ priv fn App.draw_target(s: App, t: Target, men: show.Files, alpha: f32, came: Op
             let defs = up_groups_near(s, t.town, t.tx, t.ty)
             for gid in defs.clone() {
                 for m in men.men {
-                    if m.town != t.town || m.group != gid || (m.x == 0.0 && m.y == 0.0) { continue }
+                    if m.town != t.town || m.group != gid || m.lift <= 8.0 || (m.x == 0.0 && m.y == 0.0) { continue }
                     out.sprites.push(life.mark(.Veiled, MARK_PX, m.x, m.y, m.lift, show.VEIL_TALL, tint, came))
                 }
             }

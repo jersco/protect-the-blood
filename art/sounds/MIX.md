@@ -40,6 +40,6 @@ Thirty seconds each, in Calm with music at normal, in LUFS of the time each kind
 
 | | Whole | Warnings | Own acts | Near work or fight | Place | Music |
 |---|---|---|---|---|---|---|
-| Town, building and sending | -32 (-25) | | -29 (-25) | -32 (-27) | -39 | -46 |
+| Town, building and sending | -31 (-23) | | -27 (-24) | -34 (-30) | -39 | -46 |
 | Fight | -31 (-23) | -29 (-24) | | -34 (-28) | -36 | -42 |
 | Siege | -31 (-24) | | | -33 (-25) | -36 | -41 |

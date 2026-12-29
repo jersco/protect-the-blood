@@ -201,6 +201,12 @@ pub struct App {
     /// search lands in every step at once (see `App.look_up`).
     learn_at: f64 = 0.0
     lots_at: f64 = 0.0
+    /// By the wall clock: when the map was last drawn anew; redraws stand at most one a second however often
+    /// what is drawn changes (see `App.refresh`). And what the seen patches were counted at, for `App.drawn`.
+    redraw_at: f64 = 0.0
+    patch_len: u64 = 0
+    patch_fog: u64 = 0
+    patch_seen: u64 = 0
     pub shelf: Shelf = Shelf {}
     music: Music = Music {}
     calls: Calls = Calls {}
@@ -309,7 +315,7 @@ pub fn App.load(data: str) -> App {
 }
 
 /// Everything the map draws, in one number.
-priv fn drawn(w: rules.World, year: Option<u64>, all: bool, speed: u64, watching: Option<show.Watch>, map: show.Map, roam: Option<(u64, u64)>, clock: f64) -> u64 {
+priv fn App.drawn(mut s: App, w: rules.World, year: Option<u64>, all: bool, speed: u64, watching: Option<show.Watch>, map: show.Map, roam: Option<(u64, u64)>, clock: f64) -> u64 {
     let n = rules.mix(1u64, if all { 1u64 } else { 2u64 }, speed)
     // Who has come to their new work begins it.
     for way in map.roll.ways { if way.secs > 0.0 && way.there == 0.0 { n = rules.mix(n, way.who, if clock >= way.since + way.secs.to_f64() { 31u64 } else { 37u64 }) } }
@@ -368,9 +374,15 @@ priv fn drawn(w: rules.World, year: Option<u64>, all: bool, speed: u64, watching
     }
     // A fountain that was spent stirs and sinks for a second: drawn anew in steps while it does.
     for (town, began, _, _) in map.stays.stirred { if clock >= began && clock - began < 1.0 { n = rules.mix(n, town * 10u64 + ((clock - began) * 8.0).to_u64(), 97u64) } }
-    let seen_patches = 0u64
-    for p in w.patches { if !show.unseen(map.seen, p.tile) { seen_patches += 1u64 } }
-    n = rules.mix(n, seen_patches, 71u64)
+    // The seen patches counted once for one fog and one patch list; counting them again is a walk over every
+    // patch in the world, in every step.
+    if s.patch_len != w.patches.len() || s.patch_fog != map.fog.stamp {
+        s.patch_len = w.patches.len()
+        s.patch_fog = map.fog.stamp
+        s.patch_seen = 0u64
+        for p in w.patches { if !show.unseen(map.seen, p.tile) { s.patch_seen += 1u64 } }
+    }
+    n = rules.mix(n, s.patch_seen, 71u64)
     // Who comes to the gate or goes, and that the banner is planted once they stand.
     for c in w.towns[w.me].callers { n = rules.mix(n, c.id, if w.now >= c.at + show.COMES_FOR * speed { 61u64 } else { 67u64 }) }
     for x in w.news { if x.town == w.me && x.at + show.GOES_FOR * speed > w.now && x.what is .Parted(_) | .Agreed(_) { n = rules.mix(n, x.at, 71u64) } }
@@ -383,7 +395,7 @@ priv fn drawn(w: rules.World, year: Option<u64>, all: bool, speed: u64, watching
     n
 }
 
-priv fn App.refresh(mut s: App) {
+priv fn App.refresh(mut s: App, wall: f64) {
     // What has been built over water is walked on from now on; where rock was cut through, the ground itself is another.
     let laid = s.play.land.spans
     if s.play.land.lay(s.play.room.world.spans) {
@@ -397,7 +409,12 @@ priv fn App.refresh(mut s: App) {
     let piece: Option<(u64, u64)> = if s.played.roam is .Some(r) && r.walk.who == .Assassin { .Some((r.walk.x0, r.walk.y0)) } else { .None }
     // Whoever has won goes home from where the fight left them.
     let freed = s.field.ends(s.beat)
-    if freed || drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat) != s.shown {
+    // A new drawing of the whole map is the dearest thing a frame does: at most one a second, however often
+    // what is drawn changes in between. A fight just ended, and another land, are drawn at once.
+    let same_land = s.map.under.seed == s.play.land.seed
+    let stamp = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat)
+    if freed || !same_land || (stamp != s.shown && wall >= s.redraw_at + 1.0) {
+        s.redraw_at = wall
         // Another land has other people.
         let same = s.map.under.seed == s.play.land.seed
         let roll = if same { s.map.roll.again() } else { show.Roll {} }
@@ -410,7 +427,7 @@ priv fn App.refresh(mut s: App) {
         let old = if same { s.map.hand_over() } else { show.Before {} }
         s.map = show.redraw(s.play.land, move under, s.play.room.world, show.Show { all: s.all, faces, speed: s.play.speed(), watch: s.played.watching, roam, piece, year: s.dev.year, look: s.dev.look, roll, was, clock: s.beat, files }, move old)
         // By what is seen on the new map, which may be more than on the last.
-        s.shown = drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat)
+        s.shown = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat)
         s.fog_seen = s.map.fog.stamp
         s.roaming.meet(show.grazers(s.play.land, s.play.room.world, s.map.seen), s.map.solid)
     }
@@ -746,7 +763,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     s.notice_note()
     s.tell_note(wall)
     s.look_up(stepped, wall)
-    if !turns_a_page { s.refresh() }
+    if !turns_a_page { s.refresh(wall) }
 }
 
 /// Whether the player has folded or unfolded a part: nothing is told at first.

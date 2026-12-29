@@ -1,0 +1,172 @@
+/// Catapults before a wall that is stormed: they stop far off, out of reach of the bows on it, are wound down, and throw
+/// stones at its gate, or at the piece of it that was picked. Every stone takes the same off it (`rules.STONE`) and every
+/// third comes down on the walk, among those who hold it. What falls then is for the rules and for breach.blood.
+namespace realm.show
+
+/// One of them: where along the wall it stands, how far out it is and where it stops, how far it has rolled, since when it is
+/// wound, whether that stone is gone, and how many it has thrown.
+@derive(Copy)
+struct Thrower { key: u64, along: f32, out: f32, stop: f32, rolled: f32 = 0.0, at: f64 = 0.0, gone: bool = false, thrown: u64 = 0 }
+/// A stone in the air: its way, whose wall it is for and who threw it, and whether it is for those up there.
+@derive(Copy)
+struct Boulder { flight: Flight, fight: u64, by: u64, along: f32, high: bool }
+
+/// So far off they stop, in tiles, and no nearer than so far.
+priv const FAR_OFF: f32 = 8.4
+priv const TOO_NEAR: f32 = 3.6
+/// Seconds until the arm is down, until the stone lies in the spoon, and until it is let go; the arm is up so soon after.
+priv const WOUND: f32 = 4.4
+priv const LAID: f32 = 5.0
+priv const LOOSES: f32 = 6.2
+priv const WHIPS: f32 = 0.15
+/// How far over the ground a stone leaves the spoon, and half of what it measures, in metres.
+priv const LEAVES: f32 = 3.2
+priv const HALF: f32 = 0.27
+
+/// One more has come: it takes a place beside those that are there.
+fn Field.catapult_comes(mut s: Field, mut g: Siege, key: u64) {
+    for t in g.throwers { if t.key == key { return } }
+    for along in [2.4f32, -2.4, 4.6, -4.6, 0.0, 6.8, -6.8] {
+        if for t in g.throwers { if std.f32.abs(t.along - along) < 1.8 { break true } } else { false } { continue }
+        let room = s.open_to(g.is, along, FAR_OFF + 1.4)
+        if room < TOO_NEAR { continue }
+        g.throwers.push(Thrower { key, along, out: room, stop: std.num.min<f32>(FAR_OFF, room - 0.2) })
+        return
+    }
+}
+
+/// They roll up, are wound and let go.
+fn Field.catapults_go(mut s: Field, mut g: Siege, clock: f64, secs: f32) {
+    for n in 0..g.throwers.len() {
+        let t = g.throwers[n]
+        if g.over > 0.0 { continue }
+        if !holds_key(g.is.engines, t.key) {
+            let (x, y) = g.is.at(t.along, t.out)
+            s.gore.comes_apart(x, y, 0.7, clock)
+            s.sounds(.Splinters, x, y)
+            t.key = 0u64
+        } else if t.out > t.stop {
+            let on = std.num.min<f32>(ROLLS * heavily(t.rolled, t.out - t.stop) * secs, t.out - t.stop)
+            t.out -= on
+            t.rolled += on
+            // It comes wound, with a stone in it.
+            t.at = clock - LAID.to_f64()
+            if s.chance() < 3.0 * secs { let (x, y) = g.is.at(t.along, t.out + 0.5); s.gore.dusts(x, y, 9.0, clock) }
+        } else if g.is.broken {
+            // What it came for is down.
+            if !t.gone { t.at = clock - LAID.to_f64() }
+        } else {
+            let age = (clock - t.at).to_f32()
+            if !t.gone && age >= LOOSES + WHIPS { t.gone = true; t.thrown += 1u64; s.throws_stone(g.is, t, clock) }
+            if age >= realm.rules.THROWS_EVERY.to_f32() { t.at = clock; t.gone = false }
+        }
+        g.throwers[n] = t
+    }
+    g.throwers.retain { t => t.key != 0u64 }
+}
+
+/// A stone leaves the spoon, up and over.
+priv fn Field.throws_stone(mut s: Field, g: Besieged, t: Thrower, clock: f64) {
+    let (x, y) = g.at(t.along, t.out)
+    s.sounds(.Throws, x, y, 1.2)
+    s.gore.dusts(x, y, 12.0, clock)
+    // Not one on top of the other, and always the same: a little to either side, and every third at those on the walk.
+    let aside = fraction(t.thrown.to_f32() * 0.6180339) * 0.9 - 0.45
+    let high = t.thrown % 3u64 == 0u64
+    let up = g.high() / POINTS_M
+    let (tx, ty) = g.at(aside, if high { 0.0 } else { 0.26 })
+    let to = osmosis.Vec3.new(tx * TILE_M, ty * TILE_M, if high { up + 0.5 } else { up * (0.30 + 0.45 * fraction(t.thrown.to_f32() * 0.7548776)) })
+    s.boulders.push(Boulder { flight: lobbed(osmosis.Vec3.new(x * TILE_M, y * TILE_M, LEAVES), to, clock, 0.95 + t.out * 0.115), fight: g.fight, by: t.key, along: aside, high })
+}
+
+/// Those that are there strike.
+fn Field.boulders_land(mut s: Field, clock: f64) {
+    let there: Vec<Boulder> = [b for b in s.boulders if b.flight.there(clock)]
+    if there.len() == 0u64 { return }
+    s.boulders.retain { b => !b.flight.there(clock) }
+    for b in there {
+        let .Some(k) = s.siege_at(b.fight) else { continue }
+        let g = s.sieges[k].is
+        let at = b.flight.place(clock)
+        let v = b.flight.speed(clock)
+        let (x, y) = (at.x / TILE_M, at.y / TILE_M)
+        if !g.broken { s.notes_engine(g, b.by, realm.rules.STONE) }
+        s.sounds(.Ram, x, y, 1.3)
+        s.sounds(.Cracks, x, y)
+        s.gore.splinters(x, y, at.z, g.dx, g.dy, 12u64 + s.throws() % 8u64, !g.stone)
+        s.gore.splinters(x, y, at.z, g.dx, g.dy, 5u64, false)
+        for side in [-0.4f32, 0.0, 0.4] { s.gore.clouds_up(Cloud { x: x - g.dy * side, y: y + g.dx * side, dx: g.dx * 0.7 - g.dy * side, dy: g.dy * 0.7 + g.dx * side, up: at.z, size: 15.0, at: clock, secs: 1.2, red: false, pale: g.stone }) }
+        // It springs back off the wall and lies before it.
+        let turn = s.chance() * 5.0
+        s.gore.flings(osmosis.Thrown { at: osmosis.Vec3.new(at.x + g.dx * 0.5, at.y + g.dy * 0.5, at.z), v: osmosis.Vec3.new(g.dx * 2.4 + v.x * 0.02, g.dy * 2.4 + v.y * 0.02, 1.2), spin: osmosis.Vec3.new(turn, 2.0 - turn, 1.5), half: osmosis.Vec3.new(HALF, HALF * 0.9, HALF * 0.95), bounce: 0.22, tag: STONE, life: 16.0 })
+        if b.high { s.stone_among(g, b, x, y, clock) }
+    }
+}
+
+/// It comes down among those on the walk: whoever is near is thrown off, the nearer the harder.
+priv fn Field.stone_among(mut s: Field, g: Besieged, b: Boulder, x: f32, y: f32, clock: f64) {
+    if !s.decides_for(g.fight) { return }
+    let reach = realm.rules.STONE_REACH.to_f32() / 100.0
+    let hit: Vec<(u64, f32)> = []
+    for o in 0..s.all.len() {
+        let me = s.all[o]
+        if me.is.fight != g.fight || me.is.led || me.over > 0.0 || me.down || me.is.lift < 8.0 { continue }
+        let far = far2(x, y, s.bodies[o].x, s.bodies[o].y)
+        if far < reach { hit.push((me.is.key, far / reach)) }
+    }
+    for (key, off) in hit {
+        let .Some(o) = s.has(key) else { continue }
+        let (dx, dy) = (0.0 - g.dx, 0.0 - g.dy)
+        s.gore.bleeds(s.bodies[o].x, s.bodies[o].y, g.high() / POINTS_M + 1.0, dx, dy, 2.6, 12u64)
+        if s.apply_points(o, realm.rules.STONE_KILLS.to_f32() * (1.0 - 0.6 * off), clock) { s.all[o].felled_by = b.by }
+        else { s.staggers(o, dx, dy, 1.8, clock) }
+    }
+    s.buries()
+}
+
+/// How far ahead of upright its arm is, `age` seconds into its round: wound down pawl by pawl, let go, and it shakes.
+priv fn arm_at(age: f32) -> f32 {
+    let (up, down) = (realm.scene.STRUCK, realm.scene.LAID_BACK)
+    if age < WOUND {
+        let k = std.num.clamp<f32>(age / WOUND, 0.0, 1.0)
+        return up + (down - up) * std.num.min<f32>(k + 0.010 * std.f32.sin(k * 56.548668), 1.0)
+    }
+    if age < LOOSES { return down }
+    if age < LOOSES + WHIPS { let k = (age - LOOSES) / WHIPS; return down + (up - down) * k * k }
+    let after = age - LOOSES - WHIPS
+    up - 0.16 * std.f32.abs(std.f32.sin(after * 15.0)) * std.f32.exp(0.0 - after * 6.5)
+}
+
+/// Those of one wall, and all that flies.
+fn Field.put_catapults(s: Field, mut live: life.Live, g: Siege, f: Frame, ground: Surface, clock: f64) {
+    let inward = std.f32.atan2(0.0 - g.is.dy, 0.0 - g.is.dx)
+    for t in g.throwers {
+        let age = (clock - t.at).to_f32()
+        // It springs back a little as the arm strikes.
+        let struck = age - LOOSES - WHIPS
+        let kick = if struck > 0.0 && struck < 0.7 { std.f32.sin(struck * 22.0) * std.f32.exp(0.0 - struck * 7.0) } else { 0.0f32 }
+        let (tx, ty) = g.is.clear_of_fires(g.is.at(t.along, t.out + 0.05 * kick))
+        let (x, y) = f.place(tx, ty)
+        if !in_view(live.view, x, y) { continue }
+        let rolls = t.out > t.stop
+        let (roll, pitch, up) = if rolls { shaken(t.rolled) } else { (0.0f32, 0.035 * kick, 0.0f32) }
+        let (high, tips) = s.rolls_over(tx, ty, 0.0 - g.is.dx, 0.0 - g.is.dy)
+        let sprite = life.Sprite { cut: cut_of(90u32, inward, fraction(t.rolled / 0.809)), x, y, lift: ground.lift_at(f, x, y) + high, tint: g.is.tint, seed: 2917u16 }
+        // The stone is laid in with both hands, and gone with the arm.
+        let stone = if rolls { 1.0f32 } else if age >= LOOSES + WHIPS { 0.0 } else { std.num.clamp<f32>((age - LAID + 0.3) / 0.3, 0.0, 1.0) }
+        realm.scene.put_engine(mut live.people, .Catapult, sprite, live.scale, realm.scene.Works { wheels: 0.0 - t.rolled / 0.1288, leans: if rolls { realm.scene.LAID_BACK } else { arm_at(age) }, swing: stone, roll, pitch: pitch + tips, up })
+        // Two wind, hauling at the spokes in turn.
+        let w = if age < WOUND { 0.10 * std.f32.sin(age * 5.2) } else { 0.0f32 }
+        realm.scene.put_crew(mut live.people, .Catapult, sprite, live.scale, if rolls { realm.scene.heaving(fraction(t.rolled / 0.809)) } else { realm.scene.hauling(w, if age < WOUND { std.f32.cos(age * 5.2) } else { 0.0 }) }, if rolls { .None } else { .Some((age, clock)) })
+    }
+}
+fn Field.put_boulders(s: Field, mut live: life.Live, f: Frame, ground: Surface, clock: f64) {
+    for b in s.boulders {
+        let at = b.flight.place(clock)
+        let (x, y) = f.place(at.x / TILE_M, at.y / TILE_M)
+        if !in_view(live.view, x, y) { continue }
+        let half = (clock - b.flight.at).to_f32() * 2.0
+        let q = osmosis.Quat { x: 0.6 * std.f32.sin(half), y: 0.8 * std.f32.sin(half), z: 0.0, w: std.f32.cos(half) }
+        live.chunks.push(life.Chunk { x, y, lift: ground.lift_at(f, x, y), high: at.z * POINTS_M, turn: (q.x, q.y, q.z, q.w), half: (HALF * ACROSS_M, HALF * 0.9 * ACROSS_M, HALF * 0.95 * ACROSS_M), of: .Stone, tint: ui.Color { r: 0.52, g: 0.50, b: 0.46, a: 1.0 }, seed: 0.37 })
+    }
+}

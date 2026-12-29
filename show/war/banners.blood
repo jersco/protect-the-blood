@@ -25,6 +25,12 @@ const BANNER_AHEAD: f32 = 0.42
 const BANNER_LEAN: f32 = 0.12
 /// The fastest a company's place is taken to go, in points a second: nobody's banner is carried at a gallop.
 const BANNER_PACE: f32 = 100.0
+/// How near its place a carried banner is planted, and how far from there its place must be before it is taken up again, in
+/// points over the ground.
+const BANNER_PLANTS: f32 = 8.0
+/// How slowly its place must go for it to be planted there, in points a second.
+const BANNER_STILL: f32 = 12.0
+const BANNER_LEAVES: f32 = 60.0
 /// How near two banners in the field may stand across and along the eye before the farther gives way sideways, in points.
 const BANNER_NEAR_X: f32 = 17.0
 const BANNER_NEAR_Y: f32 = 11.0
@@ -66,21 +72,17 @@ const ABROAD: f32 = 0.80
 
 /// Where the banner of a company in the field belongs: `BANNER_BEHIND` the last of its men on the side away from where they
 /// face, or over the middle of riders, who stand wide. `anchor` is where `Field.anchor_of` has the middle of the first
-/// rank, `dir` the way it faces, and `men` are where its soldiers stand, in tiles.
+/// rank, `dir` the way it faced as it came (`Field.came_facing`), and `men` are where its soldiers stand, in tiles.
 pub fn banner_place(anchor: (f32, f32), dir: (f32, f32), men: Vec<(f32, f32)>, riders: bool) -> (f32, f32) {
     if men.len() == 0u64 { return (anchor.0 - dir.0 * BANNER_BEHIND, anchor.1 - dir.1 * BANNER_BEHIND) }
-    if riders {
-        let sum_x = 0.0f32
-        let sum_y = 0.0f32
-        for (x, y) in men { sum_x += x; sum_y += y }
-        return (sum_x / men.len().to_f32(), sum_y / men.len().to_f32())
-    }
-    let far = 0.0f32
-    for (x, y) in men {
-        let back = (anchor.0 - x) * dir.0 + (anchor.1 - y) * dir.1
-        if back > far { far = back }
-    }
-    (anchor.0 - dir.0 * (far + BANNER_BEHIND), anchor.1 - dir.1 * (far + BANNER_BEHIND))
+    let n = men.len().to_f32()
+    let (mx, my) = (0.0f32, 0.0f32)
+    for (x, y) in men { mx += x / n; my += y / n }
+    if riders { return (mx, my) }
+    // As deep as the company is on the whole: not where its last man happens to have got to.
+    let deep = 0.0f32
+    for (x, y) in men { deep += std.num.min<f32>(std.f32.abs((mx - x) * dir.0 + (my - y) * dir.1), 1.0) / n }
+    (mx - dir.0 * (deep + BANNER_BEHIND), my - dir.1 * (deep + BANNER_BEHIND))
 }
 
 /// One company's banner in the field, as the field has it now: where it belongs in tiles, which way the company faces,
@@ -114,6 +116,8 @@ struct Track {
     vx: f32 = 0.0, vy: f32 = 0.0, gx: f32 = 0.0, gy: f32 = 0.0, asked: f64 = -1.0
     /// When one coming or going is due in its new place; the way the company faces; whether it is riders.
     due: f64 = 0.0, fx: f32 = 1.0, fy: f32 = 0.0, riders: bool = false
+    /// Whether it is planted where it stands: only when its company has gone well away from there is it taken up again.
+    planted: bool = false
     /// How far it gives way sideways to another banner.
     push: f32 = 0.0
     /// When it went over, and which way.
@@ -313,7 +317,19 @@ pub fn banners_walk(mut world: life.World, mut walkers: Vec<Walker>, w: realm.ru
         let (tx, ty) = f.place(sp.tx, sp.ty)
         let tl = surface.lift_at(f, tx, ty) + if sp.riders { BANNER_RIDER_LIFT } else { 0.0 }
         let nb = b
-        if b.asked >= 0.0 && clock - b.asked > 0.02 {
+        if b.asked >= 0.0 {
+            // It is set down where the company stands, and stays there while they fight about it.
+            let off = ground_of((tx, ty), (b.gx, b.gy))
+            nb.planted = if b.planted { off < BANNER_LEAVES } else { off < BANNER_PLANTS && ground_of((0.0, 0.0), (b.vx, b.vy)) < BANNER_STILL }
+            if nb.planted { tx = b.gx; ty = b.gy; tl = surface.lift_at(f, tx, ty) + if sp.riders { BANNER_RIDER_LIFT } else { 0.0 } }
+            else {
+                // Carried, at a walk that catches up: a place that leaps does not make the banner leap.
+                let most = std.num.clamp<f32>(off * 1.5, 30.0, BANNER_PACE) * (clock - b.asked).to_f32()
+                if off > most { tx = b.gx + (tx - b.gx) * most / off; ty = b.gy + (ty - b.gy) * most / off }
+            }
+        }
+        if nb.planted { nb.vx = 0.0; nb.vy = 0.0 }
+        else if b.asked >= 0.0 && clock - b.asked > 0.02 {
             let d = (clock - b.asked).to_f32()
             let soft = std.num.clamp<f32>(d / 0.35, 0.15, 0.85)
             nb.vx += ((tx - b.gx) / d - b.vx) * soft

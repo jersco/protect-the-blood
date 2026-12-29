@@ -272,7 +272,7 @@ def emblems():
     out['cryomancer'] = brass(s.oval(64, 64, 13, 13).im, [(64, 64, 6)], metal=(150, 190, 214))
     s = Shape().poly((78, 0), (30, 70), (58, 70), (44, 128), (100, 50), (70, 50), (92, 0))
     out['stormcaller'] = brass(s.im, metal=(170, 156, 216))
-    # Against walls: a ladder over battlements, a ram's head on its log, a tower on wheels.
+    # Against walls: a ladder over battlements, a ram's head on its log, a tower on wheels, a catapult about to throw.
     wall = Shape().poly((0, 128), (0, 66), (22, 66), (22, 82), (42, 82), (42, 66), (64, 66), (64, 82), (86, 82), (86, 66), (106, 66), (106, 82), (128, 82), (128, 128))
     s = Shape().line((44, 134), (58, -4), w=8).line((84, 134), (86, -4), w=8)
     for y in range(8, 130, 17):
@@ -286,6 +286,9 @@ def emblems():
     s.line((34, 48), (94, 48), w=4, on=0).line((31, 78), (97, 78), w=4, on=0).poly((54, 104), (54, 88), (64, 82), (74, 88), (74, 104), on=0)
     s.line((94, 48), (130, 40), w=8).oval(40, 118, 13, 13).oval(88, 118, 13, 13).oval(40, 118, 4, 4, on=0).oval(88, 118, 4, 4, on=0)
     out['siegetower'] = brass(s.im, metal=(172, 134, 92))
+    s = Shape().line((4, 96), (124, 96), w=13).line((78, 92), (78, 34), w=11).line((78, 40), (22, 90), w=7).line((78, 44), (112, 92), w=7)
+    s.line((62, 92), (16, 36), w=9).oval(12, 28, 17, 17).oval(28, 112, 14, 14).oval(100, 112, 14, 14).oval(28, 112, 4, 4, on=0).oval(100, 112, 4, 4, on=0).oval(12, 28, 9, 9, on=0)
+    out['catapult'] = brass(s.im, metal=(168, 138, 100))
     return out
 
 

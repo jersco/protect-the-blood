@@ -20,6 +20,7 @@ In the code: life and what a soldier is good against `rules/army/battle.blood`, 
 | Ladder man | 30 wood, 15 food | Barracks | - | 6 s | Cloth | Edge | 240 |
 | Ram | 160 wood, 20 gold, 8 iron | Barracks | - | 25 s | timber | - | 4200 |
 | Siege tower | 260 wood, 40 gold, 10 iron | Barracks | - | 35 s | timber | - | 6000 |
+| Catapult | 200 wood, 40 stone, 60 gold, 12 iron | Barracks | - | 35 s | timber | - | 3800 |
 | Mender | 60 food, 90 gold | Sanctum | - | 20 s | Cloth | Spell | 300 |
 | Pyromancer | 60 food, 120 gold | Sanctum | - | 25 s | Cloth | Spell | 300 |
 | Warder | 60 food, 100 gold | Sanctum | - | 20 s | Cloth | Spell | 300 |
@@ -97,7 +98,7 @@ What one arrow or bolt does:
 | Rider | Archer, Crossbowman | x1.70 |
 | Knight | Spearman, Archer, Crossbowman | x1.50 |
 | Assassin | Archer, Crossbowman, King, Mender, Pyromancer, Warder, Gravecaller, Cryomancer, Stormcaller | x1.70 |
-| Pyromancer | Ram, Siege tower | x1.70 |
+| Pyromancer | Ram, Siege tower, Catapult | x1.70 |
 | Stormcaller | Pikeman, Swordsman, Knight | x1.70 |
 
 <!-- end -->

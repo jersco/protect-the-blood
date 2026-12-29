@@ -68,6 +68,8 @@ pub struct Fighter {
     passes: f64 = 0.0, off_x: f32 = 0.0, off_y: f32 = 0.0, stuck: f32 = 0.0
     /// Whether they go round the end of the foe's line, to which side of it, and 2 once they are past it.
     wheels: f32 = 0.0
+    /// How long a rider has been at blows without riding out, in seconds.
+    pressed: f32 = 0.0
     /// They stormed in and go up the steps behind the wall, at those who still hold its walk.
     mounts: bool = false
     /// How much blood is on them.
@@ -159,7 +161,7 @@ pub struct Field {
     downs: Vec<Toppled> = [], under: Underfoot = Underfoot {}, heaped: u64 = 0, balls: Vec<Ball> = []
     /// What the blood fountains do for those who fight, by town.
     blood: Vec<Blooded> = [],
-    sieges: Vec<Siege> = [], arrows: Vec<Shot> = [], lodged: Vec<Lodged> = [], stood: Vec<Battered> = [], wrecks: Vec<Wreck> = [], ruins: Vec<Ruin> = [], lit: Vec<u64> = [], gauges: Vec<Gauge> = [], lights_up: Vec<Light> = [], awaits: Vec<Doom> = [], pub mine: u64 = 0, at: f64 = 0.0, dice: u64 = 1
+    sieges: Vec<Siege> = [], arrows: Vec<Shot> = [], boulders: Vec<Boulder> = [], lodged: Vec<Lodged> = [], stood: Vec<Battered> = [], wrecks: Vec<Wreck> = [], ruins: Vec<Ruin> = [], lit: Vec<u64> = [], gauges: Vec<Gauge> = [], lights_up: Vec<Light> = [], awaits: Vec<Doom> = [], pub mine: u64 = 0, at: f64 = 0.0, dice: u64 = 1
     /// Iron on iron lights up the ground for a moment (mood.blood).
     pub flashes: bool = false
     /// Companies told to the field (`Field.told`, drill.blood), by their side and number.
@@ -209,6 +211,8 @@ fn Fighter.reach(f: Fighter) -> f32 {
 }
 priv fn wide_of(e: Enters) -> f32 { match e.who { .Beast(.Troll) => 0.42, .Beast(.Wolf) => 0.27, .Soldier(.Rider | .Knight) => 0.32, .Soldier(.King | .Assassin) => 0.30, _ => 0.215 } }
 priv fn weight_of(e: Enters) -> f32 { match e.who { .Soldier(.King | .Assassin) => 3.0, .Beast(.Troll) => 14.0, .Beast(.Wolf) => 1.6, .Soldier(.Rider) => 6.0, .Soldier(.Knight) => 8.0, .Soldier(.Swordsman | .Pikeman) => 1.4, _ => 1.0 } }
+/// How soon they stand again when they are pushed or halt (`life.Body.stops`): on foot within a step, a horse within its own length.
+fn stops_of(e: Enters) -> f32 { match e.who { .Soldier(.Rider | .Knight) => 6.0, _ => 16.0 } }
 fn Fighter.shoots(f: Fighter) -> bool { f.arms == .Bow || f.arms == .Crossbow }
 /// A hero led by hand elsewhere: the field does not move them or fell them. Other led men are ordinary
 /// bodies standing where they were put.
@@ -306,7 +310,7 @@ pub fn Field.meet(mut s: Field, there: Vec<Enters>, left: Vec<(u64, f32, f32)>, 
         if for f in s.fallen { if f.who.is.key == e.key && clock - f.at < 4.0 { break true } } else { false } { continue }
         let lot = realm.rules.mix(e.key, 5u64, 11u64)
         if e.bones && s.rises(e, clock) { continue }
-        s.bodies.push(life.Body { x: e.x, y: e.y, wide: wide_of(e), weight: weight_of(e), firm: e.led })
+        s.bodies.push(life.Body { x: e.x, y: e.y, wide: wide_of(e), weight: weight_of(e), stops: stops_of(e), firm: e.led })
         let roster = s.roster_next(e.side, e.group)
         s.all.push(Fighter { is: e, arms: if e.who == .Villager { .Halberd } else if e.who == .Beast(.Outlaw) && e.seed % 4u16 == 0u16 { .Bow } else if e.who is .Beast(_) { .None } else if e.who is .Soldier(.King | .Assassin) { .Sword } else { realm.scene.arms_of(e.kind, e.seed) }
             way: std.f32.atan2(e.dy, e.dx), round: if lot % 2u64 == 0u64 { 1.0 } else { -1.0 }, roster, volley_no: lot % 89u64, maxhp: max_hp_of(e), sore: max_hp_of(e) * (1.0 - e.hale), hale: e.hale, shown: e.hale, next: clock + (lot % 97u64).to_f64() / 160.0, steps: (lot % 89u64).to_f32() / 89.0 })
@@ -494,6 +498,7 @@ priv fn Field.step(mut s: Field, clock: f64, secs: f32) {
     s.climbs_over(secs)
     s.moves(clock, secs)
     s.arrows_land(clock)
+    if s.boulders.len() > 0u64 { s.boulders_land(clock) }
     s.balls_shed(clock, secs)
     s.balls_burst(clock)
     s.thaws(clock, secs)
@@ -518,6 +523,8 @@ priv fn Field.is_late(s: Field, me: Fighter, clock: f64) -> bool {
 }
 
 /// Everybody goes a little way: where they want to, past each other and round what stands there.
+/// How much harder it is to push somebody out of their place who is at a blow, or takes one: they have set their feet.
+priv const STANDS_FIRM: f32 = 3.0
 priv fn Field.moves(mut s: Field, clock: f64, secs: f32) {
     let wants: Vec<(f32, f32)> = Vec.with_capacity<(f32, f32)>(s.all.len())
     for i in 0..s.all.len() {
@@ -535,10 +542,10 @@ priv fn Field.moves(mut s: Field, clock: f64, secs: f32) {
         if done.contains(fight) { continue }
         done.push(fight)
         let mine: Vec<u64> = [k for k in 0..s.all.len() if s.all[k].is.fight == fight]
-        let some: Vec<life.Body> = [life.Body { out: s.all[k].is.lift > 0.0 || s.all[k].down, ..s.bodies[k] } for k in mine]
+        let some: Vec<life.Body> = [life.Body { out: s.all[k].is.lift > 0.0 || s.all[k].down, weight: s.bodies[k].weight * (if s.all[k].does is .At(_) | .Strikes { STANDS_FIRM } else { 1.0 }), ..s.bodies[k] } for k in mine]
         let none = s.rams_and_towers(fight)
         life.go_on(mut some, [wants[k] for k in mine], secs, none)
-        for n in 0..mine.len() { if !some[n].out { s.bodies[mine[n]] = some[n] } }
+        for n in 0..mine.len() { if !some[n].out { s.bodies[mine[n]] = life.Body { weight: s.bodies[mine[n]].weight, ..some[n] } } }
     }
     s.rides_down(clock)
     s.keeps_off_horses(clock, secs)
@@ -576,7 +583,7 @@ priv fn Field.keeps_off_horses(mut s: Field, clock: f64, secs: f32) {
             let far = std.f32.sqrt(gx * gx + gy * gy)
             if far >= room { continue }
             let (ux, uy) = if far > 0.01 { (gx / far, gy / far) } else { (0.0 - ay, ax) }
-            let push = std.num.min<f32>((room - far) * soft, 0.012)
+            let push = std.num.min<f32>((room - far) * soft, 0.007)
             let share = s.bodies[k].weight / (s.bodies[i].weight + s.bodies[k].weight)
             s.bodies[i].x -= ux * push * share
             s.bodies[i].y -= uy * push * share
@@ -773,9 +780,10 @@ pub fn Field.held_still(mut s: Field, secs: f64) {
     for k in 0..s.fallen.len() { if s.fallen[k].dying is .Some(d) { s.fallen[k].dying = .Some(Dying { from: d.from + secs, ..d }) }; s.fallen[k].at += secs; s.fallen[k].who.acted += secs; s.fallen[k].who.began += secs; s.fallen[k].who.hurt += secs }
     for k in 0..s.arrows.len() { s.arrows[k].flight.at += secs }
     for k in 0..s.balls.len() { s.balls[k].flight.at += secs }
+    for k in 0..s.boulders.len() { s.boulders[k].flight.at += secs }
     for k in 0..s.lodged.len() { s.lodged[k].at += secs }
     for k in 0..s.downs.len() { s.downs[k].at += secs }
-    for k in 0..s.sieges.len() { s.sieges[k].since += secs; for n in 0..s.sieges[k].stairs.len() { s.sieges[k].stairs[n].at += secs }; for n in 0..s.sieges[k].beams.len() { s.sieges[k].beams[n].at += secs } }
+    for k in 0..s.sieges.len() { s.sieges[k].since += secs; for n in 0..s.sieges[k].stairs.len() { s.sieges[k].stairs[n].at += secs }; for n in 0..s.sieges[k].beams.len() { s.sieges[k].beams[n].at += secs }; for n in 0..s.sieges[k].throwers.len() { s.sieges[k].throwers[n].at += secs } }
     for k in 0..s.wrecks.len() { s.wrecks[k].at += secs }
     for k in 0..s.ruins.len() { s.ruins[k].last += secs; for n in 0..s.ruins[k].falls.len() { s.ruins[k].falls[n].at += secs } }
     for k in 0..s.lights_up.len() { s.lights_up[k].at += secs }

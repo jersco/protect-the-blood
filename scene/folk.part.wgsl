@@ -360,6 +360,14 @@ fn worked(b: u32, p: vec3<f32>, n: vec3<f32>, wears: u32, k: Pose) -> Hung {
         h.p = c + pitched(p - c, -k.lean);
         h.n = pitched(n, -k.lean);
     }
+    // The arm of a catapult, and the stone in its spoon, which is there as far as `turn` says.
+    if (b == 46u || b == 47u) {
+        let c = vec3<f32>(0.06, 0.245, 0.0);
+        let laid = vec3<f32>(0.125, 0.945, 0.0);
+        let q = select(p, laid + (p - laid) * k.turn, b == 47u);
+        h.p = c + pitched(q - c, -k.lean);
+        h.n = pitched(n, -k.lean);
+    }
     h.p = k.hips + pitched(rolled(h.p, k.side), -k.tip);
     h.n = pitched(rolled(h.n, k.side), -k.tip);
     return h;

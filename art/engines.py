@@ -1,4 +1,4 @@
-"""Makes what an army brings against a wall: a ladder, a ram under its roof and a tower on wheels, as one shape in three
+"""Makes what an army brings against a wall: a ladder, a ram under its roof, a tower on wheels and a catapult, as one shape in four
 pieces that `scene/folk.wgsl` works (`worked`).
 
     python3 engines.py ASSETS [PICTURE]
@@ -13,11 +13,14 @@ from folk import CLOTH, FUR, LEATHER, METAL, RAW, TOWN, WOOD, Folk
 from life import V, rgb
 
 # The pieces, a bit each in `wears`; and the bones, as folk.part.wgsl numbers them.
-LADDER, RAM, TOWER = 0, 1, 2
-STILL, FORE, HIND, LOG, BRIDGE, ROPE = 40, 41, 42, 43, 44, 45
+LADDER, RAM, TOWER, CATAPULT = 0, 1, 2, 3
+STILL, FORE, HIND, LOG, BRIDGE, ROPE, ARM, STONE = 40, 41, 42, 43, 44, 45, 46, 47
 # Where the wheels turn, where the bridge hangs: folk.part.wgsl has the same.
 AXLE, LOW = .32, .115
 HINGE = (.455, 1.170)
+# What the arm of a catapult turns in, and the middle of the stone in its spoon as the arm stands upright.
+SKEIN = (.06, .245)
+LAID = (.125, .945)
 OAK, PALE, OLD = rgb(104, 80, 56), rgb(146, 116, 80), rgb(74, 58, 43)
 HIDES = [rgb(82, 55, 39), rgb(58, 42, 33), rgb(98, 71, 50), rgb(46, 36, 31), rgb(88, 68, 53)]
 IRON = rgb(74, 74, 80)
@@ -247,12 +250,71 @@ def tower(f):
     hide(f, (-at(top) + .005, 1.955, -deep(top)), (-at(top) + .005, 1.70, -deep(top)), (-at(top) - .34, 1.92, -deep(top) + .03), (-at(top) - .30, 1.73, -deep(top) + .03), TOWER, V([1.0, 1, 1]) * .95, dye=TOWN, stuff=CLOTH, toward=(-.6, 1.8, -2), sag=.03)
 
 
+def catapult(f):
+    long, wide, high = .66, .30, .66
+    for x in (AXLE + .20, -AXLE - .20):
+        for z in (1, -1):
+            wheel(f, x, z * (wide + .060), LOW * 1.08, CATAPULT, FORE if x > 0 else HIND, .036)
+        board(f, (x, LOW, -wide - .05), (x, LOW, wide + .05), .055, .055, CATAPULT, tone=OLD)
+    # Two heavy sills and what ties them.
+    for z in (1, -1):
+        board(f, (-long, .215, z * wide), (long, .215, z * wide), .120, .085, CATAPULT, tone=OAK)
+        # The frame the arm strikes against, held from behind and before.
+        board(f, (.16, .20, z * wide), (.16, high + .06, z * wide), .080, .075, CATAPULT, tone=OAK, up=(1, 0, 0))
+        board(f, (-.46, .25, z * wide), (.13, high - .06, z * wide), .055, .050, CATAPULT, tone=OLD * 1.15)
+        board(f, (.54, .25, z * wide), (.19, high - .10, z * wide), .050, .050, CATAPULT, tone=OLD * 1.15)
+        # The skein's washers, of iron on oak.
+        f.rod((SKEIN[0], SKEIN[1], z * (wide + .035)), (SKEIN[0], SKEIN[1], z * (wide + .075)), .098, CATAPULT, STILL, RAW, WOOD, OLD, sides=10 if f.near else 6)
+        f.rod((SKEIN[0], SKEIN[1], z * (wide + .070)), (SKEIN[0], SKEIN[1], z * (wide + .088)), .070, CATAPULT, STILL, RAW, METAL, IRON, sides=8 if f.near else 5)
+        if f.near:
+            for x in (.16, -.40, .50):
+                board(f, (x, .165, z * (wide + .048)), (x, .270, z * (wide + .048)), .045, .012, CATAPULT, STILL, METAL, IRON, up=(1, 0, 0))
+    for x in (-long + .05, -.30, long - .05):
+        board(f, (x, .205, -wide), (x, .205, wide), .075, .085, CATAPULT, tone=OAK)
+    # The beam it strikes, with a sack of straw bound over it.
+    board(f, (.16, high, -wide - .05), (.16, high, wide + .05), .085, .095, CATAPULT, tone=OAK)
+    f.tube([(.118, high + .004, z, .052 * (1 - .35 * abs(z) / .20), .062 * (1 - .35 * abs(z) / .20)) for z in np.linspace(-.20, .20, 7)], 8 if f.near else 5, CATAPULT, STILL, RAW, LEATHER, HIDES[2], dense=1, front=(1, 0, 0))
+    for z in ((-.13, 0, .13) if f.near else ()):
+        f.tube([(.118 + .064 * np.cos(a), high + .066 * np.sin(a), z, .009, .009) for a in np.linspace(0, 6.283, 9)], 4, CATAPULT, STILL, RAW, CLOTH, rgb(150, 128, 92), dense=1, front=(0, 0, 1))
+    # The skein: sinew twisted between the sills.
+    for k in range(5 if f.near else 1):
+        a = k * 1.2566
+        r = .034 if f.near else 0
+        f.tube([(SKEIN[0] + r * np.cos(a + z * 5), SKEIN[1] + r * np.sin(a + z * 5), z, .030 if f.near else .062, .030 if f.near else .062) for z in np.linspace(-wide, wide, 9 if f.near else 2)], 5, CATAPULT, STILL, RAW, CLOTH, rgb(158, 136, 100) * (.82 + .09 * (k % 3)), dense=1, front=(1, 0, 0))
+    # The windlass at its back, with rope on it and a spoke through each end.
+    f.rod((-.56, .315, -wide - .10), (-.56, .315, wide + .10), .034, CATAPULT, STILL, RAW, WOOD, PALE * .9, sides=8 if f.near else 5)
+    f.tube([(-.56, .315, z, .052, .052) for z in np.linspace(-.12, .12, 4)], 8 if f.near else 5, CATAPULT, STILL, RAW, CLOTH, rgb(150, 128, 92), dense=1, front=(1, 0, 0))
+    for z in (1, -1):
+        board(f, (-.56, .21, z * wide), (-.56, .37, z * wide), .090, .060, CATAPULT, tone=OLD, up=(1, 0, 0))
+        for a in (.5, .5 + np.pi / 2):
+            d = V([np.cos(a), np.sin(a), 0]) * .165
+            f.rod(tuple(V([-.56, .315, z * (wide + .075)]) - d), tuple(V([-.56, .315, z * (wide + .075)]) + d), .013, CATAPULT, STILL, RAW, WOOD, PALE, sides=5)
+    # Stones to throw, on a floor of planks before the frame.
+    for k in range(3):
+        board(f, (.27 + .11 * k, .262, -wide + .03), (.27 + .11 * k, .262, wide - .03), .022, .10, CATAPULT, tone=OAK * .9)
+    for x, y, z, r in ((.33, .335, -.16, .072), (.35, .330, .03, .066), (.32, .335, .18, .074), (.47, .330, -.07, .064), (.46, .330, .12, .068), (.38, .435, -.05, .066)):
+        f.orb((x, y, z), (r, r * .90, r * 1.05), CATAPULT, STILL, RAW, CLOTH, sides=8 if f.near else 5, rows=6 if f.near else 3, tone=rgb(116, 111, 104) * dice.uniform(.80, 1.10))
+    # The arm, upright: two spars bound into one, and a spoon at its end that looks ahead.
+    x, y = SKEIN
+    top = LAID[1] + .02
+    f.tube([(x, y - .10, 0, .040, .050), (x, y, 0, .050, .056), (x, y + .34, 0, .040, .042), (x, top - .06, 0, .030, .036)], 7 if f.near else 4, CATAPULT, ARM, RAW, WOOD, OAK * 1.2, dense=1, front=(1, 0, 0))
+    for h in ((.13, .24, .40, .54) if f.near else (.24,)):
+        f.tube([(x, y + h - .018, 0, .052, .054), (x, y + h + .018, 0, .051, .053)], 7 if f.near else 4, CATAPULT, ARM, RAW, CLOTH, rgb(150, 128, 92), dense=1, front=(1, 0, 0))
+    f.orb((x + .010, LAID[1], 0), (.036, .112, .105), CATAPULT, ARM, RAW, WOOD, sides=9 if f.near else 5, rows=6 if f.near else 4, tone=OLD * 1.1)
+    f.tube([(x + .034 + .010 * np.cos(2 * a), LAID[1] + .100 * np.cos(a), .094 * np.sin(a), .017, .017) for a in np.linspace(0, 6.283, 13 if f.near else 7)], 5 if f.near else 3, CATAPULT, ARM, RAW, METAL, IRON, dense=1, front=(1, 0, 0))
+    f.orb((LAID[0], LAID[1], 0), (.076, .080, .078), CATAPULT, STONE, RAW, CLOTH, sides=9 if f.near else 5, rows=6 if f.near else 4, tone=rgb(122, 117, 109))
+    # Whose it is.
+    f.rod((.16, high, -wide - .01), (.16, high + .36, -wide - .01), .011, CATAPULT, STILL, RAW, WOOD, OLD, sides=5)
+    hide(f, (.155, high + .35, -wide - .01), (.155, high + .15, -wide - .01), (-.12, high + .31, -wide + .02), (-.09, high + .18, -wide + .02), CATAPULT, V([1.0, 1, 1]) * .95, dye=TOWN, stuff=CLOTH, toward=(0, .8, -2), sag=.025)
+
+
 def engines(f):
     global dice
     dice = np.random.default_rng(8)
     ladder(f)
     ram(f)
     tower(f)
+    catapult(f)
 
 
 def picture(path, near=True):
@@ -264,7 +326,7 @@ def picture(path, near=True):
     out, t = f.packed()
     piece = out['b'][:, 3]
     tiles = []
-    for which in (LADDER, RAM, TOWER):
+    for which in (LADDER, RAM, TOWER, CATAPULT):
         for a in (.75, 2.5, -.6):
             on = piece == which
             on[:4] = False
@@ -284,7 +346,7 @@ def picture(path, near=True):
             box = Image.new('RGB', (680, 760), (107, 107, 107))
             box.paste(im, ((680 - im.width) // 2, max(0, 750 - im.height)))
             tiles.append(box)
-    sheet = Image.new('RGB', (680 * 3, 760 * 3))
+    sheet = Image.new('RGB', (680 * 3, 760 * 4))
     for i, im in enumerate(tiles):
         sheet.paste(im, (i % 3 * 680, i // 3 * 760))
     sheet.save(path)

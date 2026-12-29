@@ -58,3 +58,28 @@ They gather speed, strike as they arrive and ride on through those who only shoo
 | and follow it from their post for | 12 tiles | `FOLLOWS` |
 
 <!-- end -->
+
+## Ground, pushes and horses
+
+In the code: `show/war/field.blood`, `show/war/minds.blood`, and `Body.stops` in Life.
+
+| What happens | What it does |
+|---|---|
+| Struck by an ordinary blow | Gives about a hand's breadth, then stands |
+| Struck by a horse at the gallop | Driven back a step; some go down |
+| Pushed while striking or taking a blow | Three times as hard to move: the feet are set |
+| In reach, waiting for the next blow | Stands on his feet, no creeping in and out |
+| Ranks behind | Stand; go after their place only when it is a third of a tile off |
+
+A rider charges once, then stays and strikes from the saddle for 9 to 15 seconds before he rides out to charge again. Among those who only shoot he rides on through.
+
+## The flag
+
+In the code: `show/war/banners.blood`.
+
+| When | The flag |
+|---|---|
+| On the march | Goes with the company, just behind its men; with riders in their middle |
+| At blows | Is planted. Men who fall, are pushed or turn about do not move it |
+| Its place is about 2 tiles away | Is taken up, carried there and planted again |
+| The last man falls | Goes over, lies about 2 seconds, is gone |

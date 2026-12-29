@@ -313,9 +313,22 @@ priv fn App.land_lines(s: App, mut v: ui.View<Msg>, e: vein.Env, town: rules.Tow
 priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wide: f32) {
     let town = s.town()
     let price = town.train_price(u)
-    let off = s.world().refusal(s.play.land, s.world().me, .Train(u)) is .Some(_)
+    let no = s.world().refusal(s.play.land, s.world().me, .Train(u))
+    // Unarmed is not off: the press is taken as a wish, and the houses are asked to make the arms first.
+    let off = no is .Some(_) && !(no is .Some(.Unarmed(_)))
     let have = match u { .Villager => town.villagers, .Scout => town.scouts, .Cart => town.carts, _ => town.garrison().of(u) }
-    let drills = !u.sorcerer() && !u.besieges() && !off
+    let drills = !u.built() && !off
+    let wait = if u.built() { wait_words(price.secs / s.play.speed()) } else { "" }
+    let now_n = town.trainable(s.world().now, u, 1000000u64)
+    let missing = match no {
+        .Some(.NoHands) => "Nobody free by the fire",
+        .Some(.Unarmed(a)) => if a == .Armour { "No armour in the armoury" } else { "No ${arm_one(a)}s in the armoury" },
+        .Some(.Short(r)) => "Not enough ${res_name(r)}",
+        .Some(.Armed) => "Your army is as large as it can be",
+        .Some(.Circle) => "The circle is full",
+        .Some(.Needs(k)) => "Needs a ${kind_low(k)}",
+        _ => "Nobody free by the fire",
+    }
     // The arms they take from the racks, or still lack, under the price.
     let arms = u.wants_arms() || town.arms_at_hand(u)
     // On a narrow tile the price stands in two rows, two goods to a row, so that nothing is cut off.
@@ -324,11 +337,32 @@ priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wi
     let narrow = wide <= 140.0
     let prows = if narrow { std.num.max<u64>((goods.len() + 1u64) / 2u64, 1u64) } else { 1u64 }
     // Before ordering: what arms are lacking, and that the house that makes them makes them first.
-    let needs_line = u.wants_arms() && town.unarmed(u) is .Some(_)
-    let cost_h = prows.to_f32() * 19.0 + if arms { 19.0 } else { 0.0 } + if needs_line { 19.0 } else { 0.0 }
+    let needs_line = u.built() && u.wants_arms() && town.unarmed(u) is .Some(_)
+    let cost_h = prows.to_f32() * 19.0 + if arms { 19.0 } else { 0.0 } + if needs_line { 19.0 } else { 0.0 } + if u.built() { 0.0 } else { 19.0 }
     v.col("column${unit_picture(u)}", ui.Box { w: .Fixed(wide), gap: TIGHT }) { mut v =>
         v.stack("both", ui.Box { w: .Fill, h: .Fixed(TOUCH + 22.0 + cost_h + GAP) }) { mut v =>
-            key_press(mut v, e, "unit${unit_picture(u)}", "Train a ${unit_name(u)}, ${wait_words(price.secs / s.play.speed())}", ui.Box { w: .Fill, h: .Fill }, .Order(.Train(u)), KeyLook { index: 1u64, off }) { mut v =>
+            // Click one, Shift five, Ctrl or Cmd all that can be had; hold still on a phone and all are taken.
+            let mods = e.keys.mods
+            let tap: Msg = if mods.ctrl || mods.cmd { .Order(.Levy(u, now_n)) } else if mods.shift { .Order(.Levy(u, 5u64)) } else { .Order(.Train(u)) }
+            let said = if u.built() { "Train a ${unit_name(u)}, $wait" } else if mods.ctrl || mods.cmd { "Train as many ${unit_name(u)} as you can now" } else if mods.shift { "Train five ${unit_name(u)}" } else { "Train a ${unit_name(u)}" }
+            if !u.built() {
+                let held_id = v.scope_id().child("unit${unit_picture(u)}").child("press")
+                let kept = v.kept("hold", 2u64)
+                let now_s = (v.now() % 1000.0).to_f32()
+                if e.held == held_id && !off {
+                    v.keep_drawing()
+                    if kept[0u64] == 0.0 { kept[0u64] = now_s }
+                    let age = if now_s >= kept[0u64] { now_s - kept[0u64] } else { now_s - kept[0u64] + 1000.0 }
+                    if kept[1u64] > 0.5 { tap = .Spin(0.0) }
+                    else if age >= 0.6 {
+                        kept[1u64] = 1.0
+                        if now_n > 0u64 { v.answer(.Order(.Levy(u, now_n))) }
+                        tap = .Spin(0.0)
+                    }
+                } else { kept[0u64] = 0.0; kept[1u64] = 0.0 }
+                v.keep("hold", move kept)
+            }
+            key_press(mut v, e, "unit${unit_picture(u)}", said, ui.Box { w: .Fill, h: .Fill }, tap, KeyLook { index: 1u64, off }) { mut v =>
                 v.col("key", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: TIGHT, top: 0.0, right: TIGHT, bottom: GAP } }) { mut v =>
                     // Beside the key for five it stands at the left, else in the middle.
                     v.row("who", ui.Box { w: .Fill, h: .Fixed(TOUCH), align: .Center, justify: if drills { .Start } else { .Center }, gap: TIGHT, pad: ui.Insets { left: if drills { TIGHT } else { 0.0 }, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -338,7 +372,7 @@ priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wi
                     v.row("called", ui.Box { w: .Fill, h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "name", unit_name(u), WORDS, .Primary, 0.75) }
                     v.row("cost", ui.Box { w: .Fill, h: .Fixed(cost_h), align: .Center, justify: .Center }) { mut v =>
                         v.col("takes", ui.Box { w: .Hug, align: .Center, gap: 1.0 }) { mut v =>
-                            if !narrow { price_line(mut v, e, price, wait_words(price.secs / s.play.speed()), town, s.world().now) }
+                            if !narrow { price_line(mut v, e, price, wait.clone(), town, s.world().now) }
                             else {
                                 for half in 0..prows {
                                     v.row("prow$half", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: GAP }) { mut v =>
@@ -363,6 +397,12 @@ priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wi
                                 let kit = u.kit()
                                 let needs = if kit.len() > 1u64 { "Needs a ${arm_one(kit[0u64])} and ${arm_one(kit[1u64])}. The ${kind_low(kit[0u64].maker())} makes them first." } else { "Needs a ${arm_one(kit[0u64])}. The ${kind_low(kit[0u64].maker())} makes it first." }
                                 v.row("needs", ui.Box { w: .Fill, h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "words", needs, SMALL, .Secondary, 0.7) }
+                            }
+                            if !u.built() {
+                                v.row("now", ui.Box { w: .Fill, h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v =>
+                                    if now_n > 0u64 { vein.span(mut v, e, "words", "$now_n now", SMALL, .Tint, 0.85) }
+                                    else { vein.span(mut v, e, "words", missing.clone(), SMALL, .Red, 0.85) }
+                                }
                             }
                         }
                     }

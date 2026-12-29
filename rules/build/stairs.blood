@@ -1,0 +1,271 @@
+/// The ways up on a wall. Nobody climbs a sheer wall: a flight of stairs leads up behind it, and so do the towers of a
+/// stone gate and a watchtower; beside a wooden gate there is a flight on either side. From there one goes along the walk
+/// as far as the wall hangs together. A wall no way leads up to gets one flight for nothing when it is done; more are paid.
+namespace realm.rules
+
+/// A flight that was put behind a wall: the piece it leads up to, and whether it comes from the lower side along it.
+@derive(Copy, Eq, std.Json)
+pub struct Stair { pub tx: u64, pub ty: u64, pub back: bool = false }
+
+/// What one goes up by.
+@derive(Copy, Eq)
+pub enum Rise { Stair(bool), Gate, Tower }
+
+/// A way up: the tile of the walk it leads to, and the tile on the ground it begins on.
+@derive(Copy)
+pub struct Ascent { pub by: Rise, pub x: u64, pub y: u64, pub fx: u64, pub fy: u64 }
+
+/// How far beyond the land of a town its walls are followed: a tower may stand so far out.
+priv const BEYOND: u64 = NEXT_TO + 1u64
+/// Not reached.
+const NO_WAY: u64 = 0xFFFFFFFFu64
+
+/// The walk of a wall as far as it hangs together with one tile of it: how far each tile is, and the one before it on
+/// the way there, in the square of tiles round the town.
+pub struct Rampart { left: u64, top: u64, side: u64, far: Vec<u64>, from: Vec<u64> }
+
+priv fn Rampart.cell(k: Rampart, x: u64, y: u64) -> Option<u64> {
+    if x < k.left || y < k.top || x >= k.left + k.side || y >= k.top + k.side { return .None }
+    .Some((y - k.top) * k.side + x - k.left)
+}
+
+/// How many tiles along the wall it is to a tile; none when the walk does not lead there.
+pub fn Rampart.to(k: Rampart, x: u64, y: u64) -> Option<u64> { if k.cell(x, y) is .Some(c) && k.far[c] < NO_WAY { .Some(k.far[c]) } else { .None } }
+
+/// The tiles from the one at `x`, `y` to where the walk was followed from, both of them included.
+pub fn Rampart.back(k: Rampart, x: u64, y: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let .Some(c) = k.cell(x, y) else { return out }
+    if k.far[c] == NO_WAY { return out }
+    loop {
+        out.push((k.left + c % k.side, k.top + c / k.side))
+        if k.far[c] == 0u64 { break }
+        c = k.from[c]
+    }
+    out
+}
+
+/// Which tiles one walks on up there: the pieces that stand, the towers, and through a gate of stone.
+priv fn Town.walks(t: Town, land: Land) -> (Rampart, Vec<bool>) {
+    let reach = t.reach() + BEYOND
+    let side = reach * 2u64 + 1u64
+    let k = Rampart { left: t.tx.saturating_sub(reach), top: t.ty.saturating_sub(reach), side, far: Vec.filled<u64>(side * side, NO_WAY), from: Vec.filled<u64>(side * side, 0u64) }
+    let on = Vec.filled<bool>(side * side, false)
+    if t.wall > 0u64 {
+        for (x, y) in t.line() { if x < land.size && y < land.size && land.walkable(x, y) && !t.breached(x, y) && (t.wall >= 2u64 || !t.gate(x, y)) && k.cell(x, y) is .Some(c) { on[c] = true } }
+    }
+    for p in t.pieces { if k.cell(p.tx, p.ty) is .Some(c) { on[c] = p.stands() && (!p.gate || p.stone && !p.old) } }
+    for b in t.buildings { if b.kind == .Tower && k.cell(b.tx, b.ty) is .Some(c) { on[c] = b.ready == 0u64 } }
+    (k, on)
+}
+
+/// Follows the walk from one tile of it to all it leads to.
+pub fn Town.walk_from(t: Town, land: Land, x: u64, y: u64) -> Rampart {
+    let (k, on) = t.walks(land)
+    let .Some(start) = k.cell(x, y) else { return k }
+    if !on[start] { return k }
+    k.far[start] = 0u64
+    let line: Vec<u64> = [start]
+    let i = 0u64
+    while i < line.len() {
+        let c = line[i]
+        i += 1u64
+        let (cx, cy) = (c % k.side, c / k.side)
+        for way in 0..4u64 {
+            if way == 0u64 && cx == 0u64 || way == 1u64 && cx + 1u64 == k.side || way == 2u64 && cy == 0u64 || way == 3u64 && cy + 1u64 == k.side { continue }
+            let n = match way { 0u64 => c - 1u64, 1u64 => c + 1u64, 2u64 => c - k.side, _ => c + k.side }
+            if !on[n] || k.far[n] < NO_WAY { continue }
+            k.far[n] = k.far[c] + 1u64
+            k.from[n] = c
+            line.push(n)
+        }
+    }
+    k
+}
+
+/// Which way the town lies from its wall.
+pub fn Town.inward(t: Town, tx: u64, ty: u64) -> (i64, i64) {
+    if t.runs_x(tx, ty) { (0i64, if ty > t.ty { -1i64 } else { 1i64 }) } else { (if tx > t.tx { -1i64 } else { 1i64 }, 0i64) }
+}
+
+priv fn moved(at: (u64, u64), by: (i64, i64)) -> (u64, u64) { (std.num.max<i64>(at.0.to_i64() + by.0, 0i64).to_u64(), std.num.max<i64>(at.1.to_i64() + by.1, 0i64).to_u64()) }
+
+/// The tiles a flight takes behind the wall: the one behind its top, and the one it begins on.
+pub fn Town.under(t: Town, s: Stair) -> ((u64, u64), (u64, u64)) {
+    let top = moved((s.tx, s.ty), t.inward(s.tx, s.ty))
+    (top, moved(top, t.down_along(s)))
+}
+
+/// Which way along the wall a flight goes down.
+pub fn Town.down_along(t: Town, s: Stair) -> (i64, i64) {
+    let by = if s.back { -1i64 } else { 1i64 }
+    if t.runs_x(s.tx, s.ty) { (by, 0i64) } else { (0i64, by) }
+}
+
+/// Whether the wall is there that a flight leans on.
+priv fn Town.bears(t: Town, s: Stair) -> bool {
+    if !t.has_walk(s.tx, s.ty) { return false }
+    let beside = moved((s.tx, s.ty), t.down_along(s))
+    t.has_walk(beside.0, beside.1)
+}
+
+/// The flights of a town: those that were put there, and the two beside each wooden gate.
+pub fn Town.flights(t: Town) -> Vec<Stair> {
+    let out: Vec<Stair> = [s for s in t.stairs if t.bears(s)]
+    let gates: Vec<(u64, u64, bool)> = []
+    if t.wall == 1u64 {
+        let r = t.ring()
+        for (x, y, flat) in [(t.tx, t.ty - r, true), (t.tx, t.ty + r, true), (t.tx - r, t.ty, false), (t.tx + r, t.ty, false)] { if !t.breached(x, y) && !t.tower_at(x, y) { gates.push((x, y, flat)) } }
+    }
+    for p in t.pieces { if p.gate && p.stands() && (!p.stone || p.old) && t.runs(p.tx, p.ty) is .Some(flat) { gates.push((p.tx, p.ty, flat)) } }
+    for (x, y, flat) in gates {
+        for back in [true, false] {
+            let by = if back { 2i64 } else { -2i64 }
+            let (tx, ty) = moved((x, y), if flat { (by, 0i64) } else { (0i64, by) })
+            let s = Stair { tx, ty, back }
+            if t.bears(s) && t.has_walk((x + tx) / 2u64, (y + ty) / 2u64) && !out.contains(s) { out.push(s) }
+        }
+    }
+    out
+}
+
+/// The flights that can be gone up: nothing stands where they are.
+pub fn World.stairs_of(w: World, land: Land, town: u64) -> Vec<Stair> {
+    let t = w.towns[town]
+    [s for s in t.flights() if w.open_under(land, t, s)]
+}
+
+priv fn World.open_under(w: World, land: Land, t: Town, s: Stair) -> bool {
+    let (a, b) = t.under(s)
+    w.standable(land, a.0, a.1) && w.standable(land, b.0, b.1)
+}
+
+/// The open tile beside a gate or a tower from which one goes in, on the side of the hall.
+priv fn World.door_in(w: World, land: Land, t: Town, x: u64, y: u64) -> Option<(u64, u64)> {
+    let (best, least): (Option<(u64, u64)>, u64) = (.None, NO_WAY)
+    for by in [(0i64, 1i64), (1i64, 0i64), (0i64, -1i64), (-1i64, 0i64)] {
+        let (nx, ny) = moved((x, y), by)
+        let off = far_sq(nx, ny, t.tx, t.ty)
+        if off < least && (nx, ny) != (x, y) && w.standable(land, nx, ny) { least = off; best = .Some((nx, ny)) }
+    }
+    best
+}
+
+/// Every way up on the walls of a town.
+pub fn World.ascents(w: World, land: Land, town: u64) -> Vec<Ascent> {
+    let t = w.towns[town]
+    let out: Vec<Ascent> = []
+    for s in w.stairs_of(land, town) { let (_, foot) = t.under(s); out.push(Ascent { by: .Stair(s.back), x: s.tx, y: s.ty, fx: foot.0, fy: foot.1 }) }
+    let into: Vec<(Rise, u64, u64)> = []
+    if t.wall >= 2u64 {
+        let r = t.ring()
+        for (x, y) in [(t.tx, t.ty - r), (t.tx, t.ty + r), (t.tx - r, t.ty), (t.tx + r, t.ty)] { if land.walkable(x, y) && !t.breached(x, y) && !t.tower_at(x, y) { into.push((.Gate, x, y)) } }
+    }
+    for p in t.pieces { if p.gate && p.stone && p.stands() && !p.old { into.push((.Gate, p.tx, p.ty)) } }
+    for b in t.buildings { if b.kind == .Tower && b.ready == 0u64 { into.push((.Tower, b.tx, b.ty)) } }
+    for (by, x, y) in into { if w.door_in(land, t, x, y) is .Some(foot) { out.push(Ascent { by, x, y, fx: foot.0, fy: foot.1 }) } }
+    out
+}
+
+/// The same, but only those the walk leads to, the nearest first: from `at` on the ground to its foot and on along the wall.
+fn World.ascents_on(w: World, land: Land, town: u64, walk: Rampart, at: (u64, u64)) -> Vec<Ascent> {
+    let found: Vec<(u64, Ascent)> = []
+    for a in w.ascents(land, town) { if walk.to(a.x, a.y) is .Some(far) { found.push((far + steps_apart(at.0, at.1, a.fx, a.fy), a)) } }
+    found.sort_by({ a, b => a.0.cmp(b.0) })
+    [a for (_, a) in found]
+}
+
+/// What a flight costs: against a palisade a few planks, else a few blocks.
+pub fn stair_price(stone: bool) -> Price { if stone { Price { stone: 12u64, secs: 0u64 } } else { Price { wood: 6u64, secs: 0u64 } } }
+
+/// Where a flight for a piece of the wall would go, if there is room for one.
+pub fn World.stair_at(w: World, land: Land, town: u64, tx: u64, ty: u64) -> Option<Stair> {
+    let t = w.towns[town]
+    let there = t.flights()
+    for back in [false, true] {
+        let s = Stair { tx, ty, back }
+        if !t.bears(s) || !w.open_under(land, t, s) { continue }
+        let (a, b) = t.under(s)
+        let free = true
+        for o in there { let (c, d) = t.under(o); if a == c || a == d || b == c || b == d { free = false } }
+        if free { return .Some(s) }
+    }
+    .None
+}
+
+/// The flight put there by its ruler or for nothing that leads up to a piece, or lies behind it.
+pub fn Town.stair_by(t: Town, tx: u64, ty: u64) -> Option<u64> {
+    for k in 0..t.stairs.len() {
+        let s = t.stairs[k]
+        if t.bears(s) && ((s.tx, s.ty) == (tx, ty) || moved((s.tx, s.ty), t.down_along(s)) == (tx, ty)) { return .Some(k) }
+    }
+    .None
+}
+
+fn World.stair_refusal(w: World, land: Land, town: u64, tx: u64, ty: u64) -> Option<Refused> {
+    if !w.towns[town].has_walk(tx, ty) { return .Some(.NoPlot) }
+    if w.towns[town].stair_by(tx, ty) is .Some(_) { return .Some(.Again) }
+    if w.stair_at(land, town, tx, ty) is .None { return .Some(.NoPlot) }
+    w.short_of(town, stair_price(w.towns[town].stone_walk(tx, ty)))
+}
+
+fn World.add_stair(mut w: World, land: Land, town: u64, tx: u64, ty: u64) {
+    let .Some(s) = w.stair_at(land, town, tx, ty) else { return }
+    let price = stair_price(w.towns[town].stone_walk(tx, ty))
+    w.towns[town].pay(price, w.now)
+    w.towns[town].stairs.push(s)
+}
+
+/// It is taken away, and half of what one costs comes back.
+fn World.drop_stair(mut w: World, land: Land, town: u64, tx: u64, ty: u64) {
+    let .Some(k) = w.towns[town].stair_by(tx, ty) else { return }
+    let price = stair_price(w.towns[town].stone_walk(tx, ty))
+    w.towns[town].refund(price, 2u64, w.now)
+    let _ = (try w.towns[town].stairs.remove(k)).ok()
+    w.come_over(land, town)
+}
+
+/// Every stretch of wall no way leads up to gets a flight, as near to the hall as there is room. Not while the wall has a
+/// gap: nothing grows out of the ground in the middle of a fight.
+fn World.give_stairs(mut w: World, land: Land, town: u64) {
+    let kept = [s for s in w.towns[town].stairs if w.towns[town].bears(s)]
+    if w.towns[town].gapped() { return }
+    w.towns[town].stairs = kept
+    let t = w.towns[town].clone()
+    let (k, on) = t.walks(land)
+    let been = Vec.filled<bool>(on.len(), false)
+    for a in w.ascents(land, town) { t.mark(land, mut been, a.x, a.y) }
+    for c in 0..on.len() {
+        if !on[c] || been[c] { continue }
+        let (x, y) = (k.left + c % k.side, k.top + c / k.side)
+        let walk = t.walk_from(land, x, y)
+        let (best, least): (Option<Stair>, u64) = (.None, 0xFFFFFFFFFFu64)
+        for n in 0..on.len() {
+            if walk.far[n] == NO_WAY { continue }
+            let (px, py) = (k.left + n % k.side, k.top + n / k.side)
+            let off = far_sq(px, py, t.tx, t.ty)
+            if off < least && w.stair_at(land, town, px, py) is .Some(s) { least = off; best = .Some(s) }
+        }
+        if best is .Some(s) { w.towns[town].stairs.push(s) }
+        t.mark(land, mut been, x, y)
+    }
+}
+
+/// Notes all the walk leads to from a tile of it.
+priv fn Town.mark(t: Town, land: Land, mut been: Vec<bool>, x: u64, y: u64) {
+    let walk = t.walk_from(land, x, y)
+    for n in 0..walk.far.len() { if walk.far[n] < NO_WAY { been[n] = true } }
+}
+
+/// Brings a world that was saved before there were stairs up to them: each wall gets its way up, and who is on one stays.
+pub fn World.first_stairs(mut w: World, land: Land) {
+    for i in 0..w.towns.len() {
+        if w.towns[i].stepped { continue }
+        w.towns[i].stepped = true
+        w.give_stairs(land, i)
+        for k in 0..w.towns[i].groups.len() {
+            let g = w.towns[i].groups[k]
+            if g.goal is .Wall(x, y) && g.way.len() == 0u64 && g.battle == 0u64 { w.towns[i].groups[k].climb = .Some(Climb { go: .Stay, x, y, ax: x, ay: y, fx: g.tx, fy: g.ty }) }
+        }
+    }
+}

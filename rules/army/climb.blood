@@ -1,0 +1,182 @@
+/// Soldiers on their way up on a wall, along it and down again. They walk to the nearest way up from which the walk leads
+/// on to their piece, go up one after another and along to it. All of that is one long step of theirs: until the last is
+/// there none shoots from up there, and whoever comes finds them at the foot. Down they go the same way.
+namespace realm.rules
+
+@derive(Copy, Eq, std.Json)
+pub enum Go { Up, Stay, Along, Down }
+
+/// Where a company is about a wall: the piece it stands on, goes to or comes from; the tile of the walk its way begins or
+/// ends at up there, how many tiles of walk lie between, and the tile on the ground where the way up begins.
+@derive(Copy, Eq, std.Json)
+pub struct Climb { pub go: Go, pub x: u64, pub y: u64, pub ax: u64, pub ay: u64, pub fx: u64, pub fy: u64, pub far: u64 = 0 }
+
+/// So many of them go up one after another at most: of more than this several go abreast.
+priv const IN_FILE: u64 = 24u64
+/// The seconds from one to the next.
+pub const HEADWAY: u64 = 26u64
+
+/// How long one is on the steps of a way up, in seconds: longer than on level ground, and longest up a tower.
+pub fn World.rise_secs(w: World, town: u64, x: u64, y: u64) -> u64 {
+    let t = w.towns[town]
+    if t.tower_at(x, y) { return STRIDE * 3u64 }
+    if t.piece_at(x, y) is .Some(k) { return if t.pieces[k].stone && !t.pieces[k].old { STRIDE * 2u64 } else { STRIDE } }
+    if t.wall >= 2u64 { STRIDE * 2u64 } else { STRIDE }
+}
+
+/// How long it takes until the last of a company has gone the way of `c`.
+pub fn World.climb_secs(w: World, town: u64, c: Climb, troops: Troops) -> u64 {
+    let file = std.num.min<u64>(troops.total(), IN_FILE).saturating_sub(1u64) * HEADWAY
+    (if c.go == .Along { 0u64 } else { w.rise_secs(town, c.ax, c.ay) }) + c.far * STRIDE + file
+}
+
+/// Whether a group is on the steps or the walk of a wall now, on its way.
+pub fn Group.climbs(g: Group) -> bool {
+    if g.next == 0u64 { return false }
+    match g.climb { .Some(c) => match c.go { .Up | .Along => g.way.len() == 1u64, .Down => true, .Stay => false }, .None => false }
+}
+
+/// Whether it stands or walks up there, or is on the steps.
+fn Group.aloft(g: Group) -> bool { g.climbs() || g.climb is .Some(c) && c.go == .Stay }
+
+/// Whether soldiers may stand on a tile of a town's wall: a piece with a walk, or the roof of a watchtower.
+pub fn Town.mans(t: Town, tx: u64, ty: u64) -> bool { t.has_walk(tx, ty) || t.watched(tx, ty) }
+
+/// Whether a watchtower that is finished stands there.
+pub fn Town.watched(t: Town, tx: u64, ty: u64) -> bool {
+    for b in t.buildings { if b.kind == .Tower && b.tx == tx && b.ty == ty { return b.ready == 0u64 } }
+    false
+}
+
+/// The way for soldiers at `at` up to a piece of their wall: the climb, and the tiles to its foot, the next one last.
+fn World.way_up(w: World, land: Land, town: u64, at: (u64, u64), x: u64, y: u64) -> Option<(Climb, Vec<u64>)> {
+    if !w.towns[town].mans(x, y) { return .None }
+    let walk = w.towns[town].walk_from(land, x, y)
+    for a in w.ascents_on(land, town, walk, at) {
+        if w.tiles(land, at, (a.fx, a.fy)) is .Some(tiles) { return .Some((Climb { go: .Up, x, y, ax: a.x, ay: a.y, fx: a.fx, fy: a.fy, far: walk.to(a.x, a.y) ?? 0u64 }, tiles)) }
+    }
+    .None
+}
+
+/// Whether anything leads up to a piece.
+fn World.led_up(w: World, land: Land, town: u64, x: u64, y: u64) -> bool {
+    let walk = w.towns[town].walk_from(land, x, y)
+    w.ascents_on(land, town, walk, (x, y)).len() > 0u64
+}
+
+/// The foot of the way up that is nearest to a piece along the wall.
+fn World.foot_to(w: World, land: Land, town: u64, x: u64, y: u64) -> Option<(u64, u64)> {
+    if !w.towns[town].mans(x, y) { return .None }
+    let walk = w.towns[town].walk_from(land, x, y)
+    for a in w.ascents_on(land, town, walk, (x, y)) { return .Some((a.fx, a.fy)) }
+    .None
+}
+
+/// Whether the way a climb takes is still there.
+priv fn World.holds_up(w: World, land: Land, town: u64, c: Climb) -> bool {
+    if !w.towns[town].mans(c.x, c.y) || w.towns[town].walk_from(land, c.x, c.y).to(c.ax, c.ay) is .None { return false }
+    if c.go == .Along { return true }
+    for a in w.ascents(land, town) { if (a.x, a.y, a.fx, a.fy) == (c.ax, c.ay, c.fx, c.fy) { return true } }
+    false
+}
+
+/// How long a group that goes to a piece of its wall takes from `at`.
+fn World.up_secs(w: World, land: Land, town: u64, at: (u64, u64), troops: Troops, x: u64, y: u64) -> Option<u64> {
+    let .Some((c, way)) = w.way_up(land, town, at, x, y) else { return .None }
+    .Some(w.way_secs(land, town, at, way, troops) + w.climb_secs(town, c, troops))
+}
+
+/// Sets a group on its way that is on a wall or is to go up on one: the other half of `World.aim`.
+fn World.aim_aloft(mut w: World, land: Land, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    let g = w.towns[town].groups[i].clone()
+    let .Wall(x, y) = g.goal else { w.come_down(land, town, i); return }
+    if !g.aloft() { w.walk_up(land, town, i, x, y); return }
+    let .Some(c) = g.climb else { return }
+    if (c.x, c.y) == (x, y) && c.go != .Down && (c.go == .Stay || w.holds_up(land, town, c)) { return }
+    // Halfway along it they turn to the new place from whichever end is nearer.
+    let from = match c.go {
+        .Stay => (c.x, c.y)
+        .Along => if (w.now - std.num.min<u64>(g.since, w.now)) * 2u64 < g.next.saturating_sub(g.since) { (c.ax, c.ay) } else { (c.x, c.y) }
+        _ => (c.ax, c.ay)
+    }
+    let steps = c.go == .Up || c.go == .Down
+    let far = w.towns[town].walk_from(land, x, y).to(from.0, from.1)
+    if !w.towns[town].mans(x, y) || far is .None { w.come_down(land, town, i); return }
+    let next = Climb { go: if steps { .Up } else { .Along }, x, y, ax: from.0, ay: from.1, fx: c.fx, fy: c.fy, far: far ?? 0u64 }
+    w.climbs_on(land, town, i, next, [w.behind(land, town, x, y, (c.fx, c.fy))])
+}
+
+/// Gives a group a climb that begins now, and what is left of its way after it.
+priv fn World.climbs_on(mut w: World, land: Land, town: u64, i: u64, c: Climb, way: Vec<(u64, u64)>) {
+    let secs = w.climb_secs(town, c, w.towns[town].groups[i].troops)
+    w.towns[town].groups[i].climb = .Some(c)
+    w.towns[town].groups[i].way = [y * land.size + x for (x, y) in way]
+    w.towns[town].groups[i].since = w.now
+    w.towns[town].groups[i].next = w.now + secs
+}
+
+/// The ground under a piece: the tile behind it, or where they came up when nobody can stand there.
+fn World.behind(w: World, land: Land, town: u64, x: u64, y: u64, foot: (u64, u64)) -> (u64, u64) { w.foot_of(land, town, x, y) ?? foot }
+
+/// From the ground to the foot of the nearest way up. With none left they stay where they are.
+priv fn World.walk_up(mut w: World, land: Land, town: u64, i: u64, x: u64, y: u64) {
+    let g = w.towns[town].groups[i].clone()
+    let at = (g.tx, g.ty)
+    let .Some((c, tiles)) = w.way_up(land, town, at, x, y) else {
+        w.towns[town].groups[i].goal = .Tile(at.0, at.1)
+        w.towns[town].groups[i].climb = .None
+        w.towns[town].groups[i].way = []
+        w.towns[town].groups[i].next = 0u64
+        return
+    }
+    let last = w.behind(land, town, x, y, (c.fx, c.fy))
+    if tiles.len() == 0u64 { w.climbs_on(land, town, i, c, [last]); return }
+    let tile = tiles[tiles.len() - 1u64]
+    if !(g.next > 0u64 && g.way.len() > 0u64 && g.way[g.way.len() - 1u64] == tile) {
+        w.towns[town].groups[i].since = w.now
+        w.towns[town].groups[i].next = w.now + w.step_secs(land, town, at, (tile % land.size, tile / land.size), g.troops, g.pace)
+    }
+    let way: Vec<u64> = [last.1 * land.size + last.0]
+    for t in tiles { way.push(t) }
+    w.towns[town].groups[i].way = way
+    w.towns[town].groups[i].climb = .Some(c)
+}
+
+/// From the wall to the ground by the way nearest to where they are going next, and on from there. Who has only begun to
+/// go up turns round. Where no way leads down any more they let themselves down where they stand.
+priv fn World.come_down(mut w: World, land: Land, town: u64, i: u64) {
+    let g = w.towns[town].groups[i].clone()
+    let .Some(c) = g.climb else { return }
+    let end: Option<(u64, u64)> = if g.goal is .Wall(x, y) { if w.way_up(land, town, (g.tx, g.ty), x, y) is .Some((up, _)) { .Some((up.fx, up.fy)) } else { .None } } else { w.end_of(land, town, g.goal) }
+    let down = c
+    if c.go == .Stay || c.go == .Along {
+        let from = if c.go == .Along && (w.now - std.num.min<u64>(g.since, w.now)) * 2u64 < g.next.saturating_sub(g.since) { (c.ax, c.ay) } else { (c.x, c.y) }
+        let walk = w.towns[town].walk_from(land, from.0, from.1)
+        let ways = w.ascents_on(land, town, walk, end ?? (g.tx, g.ty))
+        down = if ways.len() > 0u64 { Climb { go: .Down, x: from.0, y: from.1, ax: ways[0u64].x, ay: ways[0u64].y, fx: ways[0u64].fx, fy: ways[0u64].fy, far: walk.to(ways[0u64].x, ways[0u64].y) ?? 0u64 } }
+            else { Climb { go: .Down, x: from.0, y: from.1, ax: from.0, ay: from.1, fx: g.tx, fy: g.ty } }
+    } else if c.go == .Up { down.go = .Down }
+    let foot = (down.fx, down.fy)
+    let way: Vec<(u64, u64)> = [foot]
+    if end is .Some(to) && w.tiles(land, foot, to) is .Some(tiles) {
+        way = [(t % land.size, t / land.size) for t in tiles]
+        way.push(foot)
+    } else { w.towns[town].groups[i].goal = .Tile(foot.0, foot.1) }
+    if c.go == .Down { w.towns[town].groups[i].way = [y * land.size + x for (x, y) in way]; return }
+    // Who turns round on the steps has only so far to go as they have come.
+    let gone = w.now.saturating_sub(g.since)
+    w.climbs_on(land, town, i, down, way)
+    if c.go == .Up { w.towns[town].groups[i].next = w.now + std.num.clamp<u64>(gone, 1u64, w.climb_secs(town, down, g.troops)) }
+}
+
+/// The step a group has just made took it onto the wall, along it or off it. Says whether it has to look for its way anew.
+fn World.climbed(mut w: World, town: u64, i: u64) -> bool {
+    let .Some(c) = w.towns[town].groups[i].climb else { return false }
+    if c.go == .Down {
+        w.towns[town].groups[i].climb = .None
+        return w.towns[town].groups[i].goal is .Wall(_, _)
+    }
+    if w.towns[town].groups[i].way.len() == 0u64 { w.towns[town].groups[i].climb = .Some(Climb { go: .Stay, ..c }) }
+    false
+}

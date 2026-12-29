@@ -63,6 +63,8 @@ pub struct Group {
     pub pace: u64 = 0
     /// Which way it looks where it stands: 1 to 4, see together.blood; 0 as it came.
     pub face: u64 = 0
+    /// Where it is on a wall, or by which way it goes up on one: see climb.blood.
+    pub climb: Option<Climb> = .None
 }
 
 /// Whether a group stands on this tile with this goal, in no fight.
@@ -239,13 +241,27 @@ priv fn World.start(w: World, town: u64, from: Source) -> (u64, u64) {
     (w.towns[town].tx, w.towns[town].ty)
 }
 
+/// Where the soldiers a new order takes are on a wall, for the company they become; as nobody is when they are on the ground.
+priv fn World.start_aloft(w: World, town: u64, from: Source) -> Group {
+    let none = Group { id: 0u64, troops: Troops {}, tx: 0u64, ty: 0u64, goal: .Home }
+    let at = w.start(town, from)
+    for g in w.towns[town].groups {
+        let one = match from { .Group(id) => g.id == id, .Home => w.towns[town].holds(g) && (g.tx, g.ty) == at }
+        if one { return if g.aloft() { Group { climb: g.climb, way: g.way.clone(), since: g.since, next: g.next, ..none } } else { none } }
+    }
+    none
+}
+
 fn World.send_refusal(w: World, land: Land, town: u64, from: Source, troops: Troops, goal: Goal) -> Option<Refused> {
     if troops.total() == 0u64 || from is .Group(id) && w.group_at(town, id) is .None { return .Some(.Nobody) }
     if !w.of(town, from).has(troops) { return .Some(.NoHands) }
     match goal {
         .Home => {}
         .Tile(x, y) => if !land.walkable(x, y) { return .Some(.NoRoad) }
-        .Wall(x, y) => if w.foot_of(land, town, x, y) is .None { return .Some(.NoRoad) }
+        .Wall(x, y) => {
+            if !w.towns[town].mans(x, y) { return .Some(.NoRoad) }
+            if !w.led_up(land, town, x, y) { return .Some(.NoStairs) }
+        }
         .Town(t) => {
             if t == town || t >= w.towns.len() { return .Some(.NoRoad) }
             if w.under_truce(t) { return .Some(.Truce) }
@@ -272,6 +288,7 @@ fn World.send_refusal(w: World, land: Land, town: u64, from: Source, troops: Tro
 fn World.send(mut w: World, land: Land, town: u64, from: Source, troops: Troops, goal: Goal) -> u64 {
     let id = if w.whole(town, from, troops) is .Some(i) { w.towns[town].groups[i].id } else {
         let (tx, ty) = w.start(town, from)
+        let up = w.start_aloft(town, from)
         let been_out = w.towns[town].steps(tx, ty) > w.towns[town].ring()
         // Who is detached from a group in a fight is in it until they go, and take the blow with the rest of those who do.
         let battle = 0u64
@@ -280,7 +297,7 @@ fn World.send(mut w: World, land: Land, town: u64, from: Source, troops: Troops,
             w.towns[town].groups[i].troops = w.towns[town].groups[i].troops.less(troops)
         } else { w.take_home(town, troops) }
         w.groups_made += 1u64
-        w.towns[town].groups.push(Group { id: w.groups_made, troops, tx, ty, goal: .Home, been_out, battle })
+        w.towns[town].groups.push(Group { id: w.groups_made, troops, tx, ty, goal: .Home, been_out, battle, ..up })
         w.groups_made
     }
     w.head(land, town, id, goal)
@@ -305,6 +322,8 @@ fn World.head(mut w: World, land: Land, town: u64, id: u64, goal: Goal) {
         _ => {}
     }
     w.aim(land, town, id)
+    // From a wall they first come down.
+    if w.group_at(town, id) is .Some(k) && w.towns[town].groups[k].climbs() { return }
     w.meet(town, id)
     if w.falls_in(town, id) { return }
     w.settle_in(town, id)
@@ -321,7 +340,7 @@ fn World.end_of(w: World, land: Land, town: u64, goal: Goal) -> Option<(u64, u64
     match goal {
         .Home => .Some((w.towns[town].tx, w.towns[town].ty))
         .Tile(x, y) => .Some((x, y))
-        .Wall(x, y) => w.foot_of(land, town, x, y)
+        .Wall(x, y) => w.foot_to(land, town, x, y)
         .Town(t) => .Some((w.towns[t].tx, w.towns[t].ty))
         .Raze(t, x, y) => if w.building_at(t, x, y) is .Some(k) { .Some(door(land, w.walls(), w.towns[t].buildings[k].lot())) } else if w.wall_part_at(t, x, y) is .Some(_) { w.foot_before(land, t, x, y) } else { .None }
         .Shrine(k) => .Some(door(land, w.walls(), w.shrines[k].lot()))
@@ -363,7 +382,7 @@ pub fn World.step_secs(_w: World, land: Land, _town: u64, a: (u64, u64), b: (u64
 }
 
 /// How long the tiles of `way`, the next one last, take from `at`.
-priv fn World.way_secs(w: World, land: Land, town: u64, at: (u64, u64), way: Vec<u64>, troops: Troops, pace: u64 = 0) -> u64 {
+fn World.way_secs(w: World, land: Land, town: u64, at: (u64, u64), way: Vec<u64>, troops: Troops, pace: u64 = 0) -> u64 {
     let from = at
     let secs = 0u64
     for k in 0..way.len() {
@@ -378,6 +397,11 @@ priv fn World.way_secs(w: World, land: Land, town: u64, at: (u64, u64), way: Vec
 /// The seconds an order would take to get there, before it is given; none when there is no way.
 pub fn World.journey(w: World, land: Land, town: u64, from: Source, troops: Troops, goal: Goal) -> Option<u64> {
     let at = w.start(town, from)
+    if goal is .Wall(x, y) {
+        // Who is up already goes there along the walk.
+        if w.start_aloft(town, from).climb is .Some(c) && c.go == .Stay && w.towns[town].walk_from(land, x, y).to(c.x, c.y) is .Some(far) { return .Some(w.climb_secs(town, Climb { go: .Along, x, y, far, ..c }, troops)) }
+        return w.up_secs(land, town, at, troops, x, y)
+    }
     let .Some(end) = w.end_of(land, town, goal) else { return .None }
     let .Some(way) = w.tiles(land, at, end) else { return .None }
     .Some(w.way_secs(land, town, at, way, troops))
@@ -397,6 +421,7 @@ fn World.march_secs(w: World, land: Land, town: u64, from: (u64, u64), to: (u64,
 
 /// Whether soldiers get to a goal, by what is known of the way where somebody has looked.
 fn World.marches(w: World, land: Land, town: u64, from: Source, troops: Troops, goal: Goal) -> bool {
+    if goal is .Wall(_, _) { return w.journey(land, town, from, troops, goal) is .Some(_) }
     let .Some(end) = w.end_of(land, town, goal) else { return false }
     if land.recall(w.start(town, from), end, true) is .Some(k) { return k.secs is .Some(_) }
     w.journey(land, town, from, troops, goal) is .Some(_)
@@ -407,13 +432,17 @@ pub fn World.due(w: World, land: Land, town: u64, i: u64) -> u64 {
     let g = w.towns[town].groups[i]
     if g.next == 0u64 { return w.now }
     let first = g.way[g.way.len() - 1u64]
-    let rest: Vec<u64> = [g.way[k] for k in 0..(g.way.len() - 1u64)]
-    g.next + w.way_secs(land, town, (first % land.size, first / land.size), rest, g.troops, g.pace)
+    let up = if g.climb is .Some(c) && c.go == .Up && g.way.len() > 1u64 { w.climb_secs(town, c, g.troops) } else { 0u64 }
+    // The last step of who goes up on a wall is the climb.
+    let rest: Vec<u64> = [g.way[k] for k in (if up > 0u64 { 1u64 } else { 0u64 })..(g.way.len() - 1u64)]
+    g.next + up + w.way_secs(land, town, (first % land.size, first / land.size), rest, g.troops, g.pace)
 }
 
 /// Sets a group on the way to its goal from the tile it is on. A step already under way in the same direction is kept.
 fn World.aim(mut w: World, land: Land, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[i].goal is .Wall(_, _) || w.towns[town].groups[i].aloft() { w.aim_aloft(land, town, id); return }
+    w.towns[town].groups[i].climb = .None
     let at = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
     let way: Vec<u64> = []
     if w.end_of(land, town, w.towns[town].groups[i].goal) is .Some(end) && w.tiles(land, at, end) is .Some(found) {
@@ -438,7 +467,7 @@ fn World.step(mut w: World, land: Land, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
     let n = w.towns[town].groups[i].way.len()
     if n == 0u64 { w.towns[town].groups[i].next = 0u64; return }
-    if w.pinned(town, i) { w.towns[town].groups[i].since = w.now; w.towns[town].groups[i].next = w.now + BOUT; return }
+    if !w.towns[town].groups[i].climbs() && w.pinned(town, i) { w.towns[town].groups[i].since = w.now; w.towns[town].groups[i].next = w.now + BOUT; return }
     let tile = w.towns[town].groups[i].way[n - 1u64]
     let to = (tile % land.size, tile / land.size)
     let took = w.now.saturating_sub(w.towns[town].groups[i].since)
@@ -450,13 +479,15 @@ fn World.step(mut w: World, land: Land, town: u64, id: u64) {
     w.towns[town].groups[i].way.truncate(n - 1u64)
     w.towns[town].groups[i].tx = to.0
     w.towns[town].groups[i].ty = to.1
+    if w.climbed(town, i) { w.aim(land, town, id); return }
     let wide = w.towns[town].groups[i].look() == RIDER_LOOK
     w.towns[town].treads(land.size, to.0, to.1, wide)
     if w.towns[town].steps(to.0, to.1) > w.towns[town].ring() { w.towns[town].groups[i].been_out = true }
     if n > 1u64 {
         let then = w.towns[town].groups[i].way[n - 2u64]
         w.towns[town].groups[i].since = w.now
-        w.towns[town].groups[i].next = w.now + w.step_secs(land, town, to, (then % land.size, then / land.size), w.towns[town].groups[i].troops, w.towns[town].groups[i].pace)
+        let up: Option<Climb> = if n == 2u64 { w.towns[town].groups[i].climb } else { .None }
+        w.towns[town].groups[i].next = w.now + (if up is .Some(c) { w.climb_secs(town, c, w.towns[town].groups[i].troops) } else { w.step_secs(land, town, to, (then % land.size, then / land.size), w.towns[town].groups[i].troops, w.towns[town].groups[i].pace) })
     } else { w.towns[town].groups[i].next = 0u64 }
     w.shot_at(town, id, std.num.min<u64>(took, ROUND))
     w.followed(land, town, id)

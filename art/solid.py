@@ -222,10 +222,48 @@ def shown(pos, tri):
     return most
 
 
+def drawn_in(pos, tri):
+    """Each corner a little way into its own face: right in the corner it would lie in the shadow of what it touches, and
+    that shadow would run over the whole face."""
+    heart = pos[tri].mean(1)
+    total, many = np.zeros_like(pos), np.zeros(len(pos))
+    for k in range(3):
+        np.add.at(total, tri[:, k], heart)
+        np.add.at(many, tri[:, k], 1)
+    way = total / np.maximum(many, 1)[:, None] - pos
+    way[many == 0] = 0
+    long = np.linalg.norm(way, axis=1)
+    return pos + way * (np.minimum(0.035, long * 0.3) / np.maximum(long, 1e-9))[:, None]
+
+
+def sunk(pos, uv, tri, deep):
+    """The places in the texture of corners that go down into the ground to `deep`: the stone goes on down with them as large
+    as it is, where it was drawn long over the foot of every wall."""
+    e1, e2 = pos[tri[:, 1]] - pos[tri[:, 0]], pos[tri[:, 2]] - pos[tri[:, 0]]
+    a, b = uv[tri[:, 1]] - uv[tri[:, 0]], uv[tri[:, 2]] - uv[tri[:, 0]]
+    aa, ab, bb = (e1 * e1).sum(1), (e1 * e2).sum(1), (e2 * e2).sum(1)
+    det = aa * bb - ab * ab
+    good = det > 1e-10
+    det = np.where(good, det, 1.0)
+    total, many = np.zeros_like(uv), np.zeros(len(pos))
+    for k in range(3):
+        fall = np.where(pos[tri[:, k], 1] < 0.012, deep - pos[tri[:, k], 1], 0.0)
+        # As far along the face as the way down is long.
+        up1, up2 = e1[:, 1], e2[:, 1]
+        s, t = (bb * up1 - ab * up2) / det, (aa * up2 - ab * up1) / det
+        along = s[:, None] * e1 + t[:, None] * e2
+        long = np.linalg.norm(along, axis=1)
+        steep = good & (long > 0.3)
+        step = (fall / np.maximum(long, 0.3))[:, None] * (s[:, None] * a + t[:, None] * b)
+        np.add.at(total, tri[steep, k], step[steep])
+        np.add.at(many, tri[steep, k], 1)
+    return uv + total / np.maximum(many, 1)[:, None]
+
+
 def lit(pos, nrm, tri, whole):
     """How open the sky is over each corner, 0 to 1, and as how steep a tangent the sun must stand to reach it."""
     wpos, wtri = whole
-    at = pos + nrm * 0.02
+    at = (drawn_in(pos, tri) if len(tri) else pos) + nrm * 0.02
     both = np.concatenate([wpos, at])
     got, all_ = np.zeros(len(pos)), np.zeros(len(pos))
     g = (1 + 5 ** 0.5) / 2
@@ -260,7 +298,7 @@ def split(pos, nrm, uv, mat, part, tri, whole, room, tag=None):
     """Cuts large faces in two where light changes along them more than their corners tell."""
     if tag is None:
         tag = np.zeros(len(pos), np.uint8)
-    for _ in range(5):
+    for _ in range(8):
         sky, sun = lit(pos, nrm, tri, whole)
         a = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
         long = np.linalg.norm(pos[a[:, 0]] - pos[a[:, 1]], axis=1).reshape(3, -1)
@@ -271,9 +309,10 @@ def split(pos, nrm, uv, mat, part, tri, whole, room, tag=None):
         mid = (pos[e[:, 0]] + pos[e[:, 1]]) / 2
         mn = nrm[e[:, 0]] + nrm[e[:, 1]]
         mn /= np.maximum(np.linalg.norm(mn, axis=1), 1e-9)[:, None]
-        msky, msun = lit(mid, mn, tri, whole)
+        third = pos[tri[np.arange(n), (side + 2) % 3]]
+        msky, msun = lit(mid + (third - mid) * np.minimum(0.1, 0.03 / np.maximum(np.linalg.norm(third - mid, axis=1), 1e-9))[:, None], mn, tri[:0], whole)
         off = np.abs(msky - (sky[e[:, 0]] + sky[e[:, 1]]) / 2) + 0.35 * np.minimum(np.abs(msun - (sun[e[:, 0]] + sun[e[:, 1]]) / 2), 1.0)
-        want = np.where((length > 0.22) & (off * length > 0.055), off * length, 0)
+        want = np.where((length > 0.15) & (off * length > 0.03), off * length, 0)
         spare = room - n
         if spare <= 0 or not (want > 0).any():
             break
@@ -404,7 +443,9 @@ def one(job):
             p, n, w, m, q, t, tg = a + (tag[used],)
         sky, sun = lit(p, n, t, whole)
         # What stands on the ground goes a little into it: slopes show no gap.
-        p[:, 1] = np.where(p[:, 1] < 0.012, SHALLOW if kind in LOW and kind != 'banner' else DEEP, p[:, 1])
+        deep = SHALLOW if kind in LOW and kind != 'banner' else DEEP
+        w = sunk(p, w, t, deep)
+        p[:, 1] = np.where(p[:, 1] < 0.012, deep, p[:, 1])
         # Texture places are counted from near nothing for each face.
         for k in np.unique(q):
             at = q == k

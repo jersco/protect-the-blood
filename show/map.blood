@@ -600,7 +600,6 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
     if bypass || keep.towns[me].drawn.stamp != drawn_stamps[me] { wants.push(me * 8u64 + 2u64) }
     if bypass || keep.towns[me].gloom.stamp != gloom_stamps[me] { wants.push(me * 8u64 + 3u64) }
     if bypass || keep.solid_stamp != solid_s { wants.push(PART_SOLID) }
-    if bypass || keep.bear_stamp != bear_s { wants.push(PART_BEAR) }
     if !folk_clean[me] { wants.push(me * 8u64 + 4u64) }
     for i in 0..w.towns.len() {
         if i == me { continue }
@@ -614,6 +613,11 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
     if bypass || keep.dens.stamp != dens_s { wants.push(PART_DENS) }
     if bypass || keep.shrines.stamp != shrines_s { wants.push(PART_SHRINES) }
     if bypass || keep.crossings.stamp != crossings_s { wants.push(PART_CROSSINGS) }
+    // What grows is made anew every round, outside the budget: its stamp held the fog of the whole land, so a
+    // watcher far off asked for it while parts that could show were queued behind it. Making it asks only of
+    // the squares whose growth changed, which it finds itself.
+    bear(mut old, l, under.surface, w, grown, f, year, clearing)
+    keep.bear_stamp = bear_s
     // What was put off last time goes first this time, or a part changed anew every round would starve
     // the rest past any change of their own.
     let owed: Vec<u64> = []
@@ -629,19 +633,23 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
     let todo: Vec<u64> = []
     let solid = std.mem.replace(mut keep.solid, Solid {})
     let fountains: Vec<(f32, Option<f32>)> = [old.stays.fountain(i, w.towns[i].fountain, show.clock) for i in 0..w.towns.len()]
+    for code in wants {
+        if !(for (c, _) in keep.dirty_at { if c == code { break true } } else { false }) { keep.dirty_at.push((code, show.clock)) }
+    }
     let spent_any = false
     for code in wants {
         let cost = part_cost(code, w)
         // The first wanted part is made even when it costs more than the whole budget, or nothing would ever be made.
-        if !bypass && cost > left && spent_any { todo.push(code); continue }
+        // A part dirty for half a second is likewise made in this round whatever it costs: without this a part
+        // whose cost alone exceeds a round's budget is made only when nothing before it was wanted, and can stand
+        // stale for many seconds behind cheap parts that are wanted again and again.
+        let aged = for (c, at) in keep.dirty_at { if c == code { break show.clock - at >= 0.5 } } else { false }
+        if !bypass && cost > left && spent_any && !aged { todo.push(code); continue }
         spent_any = true
         left = left.saturating_sub(cost)
         if code == PART_SOLID {
             solid = solid_of(l, w, old.stays.carved)
             keep.solid_stamp = solid_s
-        } else if code == PART_BEAR {
-            bear(mut old, l, under.surface, w, grown, f, year, clearing)
-            keep.bear_stamp = bear_s
         } else if code >= 1000u64 {
             if code == PART_HEARTHS { keep.hearths = make_hearths(w, grown, f); keep.hearths.stamp = hearths_s }
             else if code == PART_DENS { keep.dens = make_dens(l, w, grown, f); keep.dens.stamp = dens_s }
@@ -674,6 +682,9 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
         }
     }
     keep.todo = todo
+    let still_dirty: Vec<(u64, f64)> = []
+    for (c, at) in keep.dirty_at { if keep.todo.contains(c) { still_dirty.push((c, at)) } }
+    keep.dirty_at = still_dirty
     // Kept walks are carried on by the time gone by since they were made, as `Map.held` carries a whole map.
     let dt = show.clock - keep.at
     if dt != 0.0 {

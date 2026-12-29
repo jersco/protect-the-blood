@@ -24,27 +24,87 @@ fn Flight.there(f: Flight, clock: f64) -> bool { clock >= f.at + f.secs.to_f64()
 priv fn Flight.gone(f: Flight, clock: f64) -> f32 { std.f64.clamp(clock - f.at, 0.0, f.secs.to_f64()).to_f32() }
 fn Flight.place(f: Flight, clock: f64) -> osmosis.Vec3 { let t = f.gone(clock); osmosis.Vec3.new(f.from.x + f.v.x * t, f.from.y + f.v.y * t, f.from.z + f.v.z * t - WEIGHT * t * t * 0.5) }
 fn Flight.speed(f: Flight, clock: f64) -> osmosis.Vec3 { osmosis.Vec3.new(f.v.x, f.v.y, f.v.z - WEIGHT * f.gone(clock)) }
+/// Where it flies on past the place it was aimed at, unclamped: an arrow that misses does not stop in the air.
+fn Flight.far_place(f: Flight, clock: f64) -> osmosis.Vec3 { let t = (clock - f.at).to_f32(); osmosis.Vec3.new(f.from.x + f.v.x * t, f.from.y + f.v.y * t, f.from.z + f.v.z * t - WEIGHT * t * t * 0.5) }
+fn Flight.far_speed(f: Flight, clock: f64) -> osmosis.Vec3 { let t = (clock - f.at).to_f32(); osmosis.Vec3.new(f.v.x, f.v.y, f.v.z - WEIGHT * t) }
 /// Which way, one long.
 priv fn headed(v: osmosis.Vec3) -> osmosis.Vec3 { v.scale(1.0 / std.num.max<f32>(std.f32.sqrt(v.dot(v)), 0.0001)) }
 
-/// An arrow on its way, and whom it is to hit.
+/// An arrow or bolt on its way: where it was let go from, who let it go, and where it was last swept to.
+/// It knows nobody it will hit: that is found on its way, first thing first.
 @derive(Copy)
-struct Shot { flight: Flight, whom: u64, told: bool, by: u64 = 0 }
+struct Shot { flight: Flight, whom: u64, told: bool, by: u64 = 0, side: u64 = 0, fight: u64 = 0, last: osmosis.Vec3 = osmosis.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+
+/// The closest meeting of two segments, `p`–`q` and `a`–`b`, in metres: how far along the first it is
+/// (0 to 1) and how far apart they come. For an arrow swept against a body, a shield or a trunk.
+priv fn seg_near(p: osmosis.Vec3, q: osmosis.Vec3, a: osmosis.Vec3, b: osmosis.Vec3) -> (f32, f32) {
+    let (ux, uy, uz) = (q.x - p.x, q.y - p.y, q.z - p.z)
+    let (vx, vy, vz) = (b.x - a.x, b.y - a.y, b.z - a.z)
+    let (wx, wy, wz) = (p.x - a.x, p.y - a.y, p.z - a.z)
+    let (aa, bb, cc) = (ux * ux + uy * uy + uz * uz, ux * vx + uy * vy + uz * vz, vx * vx + vy * vy + vz * vz)
+    let (dd, ee) = (ux * wx + uy * wy + uz * wz, vx * wx + vy * wy + vz * wz)
+    let den = aa * cc - bb * bb
+    let s0 = if den > 0.000001 { std.num.clamp<f32>((bb * ee - cc * dd) / den, 0.0, 1.0) } else { std.num.clamp<f32>(0.0 - dd / std.num.max<f32>(aa, 0.000001), 0.0, 1.0) }
+    let t = if cc > 0.000001 { std.num.clamp<f32>((ee + bb * s0) / cc, 0.0, 1.0) } else { 0.0 }
+    let s = if aa > 0.000001 && den <= 0.000001 { s0 } else if aa > 0.000001 { std.num.clamp<f32>((bb * t - dd) / aa, 0.0, 1.0) } else { 0.0 }
+    let (px, py, pz) = (p.x + ux * s - (a.x + vx * t), p.y + uy * s - (a.y + vy * t), p.z + uz * s - (a.z + vz * t))
+    (s, std.f32.sqrt(px * px + py * py + pz * pz))
+}
+/// How tall somebody stands, in metres over their feet: a wolf low, a troll high, a rider highest.
+fn body_top_m(f: Fighter) -> f32 {
+    match f.is.who {
+        .Beast(.Wolf) => 0.85, .Beast(.Troll) => 2.9, .Beast(_) => 1.75
+        _ => if f.rides() { 2.35 } else { 1.75 }
+    }
+}
+/// Whether somebody holds a shield toward a shot coming along `dx`, `dy`: a foot soldier with sword or
+/// spear, not in the middle of a blow of his own, facing the way the shot comes from.
+priv fn shield_held(f: Fighter, dx: f32, dy: f32) -> bool {
+    if f.is.who is .Beast(_) || f.rides() { return false }
+    if !(f.arms == .Sword || f.arms == .Spear) { return false }
+    if f.does is .At(.Cut | .Back | .Thrust | .Bash | .Jab | .Stab | .Push | .Chop | .Kick | .Over | .Shoot) || f.does is .Strikes { return false }
+    (0.0 - dx) * std.f32.cos(f.way) + (0.0 - dy) * std.f32.sin(f.way) > 0.2
+}
+/// The even pattern of aim over a volley, in metres to the side and up: the n-th archer has the n-th
+/// place in it, and it widens with distance and when shooting uphill. Fixed, not dice.
+priv fn spread_offset(n: u64, dist_m: f32, uphill_m: f32) -> (f32, f32) {
+    let grow = 0.03 + dist_m * 0.007 + std.num.max<f32>(uphill_m, 0.0) * 0.05
+    let a = fraction(n.to_f32() * 0.6180339887) * 2.0 - 1.0
+    let b = fraction((n.to_f32() + 1.0) * 0.7548776662) * 2.0 - 1.0
+    (a * grow, b * grow * 0.7)
+}
 /// An arrow that has struck: its head and which way it went in, over the ground or, with a `key`, within that one's trunk.
 @derive(Copy)
 struct Lodged { key: u64, head: osmosis.Vec3, way: osmosis.Vec3, at: f64 }
 
 /// Somebody lets go an arrow at another. A bow sends it high over those before it, a crossbow all but straight.
+/// Where the field decides, the aim is the target led by its present speed, with its place in the volley's
+/// even pattern added: who stands still in the open is hit, who runs across or turns is missed, and what
+/// misses flies on to whatever is behind.
 fn Field.shoots_at(mut s: Field, i: u64, k: u64, clock: f64) {
     s.sounds(.Bow, s.bodies[i].x, s.bodies[i].y)
     let far = s.off(i, k)
     let secs = s.takes_there(i, far)
+    let at = s.all[i]
+    let it = s.all[k]
+    if s.decides_for(at.is.fight) {
+        let (px, py) = (s.bodies[k].x + s.bodies[k].vx * secs, s.bodies[k].y + s.bodies[k].vy * secs)
+        let (dx, dy) = unit_of(px - s.bodies[i].x, py - s.bodies[i].y)
+        let foot_m = it.is.lift / 19.0 * BODY_LONG
+        let up = foot_m + body_top_m(it) * 0.62
+        let from = s.bow_of(i)
+        let (lat, up_off) = spread_offset(at.volley_no, far * TILE_M, up - from.z)
+        let (ax, ay) = (px + (0.0 - dy) * lat / TILE_M, py + dx * lat / TILE_M)
+        let aim = osmosis.Vec3.new(ax * TILE_M, ay * TILE_M, up + up_off)
+        s.arrows.push(Shot { flight: lobbed(from, aim, clock, secs), whom: 0u64, told: false, by: at.is.key, side: at.is.side, fight: at.is.fight, last: from })
+        return
+    }
     let (jx, jy) = (s.chance() * 0.9 - 0.45, s.chance() * 0.9 - 0.45)
-    // Of those who are to fall one is hit by it when it comes; where the field decides, so many arrows fly true.
-    let hits = s.all[k].doomed > 0.0 && !s.decides_for(s.all[k].is.fight) || s.chance() < 0.38
+    let hits = s.all[k].doomed > 0.0 || s.chance() < 0.35
     let (x, y) = (s.bodies[k].x + s.bodies[k].vx * secs + (if hits { 0.0 } else { jx }), s.bodies[k].y + s.bodies[k].vy * secs + (if hits { 0.0 } else { jy }))
     let up = s.all[k].foot() / 19.0 * BODY_LONG + (if hits { 1.15 } else { 0.0 })
-    s.arrows.push(Shot { flight: lobbed(s.bow_of(i), osmosis.Vec3.new(x * TILE_M, y * TILE_M, up), clock, secs), whom: if hits { s.all[k].is.key } else { 0u64 }, told: false, by: s.all[i].is.key })
+    let from = s.bow_of(i)
+    s.arrows.push(Shot { flight: lobbed(from, osmosis.Vec3.new(x * TILE_M, y * TILE_M, up), clock, secs), whom: if hits { it.is.key } else { 0u64 }, told: false, by: at.is.key, side: at.is.side, fight: at.is.fight, last: from })
 }
 /// An arrow at what is before them, where nobody is seen.
 fn Field.shoots_off(mut s: Field, i: u64, clock: f64) {
@@ -53,37 +113,161 @@ fn Field.shoots_off(mut s: Field, i: u64, clock: f64) {
     let far = std.num.max<f32>(me.is.gap, 1.5)
     let (jx, jy) = (s.chance() * 0.9 - 0.45, s.chance() * 0.9 - 0.45)
     let up = if s.chance() < 0.4 { 1.8 * s.chance() } else { 0.0 }
+    let from = s.bow_of(i)
     let to = osmosis.Vec3.new((s.bodies[i].x + me.is.dx * far + jx) * TILE_M, (s.bodies[i].y + me.is.dy * far + jy) * TILE_M, up)
-    s.arrows.push(Shot { flight: lobbed(s.bow_of(i), to, clock, s.takes_there(i, far)), whom: 0u64, told: false, by: s.all[i].is.key })
+    s.arrows.push(Shot { flight: lobbed(from, to, clock, s.takes_there(i, far)), whom: 0u64, told: false, by: me.is.key, side: me.is.side, fight: me.is.fight, last: from })
 }
-priv fn Field.takes_there(mut s: Field, i: u64, far: f32) -> f32 { let j = s.chance() * 0.10; if s.all[i].arms == .Crossbow { 0.10 + far * 0.055 + j * 0.3 } else { 0.40 + far * 0.115 + j } }
-priv fn Field.bow_of(s: Field, i: u64) -> osmosis.Vec3 {
+priv fn Field.takes_there(s: Field, i: u64, far: f32) -> f32 {
+    if s.decides_for(s.all[i].is.fight) {
+        return if s.all[i].arms == .Crossbow { 0.10 + far * 0.055 } else { 0.40 + far * 0.115 }
+    }
+    let j = 0.0f32
+    if s.all[i].arms == .Crossbow { 0.10 + far * 0.055 + j * 0.3 } else { 0.40 + far * 0.115 + j }
+}
+fn Field.bow_of(s: Field, i: u64) -> osmosis.Vec3 {
     let me = s.all[i]
     osmosis.Vec3.new(s.bodies[i].x * TILE_M + std.f32.cos(me.way) * 0.5, s.bodies[i].y * TILE_M + std.f32.sin(me.way) * 0.5, me.is.lift / 19.0 * BODY_LONG + 1.40)
 }
 
-/// Arrows come down.
+/// Arrows and bolts come down, or on: where the field decides, each step's flight is swept against
+/// bodies, held shields, a wall and its merlons, posts, houses and the ground, and the first thing on
+/// its way takes it. In an old report an arrow lands at its end on whom the rules have felled.
 fn Field.arrows_land(mut s: Field, clock: f64) {
     let hit = false
     for n in 0..s.arrows.len() {
         let a = s.arrows[n]
-        if a.told || !a.flight.there(clock) { continue }
+        if a.told { continue }
+        if !s.decides_for(a.fight) {
+            if !a.flight.there(clock) { continue }
+            s.arrows[n].told = true
+            let (at, v) = (a.flight.place(clock), a.flight.speed(clock))
+            let way = headed(v)
+            let .Some(i) = s.has(a.whom) else { s.strikes_ground(at, v, clock); continue }
+            let (dx, dy) = unit_of(v.x, v.y)
+            let beast = s.all[i].is.who is .Beast(_)
+            s.is_struck_by(i, a.by, dx, dy, .Arrow, false, clock)
+            hit = true
+            if beast { continue }
+            // A shield, a coat of iron: it springs off.
+            let iron = s.has(a.whom) is .Some(k) && (s.all[k].does is .At(.Block | .Parry) || s.all[k].is.who is .Soldier(.Swordsman | .Knight) && s.chance() < 0.55)
+            if iron { s.gore.glances(at, v, clock); s.sounds(.Iron, at.x / TILE_M, at.y / TILE_M, 0.8); continue }
+            let .Some(t) = s.trunk(a.whom, clock) else { continue }
+            // It goes in somewhere about the middle of them, from where it came.
+            let (side, up) = (s.chance() * 0.18 - 0.09, s.chance() * 0.34 - 0.10)
+            s.sticks(Lodged { key: a.whom, head: osmosis.Vec3.new(way.dot(t.ahead) * 0.02, side, up), way: osmosis.Vec3.new(way.dot(t.ahead), way.dot(t.right), way.dot(t.up)), at: clock })
+            continue
+        }
+        // Swept: from where it was last swept to where it is now, first thing on the way.
+        let now = a.flight.far_place(clock)
+        let (px, py, pz) = (a.last.x, a.last.y, a.last.z)
+        let (sx, sy) = (now.x - px, now.y - py)
+        let (best_t, kind, at, who_key) = (2.0f32, 0u64, now, 0u64)
+        let (udx, udy) = unit_of(sx, sy)
+        for j in 0..s.all.len() {
+            let o = s.all[j]
+            if o.is.key == a.by || o.is.side == a.side || o.is.fight != a.fight || o.over > 0.0 || o.down || o.is.led || o.is.key == 0u64 { continue }
+            let (bx, by) = (s.bodies[j].x * TILE_M, s.bodies[j].y * TILE_M)
+            if std.f32.abs((px + now.x) * 0.5 - bx) > 8.0 || std.f32.abs((py + now.y) * 0.5 - by) > 8.0 { continue }
+            let feet = o.is.lift / 19.0 * BODY_LONG
+            if shield_held(o, udx, udy) {
+                let (fx, fy) = (std.f32.cos(o.way), std.f32.sin(o.way))
+                let (cx, cy, cz) = ((s.bodies[j].x + fx * 0.08) * TILE_M, (s.bodies[j].y + fy * 0.08) * TILE_M, feet + 1.0)
+                let den = sx * fx + sy * fy
+                if den < 0.001 {
+                    let tt = ((cx - px) * fx + (cy - py) * fy) / den
+                    if tt >= 0.0 && tt <= 1.0 && tt < best_t {
+                        let (hx, hy, hz) = (px + sx * tt, py + sy * tt, pz + (now.z - pz) * tt)
+                        let lat = (hx - cx) * (0.0 - fy) + (hy - cy) * fx
+                        if std.f32.abs(lat) <= 0.50 && std.f32.abs(hz - cz) <= 0.48 {
+                            best_t = tt; kind = 2u64; at = osmosis.Vec3.new(hx, hy, hz); who_key = o.is.key
+                        }
+                    }
+                }
+            }
+            let axis_a = osmosis.Vec3.new(bx, by, feet)
+            let axis_b = osmosis.Vec3.new(bx, by, feet + body_top_m(o) * 0.94)
+            let (tt, dist) = seg_near(a.last, now, axis_a, axis_b)
+            if dist <= 0.17 && tt < best_t {
+                best_t = tt; kind = 1u64; who_key = o.is.key
+                at = osmosis.Vec3.new(px + sx * tt, py + sy * tt, pz + (now.z - pz) * tt)
+            }
+        }
+        if s.siege_at(a.fight) is .Some(k) {
+            let g = s.sieges[k].is
+            let (pa, po) = g.of(px / TILE_M, py / TILE_M)
+            let (qa, qo) = g.of(now.x / TILE_M, now.y / TILE_M)
+            if (po > 0.0 && qo < 0.0) || (po < 0.0 && qo > 0.0) {
+                let tt = po / (po - qo)
+                if tt >= 0.0 && tt <= 1.0 && tt < best_t {
+                    let (hx, hy, hz) = (px + sx * tt, py + sy * tt, pz + (now.z - pz) * tt)
+                    let walk_m = g.high() / POINTS_M
+                    let crest_m = g.crest() / POINTS_M
+                    let along_m = (pa + (qa - pa) * tt) * TILE_M
+                    if hz < walk_m { best_t = tt; kind = 3u64; at = osmosis.Vec3.new(hx, hy, hz); who_key = 0u64 }
+                    else if hz < crest_m && fraction(along_m) < 0.55 { best_t = tt; kind = 3u64; at = osmosis.Vec3.new(hx, hy, hz); who_key = 0u64 }
+                }
+            }
+        }
+        if s.around(a.fight) is .Some(b) {
+            for (postx, posty, thick) in s.blocks[b].1.posts {
+                let axis_a = osmosis.Vec3.new(postx * TILE_M, posty * TILE_M, 0.0)
+                let axis_b = osmosis.Vec3.new(postx * TILE_M, posty * TILE_M, 3.0)
+                let (tt, dist) = seg_near(a.last, now, axis_a, axis_b)
+                if dist <= thick * TILE_M * 0.5 + 0.05 && tt < best_t {
+                    best_t = tt; kind = 3u64; who_key = 0u64
+                    at = osmosis.Vec3.new(px + sx * tt, py + sy * tt, pz + (now.z - pz) * tt)
+                }
+            }
+            let seg_len = std.f32.sqrt(sx * sx + sy * sy + (now.z - pz) * (now.z - pz))
+            let samples = std.num.clamp<u64>((seg_len / 0.15).to_u64(), 1u64, 10u64)
+            for si in 1u64..=samples {
+                let tt = si.to_f32() / samples.to_f32()
+                if tt >= best_t { continue }
+                let (hx, hy, hz) = (px + sx * tt, py + sy * tt, pz + (now.z - pz) * tt)
+                if hz < 3.0 && s.blocks[b].1.at(std.f32.floor(hx / TILE_M + 0.5).to_i64(), std.f32.floor(hy / TILE_M + 0.5).to_i64()) {
+                    best_t = tt; kind = 3u64; who_key = 0u64; at = osmosis.Vec3.new(hx, hy, hz)
+                }
+            }
+        }
+        if now.z <= 0.0 && pz > 0.0 {
+            let tt = pz / (pz - now.z)
+            if tt >= 0.0 && tt <= 1.0 && tt < best_t {
+                best_t = tt; kind = 3u64; who_key = 0u64
+                at = osmosis.Vec3.new(px + sx * tt, py + sy * tt, 0.0)
+            }
+        }
+        if kind == 0u64 {
+            s.arrows[n].last = now
+            if clock - a.flight.at > 6.0 { s.arrows[n].told = true }
+            continue
+        }
         s.arrows[n].told = true
-        let (at, v) = (a.flight.place(clock), a.flight.speed(clock))
-        let way = headed(v)
-        let .Some(i) = s.has(a.whom) else { s.strikes_ground(at, v, clock); continue }
-        let (dx, dy) = unit_of(v.x, v.y)
-        let beast = s.all[i].is.who is .Beast(_)
-        s.is_struck_by(i, a.by, dx, dy, .Arrow, false, clock)
-        hit = true
-        if beast { continue }
-        // A shield, a coat of iron: it springs off.
-        let iron = s.has(a.whom) is .Some(k) && (s.all[k].does is .At(.Block | .Parry) || s.all[k].is.who is .Soldier(.Swordsman | .Knight) && s.chance() < 0.55)
-        if iron { s.gore.glances(at, v, clock); s.sounds(.Iron, at.x / TILE_M, at.y / TILE_M, 0.8); continue }
-        let .Some(t) = s.trunk(a.whom, clock) else { continue }
-        // It goes in somewhere about the middle of them, from where it came.
-        let (side, up) = (s.chance() * 0.18 - 0.09, s.chance() * 0.34 - 0.10)
-        s.sticks(Lodged { key: a.whom, head: osmosis.Vec3.new(way.dot(t.ahead) * 0.02, side, up), way: osmosis.Vec3.new(way.dot(t.ahead), way.dot(t.right), way.dot(t.up)), at: clock })
+        let vel = a.flight.far_speed(clock)
+        let way = headed(vel)
+        if kind == 1u64 {
+            let .Some(j) = s.has(who_key) else { continue }
+            let (dx, dy) = unit_of(vel.x, vel.y)
+            let edge: Bite = if s.has(a.by) is .Some(u) && s.all[u].arms == .Crossbow { .Bolt } else { .Arrow }
+            let beast = s.all[j].is.who is .Beast(_)
+            let feet = s.all[j].is.lift / 19.0 * BODY_LONG
+            s.is_struck_by(j, a.by, dx, dy, edge, false, clock)
+            hit = true
+            if !beast {
+                if s.trunk(who_key, clock) is .Some(t) {
+                    let up = std.num.clamp<f32>((at.z - feet - 1.0) * 0.2, 0.0 - 0.1, 0.25)
+                    s.sticks(Lodged { key: who_key, head: osmosis.Vec3.new(way.dot(t.ahead) * 0.02, 0.0, up), way: osmosis.Vec3.new(way.dot(t.ahead), way.dot(t.right), way.dot(t.up)), at: clock })
+                }
+            }
+            continue
+        }
+        if kind == 2u64 {
+            s.gore.glances(at, vel, clock)
+            s.sounds(.Iron, at.x / TILE_M, at.y / TILE_M, 0.8)
+            continue
+        }
+        if at.z > 0.4 { s.gore.sparks(at.x / TILE_M, at.y / TILE_M, at.z, vel.x * 0.03, vel.y * 0.03); s.sounds(.Iron, at.x / TILE_M, at.y / TILE_M, 0.8) }
+        else { s.gore.dusts(at.x / TILE_M, at.y / TILE_M, 4.5, clock); s.sounds(.Lands, at.x / TILE_M, at.y / TILE_M) }
+        s.sticks(Lodged { key: 0u64, head: at.plus(way, GOES_IN * 0.5), way, at: clock })
     }
     s.arrows.retain { a => !a.told }
     if hit { s.buries() }
@@ -176,7 +360,7 @@ priv const TILE_POINTS: f32 = 33.94
 
 /// All that flies and all that stuck.
 fn Field.put_missiles(s: Field, mut live: life.Live, f: Frame, ground: Surface, clock: f64) {
-    for a in s.arrows { put_shaft(mut live, f, ground, a.flight.place(clock), headed(a.flight.speed(clock)), 2.4, 1.0, clock) }
+    for a in s.arrows { put_shaft(mut live, f, ground, a.flight.far_place(clock), headed(a.flight.far_speed(clock)), 2.4, 1.0, clock) }
     for l in s.lodged {
         let old = (clock - l.at).to_f32()
         let on = std.num.clamp<f32>((STICKS.to_f32() - old) / 4.0, 0.0, 1.0)

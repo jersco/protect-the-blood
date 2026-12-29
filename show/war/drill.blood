@@ -186,19 +186,33 @@ priv fn far2(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
 /// How far bows shoot, in tiles: from the ground as the rules count for standing companies, from a wall
 /// farther, as they count for those up there.
 fn bow_range_of(f: Fighter) -> f32 { if f.is.lift > 8.0 { 9.0 } else { 6.0 } }
-/// Whether an arrow from `i` to `k` goes over nobody of their own who fights by hand between them.
+/// Whether `k` is within `i`'s full range, by the square count of the tiles, a third farther from high ground.
+fn Field.bow_in_range(s: Field, i: u64, k: u64) -> bool {
+    let (me, it) = (s.all[i], s.all[k])
+    let diff_m = (me.is.lift - it.is.lift) / 19.0 * BODY_LONG
+    let range = if diff_m >= 2.5 { bow_range_of(me) * realm.rules.FROM_ABOVE.to_f32() / 100.0 } else { bow_range_of(me) }
+    let cheb = std.num.max<f32>(std.f32.abs(s.bodies[k].x - s.bodies[i].x), std.f32.abs(s.bodies[k].y - s.bodies[i].y))
+    cheb <= range
+}
+/// Whether a shot from `i` to `k` goes over nobody of their own who fights by hand between them: a friend
+/// in the line of it, with the shot still below his head there, waits for the volley rather than be hit.
 fn Field.bow_clear(s: Field, i: u64, k: u64) -> bool {
-    let (x, y, tx, ty) = (s.bodies[i].x, s.bodies[i].y, s.bodies[k].x, s.bodies[k].y)
-    let (dx, dy) = (tx - x, ty - y)
+    let bow = s.bow_of(i)
+    let it = s.all[k]
+    let (tx, ty, tz) = (s.bodies[k].x * TILE_M, s.bodies[k].y * TILE_M, it.is.lift / 19.0 * BODY_LONG + body_top_m(it) * 0.62)
+    let (dx, dy) = (tx - bow.x, ty - bow.y)
     let len2 = dx * dx + dy * dy
     if len2 < 0.01 { return true }
+    let cross = s.all[i].arms == .Crossbow
     for j in 0..s.all.len() {
         let o = s.all[j]
         if j == i || j == k || o.is.side != s.all[i].is.side || o.is.fight != s.all[i].is.fight || o.over > 0.0 || !o.closes() { continue }
-        let t = std.num.clamp<f32>(((s.bodies[j].x - x) * dx + (s.bodies[j].y - y) * dy) / len2, 0.0, 1.0)
-        if t < 0.08 || t > 0.95 { continue }
-        let (px, py) = (x + dx * t - s.bodies[j].x, y + dy * t - s.bodies[j].y)
-        if px * px + py * py < 0.15 { return false }
+        let t = std.num.clamp<f32>(((s.bodies[j].x * TILE_M - bow.x) * dx + (s.bodies[j].y * TILE_M - bow.y) * dy) / len2, 0.0, 1.0)
+        if t < 0.04 || t > 0.92 { continue }
+        let (px, py) = (bow.x + dx * t - s.bodies[j].x * TILE_M, bow.y + dy * t - s.bodies[j].y * TILE_M)
+        if px * px + py * py > 0.36 { continue }
+        let h_at = bow.z + (tz - bow.z) * t + (if cross { 0.05 } else { 0.85 }) * std.f32.sin(t * 3.14159)
+        if h_at < o.is.lift / 19.0 * BODY_LONG + body_top_m(o) { return false }
     }
     true
 }
@@ -343,6 +357,26 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
         let (ndx, ndy) = drill_turned(c.dx, c.dy, gofx, gofy, TURNS * secs)
         s.companies[ci].dx = ndx
         s.companies[ci].dy = ndy
+        // Bows shoot together, in volleys at their fixed time between shots, from their full range and
+        // over nobody of their own: every bow that can loose at the moment looses, in file order.
+        if clock >= c.volley_at && drill != .Broken && drill != .Reform {
+            let (n, archers) = (0u64, false)
+            for idx in members {
+                let me = s.all[idx]
+                if !me.shoots() || me.does is .At(_) | .Strikes || clock < me.next { continue }
+                let .Some(k) = s.has(me.foe) else { continue }
+                if me.is.lift <= 8.0 && s.off(idx, k) < 2.0 { continue }
+                if !s.bow_in_range(idx, k) || !s.bow_clear(idx, k) { continue }
+                s.all[idx].volley_no = n
+                s.strikes(idx, clock)
+                n += 1u64
+                if me.arms == .Bow { archers = true }
+            }
+            let period = if n == 0u64 { 0.4f32 }
+                else if archers { realm.rules.Unit.Archer.between().to_f32() / 10.0 }
+                else { realm.rules.Unit.Crossbowman.between().to_f32() / 10.0 }
+            s.companies[ci].volley_at = clock + period.to_f64()
+        }
     }
 }
 /// How many of a company stand.
@@ -380,7 +414,7 @@ fn Field.drilled_thinks(mut s: Field, i: u64, clock: f64) {
     let me = s.all[i]
     let .Some(ci) = s.my_company(i) else { return }
     let c = s.companies[ci]
-    s.all[i].thinks = clock + (if me.closes() { 0.30 + s.chance().to_f64() * 0.25 } else { 0.5 + s.chance().to_f64() * 0.4 })
+    s.all[i].thinks = clock + (if me.closes() { 0.30 + ((i * 37u64) % 10u64).to_f64() * 0.025 } else { 0.5 + ((i * 53u64) % 10u64).to_f64() * 0.04 })
     s.all[i].via = .None
     s.all[i].heads = .None
     let (x, y) = (s.bodies[i].x, s.bodies[i].y)
@@ -391,7 +425,8 @@ fn Field.drilled_thinks(mut s: Field, i: u64, clock: f64) {
         }
         _ => .None
     }
-    let on_wall = me.is.lift > 8.0 && storm_piece is .Some((_, _, k)) && s.sieges[k].is.fight == me.is.fight
+    let wall_k: Option<u64> = if me.is.lift > 8.0 { s.siege_at(me.is.fight) } else { .None }
+    let on_wall = wall_k is .Some(_)
     let best = 0u64
     let least = 1.0e8f32
     for k in 0..s.all.len() {
@@ -416,11 +451,18 @@ fn Field.drilled_thinks(mut s: Field, i: u64, clock: f64) {
             } else if match c.bidding { .Storm { tx, ty } => far2(s.bodies[k].x, s.bodies[k].y, tx.to_f32(), ty.to_f32()) < 4.0, _ => false } || o.stair > 0u64 { tier = 2u64 }
             score += tier.to_f32() * 100.0
         } else if on_wall {
-            // Defenders: engines and ladders before men, then whoever is closest under the wall.
-            let engine = o.stair > 0u64 || match o.is.who { .Soldier(.Ram | .SiegeTower | .Ladderman) => true, _ => false }
-            // `o.stair` in the second clause above is a soldier's; the match is what matters.
-            score += (if engine { 0.0f32 } else { 100.0 }) + far * 0.2
+            // Defenders on the wall: for bows, rams and ladders and whoever is at the wall below first;
+            // for hands, whoever is up here with them first, then whoever climbs.
+            let engine = o.stair > 0u64 || o.up is .Climbs(_, _) || match o.is.who { .Soldier(.Ram | .SiegeTower | .Ladderman) => true, _ => false }
+            let near_below = if wall_k is .Some(k) { s.sieges[k].is.of(s.bodies[k].x, s.bodies[k].y).1 < 3.0 } else { false }
+            let tier: u64 = if me.shoots() {
+                if engine { 0u64 } else if o.is.lift <= 8.0 && near_below { 1u64 } else if o.is.lift > 8.0 { 2u64 } else { 3u64 }
+            } else if o.is.lift > 8.0 { 0u64 } else if engine { 1u64 } else { 2u64 }
+            score += tier.to_f32() * 100.0 + far * 0.2
         } else if !(c.bidding is .Fight { .. }) && far > 14.0 { skip = true }
+        // Ranged men take enemy ranged men first, after any order they were given.
+        if me.shoots() && o.shoots() && !(c.bidding is .Storm { .. }) { score -= 60.0 }
+        else if me.shoots() && o.shoots() { score -= 20.0 }
         if skip { continue }
         // Before his place: how far to the side of the anchor this foe stands, against his own place there.
         let lateral = (s.bodies[k].x - c.ax) * (0.0 - c.dy) + (s.bodies[k].y - c.ay) * c.dx
@@ -461,7 +503,7 @@ fn Field.beast_line_thinks(mut s: Field, i: u64, clock: f64) -> bool {
     }
     let .Some(ci) = line else { return false }
     let c = s.companies[ci]
-    s.all[i].thinks = clock + 0.30 + s.chance().to_f64() * 0.25
+    s.all[i].thinks = clock + 0.30 + ((i * 41u64) % 10u64).to_f64() * 0.025
     s.all[i].via = .None
     let lateral = (s.bodies[i].x - c.ax) * (0.0 - c.dy) + (s.bodies[i].y - c.ay) * c.dx
     let best = 0u64
@@ -511,11 +553,8 @@ fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
         }
         if me.casts() { return s.bound(i, sx, sy, 0.0, me.pace()) }
         if me.shoots() {
+            // Bows shoot in the company's volleys (drills_go), from their full range, over the line.
             if busy { return (0.0, 0.0) }
-            if foe is .Some(k) && far <= bow_range_of(me) && s.bow_clear(i, k) && clock >= me.next {
-                s.strikes(i, clock)
-                return (0.0, 0.0)
-            }
             let (tx, ty) = if me.is.lift > 8.0 { (me.is.post_x, me.is.post_y) } else { (sx, sy) }
             return s.bound(i, tx, ty, 0.0, me.pace())
         }

@@ -123,7 +123,7 @@ priv struct Stood { at: (u64, u64), looks: (f32, f32), right: f32, left: f32 }
 priv const BETWEEN: f32 = 12.0
 
 /// Those of a town's companies that stand, where they stand.
-pub fn companies(mut all: Vec<Standing>, mut posted: Vec<Posted>, files: Files, l: realm.rules.Land, w: realm.rules.World, i: u64, t: realm.rules.Town, rings: Vec<(u64, u64, u64)>, walls: Vec<(u64, u64)>, drill: Vec<(u64, u64)>, seen: Vec<u8>, f: Frame) {
+pub fn companies(mut all: Vec<Standing>, mut posted: Vec<Posted>, files: Files, l: realm.rules.Land, w: realm.rules.World, i: u64, t: realm.rules.Town, rings: Vec<(u64, u64, u64)>, walls: Vec<(u64, u64)>, drill: Vec<(u64, u64)>, kinds: Vec<(u64, (u64, u64))>, seen: Vec<u8>, f: Frame) {
     // Nobody stands guard in the ground about the fire.
     let walls = walls.clone()
     for at in t.yard().tiles() { walls.push(at) }
@@ -178,7 +178,7 @@ pub fn companies(mut all: Vec<Standing>, mut posted: Vec<Posted>, files: Files, 
         // At home they are drawn up on open ground before the barracks, company beside company.
         if g.tx == t.tx && g.ty == t.ty {
             if i != w.me && unseen(seen, t.ty * l.size + t.tx) { continue }
-            let at = if home < drill.len() { drill[home] } else { parade(l, t, walls) }
+            let at = kind_ground(kinds.clone(), g) ?? (if home < drill.len() { drill[home] } else { parade(l, t, walls) })
             home += 1u64
             for k in 0..9u64 { walls.push((at.0 + k % 3u64 - 1u64, at.1 + k / 3u64 - 1u64)) }
             let grown: Vec<Snag> = []
@@ -234,11 +234,11 @@ struct Stays {
 }
 
 /// Where the gothic things of a town are, and where its first companies drill, one beside the other.
-struct Grounds { by: u64 = 0, gloom: Vec<(u64, u64, u64)> = [], drill: Vec<(u64, u64)> = [] }
+struct Grounds { by: u64 = 0, gloom: Vec<(u64, u64, u64)> = [], drill: Vec<(u64, u64)> = [], kinds: Vec<(u64, (u64, u64))> = [] }
 const DRILLS: u64 = 4u64
 
 /// Finds those places of a town anew when it has built, taken land or laid wall since.
-fn Stays.furnish(mut s: Stays, w: realm.rules.World, l: realm.rules.Land, town: u64, walls: Vec<(u64, u64)>) {
+fn Stays.furnish(mut s: Stays, w: realm.rules.World, l: realm.rules.Land, town: u64, walls: Vec<(u64, u64)>, streets: Vec<u8>) {
     while s.grounds.len() <= town { s.grounds.push(Grounds {}) }
     let t = w.towns[town]
     let by = realm.rules.mix(l.seed, t.ring() * 64u64 + t.wall, t.pieces.len() * 1024u64 + w.shrines.len())
@@ -248,18 +248,28 @@ fn Stays.furnish(mut s: Stays, w: realm.rules.World, l: realm.rules.Land, town: 
     // Nobody drills in the ground about the fire.
     let taken = walls.clone()
     for at in t.yard().tiles() { taken.push(at) }
-    s.grounds[town] = Grounds { by, gloom: town_gloom(w, l, town), drill: [] }
+    s.grounds[town] = Grounds { by, gloom: town_gloom(w, l, town), drill: [], kinds: [] }
     for _ in 0..DRILLS {
         let at = parade(l, t, taken)
         for k in 0..9u64 { taken.push((at.0 + k % 3u64 - 1u64, at.1 + k / 3u64 - 1u64)) }
         s.grounds[town].drill.push(at)
     }
+    // One gathering ground for each kind that is made in a company, before the door of its house, beside the drill grounds.
+    for unit in realm.rules.units() {
+        if unit.built() || unit == .Scout || unit == .Villager { continue }
+        let lot: Option<realm.rules.Lot> = .None
+        for b in t.buildings { if b.ready == 0u64 && b.kind == unit.trained_at() { lot = .Some(b.lot()); break } }
+        let .Some(house) = lot else { continue }
+        let at = parade_at(l, t, taken.clone(), house, streets.clone())
+        for k in 0..9u64 { taken.push((at.0 + k % 3u64 - 1u64, at.1 + k / 3u64 - 1u64)) }
+        s.grounds[town].kinds.push((unit.index(), at))
+    }
 }
 
 /// Puts together anew what is carved on the land when a town has changed since.
-fn Stays.carve(mut s: Stays, w: realm.rules.World, l: realm.rules.Land, f: Frame, walls: Vec<(u64, u64)>) {
+fn Stays.carve(mut s: Stays, w: realm.rules.World, l: realm.rules.Land, f: Frame, walls: Vec<(u64, u64)>, streets: Vec<u8>) {
     let by = 1u64
-    for i in 0..w.towns.len() { s.furnish(w, l, i, walls); by = realm.rules.mix(by, s.grounds[i].by, i) }
+    for i in 0..w.towns.len() { s.furnish(w, l, i, walls, streets.clone()); by = realm.rules.mix(by, s.grounds[i].by, i) }
     if s.carved_by == by { return }
     s.relics.of(l, f)
     s.carved = carved(l, w, s.relics, s.grounds)
@@ -432,7 +442,6 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
     let walls: Vec<(u64, u64)> = if walls_key != 0u64 && old.stays.keep.walls_stamp == walls_key { old.stays.keep.walls.clone() } else { w.walls() }
     old.stays.keep.walls = walls.clone()
     old.stays.keep.walls_stamp = walls_key
-    old.stays.carve(w, l, f, walls)
     let ways_off = off_limits(l, w, walls)
     let files = files_of(l, w, show.files, show.speed)
     let fresh: Vec<realm.rules.Unit> = [m.unit for m in files.men if m.fresh && m.town == w.me && !m.unit.built()]
@@ -441,6 +450,7 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
     under.surface.span(w)
     // The streets first, since no tree stands in one.
     old.ways.ready(l, w, ways_off, seen)
+    old.stays.carve(w, l, f, walls, old.ways.ground.clone())
     // What each part depends on, in one stamp each (keeping.blood); the patches are hashed once and handed round.
     let fog_stamp = fog.stamp
     let patches_stamp = stamp_of(4242u64)
@@ -541,7 +551,8 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
             if kind == 0u64 { keep.towns[i].buildings = make_buildings(w, i, grown, f, show.piece); keep.towns[i].buildings.stamp = b_stamps[i] }
             else if kind == 1u64 {
                 let drill = if i < old.stays.grounds.len() { old.stays.grounds[i].drill.clone() } else { [] }
-                let (part, posted) = make_wallco(l, w, i, grown, seen, f, files, rings.clone(), ways_off.clone(), drill, w.stairs_of(l, i))
+                let kinds = if i < old.stays.grounds.len() { old.stays.grounds[i].kinds.clone() } else { [] }
+                let (part, posted) = make_wallco(l, w, i, grown, seen, f, files, rings.clone(), ways_off.clone(), drill, kinds, w.stairs_of(l, i))
                 keep.towns[i].wallco = part
                 keep.towns[i].wallco.stamp = wallco_stamps[i]
                 keep.towns[i].posted = posted

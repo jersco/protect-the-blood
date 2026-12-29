@@ -1,0 +1,148 @@
+/// Passage and hiding: no way through buildings, standing walls or, for engines, trees; a hidden company is out of
+/// another king's sight until discovered; the first blow out of hiding counts once.
+namespace realm.rules.rules_tests
+
+/// An open tile near `at` that this town's foot may stand on, searching square by square.
+priv fn passage_open_near(w: realm.rules.World, l: realm.rules.Land, town: u64, at: (u64, u64), far: u64) -> Option<(u64, u64)> {
+    for d in 0..=far {
+        for dy in (0i64 - d.to_i64())..=d.to_i64() {
+            for dx in (0i64 - d.to_i64())..=d.to_i64() {
+                if realm.rules.steps_apart(at.0, at.1, (at.0.to_i64() + dx).to_u64(), (at.1.to_i64() + dy).to_u64()) != d { continue }
+                let (x, y) = (at.0.to_i64() + dx, at.1.to_i64() + dy)
+                if x < 1i64 || y < 1i64 || x + 1i64 >= l.size.to_i64() || y + 1i64 >= l.size.to_i64() { continue }
+                if w.passage_standable(l, town, .Foot, x.to_u64(), y.to_u64()) { return .Some((x.to_u64(), y.to_u64())) }
+            }
+        }
+    }
+    .None
+}
+
+/// A tile in woods well away from the first town's hall, on this seed.
+priv fn passage_woods(w: realm.rules.World, l: realm.rules.Land) -> Option<(u64, u64)> {
+    for ty in 2u64..(l.size - 2u64) {
+        for tx in 2u64..(l.size - 2u64) {
+            if realm.rules.steps_apart(tx, ty, w.towns[0u64].tx, w.towns[0u64].ty) <= 20u64 { continue }
+            if w.in_woods(l, tx, ty) { return .Some((tx, ty)) }
+        }
+    }
+    .None
+}
+
+/// Whether a way (next tile last) steps diagonally past a tile of `walls`, cutting its corner.
+priv fn passage_cuts_corner(l: realm.rules.Land, walls: Vec<(u64, u64)>, way: Vec<u64>) -> bool {
+    for k in 1..way.len() {
+        let (a, b) = (way[k - 1u64], way[k])
+        let (ax, ay, bx, by) = (a % l.size, a / l.size, b % l.size, b / l.size)
+        if ax != bx && ay != by && (realm.rules.among(walls, (ax, by)) || realm.rules.among(walls, (bx, ay))) { return true }
+    }
+    false
+}
+
+test "no way of foot, rider or engine crosses a building, a standing wall or, for engines, trees" {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    let t0 = w.towns[0u64]
+    // A house and a market inside the first town, its bought wall standing whole.
+    let .Some((hx, hy)) = w.free_plot(l, 0u64, .House) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .House, tx: hx, ty: hy })
+    let .Some((mx, my)) = w.free_plot(l, 0u64, .Market) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .Market, tx: mx, ty: my })
+    w.towns[0u64].wall = 1u64
+    let ring = w.towns[0u64].ring()
+    let .Some(outside) = passage_open_near(w, l, 1u64, (t0.tx, t0.ty - ring - 4u64), 6u64) else { assert false; return }
+    let door = realm.rules.door(l, w.walls(), t0.hall())
+    // A foe gets in neither through the shut gate nor over the standing wall, on foot, mounted or with engines.
+    for mover in [realm.rules.Mover.Foot, realm.rules.Mover.Rider, realm.rules.Mover.Engine] {
+        assert w.tiles_for(l, .Some(1u64), mover, .None, outside, door) is .None
+        assert w.tiles_for(l, .Some(1u64), mover, .None, outside, (t0.tx, t0.ty)) is .None
+    }
+    // Its own people use the gate.
+    assert w.tiles_for(l, .Some(0u64), .Foot, .None, outside, door) is .Some(_)
+    // A market may be crossed by friend and foe alike.
+    assert w.passage_standable(l, 1u64, .Foot, mx, my) && w.passage_standable(l, 0u64, .Foot, mx, my)
+    w.towns[0u64].wall = 0u64
+    // Once the wall is down in the tally, ways go round the house, and engines round every living tree, cutting no
+    // corner of either, from west of the town to east of it.
+    let .Some(west) = passage_open_near(w, l, 1u64, (t0.tx - ring - 5u64, t0.ty), 8u64) else { assert false; return }
+    let .Some(east) = passage_open_near(w, l, 1u64, (t0.tx + ring + 5u64, t0.ty), 8u64) else { assert false; return }
+    let house = realm.rules.Kind.House.lot(hx, hy)
+    for mover in [realm.rules.Mover.Foot, realm.rules.Mover.Rider, realm.rules.Mover.Engine] {
+        let .Some(way) = w.tiles_for(l, .Some(1u64), mover, .None, west, east) else { assert false; return }
+        assert way.len() > 0u64
+        for tile in way {
+            let (tx, ty) = (tile % l.size, tile / l.size)
+            assert !house.holds(tx, ty)
+            if mover == .Engine { assert !w.wooded(l, tx, ty) }
+        }
+        assert !passage_cuts_corner(l, w.passage_walls(l, .Some(1u64), mover, .None), way)
+    }
+    // An engine cannot end on a living tree; foot can walk onto it.
+    let tree = [it for it in l.items if it.what == .Tree && w.wooded(l, it.tx, it.ty)]
+    assert tree.len() > 0u64
+    let (tx, ty) = (tree[0u64].tx, tree[0u64].ty)
+    let .Some(beside) = passage_open_near(w, l, 0u64, (tx, ty), 2u64) else { assert false; return }
+    assert w.tiles_for(l, .Some(0u64), .Engine, .None, beside, (tx, ty)) is .None
+    assert w.tiles_for(l, .Some(0u64), .Foot, .None, beside, (tx, ty)) is .Some(_)
+}
+
+test "a hidden company is absent from the other king's view and there again once discovered" {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    let .Some((wx, wy)) = passage_woods(w, l) else { assert false; return }
+    w.towns[1u64].groups.push(realm.rules.Group { id: 9001u64, troops: realm.rules.Troops { spearmen: 5u64 }, tx: wx, ty: wy, goal: .Tile(wx, wy) })
+    let .Some((ox, oy)) = passage_open_near(w, l, 0u64, (wx + 4u64, wy), 3u64) else { assert false; return }
+    w.towns[0u64].groups.push(realm.rules.Group { id: 9002u64, troops: realm.rules.Troops { spearmen: 3u64 }, tx: ox, ty: oy, goal: .Tile(ox, oy) })
+    // Within ordinary sight, beyond discovery: the other king's copy has no such company, its own copy keeps it.
+    let seen0 = w.seen_by(l, 0u64)
+    assert w.in_sight(0u64, wx, wy)
+    assert ![g.id for g in seen0.towns[1u64].groups].contains(9001u64)
+    assert [g.id for g in w.seen_by(l, 1u64).towns[1u64].groups].contains(9001u64)
+    // One of theirs within three tiles discovers it.
+    let .Some((nx, ny)) = passage_open_near(w, l, 0u64, (wx + 2u64, wy), 2u64) else { assert false; return }
+    let .Some(oi) = w.group_at(0u64, 9002u64) else { assert false; return }
+    w.towns[0u64].groups[oi].tx = nx
+    w.towns[0u64].groups[oi].ty = ny
+    assert [g.id for g in w.seen_by(l, 0u64).towns[1u64].groups].contains(9001u64)
+    // Back at four tiles a foot company no longer sees it, but a rider does at five.
+    w.towns[0u64].groups[oi].tx = ox
+    w.towns[0u64].groups[oi].ty = oy
+    w.towns[0u64].groups.push(realm.rules.Group { id: 9003u64, troops: realm.rules.Troops { riders: 1u64 }, tx: ox, ty: oy, goal: .Tile(ox, oy) })
+    assert [g.id for g in w.seen_by(l, 0u64).towns[1u64].groups].contains(9001u64)
+    // Walking in woods it is seen from six tiles, and no farther.
+    let .Some(hi) = w.group_at(1u64, 9001u64) else { assert false; return }
+    w.towns[1u64].groups[hi].way = [wy * l.size + wx + 1u64]
+    w.towns[1u64].groups[hi].next = w.now + 100u64
+    w.towns[0u64].groups = [g.clone() for g in w.towns[0u64].groups if g.id != 9003u64]
+    assert [g.id for g in w.seen_by(l, 0u64).towns[1u64].groups].contains(9001u64)
+    let .Some((fx, fy)) = passage_open_near(w, l, 0u64, (wx + 7u64, wy), 3u64) else { assert false; return }
+    let .Some(oi) = w.group_at(0u64, 9002u64) else { assert false; return }
+    w.towns[0u64].groups[oi].tx = fx
+    w.towns[0u64].groups[oi].ty = fy
+    assert ![g.id for g in w.seen_by(l, 0u64).towns[1u64].groups].contains(9001u64)
+}
+
+test "the ambush bonus counts once, and the surprised do not charge first" {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    let .Some((wx, wy)) = passage_woods(w, l) else { assert false; return }
+    w.towns[1u64].groups.push(realm.rules.Group { id: 9101u64, troops: realm.rules.Troops { spearmen: 20u64 }, tx: wx, ty: wy, goal: .Tile(wx, wy) })
+    let .Some((nx, ny)) = passage_open_near(w, l, 0u64, (wx + 1u64, wy), 2u64) else { assert false; return }
+    w.towns[0u64].groups.push(realm.rules.Group { id: 9102u64, troops: realm.rules.Troops { spearmen: 20u64 }, tx: nx, ty: ny, goal: .Town(1u64) })
+    w.meet(l, 0u64, 9102u64)
+    let battle = [k for k in 0..w.battles.len() if w.battles[k].ambush is .Some(_)]
+    assert battle.len() == 1u64
+    let k = battle[0u64]
+    // The hidden side attacks; the other is told soldiers came out of the woods.
+    assert w.battles[k].attacker == 1u64 && w.battles[k].defender == 0u64
+    assert [n.what for n in w.news if n.what is .FromWoods(_, _)].len() > 0u64
+    let id = w.battles[k].id
+    w.advance(l, w.now + realm.rules.ROUND + 1u64)
+    let .Some(k) = w.battle_at(id) else { assert false; return }
+    assert w.battles[k].ambush_done && w.battles[k].rounds.len() >= 1u64
+    w.advance(l, w.now + realm.rules.ROUND + 1u64)
+    let .Some(k) = w.battle_at(id) else { assert false; return }
+    assert w.battles[k].ambush_done
+}

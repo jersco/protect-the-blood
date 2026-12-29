@@ -65,8 +65,40 @@ priv const FIELD_STEP: f64 = 0.034
 /// A fight in the field that is not a battle's: its number has this high bit, and never collides with one.
 priv const FIELD_FIGHT: u64 = 0x4000_0000_0000_0000u64
 
-/// One company's side in the field: its town and two, apart from the beasts' side of one.
-fn field_side(town: u64) -> u64 { town + 2u64 }
+/// The side a company fights on in the field: two against a horde, and of two towns the lower is side one and the
+/// higher side two. Side one also holds beasts, side two a town's own companies and townsfolk.
+fn company_side(w: rules.World, town: u64, g: rules.Group) -> u64 {
+    match g.goal {
+        .Horde(id) => if w.horde_at(id) is .Some(_) { return 2u64 },
+        .Group(t2, _) | .Town(t2) | .Raze(t2, _, _) => if t2 != town && t2 < w.towns.len() { return if town < t2 { 1u64 } else { 2u64 } },
+        _ => {}
+    }
+    for k in 0..w.hordes.len() {
+        let h = w.hordes[k]
+        if h.town != town || h.many == 0u64 || h.mood == .Goes { continue }
+        if rules.steps_apart(g.tx, g.ty, h.tx, h.ty) <= 12u64 && (h.afield || w.stands_to(k, g)) { return 2u64 }
+    }
+    let .Some(i) = w.group_at(town, g.id) else { return 1u64 }
+    let best: Option<u64> = .None
+    let least = 13u64
+    for o in 0..w.towns.len() {
+        if o == town { continue }
+        for j in 0..w.towns[o].groups.len() {
+            let og = w.towns[o].groups[j]
+            if og.beaten || og.troops.total() == 0u64 { continue }
+            let far = rules.steps_apart(g.tx, g.ty, og.tx, og.ty)
+            if far <= least && far <= 12u64 && w.quarrel(town, i, o, j) { least = far; best = .Some(o) }
+        }
+    }
+    match best { .Some(o) => if town < o { 1u64 } else { 2u64 }, .None => 1u64 }
+}
+
+/// Which side the company `id` of `town` fights on now.
+fn App.side_of(s: App, town: u64, id: u64) -> u64 {
+    let w = s.world()
+    let .Some(i) = w.group_at(town, id) else { return 1u64 }
+    company_side(w, town, w.towns[town].groups[i])
+}
 fn horde_fight(id: u64) -> u64 { FIELD_FIGHT | 1u64 | (id << 1u64) }
 fn pair_fight(ta: u64, ia: u64, tb: u64, ib: u64) -> u64 {
     let (a, b) = ((ta << 40u64) | ia, (tb << 40u64) | ib)
@@ -285,12 +317,13 @@ fn App.bidding_for(s: App, town: u64, g: rules.Group) -> (show.Bidding, show.Sta
         let n = std.f32.sqrt(ax * ax + ay * ay)
         if n > 0.01 { fx = ax / n; fy = ay / n }
     }
+    let own = company_side(w, town, g)
     let bid: show.Bidding = match g.goal {
         .Home => { let t = w.towns[town]; show.Bidding.Go { x: t.tx.to_f32(), y: t.ty.to_f32() } }
         .Tile(x, y) => show.Bidding.Hold { x: x.to_f32(), y: y.to_f32(), dx: fx, dy: fy }
         .Wall(x, y) => show.Bidding.Hold { x: x.to_f32(), y: y.to_f32(), dx: fx, dy: fy }
         .Shrine(k) => if k < w.shrines.len() { show.Bidding.Go { x: w.shrines[k].tx.to_f32(), y: w.shrines[k].ty.to_f32() } } else { show.Bidding.Go { x: g.tx.to_f32(), y: g.ty.to_f32() } }
-        .Group(t2, id2) => if t2 == town && w.group_at(t2, id2) is .Some(j) { let o = w.towns[t2].groups[j]; show.Bidding.Go { x: o.tx.to_f32(), y: o.ty.to_f32() } } else { show.Bidding.Fight { side: field_side(t2), company: id2 } }
+        .Group(t2, id2) => if t2 == town && w.group_at(t2, id2) is .Some(j) { let o = w.towns[t2].groups[j]; show.Bidding.Go { x: o.tx.to_f32(), y: o.ty.to_f32() } } else { show.Bidding.Fight { side: 3u64 - own, company: id2 } }
         .Town(t2) => if t2 < w.towns.len() { show.Bidding.Storm { tx: w.towns[t2].tx, ty: w.towns[t2].ty } } else { show.Bidding.Hold { x: g.tx.to_f32(), y: g.ty.to_f32(), dx: fx, dy: fy } }
         .Raze(t2, x, y) => if t2 < w.towns.len() && w.wall_part_at(t2, x, y) is .Some(_) { show.Bidding.Storm { tx: x, ty: y } } else { show.Bidding.Raze { tx: x, ty: y } }
         .Horde(id) => if w.horde_at(id) is .Some(k) { let h = w.hordes[k]; show.Bidding.Go { x: h.tx.to_f32(), y: h.ty.to_f32() } } else { show.Bidding.Go { x: g.tx.to_f32(), y: g.ty.to_f32() } }
@@ -305,11 +338,12 @@ fn App.field_tells(mut s: App) {
     for t in 0..s.play.room.world.towns.len() {
         for g in s.play.room.world.towns[t].groups {
             if !g.afield { continue }
+            let side = company_side(s.world(), t, g)
             let (bid, stance) = s.bidding_for(t, g)
-            list.push((t, g.id, bid, stance))
+            list.push((side, g.id, bid, stance))
         }
     }
-    for (t, id, bid, stance) in list { s.field.told(field_side(t), id, bid, stance) }
+    for (side, id, bid, stance) in list { s.field.told(side, id, bid, stance) }
 }
 
 /// Stops a map walk where it is drawn and hides it while the field has the man.
@@ -320,15 +354,17 @@ fn App.freeze_walk(mut s: App, k: u64) {
     s.map.world.walks[k] = life.Walk { sprite: life.Sprite { size: 0.0, ..now }, to_x: now.x, to_y: now.y, to_lift: now.lift, secs: 0.0, done: 0.0, off_x: 0.0, off_y: 0.0, off_lift: 0.0, off_secs: 0.0, ..old }
 }
 
-/// Hides and stops the map men of every company the field has in hand.
+/// Hides and stops the map men of every company the field has in hand, and whoever else the field draws now.
 fn App.field_freeze(mut s: App) {
-    if s.field_companies.len() == 0u64 { return }
-    for i in 0..s.map.files.men.len() {
-        let m = s.map.files.men[i]
-        if !s.field_companies.contains((m.town, m.group)) { continue }
-        if !s.field.holds(m.who) { continue }
-        if m.walk is .Some(k) { s.freeze_walk(k) }
+    if s.field_companies.len() > 0u64 {
+        for i in 0..s.map.files.men.len() {
+            let m = s.map.files.men[i]
+            if !s.field_companies.contains((m.town, m.group)) { continue }
+            if !s.field.holds(m.who) { continue }
+            if m.walk is .Some(k) { s.freeze_walk(k) }
+        }
     }
+    s.hide_the_fighting()
 }
 
 /// Puts a man back on the map where the field left him, with the way he faced, so that no step is seen.
@@ -389,8 +425,9 @@ fn App.field_tell_company(mut s: App, town: u64, id: u64) {
     let .Some(gi) = s.play.room.world.group_at(town, id) else { return }
     let g = s.play.room.world.towns[town].groups[gi]
     if !g.afield { return }
+    let side = s.side_of(town, id)
     let (bid, stance) = s.bidding_for(town, g)
-    s.field.told(field_side(town), id, bid, stance)
+    s.field.told(side, id, bid, stance)
 }
 
 /// The field's four-times-a-second reckoning: who comes in, who goes back, what each company is told, and the news.
@@ -431,8 +468,10 @@ fn App.field_gang(mut s: App) {
     let gone_g: Vec<(u64, u64)> = [p for p in s.field_companies if !afield_g.contains(p)]
     for (t, id) in gone_g {
         s.field_give_back_company(t, id)
-        s.field.leave(field_side(t), id)
+        let side: u64 = for (tt, ii, ss) in s.field_sides.clone() { if tt == t && ii == id { break ss } } else { s.side_of(t, id) }
+        s.field.leave(side, id)
         s.field_companies = [p for p in s.field_companies if p != (t, id)]
+        s.field_sides = [x for x in s.field_sides if !(x.0 == t && x.1 == id)]
     }
     for id in s.field_hordes.clone() {
         if !afield_h.contains(id) { s.field.leave_horde(id); s.field_hordes = [x for x in s.field_hordes if x != id] }
@@ -445,24 +484,13 @@ fn App.field_gang(mut s: App) {
             if !s.field.holds(m.who) { if m.walk is .Some(k) { s.freeze_walk(k) } }
         }
         s.field_companies.push((t, id))
+        let side = s.side_of(t, id)
+        s.field_sides = [x for x in s.field_sides if !(x.0 == t && x.1 == id)]
+        s.field_sides.push((t, id, side))
         if !s.field_seen_c.contains((t, id)) { s.field_seen_c.push((t, id)) }
     }
     for id in afield_h { if !s.field_hordes.contains(id) { s.field_hordes.push(id) } }
     s.field_tells()
-    // A company the field drops comes back where the body stood; one that goes out of sight is given to the rounds.
-    let exits_c: Vec<(u64, u64, u64, u64)> = []
-    for (t, id) in s.field_companies.clone() {
-        let .Some(gi) = s.play.room.world.group_at(t, id) else { continue }
-        let g = s.play.room.world.towns[t].groups[gi]
-        if g.afield && !s.sees_tile(g.tx, g.ty) {
-            let (tx, ty) = s.field_company_tile(t, id, g.tx, g.ty)
-            exits_c.push((t, id, tx, ty))
-        }
-    }
-    for (t, id, tx, ty) in exits_c {
-        let a = rules.Afield { companies: [rules.Tidings { town: t, id, tx, ty, engaged: false }] }
-        let _ = s.play.order(.Field(a));
-    }
     // A horde with no foe within twelve tiles for five seconds is given back.
     let exits_h: Vec<(u64, u64, u64)> = []
     let quiet_keep: Vec<(u64, u64, f64)> = []
@@ -470,13 +498,6 @@ fn App.field_gang(mut s: App) {
     s.field_quiet = quiet_keep
     for id in s.field_hordes.clone() {
         let .Some(k) = s.play.room.world.horde_at(id) else { continue }
-        let h = s.play.room.world.hordes[k]
-        if !s.sees_tile(h.tx, h.ty) {
-            let (tx, ty) = s.field_horde_tile(id, h.tx, h.ty)
-            exits_h.push((id, tx, ty))
-            s.field_quiet = [q for q in s.field_quiet if q.0 != (0x8000_0000_0000_0000u64 | id)]
-            continue
-        }
         let draws = s.horde_has_mark(k)
         let key = 0x8000_0000_0000_0000u64 | id
         if draws { s.field_quiet = [q for q in s.field_quiet if q.0 != key]; continue }
@@ -569,7 +590,7 @@ fn App.to_the_field(mut s: App) {
             let now = life.walker(s.map.world.walks[k], s.map.world, s.beat - s.map.at, s.beat)
             let (fdx, fdy) = facing_vec(now.cut.x.to_f32() / 65535.0)
             let fid = s.company_fight(m.town, m.group)
-            there.push(show.Enters { fight: fid, side: field_side(m.town), dx: fdx, dy: fdy, gap: 1.0, stays: false, ahead: false, ..e })
+            there.push(show.Enters { fight: fid, side: company_side(w, m.town, g), dx: fdx, dy: fdy, gap: 1.0, stays: false, ahead: false, ..e })
             continue
         }
         if (m.casts || muster.contains((m.town << 40u64) | m.group)) && !away && w.group_at(m.town, m.group) is .Some(i) {
@@ -755,7 +776,8 @@ fn App.trace_frame(mut s: App) {
     for t in 0..w.towns.len() {
         for i in 0..w.towns[t].groups.len() {
             let g = w.towns[t].groups[i]
-            if g.afield || s.field_seen_c.contains((t, g.id)) || s.company_draws_in(t, i, false) { muster.push((t << 40u64) | g.id) }
+            let sent = match g.goal { .Group(_, _) | .Town(_) | .Raze(_, _, _) | .Horde(_) => true, _ => false }
+            if g.afield || sent || s.field_seen_c.contains((t, g.id)) || s.company_draws_in(t, i, false) { muster.push((t << 40u64) | g.id) }
         }
     }
     for j in 0..w.hordes.len() {
@@ -765,6 +787,7 @@ fn App.trace_frame(mut s: App) {
     let men = "M${s.dev.framed} ${(s.beat * 100.0).to_i64()}"
     for m in s.map.files.men {
         if !muster.contains((m.town << 40u64) | m.group) { continue }
+        if s.field.holds(m.who) { continue }
         let .Some(k) = m.walk else { continue }
         if k >= s.map.world.walks.len() || s.map.world.walks[k].sprite.size <= 0.0 { continue }
         let walk = s.map.world.walks[k]

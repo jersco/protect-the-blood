@@ -114,6 +114,25 @@ fn number_in(words: Vec<str>, i: u64) -> Option<u64> {
     try std.num.parse_u64(words[i])
 }
 
+/// The nearest tile where soldiers may stand to `tx`, `ty`, no farther than `r` from it.
+priv fn free_tile(s: App, tx: u64, ty: u64, r: u64) -> (u64, u64) {
+    let ox = tx
+    let oy = ty
+    let found = false
+    for d in 0..r + 1u64 {
+        for dx in 0..(2u64 * d + 1u64) {
+            for dy in 0..(2u64 * d + 1u64) {
+                if found || std.num.max<u64>(std.num.max<u64>(dx, 2u64 * d - dx), std.num.max<u64>(dy, 2u64 * d - dy)) != d { continue }
+                let nx = tx.to_i64() + dx.to_i64() - d.to_i64()
+                let ny = ty.to_i64() + dy.to_i64() - d.to_i64()
+                if nx < 1i64 || ny < 1i64 || nx + 1i64 >= s.play.land.size.to_i64() || ny + 1i64 >= s.play.land.size.to_i64() { continue }
+                if s.play.room.world.standable(s.play.land, nx.to_u64(), ny.to_u64()) { ox = nx.to_u64(); oy = ny.to_u64(); found = true }
+            }
+        }
+    }
+    (ox, oy)
+}
+
 /// One step told in words. What makes no sense is left out.
 priv fn App.step_by_words(mut s: App, step: str, mut cmds: ui.Cmds<Msg>) {
     let w = std.text.split(step, ":")
@@ -491,28 +510,44 @@ priv fn App.step_by_words(mut s: App, step: str, mut cmds: ui.Cmds<Msg>) {
             if s.play.room.world.spar_on(s.play.land, pitch, 1u64, mine, theirs) is .Some(at) { s.go_to((at.0 + (number_in(w, 4u64) ?? 11u64) - 10u64, at.1 + (number_in(w, 5u64) ?? 9u64) - 10u64), (c ?? 250u64).to_f32() / 100.0, mut cmds) }
             s.dirty = true
         }
-        // `duel`: twenty of yours and twenty of another town march across open ground and meet, decided man by man in the field.
-        "duel" => if s.play.room.world.pitch(s.play.land, .Open) is .Some((px, py)) {
+        // `field:swords|spears|riders:MANY:NEAR%`: your company and another town's march across open ground and meet,
+        // decided man by man in the field.
+        "field" => {
             let me = s.play.room.world.me
-            let spot: Option<((u64, u64), (u64, u64))> = .None
-            for d in 14u64..19u64 {
-                for e in 0..5u64 {
-                    let dy = e.to_i64() - 2i64
-                    let (ax, ay) = (px.to_i64() + d.to_i64(), py.to_i64() + dy)
-                    let (bx, by) = (px.to_i64() - d.to_i64(), py.to_i64() - dy)
-                    if spot is .Some(_) || ax < 2i64 || ay < 2i64 || bx < 2i64 || by < 2i64 || ax >= s.play.land.size.to_i64() || bx >= s.play.land.size.to_i64() || ay >= s.play.land.size.to_i64() || by >= s.play.land.size.to_i64() { continue }
-                    let (ax, ay, bx, by) = (ax.to_u64(), ay.to_u64(), bx.to_u64(), by.to_u64())
-                    if s.play.room.world.standable(s.play.land, ax, ay) && s.play.room.world.standable(s.play.land, bx, by) { spot = .Some(((ax, ay), (bx, by))) }
-                }
-            }
-            if spot is .Some(((ax, ay), (bx, by))) {
+            let foe = if me == 0u64 { 1u64 } else { 0u64 }
+            let many = b ?? 20u64
+            let troops = match what { "spears" => rules.Troops { spearmen: many }, "riders" => rules.Troops { riders: many }, _ => rules.Troops { swordsmen: many } }
+            if foe < s.play.room.world.towns.len() && s.play.room.world.pitch(s.play.land, .Open) is .Some((px, py)) {
+                let (ax, ay) = free_tile(s, px + 12u64, py, 3u64)
+                let (bx, by) = free_tile(s, px - 12u64, py, 3u64)
                 let oid = s.play.room.world.groups_made + 1u64
                 let eid = s.play.room.world.groups_made + 2u64
                 s.play.room.world.groups_made = eid
-                s.play.room.world.towns[me].groups.push(rules.Group { id: oid, troops: rules.Troops { spearmen: 20u64 }, tx: ax, ty: ay, goal: .Group(1u64, eid) })
-                s.play.room.world.towns[1u64].groups.push(rules.Group { id: eid, troops: rules.Troops { spearmen: 20u64 }, tx: bx, ty: by, goal: .Group(me, oid) })
+                s.play.room.world.towns[me].groups.push(rules.Group { id: oid, troops, tx: ax, ty: ay, goal: .Group(foe, eid) })
+                s.play.room.world.towns[foe].groups.push(rules.Group { id: eid, troops, tx: bx, ty: by, goal: .Group(me, oid) })
                 s.all = true
-                s.go_to((px, py), (a ?? 170u64).to_f32() / 100.0, mut cmds)
+                s.go_to((px, py), (c ?? 230u64).to_f32() / 100.0, mut cmds)
+                s.dirty = true
+            }
+        }
+        // `flank:MANY:NEAR%`: MANY of your riders come round the flank of a line of twenty spears while swordsmen hold it.
+        "flank" => {
+            let me = s.play.room.world.me
+            let foe = if me == 0u64 { 1u64 } else { 0u64 }
+            let many = a ?? 8u64
+            if foe < s.play.room.world.towns.len() && s.play.room.world.pitch(s.play.land, .Open) is .Some((px, py)) {
+                let (ex, ey) = free_tile(s, px + 1u64, py + 1u64, 3u64)
+                let (fx, fy) = free_tile(s, px + 6u64, py - 4u64, 3u64)
+                let (wx, wy) = free_tile(s, px - 4u64, py + 1u64, 3u64)
+                let eid = s.play.room.world.groups_made + 1u64
+                let wid = s.play.room.world.groups_made + 2u64
+                let rid = s.play.room.world.groups_made + 3u64
+                s.play.room.world.groups_made = rid
+                s.play.room.world.towns[foe].groups.push(rules.Group { id: eid, troops: rules.Troops { spearmen: 20u64 }, tx: ex, ty: ey, goal: .Tile(ex, ey), face: 3u64 })
+                s.play.room.world.towns[me].groups.push(rules.Group { id: wid, troops: rules.Troops { swordsmen: 12u64 }, tx: wx, ty: wy, goal: .Group(foe, eid) })
+                s.play.room.world.towns[me].groups.push(rules.Group { id: rid, troops: rules.Troops { riders: many }, tx: fx, ty: fy, goal: .Group(foe, eid) })
+                s.all = true
+                s.go_to((px + 1u64, py), (b ?? 230u64).to_f32() / 100.0, mut cmds)
                 s.dirty = true
             }
         }
@@ -536,7 +571,7 @@ priv fn App.step_by_words(mut s: App, step: str, mut cmds: ui.Cmds<Msg>) {
             let gid = s.play.room.world.groups_made
             s.play.room.world.towns[me].groups.push(rules.Group { id: gid, troops: rules.Troops { spearmen: 12u64, archers: 4u64 }, tx: gx, ty: gy, goal: .Horde(hid), auto: true })
             s.all = true
-            s.go_to((fx, fy), (a ?? 150u64).to_f32() / 100.0, mut cmds)
+            s.go_to((fx, fy), (a ?? 200u64).to_f32() / 100.0, mut cmds)
             s.dirty = true
         }
         // `street:NEAR%`: a patrol comes by your fire, a few fight beside it, and your assassin slips past.

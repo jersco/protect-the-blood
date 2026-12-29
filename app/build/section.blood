@@ -14,6 +14,8 @@ pub enum SectionMsg {
     Whole
     /// Pulled so many tiles along either axis.
     Pull(i64, i64)
+    /// The trees the pulled part would stand on, cleared.
+    ClearTrees
     Rebuild
     /// Back where it stands, still in hand.
     Still
@@ -136,6 +138,39 @@ fn App.on_section(mut s: App, what: SectionMsg) {
                 s.builds.shakes += 1u64
             }
         }
+        .ClearTrees => if s.hand.stretched is .Some(p) {
+            // Clearing orders for exactly the wooded tiles, one for each straight run of them.
+            let (run_at, run_dx, run_dy) = (0u64, 0i64, 0i64)
+            let in_run = false
+            let i = 0u64
+            while i <= p.rise.len() {
+                let on_tree = i < p.rise.len() && i < p.laid.len() && p.laid[i] == .Trees
+                if on_tree {
+                    if !in_run {
+                        in_run = true
+                        run_at = i
+                        run_dx = 0i64
+                        run_dy = 0i64
+                    } else if i > run_at + 1u64 {
+                        let (sx, sy) = (p.rise[i].tx.to_i64() - p.rise[i - 1u64].tx.to_i64(), p.rise[i].ty.to_i64() - p.rise[i - 1u64].ty.to_i64())
+                        if sx != run_dx || sy != run_dy {
+                            let _ = s.give(.Clear(p.rise[run_at].tx, p.rise[run_at].ty, p.rise[i - 1u64].tx, p.rise[i - 1u64].ty))
+                            run_at = i
+                            run_dx = 0i64
+                            run_dy = 0i64
+                        }
+                    } else {
+                        run_dx = p.rise[i].tx.to_i64() - p.rise[run_at].tx.to_i64()
+                        run_dy = p.rise[i].ty.to_i64() - p.rise[run_at].ty.to_i64()
+                    }
+                } else if in_run {
+                    let _ = s.give(.Clear(p.rise[run_at].tx, p.rise[run_at].ty, p.rise[i - 1u64].tx, p.rise[i - 1u64].ty))
+                    in_run = false
+                }
+                i += 1u64
+            }
+            s.hand.stretched = .Some(s.world().stretch_of(s.play.land, s.world().me, c.stretch()))
+        }
         .Still => { s.hand.section = .Some(Section { by: (0i64, 0i64), edge: false, ..c }); s.hand.stretched = .None }
         .Down => { s.note_took_wall(c); s.on_section(.Do(.Fence(c.line(.Nothing, false)))) }
         .Do(order) => if s.give(order) {
@@ -238,22 +273,41 @@ fn App.section_layers(s: App, c: Section, mut layers: Vec<life.Layer>) {
         let on = [at for at in show.wall_tiles(t) if !rules.among(p.goes, at)]
         for one in p.rise { on.push((one.tx, one.ty)) }
         on = show.wall_line(s.play.land, t, move on)
+        let gates_on: Vec<(u64, u64)> = [(one.tx, one.ty) for one in t.pieces if one.gate]
+        for one in p.rise { if one.gate { gates_on.push((one.tx, one.ty)) } }
+        let towers_on: Vec<(u64, u64)> = [(b.tx, b.ty) for b in t.buildings if b.kind == .Tower]
+        let shapes = show.wall_shapes(on.clone(), gates_on, towers_on, (t.tx, t.ty))
         for i in 0..p.rise.len() {
             let one = p.rise[i]
-            let bad = p.laid[i] == .No
+            let bad = p.laid[i] == .No || p.laid[i] == .Trees
             lit_tile(mut plates, map, one.tx, one.ty, if bad { show.faded(show.NO, 0.85) } else { GOLD }, bad)
             let (x, y) = map.place(one.tx.to_f32(), one.ty.to_f32())
-            pieces.push(life.Sprite { cut: show.wall_cut(show.sort_of(t, on, one.tx, one.ty, one.gate, one.stone)), x, y, tint: if bad { show.faded(show.NO, 0.72) } else { show.faded(show.WHITE, 0.78) } })
+            let at: Option<u64> = .None
+            for k in 0..on.len() { if at is .None && on[k].0 == one.tx && on[k].1 == one.ty { at = .Some(k) } }
+            let n = match at {
+                .Some(k) => show.wall_number(shapes[k], one.stone),
+                .None => show.sort_of(t, on.clone(), one.tx, one.ty, one.gate, one.stone),
+            }
+            pieces.push(life.Sprite { cut: show.wall_cut(n), x, y, tint: if bad { show.faded(show.NO, 0.72) } else { show.faded(show.WHITE, 0.78) } })
         }
     } else {
         let on = show.wall_line(s.play.land, t, show.wall_tiles(t))
+        let gates_on: Vec<(u64, u64)> = [(one.tx, one.ty) for one in t.pieces if one.gate]
+        let towers_on: Vec<(u64, u64)> = [(b.tx, b.ty) for b in t.buildings if b.kind == .Tower]
+        let shapes = show.wall_shapes(on.clone(), gates_on, towers_on, (t.tx, t.ty))
         for (tx, ty) in c.tiles() {
             let .Some(i) = drawn.piece_at(tx, ty) else { continue }
             let p = drawn.pieces[i]
             lit_tile(mut plates, map, tx, ty, GOLD, false)
             if p.down { continue }
             let (x, y) = map.place(tx.to_f32(), ty.to_f32())
-            pieces.push(life.Sprite { cut: show.wall_cut(show.sort_of(t, on, tx, ty, p.gate, p.stone && !p.old)), x, y, tint: ui.Color { r: 1.0, g: 0.88, b: 0.52, a: 0.62 } })
+            let at: Option<u64> = .None
+            for k in 0..on.len() { if at is .None && on[k].0 == tx && on[k].1 == ty { at = .Some(k) } }
+            let n = match at {
+                .Some(k) => show.wall_number(shapes[k], p.stone && !p.old),
+                .None => show.sort_of(t, on.clone(), tx, ty, p.gate, p.stone && !p.old),
+            }
+            pieces.push(life.Sprite { cut: show.wall_cut(n), x, y, tint: ui.Color { r: 1.0, g: 0.88, b: 0.52, a: 0.62 } })
         }
     }
     layers.push(life.Layer { sheet: show.board_sheet(), world: s.on_ground(move plates), lit: false })
@@ -427,7 +481,9 @@ priv fn App.stretch_card(s: App, mut v: ui.View<Msg>, e: vein.Env, c: Section, p
     if surplus != "" { words = "$words, and you get $surplus back" }
     let detail = "$words. Ready in ${wait_words(p.price.secs / s.play.speed())}."
     if p.claims { detail = "$detail\nThe next step of land is claimed too." }
-    if no is .Some(why) { detail = "$detail\n${if why == .NoPlot { "Something is in the way. Pull it elsewhere." } else if why == .Making { "Your masons still work there. Wait until they are done." } else { why_not(why) }}" }
+    let trees = [l for l in p.laid if l == .Trees].len()
+    if trees > 0u64 { detail = "Trees are in the way. Clear the trees, or pull the wall elsewhere." }
+    else if no is .Some(why) { detail = "$detail\n${if why == .NoPlot { "Something is in the way. Pull it elsewhere." } else if why == .Making { "Your masons still work there. Wait until they are done." } else { why_not(why) }}" }
     else if c.edge {
         detail = "$detail\n${s.no_further()}"
     } else if p.opens { detail = "$detail\nRaiders could then walk into your town." }
@@ -437,7 +493,8 @@ priv fn App.stretch_card(s: App, mut v: ui.View<Msg>, e: vein.Env, c: Section, p
         v.key(.Enter, ui.Mods {}, .Section(.Rebuild))
         let go: Msg = if no is .Some(why) { .Refuse(why) } else { .Section(.Rebuild) }
         key_row(mut v, e, "do", [
-            Key { key: "put", words: "Rebuild", said: "Rebuild it there", tap: go, strong: no is .None, refused: no is .Some(_) },
+            if trees > 0u64 { Key { key: "clear", words: "Clear the trees", said: "Clear the trees in the way", tap: .Section(.ClearTrees), strong: true } }
+            else { Key { key: "put", words: "Rebuild", said: "Rebuild it there", tap: go, strong: no is .None, refused: no is .Some(_) } },
         ])
     }
 }

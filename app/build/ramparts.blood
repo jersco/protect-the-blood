@@ -6,9 +6,13 @@ namespace realm
 @derive(Copy, Eq)
 pub enum Rampart { Wall, Gate, Tower, Nothing }
 
-/// The line that is being drawn, in wood or in stone, from its first tile to its last.
+/// The line that is being drawn, in wood or in stone, from its first tile to its last: the way found for it, which
+/// way round it was drawn first, the first peg of a chain of runs, and the last run built, to take back.
 @derive(Copy)
-pub struct Fencing { pub what: Rampart = .Wall, pub stone: bool = false, pub at: Option<((u64, u64), (u64, u64))> = .None, pub set: u64 = 0 }
+pub struct Fencing {
+    pub what: Rampart = .Wall, pub stone: bool = false, pub at: Option<((u64, u64), (u64, u64))> = .None, pub set: u64 = 0,
+    pub way: Option<rules.Fence> = .None, pub first: u64 = 0, pub home: Option<(u64, u64)> = .None, pub last: Option<rules.Fence> = .None,
+}
 
 pub enum Masonry {
     Open
@@ -20,6 +24,10 @@ pub enum Masonry {
     /// A finger drawn over the land, from one tile to another.
     Draw((u64, u64), (u64, u64))
     Build
+    /// The last run built, taken back.
+    Undo
+    /// The trees on the line in hand, cleared.
+    ClearTrees
     Leave
 }
 
@@ -47,15 +55,98 @@ fn App.on_masonry(mut s: App, what: Masonry) {
         .Of(stone) => if s.hand.fencing is .Some(f) { s.hand.fencing = .Some(Fencing { stone, ..f }) }
         .Point(px, py) => if s.hand.fencing is .Some(f) {
             let (x, y) = s.within(px, py)
-            s.hand.fencing = .Some(Fencing { at: if f.at is .Some((from, _)) && !f.single() { .Some((from, (x, y))) } else { .Some(((x, y), (x, y))) }, ..f })
+            match f.at {
+                .None => {
+                    let nf = Fencing { at: .Some(((x, y), (x, y))), home: .Some((x, y)), way: .None, first: 0u64, ..f }
+                    s.hand.fencing = .Some(s.route(nf))
+                }
+                .Some((a, b)) => {
+                    if f.single() {
+                        let nf = Fencing { at: .Some(((x, y), (x, y))), way: .None, ..f }
+                        s.hand.fencing = .Some(s.route(nf))
+                    } else if a == b {
+                        // The peg stands alone: this tap is the other end of the line.
+                        let nf = Fencing { at: .Some((a, (x, y))), way: .None, home: if f.home is .None { .Some(a) } else { f.home }, ..f }
+                        s.hand.fencing = .Some(s.route(nf))
+                    } else if (x, y) == b {
+                        // A tap on the end peg itself changes nothing.
+                    } else if f.home is .Some(home) && (x, y) == home && f.last is .Some(_) && s.give(s.fence_order(f)) {
+                        // Back on the first peg: the ring is finished.
+                        let done = s.routed_fence(f)
+                        s.hand.fencing = .Some(Fencing { at: .Some(((x, y), (x, y))), way: .None, first: 0u64, home: .None, last: .Some(done), set: f.set + 1u64, ..f })
+                    } else if rules.steps_apart(x, y, b.0, b.1) > 1u64 && s.give(s.fence_order(f)) {
+                        // A tap further on goes on from the last end: the run in hand is built, and a new one begins.
+                        let done = s.routed_fence(f)
+                        let nf = Fencing { at: .Some((b, (x, y))), way: .None, first: 0u64, last: .Some(done), set: f.set + 1u64, ..f }
+                        s.hand.fencing = .Some(s.route(nf))
+                    } else {
+                        let nf = Fencing { at: .Some((a, (x, y))), way: .None, ..f }
+                        s.hand.fencing = .Some(s.route(nf))
+                    }
+                }
+            }
         }
         .Draw(from, to) => if s.hand.fencing is .Some(f) {
             let (a, b) = (s.within(from.0, from.1), s.within(to.0, to.1))
-            s.hand.fencing = .Some(Fencing { at: .Some((if f.single() { b } else { a }, b)), ..f })
+            // Which way the finger went first is kept while the line is drawn, so that it does not jump about.
+            let first = f.first
+            if f.at is .Some((oa, ob)) {
+                if oa != a {
+                    first = 0u64
+                    if a.0 != oa.0 && a.1 == oa.1 { first = 1u64 }
+                    if a.1 != oa.1 && a.0 == oa.0 { first = 2u64 }
+                } else if b.0 != ob.0 && b.1 == ob.1 { first = 1u64 }
+                else if b.1 != ob.1 && b.0 == ob.0 { first = 2u64 }
+            }
+            let start = if f.single() { b } else { a }
+            let nf = Fencing { at: .Some((start, b)), way: .None, first, home: if f.home is .None { .Some(start) } else { f.home }, ..f }
+            s.hand.fencing = .Some(s.route(nf))
         }
         .Build => if s.hand.fencing is .Some(f) && f.at is .Some((_, to)) {
-            if s.give(f.order()) { s.hand.fencing = .Some(Fencing { at: if f.what == .Wall { .Some((to, to)) } else { .None }, set: f.set + 1u64, ..f }) }
+            if s.give(s.fence_order(f)) {
+                let last: Option<rules.Fence> = if f.what == .Wall { .Some(s.routed_fence(f)) } else { f.last }
+                s.hand.fencing = .Some(Fencing { at: if f.what == .Wall { .Some((to, to)) } else { .None }, way: .None, first: 0u64, last, set: f.set + 1u64, ..f })
+            }
             else { s.builds.shakes += 1u64 }
+        }
+        .Undo => if s.hand.fencing is .Some(f) && f.last is .Some(done) {
+            if s.give(.Fence(rules.Fence { what: .Nothing, ..done })) {
+                s.hand.fencing = .Some(Fencing { at: .Some(((done.x0, done.y0), (done.x0, done.y0))), way: .None, first: 0u64, home: .Some((done.x0, done.y0)), last: .None, ..f })
+            }
+            else { s.builds.shakes += 1u64 }
+        }
+        .ClearTrees => if s.hand.fencing is .Some(f) {
+            // Clearing orders for exactly the line's tiles, one for each straight run of trees on it.
+            let plan = s.planned(f)
+            let (run_at, run_dx, run_dy) = (0u64, 0i64, 0i64)
+            let in_run = false
+            let i = 0u64
+            while i <= plan.tiles.len() {
+                let on_tree = i < plan.tiles.len() && plan.laid[i] == .Trees
+                if on_tree {
+                    if !in_run {
+                        in_run = true
+                        run_at = i
+                        run_dx = 0i64
+                        run_dy = 0i64
+                    } else if i > run_at + 1u64 {
+                        let (sx, sy) = (plan.tiles[i].0.to_i64() - plan.tiles[i - 1u64].0.to_i64(), plan.tiles[i].1.to_i64() - plan.tiles[i - 1u64].1.to_i64())
+                        if sx != run_dx || sy != run_dy {
+                            let _ = s.give(.Clear(plan.tiles[run_at].0, plan.tiles[run_at].1, plan.tiles[i - 1u64].0, plan.tiles[i - 1u64].1))
+                            run_at = i
+                            run_dx = 0i64
+                            run_dy = 0i64
+                        }
+                    } else {
+                        run_dx = plan.tiles[i].0.to_i64() - plan.tiles[run_at].0.to_i64()
+                        run_dy = plan.tiles[i].1.to_i64() - plan.tiles[run_at].1.to_i64()
+                    }
+                } else if in_run {
+                    let _ = s.give(.Clear(plan.tiles[run_at].0, plan.tiles[run_at].1, plan.tiles[i - 1u64].0, plan.tiles[i - 1u64].1))
+                    in_run = false
+                }
+                i += 1u64
+            }
         }
         .Leave => s.hand.fencing = .None
     }
@@ -69,13 +160,47 @@ priv fn App.within(s: App, x: u64, y: u64) -> (u64, u64) {
     (std.num.clamp<u64>(x, t.tx.saturating_sub(far), std.num.min<u64>(t.tx + far, most)), std.num.clamp<u64>(y, t.ty.saturating_sub(far), std.num.min<u64>(t.ty + far, most)))
 }
 
-priv fn Fencing.asked(f: Fencing) -> rules.Fence {
+priv fn Fencing.base(f: Fencing) -> rules.Fence {
     let (a, b) = f.at ?? ((0u64, 0u64), (0u64, 0u64))
-    rules.Fence { what: match f.what { .Gate => .Gate, .Nothing => .Nothing, _ => .Wall }, stone: f.stone, x0: a.0, y0: a.1, x1: b.0, y1: b.1 }
+    rules.Fence { what: match f.what { .Gate => .Gate, .Nothing => .Nothing, _ => .Wall }, stone: f.stone, x0: a.0, y0: a.1, x1: b.0, y1: b.1, first: f.first }
 }
 
-priv fn Fencing.order(f: Fencing) -> rules.Order {
-    if f.what != .Tower { return .Fence(f.asked()) }
+priv fn Fencing.asked(f: Fencing) -> rules.Fence {
+    match f.way {
+        .Some(w2) => rules.Fence { what: match f.what { .Gate => .Gate, .Nothing => .Nothing, _ => .Wall }, stone: f.stone, ..w2 },
+        .None => f.base(),
+    }
+}
+
+/// The way found for the line in hand, stored in it so that what is ordered is what was shown.
+priv fn App.route(s: App, f: Fencing) -> Fencing {
+    if f.what != .Wall || f.at is .None { return Fencing { way: .None, ..f } }
+    let w = s.world()
+    Fencing { way: .Some(w.wall_way(s.play.land, w.me, f.base())), ..f }
+}
+
+/// How many tiles of a plan trees or buildings stop.
+priv fn blocked_of(plan: rules.Drawn) -> u64 {
+    let n = 0u64
+    for l in plan.laid { if l == .Trees || l == .No { n += 1u64 } }
+    n
+}
+
+/// The line to build: the way stored in hand, unless trees have fallen since and another way is now freer.
+priv fn App.routed_fence(s: App, f: Fencing) -> rules.Fence {
+    let asked = f.asked()
+    if f.what != .Wall { return asked }
+    let w = s.world()
+    let plan = w.line_of(s.play.land, w.me, asked)
+    let blocked = blocked_of(plan)
+    if blocked == 0u64 { return asked }
+    let again = w.wall_way(s.play.land, w.me, f.base())
+    if again == asked { return asked }
+    if blocked_of(w.line_of(s.play.land, w.me, again)) < blocked { again } else { asked }
+}
+
+priv fn App.fence_order(s: App, f: Fencing) -> rules.Order {
+    if f.what != .Tower { return .Fence(s.routed_fence(f)) }
     let (_, b) = f.at ?? ((0u64, 0u64), (0u64, 0u64))
     .Build(.Tower, b.0, b.1)
 }
@@ -83,10 +208,10 @@ priv fn Fencing.order(f: Fencing) -> rules.Order {
 /// What the line comes to; a tower is one tile of it.
 priv fn App.planned(s: App, f: Fencing) -> rules.Drawn {
     let w = s.world()
-    if f.what != .Tower { return w.line_of(s.play.land, w.me, f.asked()) }
+    if f.what != .Tower { return w.line_of(s.play.land, w.me, s.routed_fence(f)) }
     let (_, at) = f.at ?? ((0u64, 0u64), (0u64, 0u64))
-    let fits = w.plot(s.play.land, w.me, .Tower, at.0, at.1)
-    rules.Drawn { tiles: [at], laid: [if fits { .Piece } else { .No }], price: rules.building_price(.Tower, 1u64) }
+    let fits = w.plot(s.play.land, w.me, .Tower, at.0, at.1) && !w.wooded(s.play.land, at.0, at.1)
+    rules.Drawn { tiles: [at], laid: [if fits { .Piece } else if w.wooded(s.play.land, at.0, at.1) { .Trees } else { .No }], price: rules.building_price(.Tower, 1u64) }
 }
 
 /// What lies over the map while a wall is drawn, and the finger that draws it.
@@ -141,8 +266,8 @@ priv fn App.lines(s: App, f: Fencing, plan: Option<rules.Drawn>) -> life.World {
     let mine = ui.Color { r: c.r + (1.0 - c.r) * 0.35, g: c.g + (1.0 - c.g) * 0.35, b: c.b + (1.0 - c.b) * 0.35, a: 0.8 }
     if plan is .Some(p) {
         for i in 0..p.tiles.len() {
-            let tint = match p.laid[i] { .No => show.faded(show.NO, 0.8), .Gate => ui.Color { r: 1.0, g: 0.80, b: 0.38, a: 0.9 }, .Skip => show.faded(mine, 0.3), .Piece => if f.what == .Nothing { show.faded(show.NO, 0.6) } else { mine } }
-            lit_tile(mut sprites, map, p.tiles[i].0, p.tiles[i].1, tint, p.laid[i] == .No)
+            let tint = match p.laid[i] { .No => show.faded(show.NO, 0.8), .Trees => show.faded(show.NO, 0.8), .Gate => ui.Color { r: 1.0, g: 0.80, b: 0.38, a: 0.9 }, .Skip => show.faded(mine, 0.3), .Piece => if f.what == .Nothing { show.faded(show.NO, 0.6) } else { mine } }
+            lit_tile(mut sprites, map, p.tiles[i].0, p.tiles[i].1, tint, p.laid[i] == .No || p.laid[i] == .Trees)
         }
     }
     s.on_ground(move sprites)
@@ -161,13 +286,27 @@ priv fn App.pieces_to_be(s: App, f: Fencing, plan: Option<rules.Drawn>) -> life.
             sprites.push(life.Sprite { cut: look.cut, x, y, tint: if p.laid[0u64] == .No { show.faded(show.NO, 0.72) } else { show.faded(show.WHITE, 0.8) } })
             return s.on_ground(move sprites)
         }
-        let on = show.wall_tiles(t)
-        for i in 0..p.tiles.len() { if p.laid[i] == .Piece || p.laid[i] == .Gate { on.push(p.tiles[i]) } }
+        let on0 = show.wall_tiles(t)
+        for i in 0..p.tiles.len() { if p.laid[i] == .Piece || p.laid[i] == .Gate { on0.push(p.tiles[i]) } }
+        // The ghost is shaped with the standing wall together, water and all, so that it stands as it is shown.
+        let on = show.wall_line(s.play.land, t, on0)
+        let gates_on: Vec<(u64, u64)> = [(one.tx, one.ty) for one in t.pieces if one.gate]
+        for i in 0..p.tiles.len() { if p.laid[i] == .Gate { gates_on.push(p.tiles[i]) } }
+        let towers_on: Vec<(u64, u64)> = [(b.tx, b.ty) for b in t.buildings if b.kind == .Tower]
+        let shapes = show.wall_shapes(on.clone(), gates_on, towers_on, (t.tx, t.ty))
         for i in 0..p.tiles.len() {
+            // Past what stops the line nothing is shown: the ghost goes as far as the wall gets.
+            if p.laid[i] == .Trees || p.laid[i] == .No { break }
             if p.laid[i] != .Piece && p.laid[i] != .Gate { continue }
             let (tx, ty) = p.tiles[i]
             let (x, y) = map.place(tx.to_f32(), ty.to_f32())
-            sprites.push(life.Sprite { cut: show.wall_cut(show.sort_of(t, on, tx, ty, p.laid[i] == .Gate, f.stone)), x, y, tint: show.faded(show.WHITE, 0.72) })
+            let at: Option<u64> = .None
+            for k in 0..on.len() { if at is .None && on[k].0 == tx && on[k].1 == ty { at = .Some(k) } }
+            let n = match at {
+                .Some(k) => show.wall_number(shapes[k], f.stone),
+                .None => show.sort_of(t, on.clone(), tx, ty, p.laid[i] == .Gate, f.stone),
+            }
+            sprites.push(life.Sprite { cut: show.wall_cut(n), x, y, tint: show.faded(show.WHITE, 0.72) })
         }
     }
     s.on_ground(move sprites)
@@ -180,22 +319,31 @@ fn App.masonry_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fencing) {
     let title = "Draw your walls"
     let detail = if town.guarded() > 0u64 { "Your walls close round the town. Raiders must break them to get in." } else if town.pieces.len() > 0u64 { "Your walls are still open. Raiders walk round them, so close the gap." } else { "Tap where the wall should begin and where it should turn, or pull its end." }
     let ready = false
+    let trees = 0u64
     let no_cell: Option<rules.Refused> = .None
     if f.at is .Some(_) {
         let plan = s.planned(f)
         let shy = [l for l in plan.laid if l == .No].len()
+        trees = [l for l in plan.laid if l == .Trees].len()
         let many = [l for l in plan.laid if l == .Piece || l == .Gate].len()
         let gated = f.what == .Wall && [l for l in plan.laid if l == .Gate].len() > 0u64
-        let no = w.refusal(s.play.land, w.me, f.order())
+        let no = w.refusal(s.play.land, w.me, s.fence_order(f))
         ready = no is .None
         if no is .Some(why) && refused_cell(why) is .Some(_) { no_cell = no }
         if f.what == .Nothing { detail = if ready { "${pieces_words(many)} will be taken down. ${if cost_words(plan.back) == "" { "You get nothing" } else { "You get ${cost_words(plan.back)}" }} back." } else { "Nothing of yours stands there. Tap a piece of your wall." } }
         else if f.what == .Tower { detail = "A tower sees far and shoots. It takes ${cost_words(plan.price)}."; if no is .Some(why) { detail = "$detail\n${s.why(why, .Some(.Tower))}" } }
+        else if trees > 0u64 {
+            // The length and the price of the whole line stand in the card, where the finger does not hide them.
+            let one = rules.mason_price(.Wall, f.stone)
+            let full = rules.Price { wood: plan.price.wood + one.wood * trees, stone: plan.price.stone + one.stone * trees, secs: plan.price.secs + one.secs * trees, ..plan.price }
+            detail = "Trees are in the way. ${pieces_words(many + trees)} for ${cost_words(full)}. Clear the trees, or draw round them."
+            if shy > 0u64 { detail = "$detail\nSomething else is in the way of ${pieces_words(shy)} too." }
+        }
         else if many == 0u64 { if f.at is .Some((a, b)) && (a.0 != b.0 || a.1 != b.1) { detail = "No wall can stand there, or there is one already." } }
         else {
             let costs = cost_words(plan.price)
             detail = "${pieces_words(many)} for $costs. Ready in ${wait_words(plan.price.secs / s.play.speed())}."
-            if no is .Some(why) { detail = "$detail\n${why_not(why)}" } else if shy > 0u64 { detail = "$detail\nThere is something in the way of ${pieces_words(shy)}." } else if gated { detail = "$detail\nIt closes round your town, so a gate is built too." }
+            if no is .Some(why) { detail = "$detail\n${why_not(why)}" } else if shy > 0u64 { detail = "$detail\nThere is something in the way of ${pieces_words(shy)}. The wall is not built until the way is clear." } else if gated { detail = "$detail\nIt closes round your town, so a gate is built too." }
         }
     }
     framed(mut v, e, "masonry", "wall", title, detail, .Masonry(.Leave)) { mut v =>
@@ -205,8 +353,17 @@ fn App.masonry_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fencing) {
         let go: Msg = match no_cell { .Some(why) => .Refuse(why), .None => .Masonry(.Build) }
         // What it is made of stands beside the key, so that the card hides little of the land.
         v.row("do", ui.Box { w: .Fill, align: .Center, gap: e.space(.Near) }) { mut v =>
-            if f.what == .Wall || f.what == .Gate { v.col("stuffs", ui.Box { w: .Fill }) { mut v => vein.picker(mut v, e, "stuff", ["Wood", "Stone"], if f.stone { 1u64 } else { 0u64 }, { i => .Masonry(.Of(i == 1u64)) }) } }
-            v.col("right", ui.Box { w: .Fill }) { mut v => key_row(mut v, e, "puts", [Key { key: "put", words: if f.what == .Nothing { "Take down" } else { "Build" }, said: if f.what == .Nothing { "Take down" } else { "Build" }, tap: go, strong: true, off: !ready && no_cell is .None }]) }
+            if f.what == .Wall || f.what == .Gate { v.col("stuffs", ui.Box { w: .Fixed(132.0) }) { mut v => vein.picker(mut v, e, "stuff", ["Wood", "Stone"], if f.stone { 1u64 } else { 0u64 }, { i => .Masonry(.Of(i == 1u64)) }) } }
+            v.col("right", ui.Box { w: .Fill }) { mut v =>
+                if trees > 0u64 && f.what == .Wall {
+                    key_row(mut v, e, "puts", [Key { key: "clear", words: "Clear the trees", said: "Clear the trees on this line", tap: .Masonry(.ClearTrees), strong: true }])
+                } else {
+                    key_row(mut v, e, "puts", [Key { key: "put", words: if f.what == .Nothing { "Take down" } else { "Build" }, said: if f.what == .Nothing { "Take down" } else { "Build" }, tap: go, strong: true, off: !ready && no_cell is .None }])
+                }
+            }
+        }
+        if f.last is .Some(_) {
+            key_row(mut v, e, "undo", [Key { key: "back", words: "Take back last run", said: "Take back the last run of wall", tap: .Masonry(.Undo) }])
         }
     }
 }

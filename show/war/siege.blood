@@ -21,7 +21,7 @@ pub struct Besieged {
 enum Stage { Comes, Rises, Stands, Falls, Lies }
 /// A way up: a ladder, or a tower with its bridge; where along the wall it goes, where it is, and since when it does that.
 @derive(Copy)
-struct Stair { key: u64, tower: bool, along: f32, stage: Stage = .Comes, at: f64 = 0.0, x: f32 = 0.0, out: f32 = 5.0, way: f32 = 0.0, bearer: u64 = 0, rolled: f32 = 0.0 }
+struct Stair { key: u64, tower: bool, along: f32, stage: Stage = .Comes, at: f64 = 0.0, x: f32 = 0.0, out: f32 = 5.0, way: f32 = 0.0, bearer: u64 = 0, rolled: f32 = 0.0, pushed: f32 = 0.0 }
 /// A ram: how far it is from the gate, since when it swings, whether that blow has landed.
 @derive(Copy)
 struct Beam { key: u64, out: f32 = 5.2, at: f64 = 0.0, landed: bool = false, rolled: f32 = 0.0, jolts: f64 = -9.0, stop: f32 = RAM_STOPS, room: f32 = 7.2 }
@@ -34,6 +34,8 @@ enum Up { Ground, Climbs(u64, f32), Aloft, Drops(f64, f32, f32) }
 
 /// The foot of a ladder and its head, from the middle of the wall, and how far off a tower and a ram stop.
 priv const HEAD: f32 = 0.32
+/// So many seconds one pair of hands needs to push off a ladder nobody is on.
+priv const PUSHED_OVER: f32 = 3.5
 priv const TOWER_STOPS: f32 = 1.20
 const RAM_STOPS: f32 = 1.62
 /// So far a ram is drawn back when the gate is down, out of the way of those who storm in.
@@ -161,7 +163,12 @@ priv fn Field.siege_goes(mut s: Field, mut g: Siege, clock: f64, secs: f32) {
         }
         let have = 0u64
         for t in g.stairs { if !t.tower { have += 1u64 } }
-        if have < std.num.min<u64>(g.is.ladders, 6u64) && !g.is.broken { if s.free_way(g, false) is .Some(a) { g.stairs.push(Stair { key: 0u64, tower: false, along: a, x: a, at: clock }) } }
+        // All of them at once: whoever looks for one before the others are there would never take those.
+        while have < std.num.min<u64>(g.is.ladders, 6u64) && !g.is.broken {
+            let .Some(a) = s.free_way(g, false) else { break }
+            g.stairs.push(Stair { key: 0u64, tower: false, along: a, x: a, at: clock })
+            have += 1u64
+        }
         // An engine that is lost comes apart.
         for n in 0..g.beams.len() { let b = g.beams[n]; if !holds_key(g.is.engines, b.key) { let (x, y) = g.is.at(0.0, b.out); s.gore.comes_apart(x, y, 0.62, clock); s.sounds(.Splinters, x, y); g.beams[n].key = 0u64 } }
         for n in 0..g.stairs.len() { let t = g.stairs[n]; if t.tower && t.key != 0u64 && !holds_key(g.is.engines, t.key) { let (x, y) = g.is.at(t.along, t.out); s.gore.comes_apart(x, y, 1.0, clock); s.sounds(.Splinters, x, y, 1.3); g.stairs[n].key = 0u64; g.stairs[n].stage = .Falls; g.stairs[n].at = clock - 60.0 } }
@@ -306,18 +313,23 @@ priv fn Field.stands_up(mut s: Field, g: Besieged, n: u64, was: Stair, clock: f6
         }
         .Rises => if age >= RAISES_IN { t.stage = .Stands; t.at = clock; s.sounds_at(.Ladder, g, t.along, HEAD); let (x, y) = g.at(t.along, HEAD); s.gore.dusts(x, y, 6.0, clock) }
         .Stands => {
-            if age > 4.0 && !g.broken && s.chance() < (if for f in s.all { if f.is.fight == g.fight && f.up is .Climbs(m, _) && m == n { break true } } else { false } { 0.30f32 } else { 0.05 }) * secs {
-                // Whoever holds the wall there pushes it off, if nobody is over it yet.
+            if !g.broken {
+                // Whoever holds the wall there leans on it until it goes over, if nobody is over it yet: the more
+                // push the sooner, the more hang on it the later. A bow lends one hand, and is let be a moment
+                // when it is struck: so those below who shoot at the head of it keep it standing.
+                let (hands, weight) = (0.0f32, 1.0f32)
                 let held: Option<u64> = .None
                 let over = false
                 for i in 0..s.all.len() {
                     let me = s.all[i]
                     if me.is.fight != g.fight || me.is.lift < 8.0 || me.down { continue }
                     let (a, o) = g.of(s.bodies[i].x, s.bodies[i].y)
+                    if me.up is .Climbs(m, h) { if m == n { weight += 0.5 + h }; continue }
                     if o > 0.45 || std.f32.abs(a - t.along) > 0.95 { continue }
-                    if me.is.side == 2u64 { if me.does == .Ready && !me.casts() { held = .Some(i) } } else if me.up == .Aloft { over = true }
+                    if me.is.side == 2u64 { if me.does == .Ready && !me.casts() { held = .Some(i); hands += if me.shoots() { 0.35 } else { 1.0 } } } else if me.up == .Aloft { over = true }
                 }
-                if held is .Some(i) && !over { t.stage = .Falls; t.at = clock + PUSHES; s.turns_to(i, .At(.Push), clock) }
+                t.pushed = if over { 0.0 } else if hands > 0.0 { t.pushed + hands / weight * secs } else { std.num.max<f32>(t.pushed - secs * 0.5, 0.0) }
+                if held is .Some(i) && t.pushed >= PUSHED_OVER { t.pushed = 0.0; t.stage = .Falls; t.at = clock + PUSHES; s.turns_to(i, .At(.Push), clock) }
             }
         }
         .Falls => if age >= FALLS_IN_ { t.stage = .Lies; t.at = clock; s.sounds_at(.LadderFalls, g, t.along, 2.0); for far in [1.4f32, 2.0, 2.6] { let (x, y) = g.at(t.along, far); s.gore.dusts(x, y, 11.0, clock) } }
@@ -413,6 +425,11 @@ priv fn Field.climb_on(mut s: Field, g: Besieged, stairs: Vec<Stair>, clock: f64
         let (out, lift, _) = g.on(t, to)
         let side = (me.seed() - 0.5) * (if t.tower { 0.45 } else { 0.06 })
         let (x, y) = g.at(t.along + side, out)
+        // Onto it and off it in steps, not from where they stood to where it is in one.
+        let most = (if t.tower { 1.6f32 } else { 1.0 }) * secs
+        let (dx, dy) = (x - s.bodies[i].x, y - s.bodies[i].y)
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        let (x, y) = if far > most { (s.bodies[i].x + dx / far * most, s.bodies[i].y + dy / far * most) } else { (x, y) }
         s.all[i].gx = (x - s.bodies[i].x) / secs
         s.all[i].gy = (y - s.bodies[i].y) / secs
         s.bodies[i].x = x
@@ -519,7 +536,7 @@ fn Field.storms(mut s: Field, i: u64, k: u64, clock: f64) -> Option<(f32, f32)> 
     if me.is.side == 2u64 { s.all[i].is.ahead = false; return .None }
     if !hand { return .None }
     // On the ground before the wall. Everybody keeps to a way up while there is one.
-    if me.stair == 0u64 || me.stair != OF_THE_GATE && me.stair > s.sieges[k].stairs.len() || me.stair == OF_THE_GATE && clock >= me.thinks { s.all[i].stair = s.takes_stair(i, k, along) }
+    if me.stair == 0u64 || me.stair != OF_THE_GATE && me.stair > s.sieges[k].stairs.len() || me.stair == OF_THE_GATE || s.crowded(i, k) { s.all[i].stair = s.takes_stair(i, k, along) }
     let me = s.all[i]
     let busy = me.does is .At(_) | .Strikes
     if me.stair == OF_THE_GATE {
@@ -554,7 +571,8 @@ fn Field.storms(mut s: Field, i: u64, k: u64, clock: f64) -> Option<(f32, f32)> 
     // In their turn: two by two, a little back from its foot, hacking at the wall while they wait.
     let j = (realm.rules.mix(me.is.key, 7u64, 3u64) % 9u64).to_f32() * 0.022 - 0.09
     let (tx, ty) = s.sieges[k].is.at(t.along + (if nth % 2u64 == 0u64 { 0.24 } else { -0.24 }) + j, foot + 0.50 + (nth / 2u64).to_f32() * 0.46 + j)
-    if !busy && clock >= me.next && s.has(me.foe) is .Some(fk) && s.all[fk].is.lift > 8.0 { s.strikes(i, clock); return .Some((0.0, 0.0)) }
+    let there = std.f32.abs(tx - s.bodies[i].x) + std.f32.abs(ty - s.bodies[i].y) < 0.35
+    if there && !busy && clock >= me.next && s.has(me.foe) is .Some(fk) && s.all[fk].is.lift > 8.0 { s.strikes(i, clock); return .Some((0.0, 0.0)) }
     .Some(if busy { (0.0, 0.0) } else { s.heads(i, tx, ty, me.pace()) })
 }
 
@@ -597,6 +615,23 @@ priv fn Field.nth_there(s: Field, i: u64, k: u64, along: f32, out: f32) -> (u64,
 /// How far off a place somebody is; who has a number that comes first is let go before those as near.
 priv fn Enters.post_near(e: Enters, b: life.Body, x: f32, y: f32) -> f32 { std.f32.sqrt((b.x - x) * (b.x - x) + (b.y - y) * (b.y - y)) + (e.key % 7u64).to_f32() * 0.05 }
 
+/// How many are bound for that way up and not over it yet.
+priv fn Field.bound_for(s: Field, fight: u64, n: u64) -> u64 {
+    let many = 0u64
+    for f in s.all { if f.stair == n + 1u64 && f.is.fight == fight && f.up != .Aloft && !f.down { many += 1u64 } }
+    many
+}
+/// Whether somebody waits at the back of a file while another ladder has far fewer: they change over.
+priv fn Field.crowded(s: Field, i: u64, k: u64) -> bool {
+    let me = s.all[i]
+    let n = me.stair - 1u64
+    if n >= s.sieges[k].stairs.len() || s.sieges[k].stairs[n].bearer == me.is.key { return false }
+    let mine = s.bound_for(me.is.fight, n)
+    if mine < 4u64 || s.nth_there(i, k, s.sieges[k].stairs[n].along, s.sieges[k].is.foot()).0 + 1u64 < mine { return false }
+    for o in 0..s.sieges[k].stairs.len() { if o != n && !s.sieges[k].stairs[o].tower && s.bound_for(me.is.fight, o) + 2u64 < mine { return true } }
+    false
+}
+
 /// Which way up somebody takes who has none: the one with the fewest, and not too far along; or the gate.
 priv fn Field.takes_stair(s: Field, i: u64, k: u64, along: f32) -> u64 {
     let me = s.all[i]
@@ -607,8 +642,7 @@ priv fn Field.takes_stair(s: Field, i: u64, k: u64, along: f32) -> u64 {
     for n in 0..stairs {
         let t = s.sieges[k].stairs[n]
         if t.tower && t.key == 0u64 { continue }
-        let many = 0u64
-        for f in s.all { if f.stair == n + 1u64 && f.is.fight == me.is.fight && f.up != .Aloft { many += 1u64 } }
+        let many = s.bound_for(me.is.fight, n)
         // Few walk behind a tower that is still on its way: the ladders are there already.
         if many >= (if t.tower { if t.stage == .Comes { 5u64 } else { 10u64 } } else { 7u64 }) { continue }
         let much = many.to_f32() * (if t.tower { 0.55 } else { 1.0 }) + std.f32.abs(t.along - along) * 0.45
@@ -638,9 +672,13 @@ fn Field.keeps_to_the_wall(mut s: Field, wants: Vec<(f32, f32)>, secs: f32) {
                     let (oa, oo) = s.sieges[k].is.of(s.bodies[j].x, s.bodies[j].y)
                     let (da, dd) = (na - oa, (no - oo) * 1.6)
                     let far = std.f32.sqrt(da * da + dd * dd)
-                    let room: f32 = if s.all[j].is.side == me.is.side { 0.27 } else { 0.40 }
+                    let room: f32 = if s.all[j].is.side == me.is.side { 0.38 } else { 0.44 }
                     if far < room && far > 0.001 { na += da / far * (room - far) * 0.35; no += dd / far * (room - far) * 0.25 }
                 }
+                // However many make room, nobody is shoved along faster than he walks.
+                let most = std.num.max<f32>(std.f32.sqrt(wx * wx + wy * wy) * 1.2, 0.8) * secs
+                na = std.num.clamp<f32>(na, a - most, a + most)
+                no = std.num.clamp<f32>(no, o - most, o + most)
                 let stone = s.sieges[k].is.stone
                 no = if stone { std.num.clamp<f32>(no, -0.20, 0.20) } else { std.num.clamp<f32>(no, -0.34, -0.12) }
                 if !s.sieges[k].is.has_walk(na) { na = a }

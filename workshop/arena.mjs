@@ -1,4 +1,4 @@
-// The practice ground seen from above, and judged. `node workshop/arena.mjs PROGRAM OUT SCENE[,SCENE..] [SECONDS]` plays each scene of
+// The practice ground seen from above, and judged. `node workshop/arena.mjs PROGRAM OUT SCENE[,SCENE..]|all [SECONDS]` plays each scene of
 // arena/main.blood, writes OUT/SCENE.png (a picture a second) and says what is wrong with how they move:
 //   pressed   share of the time somebody wants to go on and does not get on (running against a wall)
 //   jerky     turns of more than 100 degrees within three tenths of a second, for each of them in a minute
@@ -6,29 +6,44 @@
 //   idle      share of the time that hands which have nobody in reach stand still after the first ten seconds' charge
 //   near      share of the time somebody is closer than a body's width to somebody else
 //   jump      the greatest jump in one frame, as a share of the running pace over that frame (never above 1.6)
-//   slot      mean distance in tiles from their place in the ranks
-import { execFileSync, spawnSync } from 'node:child_process'
+//   slot      mean distance in tiles from their place in the ranks, or from their post up on a wall
+//   bows      share of the time those who shoot are on their way after the first ten seconds
+// and whether that is within what COMBAT.md wants of the scene (TARGETS): `ok`, or what missed it.
+import { execFile, spawnSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { mkdirSync } from 'node:fs'
 const [program, out, scenes = 'line', secs = '90'] = process.argv.slice(2)
 mkdirSync(out, { recursive: true })
 const SIDE = 266, COLS = 6
-for (const scene of scenes.split(',')) {
-  const lines = execFileSync(program, [scene, secs], { maxBuffer: 1 << 30 }).toString().split('\n')
+// At most so much of each; `fell1`, `fell2`: at least so many of that side; `within`: over in so many seconds.
+const TARGETS = {
+  line: { near: 2, jump: 1.6, idle: 30 }, flank: { near: 8, jump: 1.6, idle: 20 }, set: { near: 2, jump: 1.6 },
+  charge: { pressed: 4, jump: 1.6 }, riders: { pressed: 4, jump: 1.6 }, high: { jump: 1.6, bows: 15 },
+  storm: { near: 8, jump: 1.6, bows: 15, fell1: 3, fell2: 3 }, raid: { bows: 15, within: 30 }, big: { idle: 35, ms: 1, near: 8 },
+}
+const names = scenes === 'all' ? Object.keys(TARGETS) : scenes.split(',')
+const played = await Promise.all(names.map(async scene => [scene, (await promisify(execFile)(program, [scene, secs], { maxBuffer: 1 << 30 })).stdout]))
+for (const [scene, told] of played) {
+  const lines = told.split('\n')
+  let measured = ''
   const walls = [], posts = [], frames = [], coords = []
   for (const l of lines) {
     const [k, ...n] = l.split(' '), v = n.map(Number)
-    if (k === 'M') { console.log(l); continue }
+    if (k === 'M') { measured = l; continue }
     if (k === 'B') { walls.push(v); coords.push(v[0] + 1, v[1] + 1) }
     else if (k === 'P') { posts.push(v); coords.push(v[0] + 1, v[1] + 1) }
-    else if (k === 'F') frames.push({ all: [], down: [], arrows: [] })
-    else if (k === 'A') { frames.at(-1).all.push({ key: v[0], side: v[1], x: v[2], y: v[3], way: v[4], pace: v[5], wish: v[6], off: v[7], busy: v[8], kind: v[9], drill: v[10] ?? 99, place: v[11] ?? 0 }); coords.push(v[2] + 1, v[3] + 1) }
+    else if (k === 'F') frames.push({ all: [], down: [], arrows: [], ways: [] })
+    else if (k === 'A') { frames.at(-1).all.push({ key: v[0], side: v[1], x: v[2], y: v[3], way: v[4], pace: v[5], wish: v[6], off: v[7], busy: v[8], kind: v[9], drill: v[10] ?? 99, place: v[11] ?? 0, lift: v[12] ?? 0 }); coords.push(v[2] + 1, v[3] + 1) }
+    else if (k === 'L') frames.at(-1).ways.push(v)
     else if (k === 'S') { frames.at(-1).arrows.push(v) }
     else if (k === 'D') frames.at(-1).down.push(v)
   }
   coords.sort((a, b) => a - b)
   const maxv = Math.max(19, coords[Math.floor(coords.length * 0.98)] ?? 19)
   const SCALE = 252 / maxv
-  let n = 0, pressed = 0, spins = 0, idle = 0, hands = 0, near = 0, jerks = 0, slot_sum = 0, slot_n = 0, jump = 0
+  let n = 0, pressed = 0, spins = 0, idle = 0, hands = 0, near = 0, jerks = 0, slot_sum = 0, slot_n = 0, jump = 0, bows = 0, walks = 0
+  let jumped = ''
+  const nears = { ground: 0, ladder: 0, up: 0 }
   const was = new Map()
   frames.forEach((f, t) => {
     for (const a of f.all) {
@@ -40,16 +55,21 @@ for (const scene of scenes.split(',')) {
         let d = a.way - b.at(-1).way; d -= Math.round(d / 6.2831853) * 6.2831853; spins += Math.abs(d) * 57.3 * 10
         const step = Math.hypot(a.x - b.at(-1).x, a.y - b.at(-1).y)
         const pace = Math.max(a.pace, b.at(-1).pace)
-        if (pace > 0.3 && t > 0) jump = Math.max(jump, step / (pace * 0.1))
+        if (pace > 0.3 && t > 0) { const j = step / (pace * 0.1); if (j > jump) { jump = j; jumped = `${a.key} at ${(t / 10).toFixed(1)} s` } }
+        if (t > 100 && a.kind === 3) { bows++; if (step > 0.04) walks++ }
       }
       if (b.length > 3) { const o = b.at(-1), p = b.at(-4); const d1 = [a.x - o.x, a.y - o.y], d0 = [b.at(-3).x - p.x, b.at(-3).y - p.y], l = Math.hypot(...d1) * Math.hypot(...d0); if (l > 0.0016 && (d1[0] * d0[0] + d1[1] * d0[1]) / l < -0.2 && a.kind !== 1) jerks++ }
       if (t > 60 && a.kind === 0 && a.off < 50) { hands++; if (a.off > 1.35 && a.pace < 0.15 && a.busy === 0) idle++ }
-      if (f.all.some(o => o !== a && Math.hypot(o.x - a.x, o.y - a.y) < 0.30)) near++
+      if (f.all.some(o => o !== a && Math.abs(o.lift - a.lift) < 5 && Math.hypot(o.x - a.x, o.y - a.y) < 0.30)) { near++; nears[a.lift > 30 ? 'up' : a.lift > 1 ? 'ladder' : 'ground']++ }
       b.push(a); if (b.length > 8) b.shift(); was.set(a.key, b)
     }
   })
   const pc = (a, b) => (100 * a / Math.max(b, 1)).toFixed(1) + '%'
-  console.log(scene.padEnd(8), 'pressed', pc(pressed, n), ' jerky', (jerks / (n / 600)).toFixed(1), ' spins', (spins / n).toFixed(0), ' idle', pc(idle, hands), ' near', pc(near, n), ' jump', jump.toFixed(2) + 'x', ' slot', (slot_sum / Math.max(slot_n, 1)).toFixed(2), ' left', [1, 2].map(s => frames.at(-1).all.filter(a => a.side === s).length).join(':'))
+  const num = k => +(new RegExp(`${k}=([\\d.]+)`).exec(measured)?.[1] ?? 0)
+  const is = { pressed: 100 * pressed / n, near: 100 * near / n, idle: 100 * idle / Math.max(hands, 1), jump, bows: 100 * walks / Math.max(bows, 1), ms: num('ms_per_step'), within: num('secs'), fell1: num('lost1'), fell2: num('lost2') }
+  const missed = Object.entries(TARGETS[scene] ?? {}).filter(([k, v]) => k.startsWith('fell') ? is[k] < v : is[k] > v).map(([k, v]) => `${k} ${+is[k].toFixed(1)}, wanted ${v}${k === 'jump' ? ' (' + jumped + ')' : ''}`)
+  console.log(measured + '\n  ' + (missed.length ? 'MISSED ' + missed.join('; ') : 'ok'))
+  console.log('  '.padEnd(2), 'pressed', pc(pressed, n), ' jerky', (jerks / (n / 600)).toFixed(1), ' spins', (spins / n).toFixed(0), ' idle', pc(idle, hands), ' near', pc(near, n), lines.some(l => l[0] === 'L') ? `(${Object.entries(nears).map(([k, v]) => k + ' ' + pc(v, n)).join(', ')})` : '', ' jump', jump.toFixed(2) + 'x', ' slot', (slot_sum / Math.max(slot_n, 1)).toFixed(2), ' bows', pc(walks, bows), ' left', [1, 2].map(s => frames.at(-1).all.filter(a => a.side === s).length).join(':'))
   // The pictures.
   const shots = frames.filter((_, t) => t % 10 === 0), rows = Math.ceil(shots.length / COLS), W = COLS * SIDE, H = rows * SIDE
   const px = Buffer.alloc(W * H * 3, 38)
@@ -59,6 +79,7 @@ for (const scene of scenes.split(',')) {
     for (let j = 0; j < SIDE - 2; j++) for (let i = 0; i < SIDE - 2; i++) { const k = ((oy + j) * W + ox + i) * 3; px[k] = 58; px[k + 1] = 62; px[k + 2] = 50 }
     for (const [x, y] of walls) for (let j = -7; j < 7; j++) for (let i = -7; i < 7; i++) dot(ox, oy, at(x) + i, at(y) + j, 0.6, [120, 116, 110])
     for (const [x, y, r] of posts) dot(ox, oy, at(x), at(y), r * SCALE + 1, [40, 110, 50])
+    for (const [x, y, u, v, stands] of f.ways) for (let k = 0; k <= 14; k++) dot(ox, oy, at(x + (u - x) * k / 14), at(y + (v - y) * k / 14), 1.2, stands ? [225, 185, 90] : [130, 100, 50])
     for (const [side, x, y] of f.down) dot(ox, oy, at(x), at(y), 2.4, side === 1 ? [110, 30, 30] : [30, 50, 110])
     for (const [x, y] of f.arrows) dot(ox, oy, at(x), at(y), 1.1, [255, 230, 150])
     for (const a of f.all) {

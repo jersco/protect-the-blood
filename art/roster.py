@@ -147,8 +147,10 @@ def buildings(solid=False):
         add('rubble.%d' % cells, lambda cells=cells: sites.rubble(cells), cells, 0.3, baked=True)
     for age in (1, 2):
         for n, kind in enumerate(walls.KINDS):
-            out.append(Thing('wall.%d' % ((age - 1) * 5 + n), lambda age=age, n=n: walls.piece(age, n),
-                             _reach(1, 3.35 if n >= 2 else 1.65), own=n >= 2))
+            # The elbow is 10 in wood and 11 in stone, after the stones: the others keep their numbers.
+            number = (age - 1) * 5 + n if n < 5 else 10 + age - 1
+            out.append(Thing('wall.%d' % number, lambda age=age, n=n: walls.piece(age, n),
+                             _reach(1, 3.35 if 2 <= n < 5 else 1.65), own=2 <= n < 5))
     if solid:
         for n in range(len(spans.KINDS)):
             out.append(Thing('span.%d' % n, lambda n=n: spans.piece(n), _reach(1, 1.0)))

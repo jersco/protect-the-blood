@@ -10,8 +10,9 @@ import props as R
 from mesh import Model, rng, v
 
 PI = np.pi
-# How the pieces are numbered, as the game chooses them.
-KINDS = ['straight_x', 'straight_z', 'corner', 'gate_x', 'gate_z']
+# How the pieces are numbered, as the game chooses them. The elbow stands after the others in the game, whatever
+# its place here: wood 10, stone 11, so that the stones above keep their numbers.
+KINDS = ['straight_x', 'straight_z', 'corner', 'gate_x', 'gate_z', 'elbow']
 
 # The height of the walk a soldier stands on, in tiles: 36 points of the map's for stone, 15 behind a palisade, and
 # 29.394 points to a tile. `parapet.blood` has the same numbers.
@@ -199,6 +200,68 @@ def corner(age, seed=8):
     return m
 
 
+def elbow(age, seed=21):
+    """A plain corner joint as high as the wall: stakes all round a palisade corner, or a stone block with the walk
+    going round it and battlements on every side, and no roof. It is the same from every side, so a turn, a meeting
+    of walls and an end all look right on it."""
+    m = Model()
+    if age == 1:
+        edge, r = 0.30, 0.054
+        n = max(1, int(round((edge * 2) / (r * 1.85))))
+        step = (edge * 2) / n
+        for i in range(n):
+            u = -edge + step * (i + 0.5)
+            _stake(m, u, edge, 1.0, step * 0.56, seed * 31 + i)
+            _stake(m, u, -edge, 1.0, step * 0.56, seed * 37 + i)
+            _stake(m, edge, u, 1.0, step * 0.56, seed * 41 + i)
+            _stake(m, -edge, u, 1.0, step * 0.56, seed * 43 + i)
+        for y in (0.30, 0.72):
+            for s in (-1, 1):
+                m.beam('timber_dark', v(-edge, y, s * (edge - 0.06)), v(edge, y, s * (edge - 0.06)), 0.042, 0.028)
+                m.beam('timber_dark', v(s * (edge - 0.06), y, -edge), v(s * (edge - 0.06), y, edge), 0.042, 0.028)
+        # the plank walk across the corner, on posts at its corners
+        m.box('planks', v(0, WOOD_WALK - 0.016, 0), (0.62, 0.03, 0.62), offset=(0.1, 0.2))
+        for sx in (-1, 1):
+            for sz in (-1, 1):
+                m.beam('timber', v(sx * 0.27, 0, sz * 0.27), v(sx * 0.27, WOOD_WALK, sz * 0.27), 0.055)
+        return m
+    walk, half = STONE_WALK, STONE_DEEP / 2
+    face, inner, outer = 0.385, 0.32, 0.45
+    _waist(m, 'fieldstone_dark', 0.0, 0.21, (-half, half, -half, half), (-face, face, -face, face), skip=('-y',))
+    _waist(m, 'fieldstone', 0.20, walk - 0.05, (-face, face, -face, face), (-face, face, -face, face), skip=('-y',), offset=(0.2, 0.3))
+    m.box('rock_pale', v(0, walk - 0.04, 0), (outer * 2 + 0.01, 0.036, outer * 2 + 0.01), skip=('-y',))
+    m.box('cobble', v(0, walk - 0.018, 0), (inner * 2, 0.012, inner * 2), skip=('-y',))
+    for i, x in enumerate((-0.16, 0.16)):
+        for j, z in enumerate((-0.16, 0.16)):
+            m.box('rock_pale' if (i + j) % 2 else 'rock', v(x, walk - 0.008, z), (0.296, 0.016, 0.296),
+                  jitter=0.002, seed=seed * 31 + i * 2 + j, skip=('-y',))
+    # stepped corner buttresses, and the battlements on all four sides
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            cx, cz = sx * face, sz * face
+            za, zb = sorted((sz * face, sz * half))
+            _waist(m, 'ashlar', 0.12, 0.62, (cx - 0.11, cx + 0.11, za, zb), (cx - 0.11, cx + 0.11, za, zb),
+                   skip=('-y',), offset=(cx, 0.3))
+    sill = walk + 0.10
+    for s in (-1, 1):
+        z = s * (inner + outer) / 2
+        m.box('ashlar', v(0, (walk - 0.03 + sill) / 2, z), (outer * 2, sill - walk + 0.03, outer - inner),
+              skip=('-y',), offset=(0.2, 0.2))
+        m.box('rock_pale', v(0, sill + 0.013, z), (outer * 2 + 0.02, 0.026, outer - inner + 0.02))
+        x = s * (inner + outer) / 2
+        m.box('ashlar', v(x, (walk - 0.03 + sill) / 2, 0), (outer - inner, sill - walk + 0.03, outer * 2),
+              skip=('-y',), offset=(0.2, 0.2))
+        m.box('rock_pale', v(x, sill + 0.013, 0), (outer - inner + 0.02, 0.026, outer * 2 + 0.02))
+        for u in (-0.25, 0.25):
+            m.box('ashlar', v(u, sill + 0.026 + 0.07, z), (0.14, 0.14, outer - inner), jitter=0.004,
+                  seed=seed * 9 + int(u * 100), skip=('-y',))
+            m.box('rock_pale', v(u, sill + 0.026 + 0.14 + 0.011, z), (0.156, 0.022, outer - inner + 0.02))
+            m.box('ashlar', v(z, sill + 0.026 + 0.07, u), (outer - inner, 0.14, 0.14), jitter=0.004,
+                  seed=seed * 13 + int(u * 100), skip=('-y',))
+            m.box('rock_pale', v(z, sill + 0.026 + 0.14 + 0.011, u), (outer - inner + 0.02, 0.022, 0.156))
+    return m
+
+
 def _turned(piece):
     """A piece made along x, turned to run along z with its outer face to +x."""
     m = Model()
@@ -318,4 +381,6 @@ def piece(age, n):
         return corner(age)
     if kind == 'gate_x':
         return gate(age)
-    return _turned(gate(age, 17))
+    if kind == 'gate_z':
+        return _turned(gate(age, 17))
+    return elbow(age)

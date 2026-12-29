@@ -94,14 +94,14 @@ def table(places, wide, high):
           'A piece of road: bit 1 for a neighbour toward +tx, 2 +ty, 4 -tx, 8 -ty; flat.', 'mask')
     t.run('fallen_cut', ['fallen.%d' % i for i in range(4)])
     t.run('fallen_own_cut', ['fallen.%d.own' % i for i in range(4)])
-    t.run('wall_cut', ['wall.%d' % i for i in range(10)],
-          'A tile of wall: along +tx, along +ty, a corner, the gates on each; then the same in stone.')
+    t.run('wall_cut', ['wall.%d' % i for i in range(12)],
+          'A tile of wall: along +tx, along +ty, a corner, the gates on each; then the same in stone; then the elbows.')
     t.add('/// The owner\'s colour on a corner or a gate, numbered as `wall_cut`.',
           'pub fn wall_own_cut(n: u64) -> Option<life.Cut> {',
           *['    if n == %du64 { return .Some(%s) }' % (i, cut(places, 'wall.%d.own' % i))
             for i in (2, 3, 4, 7, 8, 9) if 'wall.%d.own' % i in places],
           '    .None', '}')
-    t.run('wall_shadow_cut', ['wall.%d.shadow' % i for i in range(10)])
+    t.run('wall_shadow_cut', ['wall.%d.shadow' % i for i in range(12)])
     t.one('shrine_shadow_cut', 'shrine.shadow')
     t.one('shrine_cut', 'shrine')
     t.one('shrine_own_cut', 'shrine.own')

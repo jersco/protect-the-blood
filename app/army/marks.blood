@@ -81,6 +81,21 @@ priv fn bar_high(m: Option<show.Man>) -> f32 {
     match mm.unit { .Ram => 34.0, .SiegeTower => 78.0, .Rider | .Knight => scene.HEIGHT * 1.35 + 3.5, _ => scene.HEIGHT + 3.5 }
 }
 
+/// Whether the field has this man and draws him itself, so the map must not mark him where he was: then his mark
+/// comes from the field's own body, at the place `Field.tell` has him in `files_now`.
+priv fn App.in_field(s: App, m: show.Man) -> bool {
+    let .Some(i) = s.field.has(m.who) else { return false }
+    !s.field.all[i].is.led
+}
+
+/// One slim bar over this man's head and, if `ring`, the thin ring round his feet, at (`x`, `y`) lifted `lift`:
+/// the bar filled by `frac` in `tint`'s colour (green by health for your own, red for a foe).
+priv fn App.man_marks(s: App, mut out: life.World, m: show.Man, x: f32, y: f32, lift: f32, ring: bool, frac: f32, tint: ui.Color, came: f32, scale: f32) {
+    let hero = m.unit == .King || m.unit == .Assassin
+    out.sprites.push(bar_at(hero, x, y, lift, bar_high(.Some(m)), scale, frac, tint, came))
+    if ring { out.sprites.push(life.mark(.RingFlat, MARK_PX, x, y, lift, ring_wide_of(.Some(m)), RING_MARK, came_at(came))) }
+}
+
 /// A mark that goes where the walker `k` of the map goes, `up` points higher all along the way.
 priv fn App.goes_along(s: App, mut out: life.World, k: u64, mark: life.Sprite, up: f32) {
     let walk = s.map.world.walks[k]
@@ -183,6 +198,7 @@ fn App.marks(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) -> life.World {
         if (p.x, p.y) == last || p.ahead >= show.ALOFT { continue }
         last = (p.x, p.y)
         let m = s.man_at_place(id, p.x, p.y)
+        if m is .Some(mm) && s.in_field(mm) { continue }
         if t == s.world().me && !(m is .Some(mm) && s.man_told(mm) || m is .None) { continue }
         let hero = m is .Some(mm) && (mm.unit == .King || mm.unit == .Assassin)
         let share = (for one in shares { if one.0 == t && one.1 == id { break one.2 } } else { 1.0f32 })
@@ -190,8 +206,11 @@ fn App.marks(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) -> life.World {
             let f = if m is .Some(mm) { s.bar_frac(mm, share) } else { share }
             (f, bar_light(f))
         } else { (share, FOE_MARK) }
-        out.sprites.push(bar_at(hero, p.x, p.y, p.lift, bar_high(m), camera.scale.x, frac, tint, came))
-        if t == s.world().me { out.sprites.push(life.mark(.RingFlat, MARK_PX, p.x, p.y, p.lift, ring_wide_of(m), RING_MARK, came_at(came))) }
+        if m is .Some(mm) { s.man_marks(mut out, mm, p.x, p.y, p.lift, t == s.world().me, frac, tint, came, camera.scale.x) }
+        else {
+            out.sprites.push(bar_at(hero, p.x, p.y, p.lift, bar_high(m), camera.scale.x, frac, tint, came))
+            if t == s.world().me { out.sprites.push(life.mark(.RingFlat, MARK_PX, p.x, p.y, p.lift, ring_wide_of(m), RING_MARK, came_at(came))) }
+        }
     }
     // A small crossed eye beside the banner of each of your companies hidden in woods.
     let marked: (f32, f32) = (-1.0, -1.0)
@@ -210,6 +229,7 @@ fn App.marks(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) -> life.World {
         let own = t == me && s.hand.chosen.contains(id)
         let foe_co = other is .Some((ot, oid)) && ot == t && oid == id
         let man = s.man_at_walk(k)
+        if man is .Some(m) && s.in_field(m) { continue }
         let bar: Option<life.Sprite> = .None
         let share = (for one in shares { if one.0 == t && one.1 == id { break one.2 } } else { 1.0f32 })
         if own && !(man is .Some(m) && !s.man_told(m)) {
@@ -226,6 +246,26 @@ fn App.marks(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) -> life.World {
         let walk = s.map.world.walks[k]
         if own { s.goes_along(mut out, k, life.mark(.RingFlat, MARK_PX, walk.sprite.x, walk.sprite.y, walk.sprite.lift, ring_wide_of(man), RING_MARK, came_at(came)), 0.0) }
         s.goes_along(mut out, k, sprite, sprite.lift - walk.sprite.lift)
+    }
+    // Whom the field has is drawn by the field: their rings and bars come from the bodies it has them by, at the
+    // place `Field.tell` puts them, every frame; the fallen get none.
+    if s.field.all.len() > 0u64 {
+        let files = s.files_now(s.beat)
+        for m in files.men {
+            if !s.in_field(m) { continue }
+            let .Some((hale, hurt)) = s.field.hale_of(m.who) else { continue }
+            if hale <= 0.0 { continue }
+            let share = (for one in shares { if one.0 == m.town && one.1 == m.group { break one.2 } } else { 1.0f32 })
+            if m.town == me && s.hand.chosen.contains(m.group) {
+                if !s.man_told(m) { continue }
+                let frac = s.bar_frac(m, share)
+                s.man_marks(mut out, m, m.x, m.y, m.lift, true, frac, bar_light(frac), came, camera.scale.x)
+            } else if other is .Some((ot, oid)) && ot == m.town && oid == m.group {
+                s.man_marks(mut out, m, m.x, m.y, m.lift, false, share, FOE_MARK, came, camera.scale.x)
+            } else if m.town != me && hurt > -8.0 && s.beat - hurt <= 3.0 {
+                s.man_marks(mut out, m, m.x, m.y, m.lift, false, std.num.clamp<f32>(hale, 0.0, 1.0), FOE_MARK, came, camera.scale.x)
+            }
+        }
     }
     for id in s.hand.chosen {
         let .Some(i) = s.world().group_at(s.world().me, id) else { continue }

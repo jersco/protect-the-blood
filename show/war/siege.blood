@@ -15,6 +15,8 @@ pub struct Besieged {
     pub ladders: u64 = 0, pub room: u64 = 0, pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
     /// The fires of the towns, in tiles: no engine rolls through one or stops on it.
     pub fires: Vec<(f32, f32)> = []
+    /// Whose wall it is and who storms it, where the soldiers decide it (`afield`) and not the rules.
+    pub town: u64 = 0, pub by: u64 = 0, pub afield: bool = false
 }
 
 @derive(Copy, Eq)
@@ -78,7 +80,7 @@ fn Besieged.clear_of_fires(b: Besieged, at: (f32, f32)) -> (f32, f32) {
 }
 fn Besieged.of(b: Besieged, x: f32, y: f32) -> (f32, f32) { ((y - b.y) * b.dx - (x - b.x) * b.dy, (x - b.x) * b.dx + (y - b.y) * b.dy) }
 /// How high the walk is, and what one has to get over, in points; and how far off a ladder stands.
-fn Besieged.high(b: Besieged) -> f32 { if b.stone { 36.0 } else { 15.0 } }
+pub fn Besieged.high(b: Besieged) -> f32 { if b.stone { 36.0 } else { 15.0 } }
 pub fn Besieged.crest(b: Besieged) -> f32 { if b.stone { 42.0 } else { 34.0 } }
 priv fn Besieged.foot(b: Besieged) -> f32 { if b.stone { 1.05 } else { 1.20 } }
 priv fn Besieged.has_walk(b: Besieged, along: f32) -> bool { for w in b.walk { if std.f32.abs(w - along) < 0.52 { return true } }; false }
@@ -527,14 +529,35 @@ fn Field.storms(mut s: Field, i: u64, k: u64, clock: f64) -> Option<(f32, f32)> 
         s.all[i].is.stays = true
         s.all[i].is.ahead = false
         if me.is.side == 2u64 { return .None }
-        // The walk is theirs: they spread along it.
+        // The walk is theirs: down inside, one after another, to open the gate.
+        if s.sieges[k].is.afield && s.chance() < 0.012 { s.all[i].up = .Drops(clock, out, -0.95 - 0.4 * me.seed()); s.all[i].stair = 0u64; s.turns_to(i, .Ready, clock); return .Some((0.0, 0.0)) }
+        // Until then they spread along it.
         let n = std.num.min<u64>(me.stair, s.sieges[k].stairs.len())
         let at = if n > 0u64 { s.sieges[k].stairs[n - 1u64].along } else { along } + ((me.is.key % 5u64).to_f32() - 2.0) * 0.36
         let (tx, ty) = s.sieges[k].is.at(at, 0.0)
         return .Some(s.bound(i, tx, ty, 0.0, me.pace() * 0.6))
     }
-    if me.is.side == 2u64 { s.all[i].is.ahead = false; return .None }
+    if me.is.side == 2u64 {
+        s.all[i].is.ahead = false
+        // Whoever has a post up there and is still below goes to the foot of the wall behind it, and up.
+        if me.is.post_lift > 8.0 && !busy_now(me) && !(s.has(me.foe) is .Some(f) && s.off(i, f) < 1.2 && me.closes()) {
+            let (pa, _) = s.sieges[k].is.of(me.is.post_x, me.is.post_y)
+            let (tx, ty) = s.sieges[k].is.at(pa, if s.sieges[k].is.stone { 0.0 } else { -0.2 })
+            if std.f32.abs(pa - along) < 0.12 && out > -0.7 { return .Some((0.0, 0.0)) }
+            let (bx, by) = if std.f32.abs(pa - along) < 0.12 { (tx, ty) } else { s.sieges[k].is.at(pa, -0.85) }
+            return .Some(s.heads(i, bx, by, me.pace() * 1.1))
+        }
+        return .None
+    }
     if !hand { return .None }
+    // Over the wall and down inside: to the gate, to open it from behind, unless somebody is near who will not have it.
+    if out < -0.3 {
+        if s.has(me.foe) is .Some(f) && s.off(i, f) < 3.0 && s.all[f].is.lift <= 8.0 { return .None }
+        let (nth, _) = s.nth_there(i, k, 0.0, -0.8)
+        let (tx, ty) = s.sieges[k].is.at(((nth % 4u64).to_f32() - 1.5) * 0.36, -0.72 - (nth / 4u64).to_f32() * 0.5)
+        if nth < 4u64 && !busy_now(me) && clock >= me.next && std.f32.abs(along) < 0.9 && out > -1.0 { s.all[i].way = std.f32.atan2(s.sieges[k].is.dy, s.sieges[k].is.dx); s.strikes(i, clock) }
+        return .Some(if busy_now(s.all[i]) { (0.0, 0.0) } else { s.heads(i, tx, ty, me.pace()) })
+    }
     // On the ground before the wall. Everybody keeps to a way up while there is one.
     if me.stair == 0u64 || me.stair != OF_THE_GATE && me.stair > s.sieges[k].stairs.len() || me.stair == OF_THE_GATE || s.crowded(i, k) { s.all[i].stair = s.takes_stair(i, k, along) }
     let me = s.all[i]
@@ -575,6 +598,8 @@ fn Field.storms(mut s: Field, i: u64, k: u64, clock: f64) -> Option<(f32, f32)> 
     if there && !busy && clock >= me.next && s.has(me.foe) is .Some(fk) && s.all[fk].is.lift > 8.0 { s.strikes(i, clock); return .Some((0.0, 0.0)) }
     .Some(if busy { (0.0, 0.0) } else { s.heads(i, tx, ty, me.pace()) })
 }
+
+priv fn busy_now(me: Fighter) -> bool { me.does is .At(_) | .Strikes }
 
 /// To a place there, round what stands between.
 priv fn Field.heads(mut s: Field, i: u64, tx: f32, ty: f32, pace: f32) -> (f32, f32) {
@@ -688,9 +713,19 @@ fn Field.keeps_to_the_wall(mut s: Field, wants: Vec<(f32, f32)>, secs: f32) {
                 continue
             }
             if s.sieges[k].is.broken { continue }
-            // Who has a post up there goes up behind it.
-            if me.is.side == 2u64 && me.is.post_lift > 8.0 && o > -0.62 && std.f32.abs(o) < 0.62 { s.all[i].is.lift = me.is.post_lift; continue }
-            let kept: f32 = if me.is.side == 1u64 { std.num.max<f32>(o, 0.60) } else if me.is.post_lift > 8.0 { o } else { std.num.min<f32>(o, -0.60) }
+            // Who has a post up there goes up behind it, by the steps that are there.
+            if me.is.side == 2u64 && me.is.post_lift > 8.0 && o > -0.72 && o < 0.62 {
+                if !s.sieges[k].is.afield { s.all[i].is.lift = me.is.post_lift; continue }
+                let up = me.is.lift + me.is.post_lift * secs / 0.9
+                s.all[i].is.lift = std.num.min<f32>(up, me.is.post_lift)
+                let (_, po) = s.sieges[k].is.of(me.is.post_x, me.is.post_y)
+                let to = o + std.num.clamp<f32>(po - o, -0.9 * secs, 0.9 * secs)
+                let (x, y) = s.sieges[k].is.at(a, to)
+                s.bodies[i].x = x
+                s.bodies[i].y = y
+                continue
+            }
+            let kept: f32 = if me.is.side == 1u64 { if o < -0.2 { std.num.min<f32>(o, -0.60) } else { std.num.max<f32>(o, 0.60) } } else if me.is.post_lift > 8.0 { o } else { std.num.min<f32>(o, -0.60) }
             if kept != o { let (x, y) = s.sieges[k].is.at(a, kept); s.bodies[i].x = x; s.bodies[i].y = y }
         }
     }

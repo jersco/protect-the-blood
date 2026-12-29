@@ -1,0 +1,125 @@
+/// The trials of the practice ground played through by the whole game, frame by frame, with everybody written down where
+/// they are drawn: in a fight where the fight has them, on the march, before a house or at work where the map does. So the
+/// hand-overs between the two are seen as well, which the bench of arena/ does not have.
+///     vein test app/tests --release --slow -k "trial"      writes build/trials/NAME.txt
+///     node workshop/arena.mjs build/trials/ OUT all        draws them from above and judges them
+namespace realm.app_tests
+
+/// Somebody as they were in the picture before.
+@derive(Copy)
+priv struct Traced { key: u64, x: f32, y: f32, way: f32, held: bool, seen: u64, side: u64 }
+
+priv struct Tracer { all: Vec<Traced> = [], at: Map<u64, u64> = Map.new<u64, u64>(), out: str = "", frame: u64 = 0, write: bool = false }
+
+/// One of them in this picture. Whoever goes farther in one picture than anybody runs in it has jumped, and that is told.
+priv fn Tracer.sees(mut t: Tracer, key: u64, side: u64, x: f32, y: f32, way: f32, pace: f32, held: bool, quick: bool, rest: str) {
+    let n = t.at.get(key) ?? 0xFFFFFFFFu64
+    if n == 0xFFFFFFFFu64 {
+        t.all.push(Traced { key, x, y, way, held, seen: t.frame, side })
+        t.at.insert(key, t.all.len() - 1u64)
+        n = t.all.len() - 1u64
+    }
+    let was = t.all[n]
+    let (dx, dy) = (x - was.x, y - was.y)
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    if t.frame > was.seen + 1u64 { t.out.push("G $n ${t.frame} ${t.frame - was.seen} $far\n") }
+    else if far > (if quick { 0.15 } else { 0.10 }) { t.out.push("J $n ${t.frame} $far ${if was.held { 1u64 } else { 0u64 }} ${if held { 1u64 } else { 0u64 }}\n") }
+    let turn = (way - was.way) / 6.2831853
+    turn -= std.f32.floor(turn + 0.5)
+    if t.frame == was.seen + 1u64 && std.f32.abs(turn) > 0.14 { t.out.push("T $n ${t.frame} ${std.f32.abs(turn) * 360.0}\n") }
+    t.all[n] = Traced { key, x, y, way, held, seen: t.frame, side: was.side }
+    if t.write { t.out.push("A $n ${was.side} $x $y $way $pace $rest\n") }
+}
+
+priv fn Tracer.looks(mut t: Tracer, app: Walked, raid: bool) {
+    let g = app.game
+    let w = g.play.room.world
+    let f = g.map.frame
+    t.frame += 1u64
+    t.write = t.frame % 6u64 == 0u64
+    if t.write { t.out.push("F ${t.frame / 6u64}\n") }
+    let (all, down) = g.field.witness()
+    for a in all {
+        let kind: u64 = if a.mounted { 1u64 } else if a.beast { 2u64 } else if a.shoots { 3u64 } else { 0u64 }
+        t.sees(a.key, a.side, a.x, a.y, a.way, a.pace, true, a.mounted || a.beast, "${a.wish} ${a.off} ${a.busy} $kind ${a.drill} ${a.place} ${a.lift}")
+    }
+    // The soldiers the map has: on the march and standing.
+    for m in g.map.files.men {
+        let .Some(k) = m.walk else { continue }
+        if k >= g.map.world.walks.len() || g.field.holds(m.who) || g.map.world.walks[k].sprite.size <= 0.0 { continue }
+        let walk = g.map.world.walks[k]
+        let now = life.walker(walk, g.map.world, app.time - g.map.at, app.time)
+        let later = life.walker(walk, g.map.world, app.time - g.map.at + 0.1, app.time + 0.1)
+        let ((x, y), (lx, ly)) = (f.at(now.x, now.y), f.at(later.x, later.y))
+        let pace = std.f32.sqrt((lx - x) * (lx - x) + (ly - y) * (ly - y)) * 10.0
+        let (vx, vy) = realm.facing_vec(now.cut.x.to_f32() / 65535.0)
+        t.sees(m.who, if raid || m.town > 0u64 { 2u64 } else { 1u64 }, x, y, std.f32.atan2(vy, vx), pace, false, m.unit.mounted(), "0 99 0 ${if m.unit.mounted() { 1u64 } else if m.unit.shoots() { 3u64 } else { 0u64 }} 99 0 0")
+    }
+    for k in 0..g.map.walkers.len() {
+        let .Villager(p) = g.map.walkers[k] else { continue }
+        if p.who == 0u64 || k >= g.map.world.walks.len() || g.field.holds(realm.show.FOLK_KEYS | p.who) || g.map.world.walks[k].sprite.size <= 0.0 { continue }
+        let now = life.walker(g.map.world.walks[k], g.map.world, app.time - g.map.at, app.time)
+        let (x, y) = f.at(now.x, now.y)
+        t.sees(realm.show.FOLK_KEYS | p.who, 3u64, x, y, 0.0, 0.0, false, false, "0 99 0 4 99 0 0")
+    }
+    // Raiders on their way.
+    let at = (w.now - w.now.saturating_sub(5000u64)).to_f32() + g.since_whole()
+    for h in w.hordes {
+        if h.many == 0u64 || !g.horde_seen(h) { continue }
+        let near = realm.near_time(h, w.now)
+        for i in 0..h.many {
+            let key = realm.beast_key(h.id, i)
+            if g.field.holds(key) { continue }
+            let (x, y) = g.horde_man(near, i, at)
+            t.sees(key, 1u64, x, y, 0.0, 0.0, false, true, "0 99 0 2 99 0 0")
+        }
+        if t.write { t.out.push("H ${h.id} ${h.tx} ${h.ty} ${h.many} ${h.fighting} ${if h.afield { 1u64 } else { 0u64 }} ${h.prey ?? 0u64} ${w.now}\n") }
+    }
+    if !t.write { return }
+    for (x, y, tx, ty, stands, many) in g.field.ways_up() { t.out.push("L $x $y $tx $ty ${if stands { 1u64 } else { 0u64 }} $many\n") }
+    for (x, y) in g.field.arrows_now() { t.out.push("S $x $y\n") }
+    for (side, x, y) in down { t.out.push("D $side $x $y\n") }
+}
+
+/// Plays one trial and writes it down.
+priv fn tried(name: str, words: str, secs: u64) -> bool needs { std.sys.Fs } {
+    let p = testing.phone<realm.Msg>()
+    p.animations()
+    let app = Walked { game: realm.App { system: p.system } }
+    p.show(mut app)
+    p.wait(mut app, 0.5)
+    p.open_address(mut app, "/?do=$words")
+    p.wait(mut app, 0.1)
+    let t = Tracer {}
+    let raid = words.contains(":raid") || words.contains(":stir")
+    let from = app.time
+    let last = app.time
+    while app.time < from + secs.to_f64() {
+        p.frame(mut app)
+        if app.time <= last { continue }
+        last = app.time
+        t.looks(app, raid)
+    }
+    let w = app.game.play.room.world
+    let ground = ""
+    for (x, y) in w.walls() { ground.push("B $x $y\n") }
+    for town in w.towns { for b in town.buildings { for (x, y) in b.lot().tiles() { ground.push("B $x $y ${b.ready}\n") } } }
+    for g in t.all { ground.push("K ${g.key} ${g.side}\n") }
+    let left: [u64; 2] = [0u64, 0u64]
+    for n in 0..w.towns.len() { for g in w.towns[n].groups { left[n] += g.troops.total() } }
+    std.sys.Fs.make_dir_all("build/trials") ?? ()
+    std.sys.Fs.write("build/trials/$name.txt", std.bytes.of_str("$ground${t.out}M $name secs=$secs left1=${left[0]} left2=${left[1]}\n")) ?? ()
+    t.all.len() > 0u64
+}
+
+test "trial field" { provide { std.sys.Host } { assert tried("field", "practice:field:swordsman:10:pikeman:10", 40u64) } }
+test "trial bows" { provide { std.sys.Host } { assert tried("bows", "practice:field:archer:12:swordsman:10", 40u64) } }
+test "trial horse" { provide { std.sys.Host } { assert tried("horse", "practice:field:knight:8:spearman:16", 40u64) } }
+test "trial woods" { provide { std.sys.Host } { assert tried("woods", "practice:woods:swordsman:10:spearman:10", 40u64) } }
+test "trial hill" { provide { std.sys.Host } { assert tried("hill", "practice:hill:swordsman:12:crossbowman:10", 40u64) } }
+test "trial wall" { provide { std.sys.Host } { assert tried("wall", "practice:wall:swordsman:18:archer:10:10:2", 70u64) } }
+test "trial round" { provide { std.sys.Host } { assert tried("round", "practice:round:spearman:12:spearman:0:10:1", 40u64) } }
+test "trial raid" { provide { std.sys.Host } { assert tried("raid", "practice:raid:swordsman:0:pikeman:8:8:0:outlaw:rampage", 50u64) } }
+test "trial met" { provide { std.sys.Host } { assert tried("met", "practice:raid:swordsman:8:pikeman:8:8:0:outlaw:seeks", 50u64) } }
+test "trial dash" { provide { std.sys.Host } { assert tried("dash", "practice:raid:swordsman:0:pikeman:6:8:0:wolf:dash", 50u64) } }
+test "trial stir" { provide { std.sys.Host } { assert tried("stir", "practice:stir:spearman:6:pikeman:6:8:1:outlaw:rampage", 50u64) } }

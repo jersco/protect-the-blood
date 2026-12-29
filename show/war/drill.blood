@@ -402,7 +402,7 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
             .Go { x, y } => { let (ux, uy) = if far2(c.ax, c.ay, x, y) > 1.0 { unit_of(x - c.ax, y - c.ay) } else { (c.dx, c.dy) }; (x, y, ux, uy) }
             .Fight { .. } => meet ?? (c.hx, c.hy, c.dx, c.dy)
             .Storm { tx, ty } => {
-                if s.siege_at(c.fight) is .Some(k) { let g = s.sieges[k].is; (tx.to_f32() + g.dx * 2.3, ty.to_f32() + g.dy * 2.3, 0.0 - g.dx, 0.0 - g.dy) }
+                if s.siege_at(c.fight) is .Some(k) && !s.sieges[k].is.broken { let g = s.sieges[k].is; (tx.to_f32() + g.dx * 2.3, ty.to_f32() + g.dy * 2.3, 0.0 - g.dx, 0.0 - g.dy) }
                 else if meet is .Some(m) { m } else { (tx.to_f32(), ty.to_f32(), c.dx, c.dy) }
             }
             .Raze { tx, ty } => { let (ux, uy) = unit_of(c.ax - tx.to_f32(), c.ay - ty.to_f32()); (tx.to_f32() + ux * 0.9, ty.to_f32() + uy * 0.9, 0.0 - ux, 0.0 - uy) }
@@ -477,7 +477,7 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
                 else { (desfx, desfy) }
             // Before a wall the ranks face the wall, whoever shows himself where on it: were they to turn to the
             // nearest foe, those behind, the bows, would sweep round in a circle all the while.
-            let walled = c.bidding is .Storm { .. } && s.siege_at(c.fight) is .Some(_)
+            let walled = c.bidding is .Storm { .. } && s.siege_at(c.fight) is .Some(wk) && !s.sieges[wk].is.broken
             let (gofx, gofy) = if walled { (desfx, desfy) }
                 else if foe_near && drill != .March && !(c.bidding is .Fight { .. }) && meet is .Some((mx, my, _, _)) { unit_of(mx - c.ax, my - c.ay) }
                 else { (gofx, gofy) }
@@ -504,7 +504,7 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
                 let me = s.all[idx]
                 if !me.shoots() || me.does is .At(_) | .Strikes || clock < me.next { continue }
                 let .Some(k) = s.has(me.foe) else { continue }
-                if me.is.lift <= 8.0 && s.off(idx, k) < 2.0 { continue }
+                if me.is.lift <= 8.0 && s.off(idx, k) < POINT_BLANK { continue }
                 if !s.bow_in_range(idx, k) || !s.bow_clear(idx, k) { continue }
                 s.all[idx].volley_no = n
                 s.strikes(idx, clock)
@@ -590,9 +590,9 @@ fn Field.drilled_thinks(mut s: Field, i: u64, clock: f64) {
         let far = s.off(i, k)
         let score = far * 0.45
         let skip = false
-        // At the company told against, and nowhere else, until it is gone.
+        // At the company told against first; at another only when it is upon him.
         if bidding_against(c.bidding) is .Some((ts, tc)) {
-            if !(o.is.side == ts && o.is.group == tc && o.is.who is .Soldier(_)) { skip = true }
+            if !(o.is.side == ts && o.is.group == tc && o.is.who is .Soldier(_)) { if far > 2.2 { skip = true } else { score += 4.0 } }
         }
         if c.bidding is .Storm { .. } {
             // That piece of wall and one on either side first, then who is at the wall below, then the rest.
@@ -686,6 +686,9 @@ fn Field.beast_line_thinks(mut s: Field, i: u64, clock: f64) -> bool {
     true
 }
 
+/// Nearer than this nobody draws a bow.
+priv const POINT_BLANK: f32 = 0.9
+
 /// One front: where a foot man of a company would go, kept on his own side of the foe company's front
 /// line. The foe's front rank stands on that line; a man before it stays at least a quarter tile before
 /// it, at sword's length from the men on it. A man whose file has no foe before it — past the end of the
@@ -693,7 +696,8 @@ fn Field.beast_line_thinks(mut s: Field, i: u64, clock: f64) -> bool {
 /// man already behind that line (round the flank) pulled back across it.
 priv fn Field.kept_before_front(s: Field, i: u64, tx: f32, ty: f32, k: u64) -> (f32, f32) {
     let me = s.all[i]
-    if !me.closes() || me.rides() { return (tx, ty) }
+    // Bows and staffs hold no line: whoever gets at them goes in among them.
+    if !me.closes() || me.rides() || !s.all[k].closes() { return (tx, ty) }
     let .Some(fi) = s.company_for(s.all[k]) else { return (tx, ty) }
     let f = s.companies[fi]
     if f.side == me.is.side || !f.placed { return (tx, ty) }
@@ -744,9 +748,10 @@ fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
         return s.bound(i, sx, sy, 0.0, me.pace() * 0.9)
     }
     if !me.closes() {
-        if foe is .Some(k) && far < 2.0 && me.is.lift <= 8.0 {
+        if foe is .Some(k) && far < (if me.shoots() { 1.4f32 } else { 2.0 }) && me.is.lift <= 8.0 && !busy {
+            // Back from whoever is upon them, slower than he comes: they are caught, unless somebody stands before them.
             let (dx, dy) = unit_of(x - s.bodies[k].x, y - s.bodies[k].y)
-            return s.bound(i, x + dx * 1.2, y + dy * 1.2, 0.0, me.pace() * 1.1)
+            return s.bound(i, x + dx * 1.2, y + dy * 1.2, 0.0, me.pace() * 0.6)
         }
         if me.casts() { return s.bound(i, sx, sy, 0.0, me.pace()) }
         if me.shoots() {
@@ -824,7 +829,7 @@ fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
         // nobody goes more than a tile and a half from his place.
         let open_way = if s.around(me.is.fight) is .Some(b) { s.blocks[b].1.clear(x, y, s.bodies[k].x, s.bodies[k].y, 0.3) } else { true }
         // Riders keep their charge: their places are behind the foot and they ride out from them.
-        let in_rank = !me.rides() && bidding_against(c.bidding) is .Some(_) && open_way
+        let in_rank = !me.rides() && s.all[k].closes() && bidding_against(c.bidding) is .Some(_) && open_way
         // One front fights: the first rank may leave its place by half a tile toward whoever is before
         // it, the second by three tenths (it strikes over the first man's shoulder when that man has
         // stepped in); deeper ranks keep their files dressed until their turn at the front comes, and

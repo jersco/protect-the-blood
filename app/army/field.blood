@@ -17,6 +17,9 @@ struct Handed {
     hordes: Vec<u64> = []
     /// Since when each of these has had no foe near, on the field's clock.
     quiet: Vec<(u64, f64)> = []
+    /// Which fight each company afield is in, and the walls stormed there (storm.blood).
+    fights: Vec<Fights> = []
+    storms: Vec<Storming> = []
 }
 
 /// Nobody is in the field, and nothing of the world in its hand: another land, or another moment of this one.
@@ -91,6 +94,7 @@ priv const FIELD_FIGHT: u64 = 0x4000_0000_0000_0000u64
 /// The side a company fights on in the field: two against a horde, and of two towns the lower is side one and the
 /// higher side two. Side one also holds beasts, side two a town's own companies and townsfolk.
 fn company_side(w: rules.World, town: u64, g: rules.Group) -> u64 {
+    if storm_side(w, town, g) is .Some(side) { return side }
     match g.goal {
         .Horde(id) => if w.horde_at(id) is .Some(_) { return 2u64 },
         .Group(t2, _) | .Town(t2) | .Raze(t2, _, _) => if t2 != town && t2 < w.towns.len() { return if town < t2 { 1u64 } else { 2u64 } },
@@ -180,6 +184,8 @@ fn App.sees_tile(s: App, tx: u64, ty: u64) -> bool {
 
 /// So many tiles off a foe draws a company into the field.
 const DRAWN_IN: u64 = 12u64
+/// And so many a horde: from farther off it goes on with what it came for, and those sent to it come nearer.
+const MEETS_HORDE: u64 = 7u64
 
 /// Whether this company is to be taken into the field: not already, not in a fight of rounds, and within twelve tiles of a
 /// foe it may fight or of what it was sent against; with `seen`, of one the player sees.
@@ -189,7 +195,8 @@ fn App.company_draws_in(s: App, town: u64, i: u64, seen: bool) -> bool {
     if g.afield || g.battle != 0u64 || g.beaten || g.troops.total() == 0u64 || w.group_hidden(s.play.land, g) { return false }
     let goal: Option<(u64, u64)> = match g.goal {
         .Group(t2, id) => if t2 != town && t2 < w.towns.len() && w.group_at(t2, id) is .Some(j) { .Some((w.towns[t2].groups[j].tx, w.towns[t2].groups[j].ty)) } else { .None }
-        .Town(t2) => if t2 != town && t2 < w.towns.len() { .Some((w.towns[t2].tx, w.towns[t2].ty)) } else { .None }
+        // A town with a wall is met at its nearest gate.
+        .Town(t2) => if t2 != town && t2 < w.towns.len() { .Some(if w.towns[t2].guarded() > 0u64 && !w.towns[t2].gapped() { w.towns[t2].nearest_gate(g.tx, g.ty) ?? (w.towns[t2].tx, w.towns[t2].ty) } else { (w.towns[t2].tx, w.towns[t2].ty) }) } else { .None }
         .Raze(t2, x, y) => if t2 != town && t2 < w.towns.len() && w.batterable(t2, x, y) { .Some((x, y)) } else { .None }
         .Horde(id) => if w.horde_at(id) is .Some(k) { .Some((w.hordes[k].tx, w.hordes[k].ty)) } else { .None }
         .Tile(x, y) => if for h in w.hordes { if h.mood == .Den && h.town == town && (h.tx, h.ty) == (x, y) { break true } } else { false } { .Some((x, y)) } else { .None }
@@ -206,8 +213,8 @@ fn App.company_draws_in(s: App, town: u64, i: u64, seen: bool) -> bool {
     }
     for k in 0..w.hordes.len() {
         let h = w.hordes[k]
-        if h.town != town || h.many == 0u64 || h.mood == .Goes || !s.in_reach(g, (h.tx, h.ty), seen) { continue }
-        if !seen && h.afield || g.auto || w.stands_to(k, g) { return true }
+        if h.town != town || h.many == 0u64 || h.mood == .Goes || !s.in_reach(g, (h.tx, h.ty), seen) || rules.steps_apart(g.tx, g.ty, h.tx, h.ty) > MEETS_HORDE && !h.afield { continue }
+        if h.afield || g.auto || w.stands_to(k, g) { return true }
     }
     false
 }
@@ -222,7 +229,7 @@ fn App.horde_has_mark(s: App, k: u64) -> bool {
     if h.many == 0u64 || h.mood == .Goes { return false }
     for g in w.towns[h.town].groups {
         if g.beaten || g.troops.total() == 0u64 || g.battle != 0u64 { continue }
-        if rules.steps_apart(g.tx, g.ty, h.tx, h.ty) > DRAWN_IN { continue }
+        if rules.steps_apart(g.tx, g.ty, h.tx, h.ty) > (if h.afield { DRAWN_IN } else { MEETS_HORDE }) { continue }
         if g.goal == .Horde(h.id) || g.auto || g.afield || w.stands_to(k, g) { return true }
         if h.mood == .Den && g.goal == .Tile(h.tx, h.ty) { return true }
     }
@@ -233,33 +240,6 @@ fn App.horde_has_mark(s: App, k: u64) -> bool {
 fn App.horde_draws_in(s: App, k: u64, seen: bool) -> bool {
     let h = s.world().hordes[k]
     !h.afield && s.horde_has_mark(k) && (!seen || s.sees_tile(h.tx, h.ty))
-}
-
-/// The company `town`/`id` has near it to fight, or none for a company alone in the field.
-fn App.company_fight(s: App, town: u64, id: u64) -> u64 {
-    let w = s.world()
-    let .Some(i) = w.group_at(town, id) else { return pair_fight(town, id, town, id) }
-    let g = w.towns[town].groups[i]
-    if g.goal is .Horde(hid) && w.horde_at(hid) is .Some(_) { return horde_fight(hid) }
-    for k in 0..w.hordes.len() {
-        let h = w.hordes[k]
-        if h.town == town && h.many > 0u64 && h.mood != .Goes && !h.afield && w.stands_to(k, g) && rules.steps_apart(g.tx, g.ty, h.tx, h.ty) <= 12u64 { return horde_fight(h.id) }
-    }
-    let best: Option<u64> = .None
-    let least = 13u64
-    for o in 0..w.towns.len() {
-        if o == town { continue }
-        for j in 0..w.towns[o].groups.len() {
-            let og = w.towns[o].groups[j]
-            if og.beaten || og.troops.total() == 0u64 || og.battle != 0u64 || w.group_hidden(s.play.land, og) { continue }
-            let far = rules.steps_apart(g.tx, g.ty, og.tx, og.ty)
-            if far <= least && far <= 12u64 && w.quarrel(town, i, o, j) {
-                least = far
-                best = .Some(pair_fight(town, id, o, og.id))
-            }
-        }
-    }
-    best ?? pair_fight(town, id, town, id)
 }
 
 /// The banners of the companies in the field just now, as the field has them: where each belongs, behind the last of
@@ -321,7 +301,7 @@ fn App.bidding_for(s: App, town: u64, g: rules.Group) -> (show.Bidding, show.Sta
         .Wall(x, y) => show.Bidding.Hold { x: x.to_f32(), y: y.to_f32(), dx: fx, dy: fy }
         .Shrine(k) => if k < w.shrines.len() { show.Bidding.Go { x: w.shrines[k].tx.to_f32(), y: w.shrines[k].ty.to_f32() } } else { show.Bidding.Go { x: g.tx.to_f32(), y: g.ty.to_f32() } }
         .Group(t2, id2) => if t2 == town && w.group_at(t2, id2) is .Some(j) { let o = w.towns[t2].groups[j]; show.Bidding.Go { x: o.tx.to_f32(), y: o.ty.to_f32() } } else { show.Bidding.Fight { side: 3u64 - own, company: id2 } }
-        .Town(t2) => if t2 < w.towns.len() { show.Bidding.Storm { tx: w.towns[t2].tx, ty: w.towns[t2].ty } } else { show.Bidding.Hold { x: g.tx.to_f32(), y: g.ty.to_f32(), dx: fx, dy: fy } }
+        .Town(t2) => if for o in s.handed.storms { if o.by == town && o.town == t2 && !o.fallen { break true } } else { false } { for o in s.handed.storms { if o.by == town && o.town == t2 { break show.Bidding.Storm { tx: o.x, ty: o.y } } } else { show.Bidding.Storm { tx: w.towns[t2].tx, ty: w.towns[t2].ty } } } else if t2 < w.towns.len() { show.Bidding.Storm { tx: w.towns[t2].tx, ty: w.towns[t2].ty } } else { show.Bidding.Hold { x: g.tx.to_f32(), y: g.ty.to_f32(), dx: fx, dy: fy } }
         .Raze(t2, x, y) => if t2 < w.towns.len() && w.wall_part_at(t2, x, y) is .Some(_) { show.Bidding.Storm { tx: x, ty: y } } else { show.Bidding.Raze { tx: x, ty: y } }
         .Horde(id) => if w.horde_at(id) is .Some(k) { let h = w.hordes[k]; show.Bidding.Go { x: h.tx.to_f32(), y: h.ty.to_f32() } } else { show.Bidding.Go { x: g.tx.to_f32(), y: g.ty.to_f32() } }
     }
@@ -490,6 +470,7 @@ fn App.field_gang(mut s: App) {
         if !s.handed.seen.contains((t, id)) { s.handed.seen.push((t, id)) }
     }
     for id in afield_h { if !s.handed.hordes.contains(id) { s.handed.hordes.push(id) } }
+    s.storms_reckoned()
     s.field_tells()
     // A horde with no foe within twelve tiles for five seconds of the field's own clock is given back.
     let exits_h: Vec<(u64, u64, u64)> = []
@@ -541,6 +522,24 @@ fn App.block_for(s: App, id: u64, tx: u64, ty: u64, walls: Vec<(u64, u64)>) -> (
     (id, s.in_the_way(tx, ty, walls))
 }
 
+/// The same about a fight of companies, made anew when they have moved on, or when the wall has `opened`.
+priv fn App.block_about(s: App, id: u64, x: u64, y: u64, walls: Vec<(u64, u64)>, opened: bool) -> (u64, life.Blocks) {
+    for (fid, b) in s.field.blocks {
+        if fid != id { continue }
+        let half = (b.wide / 2u64).to_i64()
+        let (mx, my) = (b.left + half, b.top + half)
+        let off = std.num.max<i64>(if mx > x.to_i64() { mx - x.to_i64() } else { x.to_i64() - mx }, if my > y.to_i64() { my - y.to_i64() } else { y.to_i64() - my })
+        // The gap itself says whether it was made before the wall gave way.
+        if off * 2i64 <= half && !(opened && s.wall_unsaid(b, walls)) { return (id, b.clone()) }
+    }
+    (id, s.in_the_way(x, y, walls))
+}
+/// Whether ground was looked at while the wall on it was left out.
+priv fn App.wall_unsaid(_s: App, b: life.Blocks, walls: Vec<(u64, u64)>) -> bool {
+    for (x, y) in walls { if x.to_i64() >= b.left && y.to_i64() >= b.top && x.to_i64() < b.left + b.wide.to_i64() && y.to_i64() < b.top + b.wide.to_i64() { return !b.at(x.to_i64(), y.to_i64()) } }
+    false
+}
+
 /// Tells the field who is there now. Whoever it has is hidden where the map would draw them.
 fn App.to_the_field(mut s: App) {
     let w = s.world()
@@ -563,6 +562,20 @@ fn App.to_the_field(mut s: App) {
         blocks.push(s.block_for(id, h.tx, h.ty, walls))
     }
     let sieges: Vec<show.Besieged> = if away { [] } else { s.walls_stormed() }
+    if !away {
+        for b in s.walls_afield() { sieges.push(b.clone()) }
+        // What stands about each fight of companies. A wall that is stormed is left out of it: there everybody keeps to
+        // their side by themselves, until there is a gap to go through.
+        for one in s.handed.fights {
+            if for (id, _) in blocks { if id == one.fight { break true } } else { false } { continue }
+            let .Some(i) = w.group_at(one.town, one.id) else { continue }
+            let g = w.towns[one.town].groups[i]
+            let storm = s.storm_at(one.fight)
+            let (x, y) = if storm is .Some(o) { (o.x, o.y) } else { (g.tx, g.ty) }
+            blocks.push(s.block_about(one.fight, x, y, if storm is .Some(o) && !o.fallen { [] } else { walls }, storm is .Some(o) && o.fallen))
+        }
+    }
+    let posted: Vec<(u64, u64, u64)> = []
     // Companies the guard has sent to a horde at the town are in its fight from where they are on the road, not
     // only once they are posted at their ranks: they run the rest of the way in the field.
     let muster: Vec<u64> = []
@@ -584,6 +597,22 @@ fn App.to_the_field(mut s: App) {
             let now = life.walker(s.map.world.walks[k], s.map.world, s.beat - s.map.at, s.beat)
             let (fdx, fdy) = facing_vec(now.cut.x.to_f32() / 65535.0)
             let fid = s.company_fight(m.town, m.group)
+            let siege: Option<u64> = for n in 0..sieges.len() { if sieges[n].fight == fid { break .Some(n) } } else { .None }
+            // An engine fights nobody; at a wall it is told of with that.
+            if m.unit.engine() { if siege is .Some(n) { sieges[n].engines.push((m.who, m.unit)) }; continue }
+            if siege is .Some(n) {
+                let b = sieges[n].clone()
+                if m.unit == .Ladderman { sieges[n].ladders += 1u64; e.kind = 5u32 }
+                if m.town == b.town && !e.led && !b.broken {
+                    // Who holds the wall has a post at it, and goes up to it.
+                    let far = m.unit.shoots() || m.unit.sorcerer()
+                    let nth = for k in 0..posted.len() { if posted[k].0 == b.fight { let (f, x, y) = posted[k]; posted[k] = if far { (f, x + 1u64, y) } else { (f, x, y + 1u64) }; break if far { x } else { y } } } else { posted.push((b.fight, if far { 1u64 } else { 0u64 }, if far { 0u64 } else { 1u64 })); 0u64 }
+                    let (px, py, up) = if m.unit.mounted() { holds_at(show.Besieged { walk: [], ..b.clone() }, false, nth) } else { holds_at(b, far, nth) }
+                    let high = b.high()
+                    there.push(show.Enters { fight: fid, side: 2u64, dx: b.dx, dy: b.dy, gap: 1.0, stays: up, ahead: false, post_x: px, post_y: py, lift: if e.lift > 8.0 { high } else { 0.0 }, post_lift: if up { high } else { 0.0 }, ..e })
+                    continue
+                }
+            }
             // A company afield fights on the field's own level ground: a rise on the map is not a wall to stand on,
             // and the field takes any lift above zero for one, holding the man out of its step.
             there.push(show.Enters { fight: fid, side: company_side(w, m.town, g), dx: fdx, dy: fdy, gap: 1.0, stays: false, ahead: false, lift: 0.0, post_lift: 0.0, sprang: g.sprang, ..e })
@@ -708,41 +737,17 @@ fn App.to_the_field(mut s: App) {
 /// Seconds of the world between two places of those who look for people about the fire.
 priv const PROWLS: u64 = 180u64
 
-/// Where the `i`th of so many go in threes to a building: the ring posts about it, nearest the attackers first.
-priv fn App.raid_ring(s: App, lot: rules.Lot, h: rules.Horde, big: bool) -> Vec<(f32, f32, f32, f32)> {
-    show.round_a_house(lot, (h.tx, h.ty), 3u64, big, s.play.room.world.walls())
-}
-
-/// The places a horde in a town with nobody to meet it is about, per beast: in twos and threes at the nearest standing
-/// houses, stores and fields, moving on together every few seconds (`turn` by turn). Empty when it is not raiding:
-/// not come for a town, not yet fighting there, or still outside its wall.
+/// The places of a horde that is at work in a town, one for each of them: all round the house it is breaking, their backs to
+/// whoever comes, for as long as it stands. The same house the rules have it at: what is seen to be hacked is what falls.
+/// Empty while it is on its way, at the wall, or has nothing to break.
 priv fn App.raid_posts(s: App, k: u64) -> Vec<(f32, f32, f32, f32)> {
     let w = s.world()
     let h = w.hordes[k]
-    if h.mood != .Comes || h.fighting == 0u64 { return [] }
-    let t = w.towns[h.town]
-    if t.wall > 0u64 && t.steps(h.tx, h.ty) > t.ring() + 3u64 { return [] }
-    let targets: Vec<u64> = [i for i in 0..t.buildings.len() if t.buildings[i].ready == 0u64]
-    if targets.len() == 0u64 {
-        return show.round_a_fire((t.fire_x, t.fire_y), h.many, w.now.saturating_sub(h.fighting) / PROWLS)
-    }
-    targets.sort_by({ a, b =>
-        let (ba, bb) = (t.buildings[a], t.buildings[b])
-        let (da, db) = (rules.far_sq(ba.tx, ba.ty, h.tx, h.ty), rules.far_sq(bb.tx, bb.ty, h.tx, h.ty))
-        if da < db { std.Ordering.Less } else if da > db { std.Ordering.Greater } else { a.cmp(b) } })
-    let big = h.beast == .Troll
-    let turn = w.now / 18u64
-    let out: Vec<(f32, f32, f32, f32)> = []
-    let ring: Vec<(f32, f32, f32, f32)> = []
-    let at = 0xFFFFFFFFFFFFFFFFu64
-    for i in 0..h.many {
-        let pick = targets[(i / 3u64 + turn) % targets.len()]
-        if pick != at { at = pick; ring = s.raid_ring(t.buildings[pick].lot(), h, big) }
-        if ring.len() == 0u64 { out.push((h.tx.to_f32(), h.ty.to_f32(), 1.0, 0.0)); continue }
-        let (x, y, ux, uy) = ring[(i % 3u64) % ring.len()]
-        out.push((x, y, 0.0 - ux, 0.0 - uy))
-    }
-    out
+    if h.mood != .Comes || h.wall || h.fighting == 0u64 || h.way.len() > 0u64 { return [] }
+    let .Some(tile) = h.prey else { return [] }
+    let (x, y) = (tile % s.play.land.size, tile / s.play.land.size)
+    let .Some(b) = w.building_on(h.town, x, y) else { return [] }
+    [(p.0, p.1, 0.0 - p.2, 0.0 - p.3) for p in show.round_a_house(w.towns[h.town].buildings[b].lot(), (h.tx, h.ty), h.many, h.beast == .Troll, w.walls())]
 }
 
 /// Where each of a horde stands that has nobody before it: all round the building it beats on, or here and there about the

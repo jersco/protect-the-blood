@@ -1,0 +1,164 @@
+/// Which fight each company in the field is in, and the walls that are stormed there. A fight is whoever is near each other
+/// and at odds, not a pair of companies: a third that comes up is in the same one and strikes at the same men. Who comes for
+/// a walled town meets its wall first: the nearest gate, with ladders and rams (show/war/siege.blood), and once that is
+/// down whatever is behind it.
+namespace realm
+
+/// A wall that is stormed: by whom, whose, the tile the storm is at, which way out is, and whether that piece has fallen.
+@derive(Copy)
+struct Storming { by: u64, town: u64, x: u64, y: u64, dx: f32, dy: f32, fallen: bool = false }
+
+/// Which fight a company is in.
+@derive(Copy)
+struct Fights { town: u64, id: u64, fight: u64 }
+
+/// So near a storm's gate a company of that town belongs to it.
+priv const AT_THE_STORM: u64 = 13u64
+/// And so far off another a company still is in its fight.
+priv const LEAVES_IT: u64 = 15u64
+
+fn storm_fight(by: u64, town: u64) -> u64 { FIELD_FIGHT | (rules.mix(by + 1u64, town + 1u64, 97u64) & 0x0FFF_FFFF_FFFF_FFFCu64) | 0x1000_0000_0000_0002u64 }
+
+/// The town whose wall a company is out to storm, or has: with a goal of it, and a wall that stands or stood.
+priv fn storms_for(w: rules.World, town: u64, g: rules.Group) -> Option<u64> {
+    let of: Option<u64> = match g.goal { .Town(t) => .Some(t), .Raze(t, x, y) => if t < w.towns.len() && w.wall_part_at(t, x, y) is .Some(_) { .Some(t) } else { .None }, _ => .None }
+    if of is .Some(t) && t != town && t < w.towns.len() && !g.beaten && w.towns[t].guarded() > 0u64 { .Some(t) } else { .None }
+}
+
+/// Whoever comes for a town is side one of that fight and whoever is of the town side two, wherever that is told apart;
+/// two who come for each other are told apart by their numbers, as armies in the open are.
+fn storm_side(w: rules.World, town: u64, g: rules.Group) -> Option<u64> {
+    if storms_for(w, town, g) is .Some(t) { if !comes_for(w, t, town) { return .Some(1u64) } else { return .None } }
+    for o in 0..w.towns.len() { if o != town && comes_near(w, o, town, (g.tx, g.ty)) && !comes_for(w, town, o) { return .Some(2u64) } }
+    .None
+}
+priv fn comes_for(w: rules.World, by: u64, town: u64) -> bool { for g in w.towns[by].groups { if g.troops.total() > 0u64 && storms_for(w, by, g) == .Some(town) { return true } }; false }
+priv fn comes_near(w: rules.World, by: u64, town: u64, at: (u64, u64)) -> bool {
+    for g in w.towns[by].groups { if g.troops.total() > 0u64 && storms_for(w, by, g) == .Some(town) && rules.steps_apart(g.tx, g.ty, at.0, at.1) <= AT_THE_STORM { return true } }
+    false
+}
+
+/// Which way out of a town a piece of its wall looks: square to the wall as it runs there.
+priv fn wall_looks(w: rules.World, town: u64, x: u64, y: u64) -> (f32, f32) {
+    let t = w.towns[town]
+    let upright = t.has_walk(x, y + 1u64) || t.has_walk(x, y.saturating_sub(1u64)) || w.wall_part_at(town, x, y + 2u64) is .Some(_) || w.wall_part_at(town, x, y.saturating_sub(2u64)) is .Some(_)
+    let level = t.has_walk(x + 1u64, y) || t.has_walk(x.saturating_sub(1u64), y) || w.wall_part_at(town, x + 2u64, y) is .Some(_) || w.wall_part_at(town, x.saturating_sub(2u64), y) is .Some(_)
+    let (ox, oy) = (x.to_f32() - t.tx.to_f32(), y.to_f32() - t.ty.to_f32())
+    if upright && (!level || std.f32.abs(ox) >= std.f32.abs(oy)) { (if ox >= 0.0 { 1.0 } else { -1.0 }, 0.0) } else { (0.0, if oy >= 0.0 { 1.0 } else { -1.0 }) }
+}
+
+/// Reckons which walls are stormed now, and which fight every company afield is in. A storm stays at its piece of wall, and a
+/// company in its fight while anybody it is at odds with is near.
+fn App.storms_reckoned(mut s: App) {
+    let w = s.play.room.world
+    let storms: Vec<Storming> = []
+    for one in s.handed.storms {
+        if one.town >= w.towns.len() || one.by >= w.towns.len() { continue }
+        let on = for g in w.towns[one.by].groups { if g.afield && storms_for(w, one.by, g) == .Some(one.town) { break true } } else { false }
+        if on { storms.push(Storming { fallen: one.fallen || w.wall_part_at(one.town, one.x, one.y) is .None, ..one }) }
+    }
+    for by in 0..w.towns.len() {
+        for g in w.towns[by].groups {
+            if !g.afield { continue }
+            let .Some(t) = storms_for(w, by, g) else { continue }
+            if for o in storms { if o.by == by && o.town == t { break true } } else { false } { continue }
+            // Through a gap that is there already nobody needs a ladder.
+            if w.towns[t].gapped() { continue }
+            let at = match g.goal { .Raze(_, x, y) => (x, y), _ => w.towns[t].nearest_gate(g.tx, g.ty) ?? (w.towns[t].tx, w.towns[t].ty) }
+            let (x, y) = w.towns[t].gatehouse_at(at.0, at.1) ?? at
+            if w.wall_part_at(t, x, y) is .None { continue }
+            let (dx, dy) = wall_looks(w, t, x, y)
+            storms.push(Storming { by, town: t, x, y, dx, dy })
+        }
+    }
+    let was = s.handed.fights.clone()
+    let now: Vec<Fights> = []
+    // The storms first: who is out for that town, and who of it is near.
+    for t in 0..w.towns.len() {
+        for g in w.towns[t].groups {
+            if !g.afield { continue }
+            for o in storms {
+                let mine = o.by == t && storms_for(w, t, g) == .Some(o.town)
+                if mine || o.town == t && rules.steps_apart(g.tx, g.ty, o.x, o.y) <= AT_THE_STORM { now.push(Fights { town: t, id: g.id, fight: storm_fight(o.by, o.town) }); break }
+            }
+        }
+    }
+    for t in 0..w.towns.len() {
+        for i in 0..w.towns[t].groups.len() {
+            let g = w.towns[t].groups[i]
+            if !g.afield || fight_in(now, t, g.id) is .Some(_) { continue }
+            now.push(Fights { town: t, id: g.id, fight: s.fight_near(was, now, t, i) })
+        }
+    }
+    s.handed.storms = storms
+    s.handed.fights = now
+}
+
+fn fight_in(all: Vec<Fights>, town: u64, id: u64) -> Option<u64> { for f in all { if f.town == town && f.id == id { return .Some(f.fight) } }; .None }
+
+/// The fight of a company that is at no wall: that of the nearest foe, theirs if they are in one, else a new one.
+priv fn App.fight_near(s: App, was: Vec<Fights>, now: Vec<Fights>, t: u64, i: u64) -> u64 {
+    let w = s.play.room.world
+    let g = w.towns[t].groups[i]
+    let own = pair_fight(t, g.id, t, g.id)
+    let (best, least, foe): (Option<u64>, u64, (u64, u64)) = (.None, LEAVES_IT + 1u64, (0u64, 0u64))
+    let before = fight_in(was, t, g.id)
+    for o in 0..w.towns.len() {
+        if o == t { continue }
+        for j in 0..w.towns[o].groups.len() {
+            let og = w.towns[o].groups[j]
+            if og.beaten || og.troops.total() == 0u64 || og.battle != 0u64 || !w.quarrel(t, i, o, j) || w.group_hidden(s.play.land, og) { continue }
+            let far = rules.steps_apart(g.tx, g.ty, og.tx, og.ty)
+            let said = fight_in(now, o, og.id)
+            let theirs = if said is .Some(_) { said } else { fight_in(was, o, og.id) }
+            // Whoever was in it with them stays.
+            if before is .Some(f) && theirs == .Some(f) && far <= LEAVES_IT { return f }
+            if far < least { least = far; best = .Some(theirs ?? pair_fight(t, g.id, o, og.id)); foe = (o, og.id) }
+        }
+    }
+    for h in w.hordes {
+        if h.town != t || h.many == 0u64 || h.mood == .Goes && !h.afield { continue }
+        let far = rules.steps_apart(g.tx, g.ty, h.tx, h.ty)
+        let sent = g.goal == .Horde(h.id)
+        if before == .Some(horde_fight(h.id)) && far <= LEAVES_IT { return horde_fight(h.id) }
+        if far < least || sent { least = if sent { 0u64 } else { far }; best = .Some(horde_fight(h.id)) }
+    }
+    if best is .Some(f) { if f != pair_fight(foe.0, foe.1, foe.0, foe.1) { return f } else { return pair_fight(t, g.id, foe.0, foe.1) } }
+    own
+}
+
+/// The fight a company in the field is in.
+fn App.company_fight(s: App, town: u64, id: u64) -> u64 { fight_in(s.handed.fights, town, id) ?? pair_fight(town, id, town, id) }
+
+/// The storm a fight is, if it is one.
+fn App.storm_at(s: App, fight: u64) -> Option<Storming> { for o in s.handed.storms { if storm_fight(o.by, o.town) == fight { return .Some(o) } }; .None }
+
+/// The walls stormed in the field, with nobody in them yet.
+fn App.walls_afield(s: App) -> Vec<show.Besieged> {
+    let w = s.play.room.world
+    let out: Vec<show.Besieged> = []
+    for o in s.handed.storms {
+        let f = show.Clash { x: o.x.to_f32(), y: o.y.to_f32(), dx: o.dx, dy: o.dy, wall: !o.fallen }
+        let climbers = 0u64
+        for g in w.towns[o.by].groups { if g.afield && storms_for(w, o.by, g) == .Some(o.town) { climbers += g.troops.climbers().total() } }
+        out.push(show.Besieged { fight: storm_fight(o.by, o.town), x: f.x, y: f.y, dx: f.dx, dy: f.dy, stone: w.towns[o.town].guarded() >= 2u64, broken: o.fallen, walk: show.walks_beside(w.towns[o.town], f)
+            room: climbers + 2u64, tint: show.colour(o.by), town: o.town, by: o.by, afield: true
+            fires: [(t.fire().0.to_f32(), t.fire().1.to_f32()) for t in w.towns] })
+    }
+    out
+}
+
+/// Where the `n`th who holds a stormed wall has their post: bows and sorcerers up on the walk by the gate, every second of the
+/// others with them, the rest in rows behind the gate. The place, and whether it is up on the wall.
+fn holds_at(b: show.Besieged, far: bool, n: u64) -> (f32, f32, bool) {
+    let up = b.walk.len() > 0u64 && (far || n % 2u64 == 0u64)
+    if up {
+        let k = if far { n } else { n / 2u64 }
+        let along = b.walk[k % b.walk.len()] + (if far { -0.2f32 } else { 0.2 }) + (if k / b.walk.len() % 2u64 == 0u64 { 0.0f32 } else { 0.12 })
+        let (x, y) = (b.x - b.dy * along, b.y + b.dx * along)
+        return (x, y, true)
+    }
+    let k = if far { n } else { n / 2u64 }
+    let (along, deep) = (((k % 5u64).to_f32() - 2.0) * 0.45, 1.5 + (k / 5u64).to_f32() * 0.45)
+    (b.x - b.dx * deep - b.dy * along, b.y - b.dy * deep + b.dx * along, false)
+}

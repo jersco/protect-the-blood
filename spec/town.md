@@ -1,0 +1,111 @@
+# The town
+
+In the code: prices `rules/world/world.blood`, what people bring in `rules/world/pace.blood` and `rules/town/table.blood`, people `rules/town/folk.blood`, arms `rules/town/armoury.blood`, what buildings withstand `rules/army/harm.blood`.
+
+## Buildings
+
+*Hands* is how many find work there.
+
+<!-- table buildings -->
+
+| Building | Price | Takes | Tiles | Hands | Withstands |
+|---|---|---|---|---|---|
+| House | 50 wood | 12 s | 2 x 2 | - | 480 |
+| Farm | 60 wood | 14 s | 3 x 3 | 5 | 220 |
+| Lumber camp | 80 wood | 14 s | 2 x 2 | 6 | 340 |
+| Quarry | 100 wood | 20 s | 2 x 2 | 6 | 420 |
+| Storehouse | 120 wood, 60 stone | 20 s | 2 x 2 | - | 650 |
+| Barracks | 200 wood, 100 stone | 30 s | 3 x 3 | - | 900 |
+| Stable | 300 wood, 200 stone | 40 s | 3 x 3 | - | 700 |
+| Tower | 90 wood, 60 stone | 20 s | 1 x 1 | - | 3600 |
+| Smelter | 80 wood, 120 stone | 25 s | 2 x 2 | 6 | 520 |
+| Smithy | 120 wood, 100 stone | 30 s | 2 x 2 | - | 620 |
+| Orchard | 40 wood | 12 s | 3 x 3 | 4 | 200 |
+| Piggery | 80 wood, 60 food | 15 s | 2 x 2 | 3 | 300 |
+| Bakery | 90 wood, 40 stone | 20 s | 2 x 2 | 2 | 480 |
+| Granary | 80 wood | 15 s | 2 x 2 | - | 560 |
+| Market | 100 wood | 20 s | 3 x 3 | - | 400 |
+| Armoury | 140 wood, 60 stone | 25 s | 2 x 2 | - | 620 |
+| Sanctum | 200 wood, 260 stone, 150 gold | 45 s | 2 x 2 | - | 600 |
+
+<!-- end -->
+
+## The hall
+
+Towers do not count among the buildings; there may be eight of them for each level.
+
+<!-- table hall -->
+
+| Hall | Price | Takes | Buildings | Beds in the hall | Sorcerers |
+|---|---|---|---|---|---|
+| Level 1 | stands | - | 16 | 16 | 4 |
+| Level 2 | 500 wood, 250 stone | 90 s | 32 | 24 | 8 |
+| Level 3 | 1200 wood, 600 stone, 150 gold | 3 min 0 s | 48 | 32 | 12 |
+| Level 4 | 3000 wood, 1500 stone, 600 gold | 5 min 0 s | 64 | 40 | 16 |
+
+<!-- end -->
+
+## Gathering
+
+<!-- table gathering -->
+
+| Work | One hand brings in a minute |
+|---|---|
+| Wood | 9 |
+| Stone | 6 |
+| Gold | 4 |
+| Iron, at the smelter | 5 |
+| Food, on a farm | 10 |
+| Food, in an orchard | 8 |
+| Food, with pigs | 11 |
+| Food, at the oven | 30 |
+
+<!-- end -->
+
+## Arms
+
+<!-- table arms -->
+
+| Arms | Made in | Price | Takes |
+|---|---|---|---|
+| Spear | Armoury | 30 wood | 10 s |
+| Bow | Armoury | 45 wood | 12 s |
+| Lance | Armoury | 30 wood, 10 iron | 15 s |
+| Pike | Armoury | 50 wood, 4 iron | 13 s |
+| Crossbow | Armoury | 60 wood, 8 iron | 17 s |
+| Sword | Smithy | 12 iron | 15 s |
+| Armour | Smithy | 20 iron | 23 s |
+
+<!-- end -->
+
+## Food and mood
+
+Several kinds of food please people more. Glad people come sooner; under the mood in the table below they leave.
+
+<!-- table rations -->
+
+| Rations | One eats in a minute | Mood at each meal |
+|---|---|---|
+| None | 0.00 | -8 |
+| Half | 1.50 | -4 |
+| Normal | 3.00 | 0 |
+| Extra | 4.50 | 4 |
+| Double | 6.00 | 8 |
+
+<!-- end -->
+
+## People
+
+<!-- table people -->
+
+| What | Number |
+|---|---|
+| Beds in a house | 8 |
+| Most people in a town | 160 |
+| Most soldiers | 200 |
+| Nobody new comes while so many are at the fire | 24 |
+| Mood at the start | 70 |
+| Mood below which people leave | 50 |
+| Most arms of a kind on the racks | 40 |
+
+<!-- end -->

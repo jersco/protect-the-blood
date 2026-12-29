@@ -28,7 +28,7 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 
 ## Where things are
 
-[ARCHITECTURE.md](ARCHITECTURE.md) says how it hangs together, and [GLOSSARY.md](GLOSSARY.md) what its words mean.
+[ARCHITECTURE.md](ARCHITECTURE.md) says how it hangs together, and [GLOSSARY.md](GLOSSARY.md) what its words mean. [spec/](spec/README.md) has the rules and every number in tables.
 
 - `rules/`: the game itself, with no screen, clock or network
 - `room/`: one match, played alone on a phone or by friends on a server

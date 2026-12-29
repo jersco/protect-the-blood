@@ -2,7 +2,8 @@
 
 Stronghold is the measure: companies you can read at a glance, walls that matter, raiders who come with a plan, a town that
 reacts. This file says what is so now, what it should be, what is to be done (numbered, each with a trial that proves it),
-and how the trials are run. Words are those of [GLOSSARY.md](GLOSSARY.md).
+and how the trials are run. **The rules as they are, with every number, stand in [spec/](spec/README.md)**; what is done here
+moves there. Words are those of [GLOSSARY.md](GLOSSARY.md).
 
 ## 1. What stays fixed
 
@@ -132,7 +133,8 @@ How near a raider is, in tiles by the way he would have to go, says what townsfo
 | Knife | one, from the 8th night | the king | waits until the wall is open |
 
 **They break**: wolves and outlaws at a third left, the dead and trolls never. Those who run are not cut down
-unless the player says so. Neighbours' armies follow the same five parts and break by company at a third.
+unless the player says so. Neighbours' armies follow the same five parts and break by company at a third. The player's own
+soldiers fall back, form up and go in again; only the player calls them home.
 
 ## 10. What is seen and heard
 

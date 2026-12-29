@@ -1,0 +1,60 @@
+# How a fight goes
+
+Kept simple on purpose. Every soldier follows the same few rules, and nothing is rolled.
+
+## What a company does
+
+| When | It does |
+|---|---|
+| It is told to attack | It goes there, forms its line on the way and goes in |
+| It is told to stand somewhere | It stands there and goes for a foe only when he comes near |
+| It wins and another foe is near whom it can beat | It goes on to him |
+| It wins and nobody is near | It stands still |
+| Two thirds of it are down and the fight is no longer fair | It falls back a few steps and forms up |
+| The fight is fair again, because help came | It goes in again |
+| It is not fair and the foe comes after it | It fights where it stands |
+| You call it home | It goes home, at once |
+
+**Your soldiers never walk home by themselves.** A computer king calls his beaten men home.
+
+*Fair* means: the life left on its side is more than 70 % of the foe's, counting those near by.
+
+## Man against man
+
+1. A man goes to a foe before him, two ranks deep, three from seventeen men on.
+2. Both stop at the reach of their weapon and strike in their own time: see *between blows* in [soldiers.md](soldiers.md#on-the-field).
+3. A blow does what weapon and armour say. The wound is seen where it struck.
+4. A heavy blow can throw a man; he gets up again.
+5. Behind the line men wait for a place, or go round the end of the foe's line.
+
+## Bows
+
+- Bow companies stand off and shoot; they do not walk in.
+- An arrow is a real thing that flies. It hits whoever is in its way, or the ground.
+- A shield catches an arrow and is open for a moment after it. Bolts go through shields.
+- An archer who is caught hand to hand has a knife, and gives ground.
+
+## Riders
+
+They gather speed, strike as they arrive and ride on through those who only shoot, then wheel and come again. A set spear or pike stops them.
+
+## The distances
+
+`show/war/drill.blood`, `show/war/missiles.blood`, `show/war/blows.blood`, `rules/army/onward.blood`, `rules/army/harm.blood`.
+
+<!-- table field -->
+
+| Rule | Number | In the code |
+|---|---|---|
+| A company takes notice of a foe | 12.0 tiles | `FOE_NEAR` |
+| A company on guard goes to meet a foe, from its post | 6.5 tiles | `GUARDS` |
+| First ranks stand this far apart when they meet | 0.78 tiles | `CONTACT` |
+| Nobody draws a bow nearer than | 0.9 tiles | `POINT_BLANK` |
+| Those who ran have got away at | 5.5 tiles | `AWAY` |
+| A shield that caught an arrow is open for | 1.6 s | `CAUGHT` |
+| Blows on the field against what the rules reckon | x2.0 | `HARDER` |
+| Soldiers whose fight is over look for the next foe | 12 tiles | `ONWARD` |
+| Soldiers who stand about go for a foe by themselves | 7 tiles | `WATCHFUL` |
+| and follow it from their post for | 12 tiles | `FOLLOWS` |
+
+<!-- end -->

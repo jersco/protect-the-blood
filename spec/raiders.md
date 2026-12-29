@@ -1,0 +1,66 @@
+# Raiders
+
+In the code: `rules/wilds/beasts.blood` (what each kind is), `rules/wilds/raiders.blood` (what they go for), `rules/wilds/omens.blood` (how many), `show/war/horde.blood` (how they fight).
+
+<!-- table raiders -->
+
+| Who | Life | Weapon | One blow | Between blows, s | Reach, tiles | Pace, tiles a second | Soldiers and bows frighten them |
+|---|---|---|---|---|---|---|---|
+| Outlaw | 500 | Edge | 15 | 1.8 | 0.54 | 1.35 | 170 % |
+| Wolf | 600 | Edge | 14 | 1.4 | 0.62 | 2.30 | 90 % |
+| Dead | 750 | Edge | 18 | 2.2 | 0.54 | 0.70 | nothing |
+| Troll | 4400 | Weight | 170 | 3.4 | 1.00 | 0.80 | nothing |
+
+<!-- end -->
+
+## Blows it takes to fell a soldier
+
+<!-- table raiders-blows -->
+
+| Blows of ... to fell | Spearman | Pikeman | Swordsman | Archer | Crossbowman | Rider | Knight | King | Assassin |
+|---|---|---|---|---|---|---|---|---|---|
+| Outlaw | 23 | 72 | 80 | 17 | 23 | 44 | 160 | 900 | 400 |
+| Wolf | 24 | 80 | 89 | 18 | 25 | 48 | 178 | 1000 | 429 |
+| Dead | 19 | 60 | 67 | 14 | 19 | 37 | 134 | 750 | 334 |
+| Troll | 3 | 4 | 4 | 2 | 2 | 4 | 8 | 43 | 36 |
+
+<!-- end -->
+
+## Three tempers
+
+A band has one of three tempers, by its number. It is not told beforehand; it is seen when they are there.
+
+<!-- table raiders-tempers -->
+
+| Who | Seek out what they like | Break whatever is first | One house and off |
+|---|---|---|---|
+| Outlaw | 2 of 6 | 2 of 6 | 2 of 6 |
+| Wolf | 3 of 6 | 0 of 6 | 3 of 6 |
+| Dead | 2 of 6 | 4 of 6 | 0 of 6 |
+| Troll | 2 of 6 | 4 of 6 | 0 of 6 |
+
+<!-- end -->
+
+## How many come
+
+Outlaws, on a night without a full moon, against a town that has not been easy prey so far. Under a full moon it is half as many again. Of trolls never more than four come.
+
+<!-- table raiders-many -->
+
+| Town | 1st night | 3rd | 7th | 14th |
+|---|---|---|---|---|
+| 16 people, 0 soldiers | 3 | 4 | 4 | 4 |
+| 30 people, 6 soldiers | 3 | 5 | 6 | 6 |
+| 60 people, 20 soldiers | 5 | 7 | 11 | 14 |
+| 120 people, 60 soldiers | 10 | 12 | 16 | 23 |
+
+<!-- end -->
+
+## How a raid goes
+
+1. They come out of their lair at dusk and walk to the town as a loose band.
+2. Those who can be frightened come in where the fewest soldiers and bows are.
+3. They go for a house, or the people at the fire, by their temper. When it is down they turn to the next, or leave.
+4. Soldiers who come near enough are fought; farther off the raiders keep at the house.
+5. Wolves and outlaws run when a third of them is left. The dead and trolls never run.
+6. At cockcrow they go back.

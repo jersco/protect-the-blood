@@ -5,6 +5,7 @@ A strategy game in Blood, on Vein (screens), Life (the painter) and Osmosis (phy
 ## Read first
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): the layers and which may know which. [GLOSSARY.md](GLOSSARY.md): the words; use them in names.
+- [spec/](spec/README.md): the rules in short words and every number of the game in tables. **Change a rule or a number and its page in one commit**; `blood run --release realm.spec.main` writes the tables from the code.
 - `notes/`: how one part works. Read the note of the part you change, and change it with the code.
 
 ## Work

@@ -170,6 +170,10 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
         light += v.lamp * own * (nz2 * nz2) * 0.6 * mirrors;
     }
     light += (numbers.hour.sun.rgb * v.sun * 0.9 + numbers.hour.sky.rgb) * (own * 2.2 + 0.05) * nap * edge * open;
+    // A rim of sky on the body's upper edges, so dark cloth, mail and skin are cut out of dark ground and
+    // rubble: at the silhouette, and only where the shape turns up.
+    let rim_up = smoothstep(0.30, 0.85, n.z) * smoothstep(0.42, 0.82, p.y);
+    light += numbers.hour.sky.rgb * open * edge * rim_up * 0.65;
     if (stuff == 12) {
         // Embers eat their way up from the hem.
         let eaten = grain(vec3<f32>(p.x * 34.0, p.y * 30.0 - door.time * 0.55, p.z * 34.0));

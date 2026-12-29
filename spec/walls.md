@@ -97,12 +97,18 @@ It does no harm to anybody close by, so it needs soldiers with it.
 | Side by side they keep | 0.48 tiles | `ELBOW_ROOM` |
 | Up on the wall one goes for whoever is nearer than | 7.0 tiles | `UP_HERE` |
 | An archer leaves his merlon along the walk for a shot by at most | 2.5 tiles | `ALONG_THE_WALK` |
+| By one ladder there are at most so many up on the walk | 6 | `UP_BY_ONE` |
+| So much of a wall's length its merlons cover against arrows | 72 % | `MERLONS` |
+| Arrows shot upward go wider, for each metre of height, by | 12 cm | `UPHILL` |
+| The doors of a gate that fell are gone after | 1.1 s | `DOORS_GO` |
 | What fell lies there for | 4 s | `LIES_IN` |
 | Townsfolk run from who comes nearer than | 7 tiles | `SCARED` |
 
 <!-- end -->
 
 Everybody has a place that is his until he falls or another way up is free. Nobody carries a ladder about once they are in the town.
+
+Bowmen shoot from their line while the others climb. Whoever stands on a wall shows only head and shoulders: the merlons and the wall stop about half of what is shot at them, and an arrow that comes over strikes in full.
 
 ## How a storm goes
 

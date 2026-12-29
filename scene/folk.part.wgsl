@@ -458,6 +458,9 @@ fn dyed(what: u32, s: Person, seed: f32) -> vec3<f32> {
     return vec3<f32>(0.14, 0.11, 0.10);
 }
 
+// `limp.blood`'s `alone(.Horse)`: the one piece that is on a beast's bones; no other takes horse or gear along.
+const HORSE_ALONE: u32 = 137u;
+
 // Whether a corner on bone `b` is still there of somebody from whom `lost` is gone, or belongs to the piece that is left.
 fn there(b: u32, lost: u32) -> bool {
     let right = b == 9u || b == 11u;
@@ -529,7 +532,7 @@ fn vs(s: Person, shape: Corner) -> Varying {
     let ahead = vec2<f32>(cos(way), sin(way));
     let piece = shape.b.w;
     let lost = u32(s.was.x * 255.0 + 0.5);
-    if ((lost != 0u && (shape.b.x < 20u && !there(shape.b.x, lost) || shape.b.x == 255u && lost >= 128u)) || (piece != ALWAYS && ((s.wears >> piece) & 1u) == 0u) || beside(on_screen(s.place.xy) - vec2<f32>(0.0, s.place.z * door.zoom), 5.0 * s.place.w)) {
+    if ((lost != 0u && (shape.b.x < 20u && !there(shape.b.x, lost) || shape.b.x == 255u && lost >= 128u || shape.b.x >= 20u && lost >= 128u && lost != HORSE_ALONE)) || (piece != ALWAYS && ((s.wears >> piece) & 1u) == 0u) || beside(on_screen(s.place.xy) - vec2<f32>(0.0, s.place.z * door.zoom), 5.0 * s.place.w)) {
         out.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         return out;
     }

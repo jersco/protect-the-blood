@@ -1,5 +1,6 @@
 #include "life/light.part.wgsl"
 #include "life/lamps.part.wgsl"
+#include "life/records.part.wgsl"
 #include "life/herd.part.wgsl"
 #include "life/numbers.part.wgsl"
 #include "life.part.wgsl"

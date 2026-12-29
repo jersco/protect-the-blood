@@ -72,7 +72,7 @@ It does no harm to anybody close by, so it needs soldiers with it.
 | Side by side they keep | 0.48 tiles | `ELBOW_ROOM` |
 | Up on the wall one goes for whoever is nearer than | 7.0 tiles | `UP_HERE` |
 | An archer leaves his merlon along the walk for a shot by at most | 2.5 tiles | `ALONG_THE_WALK` |
-| What fell lies there for | 14 s | `LIES_IN` |
+| What fell lies there for | 4 s | `LIES_IN` |
 | Townsfolk run from who comes nearer than | 7 tiles | `SCARED` |
 
 <!-- end -->

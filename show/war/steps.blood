@@ -1,0 +1,190 @@
+/// The steps behind a wall that is stormed: whoever is up on it walks along it to the nearest of them and goes down there
+/// on his own feet, and whoever wants up from inside takes the same way. Nobody jumps off a wall or is lifted on to it.
+///
+///     on the walk      to the head of a flight, wherever the walk leads
+///     .Steps(n, far)   so many tiles along the way of the `n`th flight, from the walk to the open ground
+///     on the ground    to its foot, for those who go up (`mounts`)
+namespace realm.show
+
+/// A flight behind a wall, told as the wall is: where along it its head is, which way along it goes down, how long its
+/// steps are and how far behind the middle of the wall.
+@derive(Copy)
+pub struct WayDown { pub head: f32, pub down: f32 = 1.0, pub run: f32 = 1.2, pub behind: f32 = 0.6 }
+
+/// From the head to the first step, and from the last on to open ground.
+priv const HEAD_LANDS: f32 = 0.17
+priv const FOOT_CLEAR: f32 = 0.36
+/// How far they stay behind one another, and to which side of the middle those go down and those up.
+priv const A_STEP_BEHIND: f32 = 0.40
+priv const KEEPS_RIGHT: f32 = 0.09
+/// What is left of their pace on the steps: down, and up.
+priv const GOES_DOWN: f32 = 0.72
+priv const GOES_UP: f32 = 0.60
+/// Farther along than this from the head of a flight nobody goes up it to reach somebody.
+priv const WORTH_IT: f32 = 7.5
+/// So near the head of a flight whoever comes first steps on to it: two who arrive together have no room to stand on one spot.
+priv const AT_THE_HEAD: f32 = 0.34
+
+/// How long the whole way is, and where one is `far` along it: along the wall, out from it (inside is less than 0), how high.
+fn WayDown.long(f: WayDown) -> f32 { f.behind + HEAD_LANDS + f.run + FOOT_CLEAR }
+fn WayDown.on(f: WayDown, g: Besieged, far: f32) -> (f32, f32, f32) {
+    if far < f.behind { return (f.head, 0.0 - far, g.high()) }
+    let on = far - f.behind
+    let k = std.num.clamp<f32>((on - HEAD_LANDS) / f.run, 0.0, 1.0)
+    (f.head + f.down * on, 0.0 - f.behind, g.high() * (1.0 - k))
+}
+fn WayDown.foot(f: WayDown) -> f32 { f.head + f.down * (HEAD_LANDS + f.run + FOOT_CLEAR) }
+
+/// The flights behind the wall about a clash: those that stand in the town and can be gone.
+pub fn flights_beside(w: realm.rules.World, l: realm.rules.Land, town: u64, c: Clash) -> Vec<WayDown> {
+    let t = w.towns[town]
+    let out: Vec<WayDown> = []
+    for s in w.stairs_of(l, town) {
+        let (x, y) = (s.tx.to_f32() - c.x, s.ty.to_f32() - c.y)
+        let (along, off) = (y * c.dx - x * c.dy, x * c.dx + y * c.dy)
+        let (ax, ay) = t.down_along(s)
+        let down = ay.to_f32() * c.dx - ax.to_f32() * c.dy
+        if std.f32.abs(off) > 0.8 || std.f32.abs(down) < 0.7 { continue }
+        let b = if t.stone_walk(s.tx, s.ty) { 0u64 } else { 1u64 }
+        out.push(WayDown { head: along, down: if down > 0.0 { 1.0 } else { -1.0 }, run: RUN[b], behind: BEHIND_IT[b] })
+    }
+    out
+}
+
+/// Whether the walk leads from one place along the wall to another.
+fn Besieged.leads(g: Besieged, a: f32, b: f32) -> bool {
+    if g.broken && a * b < 0.0 { return false }
+    let (from, to) = (std.num.min<f32>(a, b), std.num.max<f32>(a, b))
+    let at = from + 0.5
+    while at < to { if !g.has_walk(at) && std.f32.abs(at) > 0.6 { return false }; at += 0.5 }
+    true
+}
+
+/// How many are on a flight or bound for it.
+priv fn Field.on_flight(s: Field, i: u64, n: u64) -> u64 {
+    let many = 0u64
+    for k in 0..s.all.len() { if k != i && s.all[k].is.fight == s.all[i].is.fight && s.all[k].up is .Steps(m, _) && m == n { many += 1u64 } }
+    many
+}
+/// Whether there is room at one end of it for the next.
+priv fn Field.flight_free(s: Field, i: u64, n: u64, at: f32) -> bool {
+    for k in 0..s.all.len() { if k != i && s.all[k].is.fight == s.all[i].is.fight && s.all[k].up is .Steps(m, o) && m == n && s.all[k].mounts == s.all[i].mounts && std.f32.abs(o - at) < A_STEP_BEHIND { return false } }
+    true
+}
+
+/// Along the walk to the nearest flight and down. None where no flight can be come to.
+fn Field.goes_down_inside(mut s: Field, i: u64, k: u64, clock: f64) -> Option<(f32, f32)> {
+    let g = s.sieges[k].is
+    let (along, _) = g.of(s.bodies[i].x, s.bodies[i].y)
+    let (best, least): (Option<u64>, f32) = (.None, 99.0)
+    for n in 0..g.flights.len() {
+        let head = g.flights[n].head
+        if !g.leads(along, head) { continue }
+        let much = std.f32.abs(head - along) + s.on_flight(i, n).to_f32() * 0.35
+        if much < least { least = much; best = .Some(n) }
+    }
+    let n = best?
+    let me = s.all[i]
+    if busy_now(me) { return .Some((0.0, 0.0)) }
+    s.all[i].mounts = false
+    s.all[i].is.stays = false
+    let f = g.flights[n]
+    if std.f32.abs(f.head - along) < AT_THE_HEAD {
+        if s.flight_free(i, n, 0.0) { s.all[i].up = .Steps(n, 0.0); s.all[i].stair = 0u64; s.all[i].berth_of = 0u64; s.turns_to(i, .Ready, clock) }
+        return .Some((0.0, 0.0))
+    }
+    let (tx, ty) = g.at(f.head, 0.0)
+    .Some(s.bound(i, tx, ty, 0.0, me.pace() * 0.85))
+}
+
+/// To the foot of the flight whose head is nearest to a place on the walk, and up. None where none leads there.
+fn Field.goes_up_inside(mut s: Field, i: u64, k: u64, to: f32, clock: f64) -> Option<(f32, f32)> {
+    let g = s.sieges[k].is
+    let (along, out) = g.of(s.bodies[i].x, s.bodies[i].y)
+    let (best, least): (Option<u64>, f32) = (.None, 99.0)
+    for n in 0..g.flights.len() {
+        let f = g.flights[n]
+        if std.f32.abs(f.head - to) > WORTH_IT || !g.leads(f.head, to) { continue }
+        let much = std.f32.abs(f.head - to) + std.f32.abs(f.foot() - along) + s.on_flight(i, n).to_f32() * 0.35
+        if much < least { least = much; best = .Some(n) }
+    }
+    let n = best?
+    let me = s.all[i]
+    if busy_now(me) { return .Some((0.0, 0.0)) }
+    let f = g.flights[n]
+    if std.f32.abs(f.foot() - along) < AT_THE_HEAD && std.f32.abs(out + f.behind) < AT_THE_HEAD {
+        s.all[i].mounts = true
+        if s.flight_free(i, n, f.long()) { s.all[i].up = .Steps(n, f.long()); s.turns_to(i, .Ready, clock) }
+        return .Some((0.0, 0.0))
+    }
+    let (tx, ty) = g.at(f.foot(), 0.0 - f.behind - 0.05)
+    .Some(s.heads(i, tx, ty, me.pace()))
+}
+
+/// Those on the steps go on, one behind the other, step by step.
+fn Field.goes_by_steps(mut s: Field, k: u64, clock: f64, secs: f32) {
+    let g = s.sieges[k].is
+    for i in 0..s.all.len() {
+        let me = s.all[i]
+        let .Steps(n, far) = me.up else { continue }
+        if me.down || s.wall_under(i) != .Some(k) { continue }
+        if n >= g.flights.len() { s.all[i].up = if me.is.lift > 8.0 { .Aloft } else { .Ground }; if me.is.lift <= 8.0 { s.all[i].is.lift = 0.0 }; continue }
+        let f = g.flights[n]
+        let way: f32 = if me.mounts { -1.0 } else { 1.0 }
+        // Nobody walks through whoever is before him.
+        let most = 9.0f32
+        for j in 0..s.all.len() {
+            let o = s.all[j]
+            if j == i || o.is.fight != me.is.fight || o.over > 0.0 { continue }
+            if o.up is .Steps(m, at) && m == n && o.mounts == me.mounts && (at - far) * way > 0.0 { most = std.num.min<f32>(most, (at - far) * way - A_STEP_BEHIND) }
+        }
+        let holds = busy_now(me) || me.does is .At(.Hit | .Jolt)
+        let pace = me.pace() * (if me.mounts { GOES_UP } else { GOES_DOWN }) * (0.9 + 0.2 * me.seed())
+        let step = if holds { 0.0f32 } else { std.num.clamp<f32>(most, 0.0, pace * secs) }
+        let at = far + way * step
+        let (a, o, lift) = f.on(g, at)
+        // Those who go down keep to the one side, those who go up to the other, and on to it and off it not in one jump.
+        let aside = std.num.clamp<f32>(at / f.behind, 0.0, 1.0) * (0.0 - way) * KEEPS_RIGHT
+        let (x, y) = g.at(a, o + aside)
+        let (dx, dy) = (x - s.bodies[i].x, y - s.bodies[i].y)
+        let off = std.f32.sqrt(dx * dx + dy * dy)
+        let reach = std.num.max<f32>(pace * 1.25 * secs, 0.001)
+        let share = if off > reach { reach / off } else { 1.0f32 }
+        s.all[i].gx = dx * share / secs
+        s.all[i].gy = dy * share / secs
+        s.bodies[i].x += dx * share
+        s.bodies[i].y += dy * share
+        s.all[i].is.lift = lift
+        s.all[i].up = .Steps(n, at)
+        if !me.mounts && at >= f.long() - 0.01 { s.all[i].up = .Ground; s.all[i].is.lift = 0.0; s.all[i].thinks = 0.0 }
+        if me.mounts && at <= 0.01 { s.all[i].up = .Aloft; s.all[i].mounts = false; s.all[i].is.lift = g.high(); s.all[i].thinks = 0.0 }
+    }
+}
+
+/// On which wall somebody is up, or at whose storm: that of their fight; and when that is over, the one under their feet.
+fn Field.wall_under(s: Field, i: u64) -> Option<u64> {
+    if s.siege_at(s.all[i].is.fight) is .Some(k) { return .Some(k) }
+    if s.all[i].up == .Ground { return .None }
+    for k in 0..s.sieges.len() {
+        let g = s.sieges[k].is
+        let (a, o) = g.of(s.bodies[i].x, s.bodies[i].y)
+        if o > -1.1 && o < 0.6 && std.f32.abs(a) < 12.0 && (g.has_walk(a) || s.all[i].up is .Steps(_, _)) { return .Some(k) }
+    }
+    .None
+}
+/// Whether anybody is still up on that wall.
+fn Field.stood_on(s: Field, k: u64) -> bool { for i in 0..s.all.len() { if (s.all[i].up == .Aloft || s.all[i].up is .Steps(_, _)) && s.wall_under(i) == .Some(k) { return true } }; false }
+
+/// How it stands with the steps, for whoever measures: of each wall its flights and who is on them or on its walk.
+pub fn Field.steps_told(s: Field) -> str {
+    let out = ""
+    for k in 0..s.sieges.len() {
+        let g = s.sieges[k].is
+        out.push("[over ${s.sieges[k].over > 0.0} broken ${g.broken} flights")
+        for f in g.flights { out.push(" ${f.head}/${f.down}") }
+        out.push(" walk ${g.walk.len()} men")
+        for i in 0..s.all.len() { if s.wall_under(i) == .Some(k) && s.all[i].up != .Ground { let (a, o) = g.of(s.bodies[i].x, s.bodies[i].y); out.push(" ${s.all[i].is.side}:${match s.all[i].up { .Aloft => "up", .Steps(n, far) => "step$n", .Climbs(_, _) => "lad", .Ground => "" }}@$a,$o,${if s.all[i].mind == .Fights { "F" } else { "" }}${if s.at_work(i) { "W" } else { "" }}") } }
+        out.push("]")
+    }
+    out
+}

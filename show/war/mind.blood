@@ -1,0 +1,201 @@
+/// What everybody in a fight is about, soldier, raider and beast alike: one small machine, stepped for each of them by himself.
+/// Companies only hand out orders and places: whom somebody goes at, when he strikes or shoots and when he goes back to what
+/// he was sent for is his own affair.
+///
+///     Ordered      at what they were sent for: their place in the ranks, a house, a ladder, the way there
+///     Fights       hand to hand with whoever is at them, whatever they were sent for
+///     LooksAbout   nobody is at them any more: a moment on their guard
+///
+/// What happens to them is told by what they feel (`feels`) and see (`sees`); the table says what they do then. Whoever is
+/// struck, or has somebody come up to him whom nobody else sees to, turns on him at once: no company, errand or storm is
+/// asked first. How a company forms its ranks, breaks a house or climbs a wall is what `Ordered` means to it, and is told
+/// where that is told (drill.blood, errand.blood, stormers.blood).
+namespace realm.show
+
+@derive(Copy, Eq)
+enum Mind { Ordered, Fights, LooksAbout }
+/// What happens to somebody that makes them think again.
+@derive(Copy, Eq)
+enum Happens { Struck, Sees, Clear, Rested }
+
+/// How far off somebody sees a foe he goes for by himself, by what he was sent to do: whoever comes nearer than `COMES_UP`
+/// is met whatever that was.
+const COMES_UP: f32 = 1.5
+const EYES_FIGHT: f32 = 5.0
+const EYES_WORK: f32 = 3.5
+const EYES_GUARD: f32 = 4.0
+const EYES_HUNT: f32 = 8.0
+const EYES_WALL: f32 = 7.0
+/// So many go at one foe before the next man leaves his work or his place for him.
+const ENOUGH: u64 = 2u64
+/// And so near comes whoever struck them, or shot at them, to be gone for.
+const STRUCK_FROM: f32 = 3.5
+/// So far off he is let go again.
+const LOSES_HIM: f32 = 3.2
+/// They remember for so many seconds who struck them.
+const REMEMBERS: f64 = 3.0
+/// So long they stay on their guard.
+const ON_GUARD: f64 = 0.8
+/// How often somebody with a foe before them looks whether another is nearer, in seconds.
+priv const LOOKS_AGAIN: f64 = 0.35
+
+/// The table.
+pub fn minds_table() -> Vec<life.Shift<Mind, Happens>> {
+    [
+        life.Shift { from: Mind.Ordered, on: Happens.Struck, to: Mind.Fights }
+        life.Shift { from: Mind.Ordered, on: Happens.Sees, to: Mind.Fights }
+        life.Shift { from: Mind.Fights, on: Happens.Clear, to: Mind.LooksAbout }
+        life.Shift { from: Mind.LooksAbout, on: Happens.Struck, to: Mind.Fights }
+        life.Shift { from: Mind.LooksAbout, on: Happens.Sees, to: Mind.Fights }
+        life.Shift { from: Mind.LooksAbout, on: Happens.Rested, to: Mind.Ordered }
+    ]
+}
+
+/// Whether somebody has hands to fight with and is free to use them: not on a ladder or a stair, thrown, led by the player's
+/// own hand, on the run, or one of the people, who have their own way (minds.blood).
+priv fn Field.can_turn(s: Field, i: u64, clock: f64) -> bool {
+    let me = s.all[i]
+    if me.is.led || me.down || me.over > 0.0 || me.doomed > 0.0 || me.iced(clock) || me.is.who == .Villager || me.casts() || me.rides() { return false }
+    if me.up is .Climbs(_, _) | .Steps(_, _) { return false }
+    if s.my_company(i) is .Some(ci) && (s.companies[ci].drill == .Withdraw || s.companies[ci].drill == .Broken) { return false }
+    true
+}
+/// Whether two are at odds: of two sides of one fight, or a beast and anybody else. Fights are told apart by where they
+/// are, so whoever strikes from another one is a foe as well.
+fn Field.at_odds(s: Field, i: u64, k: u64) -> bool {
+    let (a, b) = (s.all[i], s.all[k])
+    if a.is.fight == b.is.fight { return a.is.side != b.is.side }
+    (a.is.who is .Beast(_)) != (b.is.who is .Beast(_)) || a.hit_by == b.is.key && b.is.key != 0u64 && a.is.town != b.is.town
+}
+/// Whether one can be come to from where the other stands: on the same ground, or along the same walk.
+priv fn Field.can_come_to(s: Field, i: u64, k: u64) -> bool {
+    let (a, b) = (s.all[i], s.all[k])
+    if std.f32.abs(a.is.lift - b.is.lift) > 14.0 || b.up is .Climbs(_, _) { return false }
+    if a.is.lift > 8.0 { return s.walk_leads(i, k) }
+    let off = s.off(i, k)
+    let .Some(n) = s.around(a.is.fight) else { return true }
+    let (x, y, tx, ty) = (s.bodies[i].x, s.bodies[i].y, s.bodies[k].x, s.bodies[k].y)
+    if off < 0.7 || s.blocks[n].1.clear(x, y, tx, ty, 0.12) { return true }
+    // Round a corner, but not all the way round a wall.
+    off > 1.0 && s.blocks[n].1.ways(x, y).long(s.blocks[n].1, tx, ty) is .Some(long) && long < off * 1.7 + 0.5
+}
+
+/// How far he looks for a foe by himself, and how far from his place he goes for one.
+priv fn Field.eyes_of(s: Field, i: u64) -> (f32, f32) {
+    let me = s.all[i]
+    if me.is.lift > 8.0 { return (EYES_WALL, 99.0) }
+    if me.is.who is .Beast(_) { return (if me.is.wary > 0.0 { std.num.max<f32>(me.is.wary, COMES_UP) } else { EYES_HUNT }, 99.0) }
+    if !s.singly { return (COMES_UP, 99.0) }
+    let .Some(ci) = s.my_company(i) else { return (EYES_FIGHT, 99.0) }
+    let c = s.companies[ci]
+    let storms = s.siege_at(me.is.fight) is .Some(k) && !s.sieges[k].is.broken
+    match c.bidding {
+        .Fight { .. } => (EYES_FIGHT, 99.0)
+        .Raze { .. } => (if c.stance == .Stand { COMES_UP } else { EYES_WORK }, 99.0)
+        .Storm { .. } => (if storms { 2.0 } else { EYES_FIGHT }, 99.0)
+        .Go { .. } => (COMES_UP, 99.0)
+        .Hold { .. } => match c.stance { .Stand => (COMES_UP, 1.4), .Guard => (EYES_GUARD, 5.5), .Chase => (EYES_HUNT, 99.0) }
+    }
+}
+priv fn Field.stands(s: Field, k: u64) -> bool { let o = s.all[k]; !o.down && o.over == 0.0 && o.doomed == 0.0 && o.is.key != 0u64 }
+
+/// Somebody was struck by `by`: they know at once who it was.
+fn Field.feels(mut s: Field, k: u64, by: u64, clock: f64) {
+    if by == 0u64 || by == s.all[k].is.key { return }
+    s.all[k].hit_by = by
+    s.all[k].hit_at = clock
+    s.all[k].minds_at = 0.0
+}
+
+/// Whoever is best gone for by hand within `far`: the nearest, but rather who is at them already, and nobody whom others are
+/// nearer to and enough for.
+priv fn Field.whom_to_meet(s: Field, i: u64, far: f32, leash: f32, clock: f64) -> Option<u64> {
+    let me = s.all[i]
+    let (hx, hy) = s.slot_pos(i)
+    let (best, least): (Option<u64>, f32) = (.None, 99.0)
+    for k in s.nearby(s.bodies[i].x, s.bodies[i].y, far) {
+        if k == i || !s.stands(k) || !s.at_odds(i, k) || s.foe_broken(k) { continue }
+        let off = s.off(i, k)
+        let struck = me.hit_by == s.all[k].is.key && clock - me.hit_at < REMEMBERS
+        let mine = struck || s.all[k].foe == me.is.key && s.all[k].hands()
+        if off > (if struck { STRUCK_FROM } else { far }) || !s.can_come_to(i, k) { continue }
+        // Nobody leaves his place farther than he is to; and one foe does not draw everybody.
+        let there = s.nearer_to(k, i, off)
+        if !mine && there >= room_at_foe(s.all[k]) + ENOUGH - 1u64 { continue }
+        if !mine && leash < 90.0 && far2(hx, hy, s.bodies[k].x, s.bodies[k].y) > leash { continue }
+        let much = off + (if there >= room_at_foe(s.all[k]) { 1.6f32 } else { 0.0 }) - (if struck { 0.9f32 } else { 0.0 }) - (if s.all[k].foe == me.is.key { 0.6f32 } else { 0.0 }) - (if s.all[k].is.key == me.foe { 0.4f32 } else { 0.0 })
+        if much < least { least = much; best = .Some(k) }
+    }
+    best
+}
+/// Whether they strike hand to hand with what they hold, wherever they stand.
+fn Fighter.hands(f: Fighter) -> bool { !f.shoots() && !f.casts() }
+
+/// Something happens to somebody.
+priv fn Field.happens(mut s: Field, i: u64, what: Happens, clock: f64) {
+    let .Some(to) = life.shifted(minds_table(), s.all[i].mind, what) else { return }
+    if to == s.all[i].mind { return }
+    s.all[i].mind = to
+    s.all[i].mind_since = clock
+    s.all[i].thinks = 0.0
+    if to == .Ordered { s.all[i].foe = 0u64; s.all[i].via = .None }
+}
+
+/// Everybody looks about and does what the table says.
+fn Field.minds_go(mut s: Field, clock: f64) {
+    for i in 0..s.all.len() {
+        let me = s.all[i]
+        if !s.can_turn(i, clock) { if me.mind != .Ordered { s.all[i].mind = .Ordered; s.all[i].thinks = 0.0 }; continue }
+        if me.mind == .LooksAbout && clock - me.mind_since > ON_GUARD { s.happens(i, .Rested, clock) }
+        // Whoever he fights is down or gone: who is next is seen at once.
+        let lost = me.mind == .Fights && !(s.has(me.foe) is .Some(k) && s.stands(k) && s.off(i, k) < std.num.max<f32>(s.eyes_of(i).0 + 1.0, LOSES_HIM))
+        if clock < me.minds_at && !lost { continue }
+        s.all[i].minds_at = clock + LOOKS_AGAIN + ((i * 29u64) % 10u64).to_f64() * 0.01
+        let (eyes, leash) = s.eyes_of(i)
+        let reach = if !me.hands() { 0.95f32 } else if me.mind == .Fights { std.num.max<f32>(eyes, LOSES_HIM) } else { eyes }
+        let found = s.whom_to_meet(i, reach, leash, clock)
+        let struck = me.hit_by != 0u64 && clock - me.hit_at < 0.5
+        if found is .None && struck { found = s.whom_to_meet(i, STRUCK_FROM, 99.0, clock) }
+        let .Some(k) = found else { if me.mind == .Fights { s.happens(i, .Clear, clock) }; continue }
+        s.happens(i, if struck { .Struck } else { .Sees }, clock)
+        if s.all[i].mind == .Fights {
+            s.all[i].foe = s.all[k].is.key
+            s.all[i].via = .None
+            s.all[i].heads = .None
+            if s.off(i, k) > 1.0 { s.finds_way(i, s.bodies[k].x, s.bodies[k].y, clock) }
+        }
+    }
+}
+
+/// How somebody goes who fights for himself: at his foe, strikes, and keeps on his guard between two blows.
+fn Field.fights_on(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
+    let me = s.all[i]
+    let .Some(k) = s.has(me.foe) else { return (0.0, 0.0) }
+    let far = s.off(i, k)
+    if me.hands() { s.all[i].is.stays = false; s.all[i].is.ahead = false; return s.goes_at(i, k, far, clock) }
+    // With a bow in his hands: a shove and the knife, and a step back to have room for it.
+    if me.does is .At(_) | .Strikes { return (0.0, 0.0) }
+    let (dx, dy) = unit_of(s.bodies[k].x - s.bodies[i].x, s.bodies[k].y - s.bodies[i].y)
+    if clock >= me.next && far < 0.85 { s.turns_to(i, .At(if me.heavies % 2u64 == 0u64 { .Push } else { .Stab }), clock); s.all[i].heavies += 1u64; s.all[i].next = clock + 1.5; return (0.0, 0.0) }
+    if far < 0.55 { (0.0 - dx * 0.6, 0.0 - dy * 0.6) } else { (0.0, 0.0) }
+}
+
+/// Who has somebody of the others at them, near enough to strike, and does nothing about it: for whoever measures. Each with
+/// what they are at instead.
+pub fn Field.idle_under_blows(s: Field, clock: f64) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for i in 0..s.all.len() {
+        let me = s.all[i]
+        if me.is.led || me.down || me.over > 0.0 || me.doomed > 0.0 || me.iced(clock) || me.does is .At(_) | .Strikes || clock < me.next || me.goes() > 0.35 { continue }
+        if s.has(me.foe) is .Some(k) && s.off(i, k) < me.reach() + 0.5 { continue }
+        for k in 0..s.all.len() {
+            if k == i || !s.stands(k) || !s.at_odds(i, k) || s.off(i, k) > 1.3 { continue }
+            if s.all[k].foe != me.is.key && !(me.hit_by == s.all[k].is.key && clock - me.hit_at < 2.0) { continue }
+            let drill = if s.my_company(i) is .Some(ci) { match s.companies[ci].drill { .March => "march", .Ready => "ready", .Advance => "advance", .Melee => "melee", .Withdraw => "withdraw", .Reform => "reform", .Broken => "broken" } } else { "alone" }
+            let where = match me.up { .Ground => "ground", .Aloft => "aloft", .Climbs(_, _) => "ladder", .Steps(_, _) => "steps" }
+            out.push((me.is.key, "$drill/$where/${if me.is.who is .Beast(_) { "beast" } else if me.is.who == .Villager { "folk" } else if me.shoots() { "bow" } else if me.rides() { "horse" } else { "foot" }}/${if s.at_work(i) { "work" } else if me.is.raid { "raid" } else { "-" }}/${if me.is.fight == s.all[k].is.fight { "same" } else { "other" }}/${if me.mind == .Fights { "fights" } else { "ordered" }}"))
+            break
+        }
+    }
+    out
+}

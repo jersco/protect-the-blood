@@ -29,9 +29,10 @@ for (const [scene, told] of played) {
   const lines = told.split('\n')
   let measured = ''
   const walls = [], posts = [], frames = [], coords = []
-  const leaps = [], blinks = [], turns = [], held = [0, 0, 0]
+  const under = new Map(), leaps = [], blinks = [], turns = [], held = [0, 0, 0]
   for (const l of lines) {
     const [k, ...n] = l.split(' '), v = n.map(Number)
+    if (k === 'U') { under.set(n[1], (under.get(n[1]) ?? 0) + 1); continue }
     if (k === 'M') { measured = l; continue }
     if (k === 'B') { walls.push(v); coords.push(v[0] + 1, v[1] + 1) }
     else if (k === 'P') { posts.push(v); coords.push(v[0] + 1, v[1] + 1) }
@@ -84,6 +85,7 @@ for (const [scene, told] of played) {
   console.log('  '.padEnd(2), 'pressed', pc(pressed, n), ' jerky', (jerks / (n / 600)).toFixed(1), ' spins', (spins / n).toFixed(0), ' idle', pc(idle, hands), ' near', pc(near, n), lines.some(l => l[0] === 'L') ? `(${Object.entries(nears).map(([k, v]) => k + ' ' + pc(v, n)).join(', ')})` : '', ' jump', jump.toFixed(2) + 'x', ' slot', (slot_sum / Math.max(slot_n, 1)).toFixed(2), ' bows', pc(walks, bows), ' left', [1, 2].map(s => frames.at(-1).all.filter(a => a.side === s).length).join(':'))
   if (folder) {
     const some = (all, tell) => { const who = new Set(all.map(v => v[0])); return all.length + (all.length ? ` by ${who.size}: ` + all.slice(0, 5).map(tell).join(', ') : '') }
+    console.log('   under blows', [...under.values()].reduce((a, b) => a + b, 0) / 60, 's:', [...under].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([w, c]) => w + ' ' + (c / 60).toFixed(1)).join(', '))
     console.log('   leaps', some(leaps, v => `${v[0]} ${v[2].toFixed(1)} at ${(v[1] / 60).toFixed(1)}`), `(on the map ${held[0]}, in the fight ${held[1]}, between ${held[2]})`)
     console.log('   gone and back', some(blinks, v => `${v[0]} for ${(v[2] / 60).toFixed(1)} s, ${v[3].toFixed(1)} off, at ${(v[1] / 60).toFixed(1)}`), ' snapped round', some(turns, v => `${v[0]} ${v[2].toFixed(0)}° at ${(v[1] / 60).toFixed(1)}`))
   }

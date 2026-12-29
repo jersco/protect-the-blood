@@ -1,14 +1,60 @@
 /// The doors and portcullises of the great gates: how they open for whoever comes, and how they burst.
 namespace realm.show
 
+/// The doors of one great gate: since when they stand open or shut, or are on their way there.
+@derive(Copy)
+struct Doors { tile: u64, since: f64, open: bool, seen: bool = true }
+
+/// They open for a company of their own that comes this near on its way through, and shut when none is nearer than that.
+priv const OPENS_AT: u64 = 4u64
+priv const SHUTS_AT: u64 = 5u64
+/// With a foe this near they stay shut, but for whoever stands before them already.
+priv const FOES_BY: u64 = 6u64
+/// At least so many seconds they stay as they are: no gate swings to and fro.
+priv const STAYS: f64 = 5.0
+
+/// What the doors of a gate should do now: open, shut, or nothing new.
+priv fn bidden(w: realm.rules.World, town: u64, gx: u64, gy: u64, tile: u64) -> Option<bool> {
+    let (near, through) = (99u64, 99u64)
+    for g in w.towns[town].groups {
+        let d = realm.rules.steps_apart(g.tx, g.ty, gx, gy)
+        near = std.num.min<u64>(near, d)
+        if g.way.contains(tile) { through = std.num.min<u64>(through, d) }
+    }
+    let foe = 99u64
+    for i in 0..w.towns.len() {
+        if i == town { continue }
+        for g in w.towns[i].groups { if !g.beaten && g.troops.total() > 0u64 && w.at_war(i, town) { foe = std.num.min<u64>(foe, realm.rules.steps_apart(g.tx, g.ty, gx, gy)) } }
+    }
+    for h in w.hordes { if h.town == town && h.many > 0u64 { foe = std.num.min<u64>(foe, realm.rules.steps_apart(h.tx, h.ty, gx, gy)) } }
+    if foe <= FOES_BY { return if through <= 1u64 { .Some(true) } else if near > 1u64 { .Some(false) } else { .None } }
+    if through <= OPENS_AT { .Some(true) } else if near > SHUTS_AT || through > SHUTS_AT && near > 1u64 { .Some(false) } else { .None }
+}
+
+/// The doors of every great gate as the companies about them have them now.
+fn see_doors(mut all: Vec<Doors>, w: realm.rules.World, size: u64, clock: f64) {
+    for k in 0..all.len() { all[k].seen = false }
+    for i in 0..w.towns.len() {
+        for (gx, gy, _, _) in gate_tiles_of(w.towns[i]) {
+            let tile = gy * size + gx
+            let want = bidden(w, i, gx, gy, tile)
+            let at = for k in 0..all.len() { if all[k].tile == tile { break k } } else { all.len() }
+            if at == all.len() { all.push(Doors { tile, since: clock - 60.0, open: want ?? false }); continue }
+            all[at].seen = true
+            if want is .Some(open) && open != all[at].open && clock - all[at].since >= STAYS { all[at].open = open; all[at].since = clock }
+        }
+    }
+    all.retain { d => d.seen }
+}
+/// Mixes in how they stand, so that they are drawn anew when one turns.
+fn doors_stamp(all: Vec<Doors>, n: u64) -> u64 { let n = n; for d in all { n = realm.rules.mix(n, d.tile, if d.open { 1u64 } else { 2u64 }) }; n }
+
 /// The great gates' doors and portcullises, as walks of their own, made with the map every time (not with a
 /// town's kept part, whose making may wait its turn in the budget past the passage): the leaves swing on
 /// their hinges (a topple that starts slow and knocks as it settles) and the grid rises in pulls and falls
-/// fast, timed to who is coming through. When a swing began is kept, so a walk made anew mid-swing goes on
-/// from where it had got to: the swing begins when a company's head is within six tiles of the gate, and
-/// the closing swing when it has passed and stands off.
+/// fast. When a swing began is kept (`Doors`), so a walk made anew mid-swing goes on from where it had got to.
 /// Answers the tile of every great gate, standing or down, and whether it lies along the x axis.
-fn great_gates(mut world: life.World, mut walkers: Vec<Walker>, mut swings: Vec<(u64, f64, bool)>, crumbling: Crumblings, l: realm.rules.Land, w: realm.rules.World, seen: Vec<u8>, f: Frame, clock: f64) -> Vec<(u64, bool)> {
+fn great_gates(mut world: life.World, mut walkers: Vec<Walker>, doors: Vec<Doors>, crumbling: Crumblings, l: realm.rules.Land, w: realm.rules.World, seen: Vec<u8>, f: Frame, clock: f64) -> Vec<(u64, bool)> {
     let size = l.size
     let all: Vec<(u64, bool)> = []
     for i in 0..w.towns.len() {
@@ -20,22 +66,13 @@ fn great_gates(mut world: life.World, mut walkers: Vec<Walker>, mut swings: Vec<
             if w.towns[i].wall > 0u64 && w.towns[i].gate(gx, gy) && w.towns[i].piece_at(gx, gy) is .None && !realm.rules.among(ashore, (gx, gy)) { continue }
             all.push((gy * size + gx, horiz))
             let inward: (i64, i64) = if horiz { (0i64, if gy > w.towns[i].ty { 0i64 - 1i64 } else { 1i64 }) } else { (if gx > w.towns[i].tx { 0i64 - 1i64 } else { 1i64 }, 0i64) }
-            // How far off the nearest company coming this way is: its head's distance, not a tile of its way still
-            // ahead (the gate itself is one of those, and would read as already there).
-            let (head, coming) = (99u64, false)
-            for g in w.towns[i].groups {
-                let d = realm.rules.steps_apart(g.tx, g.ty, gx, gy)
-                if d < head { head = d }
-                for tile in g.way { if tile == gy * size + gx { coming = true } }
-            }
-            let eff = if coming { head } else { head.saturating_sub(4u64) }
-            let progress: f32 = if head >= 99u64 { 0.0 } else { std.num.clamp<f32>(1.0 - eff.to_f32() / 6.0, 0.0, 1.0) }
-            let opening = (coming && head <= 6u64) || head <= 2u64
             let tile = gy * size + gx
             let hurt = crumbling.at(tile) ?? Crumbling { tile, since: clock }
             // A fallen gate mended whole grows back from fully fallen: its doors stay buried until it has.
             let regrowing = hurt.regrows() && clock - hurt.since < hurt.over.to_f64()
             if hurt.down || regrowing {
+                // What is left of them goes under with the rest of what fell.
+                if hurt.down && clock - hurt.since > (LIES_IN + GOES_UNDER * 0.5).to_f64() { continue }
                 // Struck down: the leaves burst inward and lie splintered in the passage, the grid crumbles down.
                 let tint = dim(seen[tile].to_u64())
                 let swing: f32 = if horiz { if inward.1 > 0i64 { -0.278 } else { 0.278 } } else { if inward.0 > 0i64 { 0.278 } else { -0.278 } }
@@ -60,23 +97,14 @@ fn great_gates(mut world: life.World, mut walkers: Vec<Walker>, mut swings: Vec<
                 }
                 continue
             }
-            let swing_at = clock
-            let swing_found = false
-            for k in 0..swings.len() {
-                if swings[k].0 == tile {
-                    swing_found = true
-                    if swings[k].2 != opening { swings[k] = (tile, clock, opening) }
-                    swing_at = swings[k].1
-                }
-            }
-            if !swing_found { swings.push((tile, clock, opening)) }
+            let (opening, swing_at): (bool, f64) = for d in doors { if d.tile == tile { break (d.open, d.since) } } else { (false, clock - 60.0) }
             let tint = dim(seen[gy * size + gx].to_u64())
             let swing: f32 = if horiz { if inward.1 > 0i64 { -0.278 } else { 0.278 } } else { if inward.0 > 0i64 { 0.278 } else { -0.278 } }
             let (base_a, base_b): (f32, f32) = if horiz { (0.0, 0.5) } else { (0.75, 0.25) }
             for (off, base) in [(0f32 - 0.78, base_a), (0.78, base_b)] {
                 let (hx, hy) = if horiz { (gx.to_f32() + off, gy.to_f32() + inward.1.to_f32() * 0.30) } else { (gx.to_f32() + inward.0.to_f32() * 0.30, gy.to_f32() + off) }
                 let (x, y) = f.place(hx, hy)
-                let (turn0, topple, done_share, secs): (f32, f32, f32, f32) = if opening { (base, swing, std.f64.clamp((clock - swing_at) / 1.4, 0.0, 1.0).to_f32(), 1.4) } else { (base + swing, 0.0 - swing, if progress > 0.5 { std.f64.clamp((clock - swing_at) / 1.1, 0.0, 1.0).to_f32() } else { 1.0 }, 1.1) }
+                let (turn0, topple, done_share, secs): (f32, f32, f32, f32) = if opening { (base, swing, std.f64.clamp((clock - swing_at) / 1.4, 0.0, 1.0).to_f32(), 1.4) } else { (base + swing, 0.0 - swing, std.f64.clamp((clock - swing_at) / 1.1, 0.0, 1.0).to_f32(), 1.1) }
                 world.walks.push(life.Walk { sprite: if hurt.gone > 0.004 || hurt.was > 0.004 { life.Sprite { answers: .Breaks(std.num.clamp<f32>(hurt.was * 1.7, 0.0, 1.0), std.num.clamp<f32>(hurt.gone * 1.7, 0.0, 1.0), 1.7), begun: hour_of(hurt.since), spread: hurt.over, ..life.Sprite { cut: gate_leaf_cut(), x, y, turn: turn0, tint } } } else { life.Sprite { cut: gate_leaf_cut(), x, y, turn: turn0, tint } }, to_x: x, to_y: y, to_lift: 0.0, secs, done: done_share, first: 0, steps: 0, topple })
                 walkers.push(.Other)
             }
@@ -89,7 +117,7 @@ fn great_gates(mut world: life.World, mut walkers: Vec<Walker>, mut swings: Vec<
                     let (bx, by) = f.place(px + (0i64 - inward.0).to_f32() * 0.2 * share, py + (0i64 - inward.1).to_f32() * 0.2 * share)
                     world.bends.push(life.Bend { x: bx, y: by, lift, first: 0, at: share })
                 }
-                world.walks.push(life.Walk { sprite: if hurt.gone > 0.004 || hurt.was > 0.004 { life.Sprite { answers: .Breaks(hurt.was, hurt.gone, 1.5), begun: hour_of(hurt.since), spread: hurt.over, ..life.Sprite { cut: portcullis_cut(), x, y, lift: if opening { 0.0 } else { 30.0 }, tint } } } else { life.Sprite { cut: portcullis_cut(), x, y, lift: if opening { 0.0 } else { 30.0 }, tint } }, to_x: x, to_y: y, to_lift: if opening { 30.0 } else { 0.0 }, secs: if opening { 1.8 } else { 0.5 }, done: if opening { std.f64.clamp((clock - swing_at) / 1.8, 0.0, 1.0).to_f32() } else if progress > 0.5 { std.f64.clamp((clock - swing_at) / 0.5, 0.0, 1.0).to_f32() } else { 1.0 }, first: 0, steps: 0, bend: bend_at.to_u32(), bends: steps.len().to_u32() })
+                world.walks.push(life.Walk { sprite: if hurt.gone > 0.004 || hurt.was > 0.004 { life.Sprite { answers: .Breaks(hurt.was, hurt.gone, 1.5), begun: hour_of(hurt.since), spread: hurt.over, ..life.Sprite { cut: portcullis_cut(), x, y, lift: if opening { 0.0 } else { 30.0 }, tint } } } else { life.Sprite { cut: portcullis_cut(), x, y, lift: if opening { 0.0 } else { 30.0 }, tint } }, to_x: x, to_y: y, to_lift: if opening { 30.0 } else { 0.0 }, secs: if opening { 1.8 } else { 0.5 }, done: if opening { std.f64.clamp((clock - swing_at) / 1.8, 0.0, 1.0).to_f32() } else { std.f64.clamp((clock - swing_at) / 0.5, 0.0, 1.0).to_f32() }, first: 0, steps: 0, bend: bend_at.to_u32(), bends: steps.len().to_u32() })
                 walkers.push(.Other)
             }
         }

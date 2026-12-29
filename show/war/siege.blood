@@ -15,6 +15,8 @@ pub struct Besieged {
     pub ladders: u64 = 0, pub room: u64 = 0, pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
     /// The fires of the towns, in tiles: no engine rolls through one or stops on it.
     pub fires: Vec<(f32, f32)> = []
+    /// The steps behind it.
+    pub flights: Vec<WayDown> = []
     /// Whose wall it is and who storms it, where the soldiers decide it (`afield`) and not the rules.
     pub town: u64 = 0, pub by: u64 = 0, pub afield: bool = false
 }
@@ -29,10 +31,10 @@ struct Stair { key: u64, tower: bool, along: f32, stage: Stage = .Comes, at: f64
 struct Beam { key: u64, out: f32 = 5.2, at: f64 = 0.0, landed: bool = false, rolled: f32 = 0.0, jolts: f64 = -9.0, stop: f32 = RAM_STOPS, room: f32 = 7.2 }
 struct Siege { is: Besieged = Besieged {}, stairs: Vec<Stair> = [], beams: Vec<Beam> = [], throwers: Vec<Thrower> = [], since: f64 = 0.0, over: f64 = 0.0 }
 
-/// Where somebody is in it: on the ground, so far up a stair (its place in the list, 0 to 1), on the walk, or on the way down
-/// from it, since when, and from how far out to how far out.
+/// Where somebody is in it: on the ground, so far up a ladder or a tower (its place in the list, 0 to 1), on the walk, or so
+/// many tiles along a flight of steps behind the wall (steps.blood).
 @derive(Copy, Eq)
-enum Up { Ground, Climbs(u64, f32), Aloft, Drops(f64, f32, f32) }
+enum Up { Ground, Climbs(u64, f32), Aloft, Steps(u64, f32) }
 
 /// The foot of a ladder and its head, from the middle of the wall, and how far off a tower and a ram stop.
 priv const HEAD: f32 = 0.32
@@ -143,7 +145,9 @@ fn Field.sieges_go(mut s: Field, clock: f64, secs: f32) {
         let g = std.mem.replace(mut s.sieges[k], Siege {})
         s.siege_goes(mut g, clock, secs)
         s.sieges[k] = move g
+        s.goes_by_steps(k, clock, secs)
     }
+    for k in 0..s.sieges.len() { if s.sieges[k].over > 0.0 && clock - s.sieges[k].over >= 7.0 && s.stood_on(k) { s.sieges[k].over = clock - 6.0 } }
     s.sieges.retain { g => g.over == 0.0 || clock - g.over < 7.0 }
 }
 
@@ -395,16 +399,6 @@ priv fn Field.climb_on(mut s: Field, g: Besieged, stairs: Vec<Stair>, clock: f64
     for i in 0..s.all.len() {
         let me = s.all[i]
         if me.is.fight != g.fight || me.down { continue }
-        if me.up is .Drops(at, from, to) {
-            let k = std.f64.clamp((clock - at) / 0.95, 0.0, 1.0).to_f32()
-            let (a, _) = g.of(s.bodies[i].x, s.bodies[i].y)
-            let (x, y) = g.at(a, from + (to - from) * k)
-            s.bodies[i].x = x
-            s.bodies[i].y = y
-            s.all[i].is.lift = std.num.max<f32>(g.high() * (1.0 - k * k) + 6.0 * std.f32.sin(k * 3.14159), 0.0)
-            if k >= 1.0 { s.all[i].up = .Ground; s.all[i].is.lift = 0.0; s.all[i].thinks = 0.0; s.gore.dusts(x, y, 8.0, clock); s.gore.dusts(x, y, 6.0, clock) }
-            continue
-        }
         let .Climbs(n, h) = me.up else { continue }
         // Whoever is on one that falls goes over with it, holding on, until it has them past the middle.
         if n < stairs.len() && stairs[n].stage == .Falls && (clock - stairs[n].at).to_f32() < 0.72 + 0.20 * me.seed() {
@@ -424,9 +418,12 @@ priv fn Field.climb_on(mut s: Field, g: Besieged, stairs: Vec<Stair>, clock: f64
         let free = 1.0f32
         for k in 0..s.all.len() { if k != i && s.all[k].is.fight == g.fight && s.all[k].up is .Climbs(m, o) && m == n && o > h { free = std.num.min<f32>(free, o - (if t.tower { 0.13 } else { 0.30 })) } }
         let rate = if t.tower { 0.26 } else if g.stone { 1.0 / CLIMBS_IN } else { 1.35 / CLIMBS_IN }
+        // With the gate down nobody needs the ladder any more: whoever is low on it climbs back, the others finish.
+        let back = g.broken && !t.tower && h < 0.45
+        if back && h <= 0.02 { s.all[i].up = .Ground; s.all[i].is.lift = 0.0; s.all[i].stair = 0u64; s.all[i].thinks = 0.0; continue }
         // Whoever is hit up there holds on for a moment.
         let holds = me.does is .At(.Hit | .Jolt)
-        let to = if holds || h >= free { h } else { let step = std.f32.sin(fraction(me.is.lift / 19.0 / 0.215 * 0.5 + me.seed()) * 12.566371 - 1.7); std.num.min<f32>(h + rate * (0.85 + 0.3 * me.seed()) * (1.0 + 0.55 * step) * secs, 1.0) }
+        let to = if holds || h >= free && !back { h } else if back { std.num.max<f32>(h - rate * 1.3 * secs, 0.0) } else { let step = std.f32.sin(fraction(me.is.lift / 19.0 / 0.215 * 0.5 + me.seed()) * 12.566371 - 1.7); std.num.min<f32>(h + rate * (0.85 + 0.3 * me.seed()) * (1.0 + 0.55 * step) * secs, 1.0) }
         let (out, lift, _) = g.on(t, to)
         let side = (me.seed() - 0.5) * (if t.tower { 0.45 } else { 0.06 })
         let (x, y) = g.at(t.along + side, out)
@@ -507,20 +504,19 @@ priv fn Field.raises(s: Field, i: u64, clock: f64) -> Option<realm.scene.Pose> {
 /// Those up on the wall go where they want to along it, past nobody and never off it; those on the ground stay on their side.
 fn Field.keeps_to_the_wall(mut s: Field, wants: Vec<(f32, f32)>, secs: f32) {
     for k in 0..s.sieges.len() {
-        if s.sieges[k].over > 0.0 { continue }
+        let over = s.sieges[k].over > 0.0
         let fight = s.sieges[k].is.fight
         for i in 0..s.all.len() {
             let me = s.all[i]
-            if me.is.fight != fight || me.is.led || me.down || me.up is .Climbs(_, _) | .Drops(_, _, _) { continue }
+            if (if over { me.up != .Aloft || s.wall_under(i) != .Some(k) } else { me.is.fight != fight }) || me.is.led || me.down || me.up is .Climbs(_, _) | .Steps(_, _) { continue }
             let (a, o) = s.sieges[k].is.of(s.bodies[i].x, s.bodies[i].y)
-            // Up behind the wall by the steps that are there, all the way before anything else: who has a post on it, and
-            // who has come in and goes for those who have.
-            let top = if me.mounts { s.sieges[k].is.high() } else if me.is.side == 2u64 && !s.sieges[k].is.broken { me.is.post_lift } else { 0.0 }
-            if top > 8.0 && me.is.lift < top - 0.05 && o > (if me.mounts { -1.0f32 } else { -0.72 }) && o < 0.62 {
+            // Where no steps are told of, whoever has a post up there is on it at once.
+            let top = if me.is.side == 2u64 && !s.sieges[k].is.broken && s.sieges[k].is.flights.len() == 0u64 { me.is.post_lift } else { 0.0 }
+            if top > 8.0 && me.is.lift < top - 0.05 && o > -0.72 && o < 0.62 {
                 if !s.sieges[k].is.afield { s.all[i].is.lift = top; continue }
-                let to: f32 = if me.mounts { if s.sieges[k].is.stone { 0.0 } else { -0.2 } } else { s.sieges[k].is.of(me.is.post_x, me.is.post_y).1 }
+                let to = s.sieges[k].is.of(me.is.post_x, me.is.post_y).1
                 s.all[i].is.lift = std.num.min<f32>(me.is.lift + top * secs / 0.9, top)
-                if s.all[i].is.lift >= top - 0.05 { s.all[i].up = .Aloft; s.all[i].mounts = false }
+                if s.all[i].is.lift >= top - 0.05 { s.all[i].up = .Aloft }
                 let (x, y) = s.sieges[k].is.at(a, o + std.num.clamp<f32>(to - o, -0.9 * secs, 0.9 * secs))
                 s.bodies[i].x = x
                 s.bodies[i].y = y
@@ -553,7 +549,7 @@ fn Field.keeps_to_the_wall(mut s: Field, wants: Vec<(f32, f32)>, secs: f32) {
                 s.bodies[i].y = y
                 continue
             }
-            if s.sieges[k].is.broken { continue }
+            if over || s.sieges[k].is.broken { continue }
             let kept: f32 = if me.is.side == 1u64 { if o < -0.2 { std.num.min<f32>(o, -0.60) } else { std.num.max<f32>(o, 0.60) } } else if me.is.post_lift > 8.0 { o } else { std.num.min<f32>(o, -0.60) }
             if kept != o { let (x, y) = s.sieges[k].is.at(a, kept); s.bodies[i].x = x; s.bodies[i].y = y }
         }

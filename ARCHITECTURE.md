@@ -117,7 +117,7 @@ in one `show.Field`, and only has to come out the same: whoever the rules fell, 
 | `missiles`, `fire`, `casting` | arrows, thrown fire, sorcery; what a spell does waits as a `Doom` for its time |
 | `deaths`, `gore` | last moments, lying there, bones, dust; blood, limbs, sparks and splinters (`osmosis.Litter`) |
 | `gauges` | what is left of each, over their head; of houses and walls `app/army/gauges.blood` says it |
-| `parapet`, `siege` | those up on a wall; ladders, ram and tower, told from the gate |
+| `parapet`, `climb`, `siege` | those up on a wall; each one's way up, along it and down; ladders, ram and tower, told from the gate |
 | `wrecks`, `breach` | houses and walls that break (`life.Answer.Breaks`): two states of damage, stones and dust at every hit; what falls is let go of as its own blocks, course by course from its top, and lies there (`osmosis.World`) |
 | `heard` | what of all this makes a noise, and where; `app/sound/noises.blood` plays the nearest and weightiest of it |
 

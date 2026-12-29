@@ -76,6 +76,10 @@ _Avoid_: assault (where a player can read it)
 
 **Parapet**: the walk on top of a wall, where soldiers can stand.
 
+**Stair**: a flight of steps behind a wall. It, a gate or a watchtower is needed to get up on the parapet.
+
+**Climb**: the way of a company up on a wall, along it or down again.
+
 **Throe**: the last thing somebody does on their own feet who does not drop at once.
 
 **Doom**: what a spell is about to do there, waiting for its time.

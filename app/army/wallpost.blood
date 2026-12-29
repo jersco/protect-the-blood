@@ -1,0 +1,119 @@
+/// The post on a wall: while a company stands on the walk, gate or tower, its stretch of wall is lit along the stones
+/// with a mark at every place a man stands; while one is going up there, or the hand aims up there, the stretch it would
+/// take shows dotted. Tapping a lit stretch chooses those who stand there.
+namespace realm
+
+/// One stretch of wall walk: the company whose it is (0 for a preview only), whether dotted, and its places in order.
+struct PostStretch { id: u64, preview: bool, spots: Vec<rules.Berth> }
+
+/// The stretches to show: those chosen stand on, those chosen are going up to, and the one the hand aims at.
+fn App.post_stretches(s: App) -> Vec<PostStretch> {
+    let out: Vec<PostStretch> = []
+    let me = s.world().me
+    let town = s.town()
+    for id in s.hand.chosen.clone() {
+        let .Some(i) = s.world().group_at(me, id) else { continue }
+        let g = s.world().towns[me].groups[i]
+        let .Wall(x, y) = g.goal else { continue }
+        let preview = !g.is_up()
+        let n = if preview { s.told_troops(id).total() } else { g.troops.total() }
+        let spots = town.berths(g, n)
+        if spots.len() > 0u64 { out.push(PostStretch { id, preview, spots }) }
+    }
+    if s.hand.chosen.len() > 0u64 {
+        if s.hand.aim is .Some(a) {
+            if s.map.frame.tile(a.x, a.y) is .Some((tx, ty)) && town.mans(tx, ty) {
+                let headed = (for cid in s.hand.chosen.clone() { if s.world().group_at(me, cid) is .Some(i) && s.world().towns[me].groups[i].goal == .Wall(tx, ty) { break true } } else { false })
+                if !headed {
+                    let .Some(i0) = s.world().group_at(me, s.hand.chosen[0u64]) else { return out }
+                    let g0 = s.world().towns[me].groups[i0]
+                    g0.goal = .Wall(tx, ty)
+                    g0.left = s.world().now
+                    let spots = town.berths(g0, s.told_of(s.hand.chosen.clone()).total())
+                    if spots.len() > 0u64 { out.push(PostStretch { id: 0u64, preview: true, spots }) }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// While soldiers are going up a wall, or the hand aims up there: how many places the stretch has, for how many told.
+fn App.wall_preview_places(s: App) -> Option<(u64, u64)> {
+    let (places, wanted, any) = (0u64, 0u64, false)
+    for st in s.post_stretches() {
+        if !st.preview { continue }
+        any = true
+        places += st.spots.len()
+        wanted += if st.id == 0u64 { s.told_of(s.hand.chosen.clone()).total() } else { s.told_troops(st.id).total() }
+    }
+    if any { .Some((places, wanted)) } else { .None }
+}
+
+/// How high over the ground the walk at a tile is, in the map's points: stone, wood, or a tower's deck.
+priv fn App.walk_h(s: App, tx: u64, ty: u64) -> f32 {
+    let town = s.town()
+    if town.watched(tx, ty) { 52.0 } else if town.stone_walk(tx, ty) { 36.0 } else { 15.0 }
+}
+
+/// Where one place on the wall is stood: the same reckoning the men themselves are drawn by (show/war/parapet.blood).
+priv fn App.perch_at(s: App, town: rules.Town, b: rules.Berth) -> (f32, f32) {
+    let f = s.map.frame
+    if town.watched(b.x, b.y) {
+        return f.place(b.x.to_f32() + (if b.side % 2u64 == 0u64 { 0.17 } else { -0.17 }), b.y.to_f32() + (if b.side < 2u64 { 0.17 } else { -0.17 }))
+    }
+    let inw = town.inward(b.x, b.y)
+    let back = if !town.stone_walk(b.x, b.y) { 0.22 } else if b.row == 0u64 { -0.16 } else { 0.16 }
+    let side = (b.side.to_f32() - 1.0) * 0.31 + (if b.row == 1u64 { 0.155 } else { 0.0 })
+    f.place(b.x.to_f32() + (if inw.0 == 0i64 { side } else { inw.0.to_f32() * back }), b.y.to_f32() + (if inw.1 == 0i64 { side } else { inw.1.to_f32() * back }))
+}
+
+/// A round mark on the wall walk, half as high as it is wide, at `lift` over the ground.
+priv fn App.post_dot(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, name: str, at: (f32, f32), lift: f32, wide: f32, light: ui.Color) {
+    v.col(name, ui.Box { w: .Fixed(wide), h: .Fixed(wide * 0.5), style: v.style(ui.Style { bg: .Some(light), border_w: 1.0, border: .Some(ui.Color.from_rgb(DEEP, 0.6)), radius: wide * 0.25, pad: ui.Insets.zero() }) }) { mut v =>
+        v.pin(camera, at.0, at.1 * life.DEEP, lift * life.STANDS, 0.5, 0.5)
+    }
+}
+
+/// The lit stretches of wall and their places. In the box that `camera` moves.
+fn App.wall_marks(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+    let stretches = s.post_stretches()
+    if stretches.len() == 0u64 { return }
+    let town = s.town()
+    let f = s.map.frame
+    v.stack("wallpost", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        for si in 0..stretches.len() {
+            let st = stretches[si].clone()
+            let tiles: Vec<(u64, u64)> = []
+            for b in st.spots { if !tiles.contains((b.x, b.y)) { tiles.push((b.x, b.y)) } }
+            let edge = if st.preview { ui.Color { a: 0.45, ..OWN_MARK } } else { OWN_MARK }
+            for ti in 0..tiles.len() {
+                let (tx, ty) = tiles[ti]
+                let (cx, cy) = f.place(tx.to_f32(), ty.to_f32())
+                let lift = s.map.under.surface.lift_at(f, cx, cy) + s.walk_h(tx, ty)
+                let wide = std.num.clamp<f32>(44.0 * camera.scale.x, 22.0, 64.0)
+                if !st.preview {
+                    v.col("fill$si-$ti", ui.Box { w: .Fixed(wide), h: .Fixed(wide * 0.5), style: v.style(ui.Style { bg: .Some(ui.Color { a: 0.16, ..OWN_MARK }), border_w: 1.5, border: .Some(ui.Color { a: 0.8, ..OWN_MARK }), radius: 6.0, pad: ui.Insets.zero() }) }) { mut v =>
+                        v.pin(camera, cx, cy * life.DEEP, lift * life.STANDS, 0.5, 0.5)
+                        vein.pressable(mut v, e, "tile$si-$ti", "Soldiers on the wall", ui.Box { w: .Fill, h: .Fill }, .Troops(.Pick(st.id))) { mut v, _down =>
+                            v.col("in", ui.Box.fill()) { mut v => }
+                        }
+                    }
+                }
+                let inw = town.inward(tx, ty)
+                let dot = std.num.clamp<f32>(8.0 * camera.scale.x, 5.0, 11.0)
+                for (en, sgn) in [("o", 1.0f32), ("i", -1.0f32)] {
+                    let (ex, ey) = f.place(tx.to_f32() + inw.0.to_f32() * 0.38 * sgn, ty.to_f32() + inw.1.to_f32() * 0.38 * sgn)
+                    s.post_dot(mut v, camera, "e$si-$ti$en", (ex, ey), lift, dot, edge)
+                }
+            }
+            let mark = std.num.clamp<f32>(10.0 * camera.scale.x, 6.0, 13.0)
+            for bi in 0..st.spots.len() {
+                let b = st.spots[bi]
+                let (x, y) = s.perch_at(town, b)
+                let lift = s.map.under.surface.lift_at(f, x, y) + s.walk_h(b.x, b.y)
+                s.post_dot(mut v, camera, "p$si-$bi", (x, y), lift, mark, edge)
+            }
+        }
+    }
+}

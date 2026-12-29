@@ -72,16 +72,12 @@ fn App.rail(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, taken: f3
             v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => vein.image(mut v, e, "map", "map", 20.0, .Primary) }
         }
         left -= 1i64
-        // The shield key: every soldier there is, then those in view, then those standing idle, at each press.
+        // The shield key: the low row of all your companies, to find one and go to it.
         let armed = 0u64
         for g in s.town().groups { armed += g.troops.total() }
         if left > 0i64 && armed > 0u64 {
             left -= 1i64
-            let allr = ui.Rect { x: 0.0, y: 0.0, w: v.width(), h: v.height() }
-            let (x0, y0) = life.point(camera, allr, 0.0, 0.0)
-            let (x1, y1) = life.point(camera, allr, allr.w, allr.h)
-            let view = life.MeshView { x: std.num.min<f32>(x0, x1), y: std.num.min<f32>(y0, y1), wide: std.f32.abs(x1 - x0), high: std.f32.abs(y1 - y0), scale: camera.scale.x, turn: camera.turn.x }
-            rail_key(mut v, e, "army", "All ${armed} soldiers", .Troops(.Army(view))) { mut v =>
+            rail_key(mut v, e, "army", "All ${armed} soldiers", .Troops(.ArmyRow)) { mut v =>
                 v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "picture", "spearman", 24.0) }
             }
         }
@@ -98,6 +94,73 @@ fn App.rail(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, taken: f3
         if left > 1i64 && !s.title.up && !s.play.with_friends() {
             rail_key(mut v, e, "title", "Leave to the title", .Title(.Leave)) { mut v =>
                 v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "picture", "crown", 24.0) }
+            }
+        }
+    }
+}
+
+/// Where a company stands in the shield row's order: fighting first, then standing idle, then on the march.
+fn App.company_rank(s: App, g: rules.Group) -> u64 {
+    if g.battle != 0u64 { 0u64 } else if g.next == 0u64 && !g.climbs() { 1u64 } else { 2u64 }
+}
+
+/// One plain word of where a company is: fighting, on a named stretch of wall, marching, climbing, in the woods, at
+/// the hall, or the quarter of the land it stands in.
+fn App.company_where(s: App, g: rules.Group) -> str {
+    if g.battle != 0u64 { return "Fighting" }
+    let town = s.town()
+    if g.is_up() || g.climbs() {
+        let (x, y) = match g.goal { .Wall(wx, wy) => (wx, wy), _ => (g.tx, g.ty) }
+        if town.gate(x, y) { return "Gate" }
+        if town.watched(x, y) { return "Tower" }
+        return "${quarter_of((town.tx, town.ty), (x, y))} wall"
+    }
+    if g.goal is .Wall(_, _) { return "To the wall" }
+    if g.next > 0u64 { return "Marching" }
+    if s.play.land.at(g.tx, g.ty) == .Wood { return "Woods" }
+    if g.goal == .Home && town.steps(g.tx, g.ty) <= town.ring() + 4u64 { return "Hall" }
+    if g.goal is .Shrine(k) { return s.place_name(.Shrine(k)) }
+    quarter_of((town.tx, town.ty), (g.tx, g.ty))
+}
+
+/// One plate of the shield row: its main kind's picture, how many, and where. Tap chooses it and goes there, tap again
+/// while it alone is chosen goes to the next, hold adds it to those chosen.
+priv fn App.company_plate(s: App, mut v: ui.View<Msg>, e: vein.Env, g: rules.Group) {
+    let where = s.company_where(g)
+    let fighting = g.battle != 0u64
+    let chosen = s.hand.chosen.contains(g.id)
+    let said = if fighting { "Fighting: ${g.troops.total()} soldiers" } else { "${g.troops.total()} soldiers, $where" }
+    let picture = unit_picture(most_of(g.troops) ?? .Spearman)
+    vein.pressable(mut v, e, "co${g.id}", said, ui.Box { w: .Fixed(64.0), h: .Fixed(52.0) }, .Troops(.Pick(g.id))) { mut v, down =>
+        if v.pan(.Hold) is .Some(ev) && ev.kind is .Start { v.feel(.Tick); v.answer(.Troops(.AddCo(g.id))) }
+        v.stack("plate", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.painted(ui.Painted { painter: if chosen { KEY } else { ORB }, index: if chosen { CHOSEN } else { 0u64 }, press: down })
+            v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 1.0 }) { mut v =>
+                icon(mut v, "picture", picture, 20.0)
+                v.row("said", ui.Box { w: .Hug, align: .Center, gap: 3.0 }) { mut v =>
+                    vein.span(mut v, e, "n", "${g.troops.total()}", .Caption, if fighting { .Red } else { .Primary }, 0.75)
+                    vein.span(mut v, e, "where", where, .Caption, if fighting { .Red } else { .Secondary }, 0.7)
+                }
+            }
+        }
+    }
+}
+
+/// The shield key's low row of all your companies, fighting first: tap one to choose it and go there, tap again for
+/// the next, hold one to add it.
+fn App.army_row(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    if !s.hand.army_open { return }
+    v.key(.Escape, ui.Mods {}, .Troops(.ArmyRow))
+    let list = s.army_list()
+    if list.len() == 0u64 { return }
+    v.stack("army", ui.Box { w: .Fill }) { mut v =>
+        frame(mut v, CORNER_LOW)
+        v.col("in", ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets { left: EDGE, top: 5.0, right: EDGE, bottom: 5.0 } }) { mut v =>
+            let rows = (list.len() + 4u64) / 5u64
+            for r in 0..rows {
+                v.row("row$r", ui.Box { w: .Fill, align: .Center, justify: .Center, gap: 5.0 }) { mut v =>
+                    for i in (r * 5u64)..std.num.min<u64>((r + 1u64) * 5u64, list.len()) { s.company_plate(mut v, e, list[i]) }
+                }
             }
         }
     }

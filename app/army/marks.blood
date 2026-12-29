@@ -93,6 +93,34 @@ priv fn App.company_ring(s: App, mut out: life.World, t: u64, id: u64, light: ui
 /// A company that stands wider than this about its middle has no ring round it, in points of the map.
 priv const WIDEST: f32 = 46.0
 
+/// The soldier of company `id` standing nearest (`x`, `y`), within a few points.
+priv fn App.man_at_place(s: App, id: u64, x: f32, y: f32) -> Option<show.Man> {
+    let me = s.world().me
+    let best: Option<show.Man> = .None
+    let near = 9.0f32
+    for m in s.map.files.men {
+        if m.town != me || m.group != id { continue }
+        let dx = m.x - x
+        let dy = m.y - y
+        let d = dx * dx + dy * dy
+        if d < near { near = d; best = .Some(m) }
+    }
+    best
+}
+
+/// Whether the soldier standing at (`x`, `y`) is among those told of company `id` (few.blood).
+priv fn App.stand_told(s: App, id: u64, x: f32, y: f32) -> bool {
+    if s.few_now() is .Some(_) {
+        let .Some(f) = s.hand.few else { return true }
+        if f.id != id { return true }
+        let .Some(m) = s.man_at_place(id, x, y) else { return true }
+        return f.men.contains(m.who)
+    }
+    if s.hand.part.len() == 0u64 { return true }
+    let .Some(m) = s.man_at_place(id, x, y) else { return true }
+    m.nth * m.per < s.told_troops(id).of(m.unit)
+}
+
 /// A ring round each company chosen, those on the march too, or round each of a few of them, and round one of your two who is; and a wider,
 /// pale one where each company chosen is bound.
 fn App.marks(s: App, mut v: ui.View<Msg>) -> life.World {
@@ -105,9 +133,10 @@ fn App.marks(s: App, mut v: ui.View<Msg>) -> life.World {
     // What is chosen, where it is bound, what the mouse is over: each springs in when it changes.
     let who = 7u64
     for id in s.hand.chosen { who = rules.mix(who, id, 1u64) }
-    // Some of a company: each of those has a ring, and the company none.
-    let some = s.few_now() is .Some(_)
+    // Some of those chosen: each of those told has a ring, the rest a thin dim mark, and the company none round it whole.
+    let some = s.few_now() is .Some(_) || s.hand.part.len() > 0u64
     if some && s.hand.few is .Some(f) { for one in f.men { who = rules.mix(who, one, 4u64) } }
+    if s.hand.part.len() > 0u64 { for k in 0..s.hand.part.len() { who = rules.mix(who, k + 1u64, s.hand.part[k].1) } }
     if other is .Some((t, id)) { who = rules.mix(who, t, id + 3u64) }
     if s.chosen_point() is .Some((x, y)) { who = rules.mix(who, x.to_bits().to_u64(), y.to_bits().to_u64()) }
     if s.hand.picked is .Some(p) && p.offer is .Stray(one) { who = rules.mix(who, 5u64, if one == .King { 1u64 } else { 2u64 }) }
@@ -127,12 +156,14 @@ fn App.marks(s: App, mut v: ui.View<Msg>) -> life.World {
     for one in s.waves_now(mut v, MARK_PX) { out.sprites.push(one) }
     let last: (f32, f32) = (-1.0, -1.0)
     for i in s.map.stays.grown..s.map.stands.len() {
-        if !(s.map.stands[i] is .Company(t, id) && (t == s.world().me && s.hand.chosen.contains(id) || other is .Some((ot, oid)) && ot == t && oid == id)) { continue }
+        let .Company(t, id) = s.map.stands[i] else { continue }
+        if !(t == s.world().me && s.hand.chosen.contains(id) || other is .Some((ot, oid)) && ot == t && oid == id) { continue }
         let p = s.map.world.sprites[s.map.ground + i]
         // One for the body, the coat and the hair of each.
         if (p.x, p.y) == last || p.ahead >= show.ALOFT { continue }
         last = (p.x, p.y)
-        out.sprites.push(life.mark(.Ring, MARK_PX, p.x, p.y, p.lift, ring_wide(p) * 1.3, light, came_at(came)))
+        if s.stand_told(id, p.x, p.y) { out.sprites.push(life.mark(.Ring, MARK_PX, p.x, p.y, p.lift, ring_wide(p) * 1.3, light, came_at(came))) }
+        else { out.sprites.push(life.mark(.Foot, MARK_PX, p.x, p.y, p.lift, ring_wide(p), ui.Color { a: 0.28, ..light }, came_at(came))) }
     }
     // One ring says who they are; only of a company too far apart for one has each a little light at the feet.
     let ringed: Vec<(u64, u64)> = []
@@ -140,13 +171,15 @@ fn App.marks(s: App, mut v: ui.View<Msg>) -> life.World {
     if !some { for id in s.hand.chosen { if s.company_ring(mut out, me, id, light, came) { ringed.push((me, id)) } } }
     if other is .Some((t, id)) { if s.company_ring(mut out, t, id, light, came) { ringed.push((t, id)) } }
     for k in 0..s.map.walkers.len() {
-        if s.map.walkers[k] is .Company(t, id, _, _, _, _) && ringed.contains((t, id)) { continue }
-        if !(s.map.walkers[k] is .Company(t, id, _, _, _, _) && (t == s.world().me && s.hand.chosen.contains(id) || other is .Some((ot, oid)) && ot == t && oid == id)) { continue }
+        let .Company(t, id, _, _, _, _) = s.map.walkers[k] else { continue }
+        if ringed.contains((t, id)) { continue }
+        if !(t == s.world().me && s.hand.chosen.contains(id) || other is .Some((ot, oid)) && ot == t && oid == id) { continue }
         let walk = s.map.world.walks[k]
-        if walk.sprite.ahead >= show.ALOFT || some && !s.is_told(s.hand.chosen[0u64], k) { continue }
+        if walk.sprite.ahead >= show.ALOFT { continue }
+        let told = s.is_told(id, k)
         let bend = out.bends.len().to_u32()
         for b in walk.bend..(walk.bend + walk.bends) { out.bends.push(life.Bend { first: 0u32, back: 0u32, ..s.map.world.bends[b.to_u64()] }) }
-        out.walks.push(life.Walk { sprite: life.mark(if some { .Ring } else { .Foot }, MARK_PX, walk.sprite.x, walk.sprite.y, walk.sprite.lift, ring_wide(walk.sprite), if some { light } else { faint }, came_at(came)), first: 0u32, steps: 1u32, bend, ..walk })
+        out.walks.push(life.Walk { sprite: life.mark(if told && some { .Ring } else { .Foot }, MARK_PX, walk.sprite.x, walk.sprite.y, walk.sprite.lift, ring_wide(walk.sprite), if told { if some { light } else { faint } } else { ui.Color { a: 0.22, ..light } }, came_at(came)), first: 0u32, steps: 1u32, bend, ..walk })
     }
     for id in s.hand.chosen {
         let .Some(i) = s.world().group_at(s.world().me, id) else { continue }
@@ -249,4 +282,51 @@ priv fn App.picked_mark(s: App, mut out: life.World, came: f32) {
 
 /// The time of the clock at which a mark came, as `life.mark` takes it; under 0 it has long been there.
 fn came_at(at: f32) -> Option<f64> { if at < 0.0 { .None } else { .Some(at.to_f64()) } }
+
+/// At a far zoom the banners on the land shrink under a finger: yours are drawn again at least 26 points tall, over
+/// every roof, and those that would cover one another gather into one with their number. In the box `camera` moves.
+fn App.banners_far(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+    if camera.scale.x >= 0.55 { return }
+    let me = s.world().me
+    let leaders: Vec<(u64, f32, f32, f32)> = []
+    for m in s.map.files.men {
+        if m.town != me || m.bx == 0.0 && m.by == 0.0 { continue }
+        if (for one in leaders { if one.0 == m.group { break true } } else { false }) { continue }
+        leaders.push((m.group, m.x, m.y, m.lift))
+    }
+    if leaders.len() == 0u64 { return }
+    // Gather those within 26 points on the screen of the first of them, one banner for the gather.
+    let near = 26.0 / std.num.max<f32>(camera.scale.x, 0.01)
+    let used: Vec<bool> = [false for _ in leaders]
+    let tint = show.colour(me)
+    v.stack("banners", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        for i in 0..leaders.len() {
+            if used[i] { continue }
+            let (gx, gy, gl) = (leaders[i].1, leaders[i].2, leaders[i].3)
+            let count = 1u64
+            for j in (i + 1u64)..leaders.len() {
+                if used[j] { continue }
+                let dx = leaders[j].1 - gx
+                let dy = leaders[j].2 - gy
+                if dx * dx + dy * dy <= near * near { used[j] = true; count += 1u64 }
+            }
+            used[i] = true
+            v.col("banner$i", ui.Box { w: .Fixed(24.0), h: .Fixed(30.0), align: .Center, justify: .End }) { mut v =>
+                v.pin(camera, gx, gy * life.DEEP, gl * life.STANDS, 0.5, 1.0)
+                v.stack("pole", ui.Box { w: .Fixed(24.0), h: .Fixed(30.0) }) { mut v =>
+                    v.col("rod", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Start, gap: 0.0 }) { mut v =>
+                        v.rect("flag", ui.Box { w: .Fixed(17.0), h: .Fixed(10.0), style: v.style(ui.Style { bg: .Some(tint), border_w: 1.0, border: .Some(ui.Color.from_rgb(DEEP, 0.7)), radius: 2.0, pad: ui.Insets.zero() }) })
+                        v.rect("shaft", ui.Box { w: .Fixed(3.0), h: .Fixed(20.0), style: v.style(ui.Style { bg: .Some(ink(BRASS)), pad: ui.Insets.zero() }) })
+                    }
+                    if count > 1u64 {
+                        v.col("at", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            v.place(10.0, 0.0)
+                            seal(mut v, e, "how", "$count")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 

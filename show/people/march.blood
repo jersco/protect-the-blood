@@ -193,12 +193,15 @@ priv fn way_of_one(road: Vec<Mile>, whole: f32, long: f32, half: f32, cut: f32, 
     let out: Vec<(f32, f32, f32)> = []
     let n = road.len() - 1u64
     let odd: f32 = if (place.aside / SHOULDER + 20.25).to_u64() % 2u64 == 1u64 { 1.0 } else { 0.0 }
+    // Engines stop short of the way's end, spaced along it, rather than crowding its last bend together.
+    let cut_w = if wheels { std.num.max<f32>(cut - ENGINE * 1.5, long + 1.0) } else { cut }
     let last: (f32, f32, f32) = (0.0, 0.0, -std.f32.MAX)
     for j in 0u64..=n {
         let m = road[j]
         let drawn = (1.0 - m.tight) / (1.0 - TIGHT)
-        // The second of the road, in points of it, at which they are here.
-        let p = whole * j.to_f32() / n.to_f32() + place.back * (1.0 + DRAWN_OUT * drawn) + odd * HANGS_BACK * drawn - half + loose.1
+        // The second of the road, in points of it, at which they are here. Engines keep their place by
+        // the road's own measure: a full length behind the one before, wherever the road narrows or widens.
+        let p = whole * j.to_f32() / n.to_f32() + if wheels { place.back } else { place.back * (1.0 + DRAWN_OUT * drawn) } + odd * HANGS_BACK * drawn - half + loose.1
         if p < last.2 + 0.5 { continue }
         // At a gate, three files through the middle, whatever their rank was; and each way keeps to its own
         // side of the arch, so that two companies meeting there pass one another without stopping.
@@ -211,7 +214,9 @@ priv fn way_of_one(road: Vec<Mile>, whole: f32, long: f32, half: f32, cut: f32, 
                 let files = std.num.clamp<f32>((scaled / SHOULDER + if scaled >= 0.0 { 0.5 } else { 0.0 - 0.5 }).to_i64().to_f32(), 0.0 - 1.0, 1.0)
                 files * SHOULDER + lane
             }
-        } else { place.aside * m.tight + m.shift + loose.0 }
+        // Engines keep to their own side of the road, a ram's width from the middle: those coming back
+        // pass those still going out without meeting on one spot.
+        } else if wheels { place.aside * m.tight + m.shift + loose.0 + ENGINE * 0.5 * m.tight } else { place.aside * m.tight + m.shift + loose.0 }
         let (x, y) = spot_from(m.at, m.to, 0.0, aside)
         if !wheels && !m.gate {
             for s in m.snags {
@@ -233,13 +238,84 @@ priv fn way_of_one(road: Vec<Mile>, whole: f32, long: f32, half: f32, cut: f32, 
                 if last.2 < 0.0 - 1.0e30 { last = (x, y, long - 1.0) }
                 out.push(between(last, (x, y, p), long))
             }
-            if p >= cut { out.push(between(last, (x, y, p), cut)); return out }
+            if p >= cut_w { out.push(between(last, (x, y, p), cut_w)); return wheeled(move out, wheels) }
             if p > long + 0.5 { out.push((x, y, p)) }
         }
         last = (x, y, p)
     }
     if out.len() == 0u64 { out.push((last.0, last.1, long)) }
-    out.push((last.0, last.1, cut))
+    out.push((last.0, last.1, cut_w))
+    wheeled(move out, wheels)
+}
+
+/// An engine's way smoothed over a few miles either side, so it does not swing sideways off the line
+/// of the road. Where the road doubles back on itself the smoothing stops at the turn: the two legs
+/// keep to their own sides, a ram's width apart, and the ground round the turn is timed by its true
+/// length, so the engine rolls round it at its pace instead of hurrying across.
+priv fn wheeled(move way: Vec<(f32, f32, f32)>, wheels: bool) -> Vec<(f32, f32, f32)> {
+    if !wheels || way.len() < 5u64 { return way }
+    let n = way.len()
+    let fold = n
+    let worst = -0.3f32
+    for k in 1..(n - 1u64) {
+        let (v1x, v1y) = (way[k].0 - way[k - 1u64].0, 2.0 * (way[k].1 - way[k - 1u64].1))
+        let (v2x, v2y) = (way[k + 1u64].0 - way[k].0, 2.0 * (way[k + 1u64].1 - way[k].1))
+        let l1 = std.f32.sqrt(v1x * v1x + v1y * v1y)
+        let l2 = std.f32.sqrt(v2x * v2x + v2y * v2y)
+        if l1 > 0.01 && l2 > 0.01 {
+            let cos = (v1x * v2x + v1y * v2y) / (l1 * l2)
+            if cos < worst { worst = cos; fold = k }
+        }
+    }
+    let out: Vec<(f32, f32, f32)> = []
+    for i in 0..n {
+        if i < 2u64 || i + 2u64 >= n { out.push(way[i]); continue }
+        let (sx, sy, sw) = (0.0f32, 0.0f32, 0.0f32)
+        for d in 0u64..5u64 {
+            let j = i - 2u64 + d
+            if fold < n && (i < fold && j >= fold || i >= fold && j < fold) { continue }
+            let off = d.to_i64() - 2i64
+            let w = 3.0 - if off < 0i64 { (0i64 - off).to_f32() } else { off.to_f32() }
+            sx += way[j].0 * w; sy += way[j].1 * w; sw += w
+        }
+        out.push((sx / sw, sy / sw, way[i].2))
+    }
+    if fold < n {
+        let a = fold.saturating_sub(4u64)
+        let b = std.num.min<u64>(fold + 4u64, n - 1u64)
+        if a >= 1u64 && b > a + 1u64 {
+            // Round the turn itself: the points across it lie on the wheel arc from the way in to the
+            // way out, bulging the way they were going, so an engine wheels round it on its own circle.
+            let (ax, ay) = (out[a].0, out[a].1)
+            let (bx, by) = (out[b].0, out[b].1)
+            let (cgx, cgy) = ((ax + bx) * 0.5, ay + by)
+            let (ux, uy) = (ax - cgx, 2.0 * ay - cgy)
+            let r = std.f32.sqrt(ux * ux + uy * uy)
+            if r > 1.0 {
+                let (tx, ty) = (ax - out[a - 1u64].0, 2.0 * (ay - out[a - 1u64].1))
+                let (vx, vy) = if (0.0 - uy) * tx + ux * ty >= 0.0 { (0.0 - uy, ux) } else { (uy, 0.0 - ux) }
+                for i in a..=b {
+                    let t = (i - a).to_f32() / (b - a).to_f32()
+                    let ang = 3.14159265 * t
+                    let (ca, sa) = (std.f32.cos(ang), std.f32.sin(ang))
+                    out[i] = (cgx + ca * ux + sa * vx, (cgy + ca * uy + sa * vy) * 0.5, out[i].2)
+                }
+            }
+        }
+        if b > a + 1u64 {
+            let elen = 0.0f32
+            for i in (a + 1u64)..=b { elen += ground_of((out[i - 1u64].0, out[i - 1u64].1), (out[i].0, out[i].1)) }
+            let span = out[b].2 - out[a].2
+            if elen > 0.01 && span > 0.01 {
+                let acc = 0.0f32
+                let p0 = out[a].2
+                for i in (a + 1u64)..=b {
+                    acc += ground_of((out[i - 1u64].0, out[i - 1u64].1), (out[i].0, out[i].1))
+                    out[i] = (out[i].0, out[i].1, p0 + span * acc / elen)
+                }
+            }
+        }
+    }
     out
 }
 
@@ -276,7 +352,14 @@ priv fn March.draw_up(mut m: March, l: realm.rules.Land, w: realm.rules.World, f
     let road = miles(l, w, f, m.places, m.whole, wide, built, gate_tiles)
     let cut = if stand.len() == men.len() { m.whole - std.num.min<f32>(std.num.max<f32>(OPENS, half + 20.0), (m.whole - long) * 0.5) } else { m.whole }
     let all: Vec<Vec<(f32, f32, f32)>> = []
-    for k in 0..men.len() { let (ox, oy) = off_string(k); all.push(way_of_one(road, m.whole, long, half, cut, places[k], (ox * 0.6, oy), men[k].engine())) }
+    for k in 0..men.len() {
+        let (ox, oy) = off_string(k)
+        // Where there is no stand to open into, an engine's end in `p` is half a depth less: their `p` runs
+        // ahead of the road's own measure, and the front ones would never reach the end and would crowd
+        // its last point together. With a stand the old opening serves, each to its own place.
+        let cut_k = if men[k].engine() && stand.len() != men.len() { cut - half + oy } else { cut }
+        all.push(way_of_one(road, m.whole, long, half, cut_k, places[k], (ox * 0.6, oy), men[k].engine()))
+    }
     if stand.len() == men.len() && men.len() > 0u64 {
         // Each to the place that is nearest from where the ranks open.
         let ends = stand.clone()
@@ -286,8 +369,15 @@ priv fn March.draw_up(mut m: March, l: realm.rules.Land, w: realm.rules.World, f
     }
     m.ways = []
     m.starts = [0u64]
-    for one in all {
-        for (x, y, p) in plainer(one) { m.ways.push((x, y, std.num.clamp<f32>((p - long) / std.num.max<f32>(m.whole - long, 0.01), 0.0, 1.0))) }
+    for k in 0..all.len() {
+        let one = plainer(all[k])
+        // An engine stops short of the road's end, so its last bend is timed before the whole way is gone:
+        // stretch its shares to the full way, so it rolls its path in the time given, at one pace.
+        let stretch = if men[k].engine() && one.len() > 1u64 {
+            let last_at = std.num.clamp<f32>((one[one.len() - 1u64].2 - long) / std.num.max<f32>(m.whole - long, 0.01), 0.0, 1.0)
+            if last_at > 0.01 && last_at < 1.0 { 1.0 / last_at } else { 1.0 }
+        } else { 1.0 }
+        for (x, y, p) in one { m.ways.push((x, y, std.num.clamp<f32>((p - long) / std.num.max<f32>(m.whole - long, 0.01) * stretch, 0.0, 1.0))) }
         m.starts.push(m.ways.len())
     }
 }
@@ -357,8 +447,9 @@ priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64
     for (gx, gy, _) in gate_tiles.clone() { for tile in g.way { if tile == gy * l.size + gx { through_gate = true } } }
     let queue = 0u64
     if through_gate {
-        // Every company through the same gate before this one, of whatever town: engines of two
-        // companies keep a ram's length apart in the file through the opening.
+        // Every company through one of the same gates before this one, of whatever town: engines of two
+        // companies keep a ram's length apart in the file through the opening. Counted once, when the
+        // march is made: a queue that changes under a moving company would redraw its file at every step.
         for ot in 0..w.towns.len() {
             for og in w.towns[ot].groups.clone() {
                 if ot == t && og.id == g.id { continue }
@@ -366,15 +457,19 @@ priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64
                 let seen_gate = false
                 for (gx, gy, _) in gate_tiles.clone() {
                     if seen_gate { break }
+                    let mine = false
+                    for tile in g.way.clone() { if tile == gy * l.size + gx { mine = true } }
+                    if !mine { continue }
                     for tile in og.way.clone() { if tile == gy * l.size + gx { queue += 1u64; seen_gate = true; break } }
                 }
             }
         }
+        if queue > 6u64 { queue = 6u64 }
     }
     let old = files.march(t, g.id)
     let who = realm.rules.mix(men.len(), g.face, 1u64)
     for u in men { who = realm.rules.mix(who, u.index(), 2u64) }
-    who = realm.rules.mix(who, queue + if through_gate { 1000u64 } else { 0u64 }, 3u64)
+    who = realm.rules.mix(who, if through_gate { 1000u64 } else { 0u64 }, 3u64)
     if old is .Some(k) {
         let m = files.marches[k]
         if m.end == end && m.who == who && (if m.due > due { m.due - due } else { due - m.due }) <= 3u64 { return m.again() }
@@ -419,28 +514,25 @@ priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64
         let m = files.marches[k]
         let far = m.share(w.now, 0.0) * m.whole
         let ((x, y), leg) = way_at(m.places, far)
-        if ground_of((x, y), way[0u64]) < 70.0 {
+        if ground_of((x, y), way[0u64]) < 70.0 && leg > 0u64 {
             let was = heading_of(m.places[leg - 1u64], m.places[leg])
-            let now = heading_of((x, y), way[1u64])
-            // On from where they are, those behind along the way the first have come: a company turns as a snake does. But
-            // one that is sent back turns about where it is.
+            // On from where they are, those behind along the way the first have come, turning back or on:
+            // a company turns as a snake does, each behind the one before, never all on one spot.
             way[0u64] = (x, y)
-            if was.0 * now.0 + 4.0 * was.1 * now.1 > -0.35 {
-                let left = long
-                let (px, py) = (x, y)
-                let back = leg
-                while left > 0.0 && back > 0u64 {
-                    let to = m.places[back - 1u64]
-                    let step = ground_of((px, py), to)
-                    if step >= left { let k = left / step; trail.push((px + (to.0 - px) * k, py + (to.1 - py) * k)); left = 0.0; break }
-                    if step > 0.5 { trail.push(to) }
-                    left -= step
-                    px = to.0
-                    py = to.1
-                    back -= 1u64
-                }
-                if left > 0.0 { trail.push((px - was.0 * left, py - was.1 * left)) }
+            let left = long
+            let (px, py) = (x, y)
+            let back = leg
+            while left > 0.0 && back > 0u64 {
+                let to = m.places[back - 1u64]
+                let step = ground_of((px, py), to)
+                if step >= left { let k = left / step; trail.push((px + (to.0 - px) * k, py + (to.1 - py) * k)); left = 0.0; break }
+                if step > 0.5 { trail.push(to) }
+                left -= step
+                px = to.0
+                py = to.1
+                back -= 1u64
             }
+            if left > 0.0 { trail.push((px - was.0 * left, py - was.1 * left)) }
         }
     }
     if way.len() > 2u64 && ground_of(way[0u64], way[1u64]) < 4.0 { let _ = (try way.remove(1u64)).ok() }
@@ -448,6 +540,17 @@ priv fn march_of(files: Files, l: realm.rules.Land, w: realm.rules.World, t: u64
     let places: Vec<(f32, f32)> = []
     for k in 0..trail.len() { places.push(trail[trail.len() - 1u64 - k]) }
     for p in way { places.push(p) }
+    // Room behind the start for every place in the file, along the way they came by: nobody's place is
+    // cut off at the start of the way and landed on the one before.
+    let needed = long + depth(places_of(men, false)) * (1.0 + DRAWN_OUT) + 20.0
+    let have = length(places)
+    if have < needed && places.len() > 1u64 {
+        let dir = heading_of(places[0u64], places[1u64])
+        let behind = (places[0u64].0 - dir.0 * (needed - have), places[0u64].1 - dir.1 * (needed - have))
+        let padded: Vec<(f32, f32)> = [behind]
+        for p in places.clone() { padded.push(p) }
+        places = padded
+    }
     let whole = std.num.max<f32>(length(places), long + 1.0)
     let faces = stands_to(g, .Some(heading_of(places[places.len() - 2u64], places[places.len() - 1u64])))
     let m = March { town: t, group: g.id, end, since, due: std.num.max<u64>(due, since + 1u64), places, lead: long / whole, whole, who, faces }
@@ -528,7 +631,8 @@ priv fn in_lane(mut world: life.World, m: March, k: u64, pose: Pose, secs: f32, 
 }
 
 /// Gives each of `spots` to the one of a company nearest to it, a spear's to a spear: as long as two would both have less
-/// to go with each other's place they change. The first, who bears the banner, keeps theirs.
+/// to go with each other's place they change. The first, who bears the banner, keeps theirs. Engines are never
+/// swapped: the file's order is theirs, last becoming first only by marching there.
 fn nearest_each(mut files: Files, start: u64, spots: Vec<(f32, f32)>) {
     let n = spots.len()
     if start + n > files.men.len() { return }
@@ -539,7 +643,7 @@ fn nearest_each(mut files: Files, start: u64, spots: Vec<(f32, f32)>) {
     for a in 1..n {
         for b in 1..n {
             let (p, q) = (files.men[start + a], files.men[start + b])
-            if a == b || p.unit != q.unit || p.fresh || q.fresh || apart_sq(q, spots[a]) > 9.0 || apart_sq(p, spots[a]) <= 9.0 { continue }
+            if a == b || p.unit != q.unit || p.fresh || q.fresh || p.unit.engine() || apart_sq(q, spots[a]) > 9.0 || apart_sq(p, spots[a]) <= 9.0 { continue }
             files.men[start + a] = Man { nth: p.nth, ..q }
             files.men[start + b] = Man { nth: q.nth, ..p }
             break
@@ -550,7 +654,7 @@ fn nearest_each(mut files: Files, start: u64, spots: Vec<(f32, f32)>) {
         for a in 1..n {
             for b in (a + 1u64)..n {
                 let (p, q) = (files.men[start + a], files.men[start + b])
-                if p.unit != q.unit || p.fresh || q.fresh || p.x == 0.0 && p.y == 0.0 || q.x == 0.0 && q.y == 0.0 { continue }
+                if p.unit != q.unit || p.fresh || q.fresh || p.unit.engine() || p.x == 0.0 && p.y == 0.0 || q.x == 0.0 && q.y == 0.0 { continue }
                 if apart_sq(p, spots[a]) + apart_sq(q, spots[b]) <= apart_sq(q, spots[a]) + apart_sq(p, spots[b]) + 1.0 { continue }
                 files.men[start + a] = Man { nth: p.nth, ..q }
                 files.men[start + b] = Man { nth: q.nth, ..p }

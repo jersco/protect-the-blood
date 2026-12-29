@@ -24,7 +24,7 @@ enum Stage { Comes, Rises, Stands, Falls, Lies }
 struct Stair { key: u64, tower: bool, along: f32, stage: Stage = .Comes, at: f64 = 0.0, x: f32 = 0.0, out: f32 = 5.0, way: f32 = 0.0, bearer: u64 = 0, rolled: f32 = 0.0 }
 /// A ram: how far it is from the gate, since when it swings, whether that blow has landed.
 @derive(Copy)
-struct Beam { key: u64, out: f32 = 5.2, at: f64 = 0.0, landed: bool = false, rolled: f32 = 0.0, jolts: f64 = -9.0 }
+struct Beam { key: u64, out: f32 = 5.2, at: f64 = 0.0, landed: bool = false, rolled: f32 = 0.0, jolts: f64 = -9.0, stop: f32 = RAM_STOPS }
 struct Siege { is: Besieged = Besieged {}, stairs: Vec<Stair> = [], beams: Vec<Beam> = [], since: f64 = 0.0, over: f64 = 0.0 }
 
 /// Where somebody is in it: on the ground, so far up a stair (its place in the list, 0 to 1), on the walk, or on the way down
@@ -159,8 +159,30 @@ priv fn Field.siege_goes(mut s: Field, mut g: Siege, clock: f64, secs: f32) {
         for n in 0..g.stairs.len() { let t = g.stairs[n]; if t.tower && t.key != 0u64 && !holds_key(g.is.engines, t.key) { let (x, y) = g.is.at(t.along, t.out); s.gore.comes_apart(x, y, 1.0, clock); s.sounds(.Splinters, x, y, 1.3); g.stairs[n].key = 0u64; g.stairs[n].stage = .Falls; g.stairs[n].at = clock - 60.0 } }
         g.beams.retain { b => b.key != 0u64 }
     }
+    if g.over > 0.0 {
+        // The siege is over: engines left behind roll away or come apart as timber, and ladders topple.
+        // Nothing fades: what stands, stands whole until it goes as wood.
+        for n in 0..g.stairs.len() {
+            let t = g.stairs[n]
+            if t.tower {
+                if t.key == 0u64 { continue }
+                if t.stage == .Comes && t.out < 7.2 { let on = ROLLS * 0.86 * secs; t.out += on; t.rolled -= on }
+                else { let (x, y) = g.is.at(t.along, t.out); s.gore.comes_apart(x, y, 1.0, clock); s.sounds(.Splinters, x, y, 1.3); t.key = 0u64 }
+            } else if t.stage != .Falls && t.stage != .Lies {
+                if t.stage == .Comes { t.along = t.x }
+                t.stage = .Falls; t.at = clock
+            }
+            g.stairs[n] = t
+        }
+    }
     for n in 0..g.beams.len() { g.beams[n] = s.rams(g.is, g.beams[n], g.over > 0.0, clock, secs) }
-    for n in 0..g.stairs.len() { g.stairs[n] = s.stands_up(g.is, n, g.stairs[n], clock, secs) }
+    if g.over > 0.0 { g.beams.retain { b => b.key != 0u64 } }
+    for n in 0..g.stairs.len() {
+        if g.over > 0.0 && g.stairs[n].tower { continue }
+        let was = g.stairs[n].stage
+        g.stairs[n] = s.stands_up(g.is, n, g.stairs[n], clock, secs)
+        if g.over > 0.0 && was == .Lies && g.stairs[n].stage == .Rises { g.stairs[n].stage = .Lies; g.stairs[n].at = clock }
+    }
     if g.over == 0.0 { s.climb_on(g.is, g.stairs, clock, secs) }
 }
 priv fn holds_key(all: Vec<(u64, realm.rules.Unit)>, key: u64) -> bool { for (k, _) in all { if k == key { return true } }; false }
@@ -199,14 +221,16 @@ priv fn Field.rams(mut s: Field, g: Besieged, was: Beam, over: bool, clock: f64,
         return b
     }
     if g.broken { b.at = clock; return b }
-    if b.out > RAM_STOPS {
-        let on = std.num.min<f32>(ROLLS * heavily(b.rolled, b.out - RAM_STOPS) * secs, b.out - RAM_STOPS)
+    if b.out > b.stop {
+        let on = std.num.min<f32>(ROLLS * heavily(b.rolled, b.out - b.stop) * secs, b.out - b.stop)
         b.out -= on
         b.rolled += on
         b.at = clock + 0.25
         if s.chance() < 3.0 * secs { let (x, y) = g.at(0.0, b.out + 0.5); s.gore.dusts(x, y, 9.0, clock) }
         return b
     }
+    // Behind the first ram: waiting its turn in the row, it does not swing.
+    if b.stop > RAM_STOPS + 0.01 { b.at = clock; return b }
     let t = (clock - b.at).to_f32()
     if !b.landed && t >= HITS {
         b.landed = true

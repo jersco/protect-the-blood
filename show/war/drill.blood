@@ -201,16 +201,16 @@ fn Field.slot_pos(s: Field, i: u64) -> (f32, f32) {
     (c.ax - c.dy * me.slot_aside - c.dx * me.slot_back, c.ay + c.dx * me.slot_aside - c.dy * me.slot_back)
 }
 
-/// Neighbours through tile squares: squares of two tiles, hashed into five hundred and twelve buckets,
+/// Neighbours through tile squares: squares of two tiles, hashed into four thousand and ninety six buckets,
 /// rebuilt every step from where everybody stands. No all-against-all.
 fn Field.grid_bucket_cell(s: Field, cx: i64, cy: i64) -> u64 {
-    realm.rules.mix((cx + 4096i64).to_u64(), (cy + 4096i64).to_u64(), 977u64) % 512u64
+    realm.rules.mix((cx + 4096i64).to_u64(), (cy + 4096i64).to_u64(), 977u64) % 4096u64
 }
 priv fn grid_cell(x: f32, y: f32) -> (i64, i64) {
     (std.f32.floor(std.num.max<f32>(x, 0.0) * 0.5).to_i64(), std.f32.floor(std.num.max<f32>(y, 0.0) * 0.5).to_i64())
 }
 fn Field.build_grid(mut s: Field) {
-    if s.grid.len() == 0u64 { for _ in 0..512u64 { s.grid.push([]) } }
+    if s.grid.len() == 0u64 { for _ in 0..4096u64 { s.grid.push([]) } }
     for b in 0..s.grid.len() { s.grid[b].clear() }
     for i in 0..s.all.len() {
         if s.all[i].is.key == 0u64 || s.all[i].over > 0.0 { continue }
@@ -302,11 +302,30 @@ fn Field.foe_broken(s: Field, k: u64) -> bool {
 fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
     if s.companies.len() == 0u64 { return }
     s.dresses_companies(clock)
+    // Who is whose, and where the beasts of each fight stand, worked out once for this step: asking again for
+    // every company, and for every pair of companies, scanned everybody again and again.
+    let all_members: Vec<Vec<u64>> = []
+    for _ in 0..s.companies.len() { all_members.push([]) }
+    let beasts: Vec<(u64, u64, f32, f32, f32)> = []
+    for i in 0..s.all.len() {
+        let o = s.all[i]
+        if o.is.who is .Soldier(_) && o.over == 0.0 && o.is.key != 0u64 {
+            for ci in 0..s.companies.len() {
+                let c = s.companies[ci]
+                if o.is.side == c.side && o.is.group == c.company { all_members[ci].push(i); break }
+            }
+        }
+        if o.is.who is .Beast(_) && o.over == 0.0 && o.is.key != 0u64 {
+            let at = 18446744073709551615u64
+            for k in 0..beasts.len() { if beasts[k].0 == o.is.fight && beasts[k].1 == o.is.side { at = k } }
+            if at == 18446744073709551615u64 { beasts.push((o.is.fight, o.is.side, s.bodies[i].x, s.bodies[i].y, 1.0)) }
+            else { let (f, sd, bx, by, bn) = beasts[at]; beasts[at] = (f, sd, bx + s.bodies[i].x, by + s.bodies[i].y, bn + 1.0) }
+        }
+    }
     for ci in 0..s.companies.len() {
         let c = s.companies[ci]
         if !c.placed { continue }
-        let members = s.members_of(ci)
-        let alive = members.len()
+        let alive = all_members[ci].len()
         if alive == 0u64 { continue }
         // The foe: the company told against, else the nearest of the other side in this fight, else beasts.
         let told_co: Option<u64> = match c.bidding { .Fight { side: ts, company: tc } => s.company_at(ts, tc), _ => .None }
@@ -316,17 +335,14 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
             if cj == ci { continue }
             let o = s.companies[cj]
             if o.side == c.side || !o.placed || o.fight != c.fight || o.started == 0u64 { continue }
-            if s.alive_of(cj) == 0u64 { continue }
+            if all_members[cj].len() == 0u64 { continue }
             let d = far2(c.ax, c.ay, o.ax, o.ay)
             if d < near_d { near_d = d; near_co = .Some(cj) }
         }
-        let foe_co: Option<u64> = if told_co is .Some(fci) && s.alive_of(fci) > 0u64 { told_co } else { near_co }
+        let foe_co: Option<u64> = if told_co is .Some(fci) && all_members[fci].len() > 0u64 { told_co } else { near_co }
         // Beasts in this fight, as one pack about their middle.
         let (bx, by, bn) = (0.0f32, 0.0f32, 0.0f32)
-        for idx in 0..s.all.len() {
-            let o = s.all[idx]
-            if o.is.who is .Beast(_) && o.is.side != c.side && o.is.fight == c.fight && o.over == 0.0 && o.is.key != 0u64 { bx += s.bodies[idx].x; by += s.bodies[idx].y; bn += 1.0 }
-        }
+        for (f, sd, sx, sy, sn) in beasts { if f == c.fight && sd != c.side { bx += sx; by += sy; bn += sn } }
         // Where the foe stands, which way it faces, and how it is to be met.
         let foe_d = if foe_co is .Some(fci) { far2(c.ax, c.ay, s.companies[fci].ax, s.companies[fci].ay) } else if bn > 0.0 { far2(c.ax, c.ay, bx / bn, by / bn) } else { 99.0f32 }
         let foe_near = foe_d < FOE_NEAR || foe_co is .Some(fci) && s.companies[fci].side != c.side && far2(c.ax, c.ay, s.companies[fci].ax, s.companies[fci].ay) < FOE_NEAR + s.companies[fci].halfw
@@ -341,7 +357,7 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
             if bidding_against(c.bidding) is .Some((ts, tc)) {
                 for cj in 0..ci {
                     let o = s.companies[cj]
-                    if o.side == c.side && bidding_against(o.bidding) == .Some((ts, tc)) && s.alive_of(cj) > 0u64 { flank += 1u64 }
+                    if o.side == c.side && bidding_against(o.bidding) == .Some((ts, tc)) && all_members[cj].len() > 0u64 { flank += 1u64 }
                 }
             }
             let (frx, fry) = (0.0 - f.dy, f.dx)
@@ -352,7 +368,7 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
             // and a company told to fight them goes on to that, and then to the next.
             let fb = 0.0f32
             let any_foe = false
-            for idx in s.members_of(fci) {
+            for idx in all_members[fci] {
                 if !any_foe || s.all[idx].slot_back < fb { fb = s.all[idx].slot_back; any_foe = true }
             }
             let (frontx, fronty) = (f.ax - f.dx * fb, f.ay - f.dy * fb)
@@ -414,7 +430,7 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
                 // No blows are being exchanged, though the foe it was told to fight still stands:
                 // close again, to his front as it stands now. Standing idle in sight of him is not a drill.
                 let gap = 99.0f32
-                for idx in members {
+                for idx in all_members[ci] {
                     for j in s.nearby(s.bodies[idx].x, s.bodies[idx].y, 4.0) {
                         let o = s.all[j]
                         if o.is.side == c.side || o.is.fight != c.fight || o.over > 0.0 || o.down { continue }
@@ -427,7 +443,7 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
         } else {
             if drill == .Melee || drill == .Advance || drill == .Ready || drill == .Withdraw { s.set_drill(ci, .Reform, clock) }
             else if drill == .Reform {
-                let dressed = s.dressed(ci, members)
+                let dressed = s.dressed(ci, all_members[ci])
                 if dressed || clock - c.since > 3.0 { s.set_drill(ci, if far2(c.ax, c.ay, desx, desy) > 2.5 { .March } else { .Ready }, clock) }
             }
         }
@@ -469,7 +485,7 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
         // over nobody of their own: every bow that can loose at the moment looses, in file order.
         if clock >= c.volley_at && drill != .Broken && drill != .Reform {
             let (n, archers) = (0u64, false)
-            for idx in members {
+            for idx in all_members[ci] {
                 let me = s.all[idx]
                 if !me.shoots() || me.does is .At(_) | .Strikes || clock < me.next { continue }
                 let .Some(k) = s.has(me.foe) else { continue }
@@ -541,7 +557,7 @@ fn Field.drilled_thinks(mut s: Field, i: u64, clock: f64) {
     let cands: Vec<u64> = []
     for idx in s.nearby(x, y, 15.0) { cands.push(idx) }
     if bidding_against(c.bidding) is .Some((ts, tc)) {
-        if s.company_at(ts, tc) is .Some(fci) { for idx in s.members_of(fci) { if !cands.contains(idx) { cands.push(idx) } } }
+        if s.company_at(ts, tc) is .Some(fci) { for idx in s.members_of(fci) { if far2(x, y, s.bodies[idx].x, s.bodies[idx].y) > 15.0 { cands.push(idx) } } }
     }
     for k in cands {
         let o = s.all[k]

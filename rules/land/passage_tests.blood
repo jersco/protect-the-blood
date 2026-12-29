@@ -151,6 +151,34 @@ test "a practice ambush is laid hidden in woods beside the road" {
     for i in 0..w.towns[0u64].groups.len() { if w.towns[0u64].groups[i].tx == tx && w.towns[0u64].groups[i].ty == ty { at = i } }
     assert at != 0xFFFFFFFFFFFFFFFFu64 && w.group_hidden(l, w.towns[0u64].groups[at])
     assert w.towns[1u64].groups.len() > 0u64
+    // The foe's road runs in the open past the wood - no tile of the way itself in thick woods - and comes
+    // within springing reach of the hidden company.
+    let foe = w.towns[1u64].groups[w.towns[1u64].groups.len() - 1u64].clone()
+    let .Tile(ex, ey) = foe.goal else { assert false; return }
+    let .Some(way) = w.tiles_for(l, .Some(1u64), .Foot, .None, (foe.tx, foe.ty), (ex, ey)) else { assert false; return }
+    let near = 0xFFFFFFFFFFFFFFFFu64
+    for tile in way {
+        let (wx, wy) = (tile % l.size, tile / l.size)
+        assert !w.in_woods(l, wx, wy)
+        let off = realm.rules.steps_apart(wx, wy, tx, ty)
+        if off < near { near = off }
+    }
+    assert near <= realm.rules.AMBUSH_REACH
+    // And it springs out to a clash in the open: not in woods, and no living tree crowding in front of it
+    // down-screen (east and south together, or either alone).
+    let clash = false
+    for _ in 0..80u64 {
+        if clash { break }
+        w.advance(l, w.now + 200u64)
+        for b in w.battles {
+            if b.ambush is .Some(_) {
+                clash = true
+                assert !w.in_woods(l, b.tx, b.ty)
+                assert !w.wooded(l, b.tx + 1u64, b.ty) && !w.wooded(l, b.tx, b.ty + 1u64) && !w.wooded(l, b.tx + 1u64, b.ty + 1u64)
+            }
+        }
+    }
+    assert clash
 }
 
 test "the ambush bonus counts once, and the surprised do not charge first" {
@@ -184,4 +212,120 @@ test "the ambush bonus counts once, and the surprised do not charge first" {
     w.advance(l, w.now + realm.rules.ROUND + 1u64)
     let .Some(k) = w.battle_at(id) else { assert false; return }
     assert w.battles[k].ambush_done
+}
+
+/// A wood on this seed with open ground east and west of it that a way between comes within three tiles of it:
+/// the wood, its east tile and its west tile.
+priv fn passage_road(w: realm.rules.World, l: realm.rules.Land) -> Option<((u64, u64), (u64, u64), (u64, u64))> {
+    let .Some((wx, wy)) = passage_woods(w, l) else { return .None }
+    for ey in -3i64..=3i64 {
+        for ex in 4i64..=10i64 {
+            let (x, y) = (wx.to_i64() + ex, wy.to_i64() + ey)
+            if x < 1i64 || y < 1i64 || x + 1i64 >= l.size.to_i64() || y + 1i64 >= l.size.to_i64() { continue }
+            let east = (x.to_u64(), y.to_u64())
+            if !w.passage_standable(l, 0u64, .Foot, east.0, east.1) || w.in_woods(l, east.0, east.1) { continue }
+            for wy2 in -3i64..=3i64 {
+                for wx2 in -10i64..=-4i64 {
+                    let (x2, y2) = (wx.to_i64() + wx2, wy.to_i64() + wy2)
+                    if x2 < 1i64 || y2 < 1i64 || x2 + 1i64 >= l.size.to_i64() || y2 + 1i64 >= l.size.to_i64() { continue }
+                    let west = (x2.to_u64(), y2.to_u64())
+                    if !w.passage_standable(l, 0u64, .Foot, west.0, west.1) || w.in_woods(l, west.0, west.1) { continue }
+                    let .Some(way) = w.tiles_for(l, .Some(0u64), .Foot, .None, east, west) else { continue }
+                    let near = 0xFFFFFFFFFFFFFFFFu64
+                    for tile in way {
+                        let off = realm.rules.steps_apart(tile % l.size, tile / l.size, wx, wy)
+                        if off < near { near = off }
+                    }
+                    if near <= 3u64 { return .Some(((wx, wy), east, west)) }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Lays a hidden company of the second town in the wood and marches one of the first past it on the road.
+priv fn passage_laid(mut w: realm.rules.World, l: realm.rules.Land, woods: (u64, u64), east: (u64, u64), west: (u64, u64)) {
+    w.towns[1u64].groups.push(realm.rules.Group { id: 9201u64, troops: realm.rules.Troops { spearmen: 20u64 }, tx: woods.0, ty: woods.1, goal: .Tile(woods.0, woods.1) })
+    w.towns[0u64].groups.push(realm.rules.Group { id: 9202u64, troops: realm.rules.Troops { spearmen: 20u64 }, tx: east.0, ty: east.1, goal: .Tile(east.0, east.1) })
+    let _ = w.order(l, 0u64, .Send(.Group(9202u64), realm.rules.Troops { spearmen: 20u64 }, .Tile(west.0, west.1)))
+}
+
+test "a hidden company springs out to open ground when a foe passes" {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    let .Some((woods, east, west)) = passage_road(w, l) else { assert false; return }
+    passage_laid(mut w, l, woods, east, west)
+    let clash = false
+    for _ in 0..60u64 {
+        if clash { break }
+        w.advance(l, w.now + 200u64)
+        for b in w.battles { if b.ambush is .Some(1u64) { clash = true; assert !w.in_woods(l, b.tx, b.ty) } }
+    }
+    assert clash
+}
+
+test "told to wait hidden, a company stays hidden as a foe passes, and springs when told to ambush" {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    let .Some((woods, east, west)) = passage_road(w, l) else { assert false; return }
+    passage_laid(mut w, l, woods, east, west)
+    assert w.order(l, 1u64, .WaitHidden(9201u64, true)) is .None
+    for _ in 0..60u64 {
+        let .Some(fi) = w.group_at(0u64, 9202u64) else { break }
+        if w.towns[0u64].groups[fi].tx + 5u64 < woods.0 { break }
+        w.advance(l, w.now + 200u64)
+    }
+    let .Some(hi) = w.group_at(1u64, 9201u64) else { assert false; return }
+    assert (w.towns[1u64].groups[hi].tx, w.towns[1u64].groups[hi].ty) == woods && !w.towns[1u64].groups[hi].sprang && w.towns[1u64].groups[hi].battle == 0u64
+    // Told to ambush again: the same passer comes back east to west, and it springs.
+    assert w.order(l, 1u64, .WaitHidden(9201u64, false)) is .None
+    let .Some(fi) = w.group_at(0u64, 9202u64) else { assert false; return }
+    w.towns[0u64].groups[fi].tx = east.0
+    w.towns[0u64].groups[fi].ty = east.1
+    w.towns[0u64].groups[fi].way = []
+    w.towns[0u64].groups[fi].next = 0u64
+    assert w.order(l, 0u64, .Send(.Group(9202u64), realm.rules.Troops { spearmen: 20u64 }, .Tile(west.0, west.1))) is .None
+    let clash = false
+    for _ in 0..60u64 {
+        if clash { break }
+        w.advance(l, w.now + 200u64)
+        for b in w.battles { if b.ambush is .Some(1u64) { clash = true; assert !w.in_woods(l, b.tx, b.ty) } }
+    }
+    assert clash
+}
+
+test "a march goes round thick woods when the way round is not much longer" {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    let .Some((wx, wy)) = passage_woods(w, l) else { assert false; return }
+    // Find open ground east and west whose direct way cuts the thick woods, and whose march way does not.
+    let found = false
+    for ey in -3i64..=3i64 {
+        for ex in 4i64..=10i64 {
+            let (x, y) = (wx.to_i64() + ex, wy.to_i64() + ey)
+            if x < 1i64 || y < 1i64 || x + 1i64 >= l.size.to_i64() || y + 1i64 >= l.size.to_i64() { continue }
+            let east = (x.to_u64(), y.to_u64())
+            if !w.passage_standable(l, 0u64, .Foot, east.0, east.1) || w.in_woods(l, east.0, east.1) { continue }
+            for wy2 in -3i64..=3i64 {
+                for wx2 in -10i64..=-4i64 {
+                    if found { continue }
+                    let (x2, y2) = (wx.to_i64() + wx2, wy.to_i64() + wy2)
+                    if x2 < 1i64 || y2 < 1i64 || x2 + 1i64 >= l.size.to_i64() || y2 + 1i64 >= l.size.to_i64() { continue }
+                    let west = (x2.to_u64(), y2.to_u64())
+                    if !w.passage_standable(l, 0u64, .Foot, west.0, west.1) || w.in_woods(l, west.0, west.1) { continue }
+                    let direct = realm.rules.path_tiles(l, realm.rules.path(l, w.passage_walls(l, .Some(0u64), .Foot, .None), east, west))
+                    if direct.len() == 0u64 { continue }
+                    let through = [tile for tile in direct if w.in_woods(l, tile % l.size, tile / l.size)].len()
+                    if through == 0u64 { continue }
+                    let .Some(way) = w.tiles_for(l, .Some(0u64), .Foot, .None, east, west) else { continue }
+                    let inwoods = [tile for tile in way if w.in_woods(l, tile % l.size, tile / l.size)].len()
+                    if inwoods == 0u64 && way.len() * 3u64 <= direct.len() * 4u64 + 12u64 { found = true }
+                }
+            }
+        }
+    }
+    assert found
 }

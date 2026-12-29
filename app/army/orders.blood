@@ -5,12 +5,32 @@ namespace realm
 @derive(Copy, Eq)
 pub struct Aim { x: f32, y: f32, lift: f32, wide: f32, lot: bool, kind: PullKind }
 
+/// An order given but not yet carried out: the flare for it is already showing, and the companies are told one by
+/// one over the messages that follow, so that looking for their ways never holds up the picture. `stage` walks
+/// from telling each, to joining handfuls, to drawing them up, to telling them together; `at` is the next in line.
+pub struct Pending {
+    pub goal: rules.Goal,
+    pub face: u64 = 0u64,
+    pub ids: Vec<u64> = [],
+    pub told: Vec<u64> = [],
+    pub went: Vec<u64> = [],
+    pub plan: Vec<(u64, rules.Goal, rules.Keep)> = [],
+    pub at: u64 = 0u64,
+    pub stage: u64 = 0u64,
+    pub many: bool = false,
+    pub only: Option<rules.Unit> = .None,
+    pub few: Option<rules.Troops> = .None,
+    pub no: str = "",
+}
+
 /// What the hand does to the soldiers on the map.
-@derive(Copy)
 pub enum TroopsMsg {
     /// There is a mouse; and what it is over now.
-    /// There is a mouse; what it is over that can be chosen, and what it is over that can be attacked while soldiers are chosen.
-    Mouse, Over(Option<(f32, f32, f32, f32)>, Option<Aim>)
+    /// There is a mouse; what it is over that can be chosen, and the hostile thing it is over that can be attacked
+    /// while soldiers are chosen.
+    Mouse, Over(Option<(f32, f32, f32, f32)>, Option<Target>)
+    /// An order just given goes on being carried out, one step of it in this message: the flare for it is already up.
+    Go
     /// A frame from its first corner to where the pointer is, in the map's points, turned so many degrees; `more` keeps
     /// who was chosen before.
     Frame { kind: ui.DragKind, a: (f32, f32), b: (f32, f32), turn: f32, more: bool }
@@ -18,8 +38,9 @@ pub enum TroopsMsg {
     Order(f32, f32, f32)
     /// Those chosen were pulled to a point of the map, turned so far, by a finger or a mouse (`App.reins`).
     Pulled(f32, f32, f32)
-    /// What those being pulled are over now: where that stands, and what they would do there.
-    Aim(Option<Aim>)
+    /// What those being pulled are over now: where that stands, what they would do there, and the hostile thing
+    /// it is over, when it is one.
+    Aim(Option<Aim>, Option<Target>)
     /// The banner of a company that was not chosen is taken hold of: it is now. None: the hand let go without a word.
     Hold(Option<u64>)
     /// They are sent to a point of the map, turned so far, to stand looking along this one of the ways of `rules.step_of`.
@@ -44,8 +65,9 @@ pub enum TroopsMsg {
 fn App.on_troops(mut s: App, msg: TroopsMsg) {
     match msg {
         .Mouse => s.mouse = true
-        .Over(at, foe) => { s.mouse = true; s.hand.over = at; s.hand.foe = foe }
-        .Aim(at) => s.hand.aim = at
+        .Over(at, foe) => { s.mouse = true; s.hand.over = at; s.hand.foe = foe.clone() }
+        .Aim(at, foe) => { s.hand.aim = at; s.hand.foe = foe.clone() }
+        .Go => s.send_pending_slice(),
         .Frame { kind, a, b, turn, more } => {
             s.hand.corner = if kind is .Start { .Some(a) } else if kind is .End | .Cancel { .None } else { s.hand.corner }
             if !(kind is .End) { return }
@@ -82,10 +104,15 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             }
         }
         .Order(x, y, turn) => {
-            let at = s.at(s.under(x, y, turn))
             s.mouse = true
             if s.played.watching is .Some(_) { return }
             if s.hand.crossing is .Some(_) { s.hand.crossing = .None; s.hand.refusal = ""; return }
+            // A foe's men are hit by nearness, before anything under the click is looked at.
+            if s.hand.chosen.len() > 0u64 {
+                let tap = life.Tap { x, y, turn, view: s.map.under.view }
+                if s.foe_first_at(tap, true) is .Some(goal) { s.head(goal); return }
+            }
+            let at = s.at(s.under(x, y, turn))
             if s.hand.chosen.len() > 0u64 { if s.goal_at(at) is .Some(goal) { s.head(goal) } }
             else if s.hand.sending is .Some(who) { s.send_hero(who, at) }
             else if s.hand.picked is .Some(p) && p.offer is .Stray(who) { s.send_hero(who, at); if s.hand.refusal == "" { s.pick_stray(who) } }
@@ -104,12 +131,18 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
         }
         .Pulled(x, y, turn) => {
             s.hand.aim = .None
+            s.hand.foe = .None
             s.hand.hauled = false
-            let at = s.at(s.under(x, y, turn))
             if s.played.watching is .Some(_) { return }
+            // Let go over a foe's men: they are what was meant, before wall or ground under the finger.
+            let tap = life.Tap { x, y, turn, view: s.map.under.view }
+            if s.foe_first_at(tap, s.mouse) is .Some(goal) { s.head(goal); return }
+            let at = s.at(s.under(x, y, turn))
             if s.goal_at(at) is .Some(goal) { s.head(goal) }
         }
         .Face(x, y, turn, face) => {
+            let tap = life.Tap { x, y, turn, view: s.map.under.view }
+            if s.foe_first_at(tap, true) is .Some(goal) { s.head(goal, face); return }
             if s.goal_at(s.at(s.under(x, y, turn))) is .Some(goal) { s.head(goal, face) }
         }
         .Ringed(x, y, r) => {
@@ -146,7 +179,7 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
             s.hand.store = .None
             s.builds.stamped = []
         }
-        .LetGo => { s.hand.chosen.clear(); s.hand.few = .None; s.hand.only = .None; s.hand.refusal = ""; s.hand.foe = .None }
+        .LetGo => { s.hand.chosen.clear(); s.hand.few = .None; s.hand.only = .None; s.hand.refusal = ""; s.hand.foe = .None; s.hand.pending = .None }
     }
 }
 
@@ -186,50 +219,119 @@ fn App.army_all(s: App) -> bool {
 
 /// Sends everybody chosen, or those of one kind among them, who then are the ones chosen. Several go as one body, each to a
 /// place of its own: `rules.World.drawn_up` says who goes where. They come to stand looking along `face`, 0 as they came.
+///
+/// The answer comes first: the target flares and the lines run in this very frame, before any order is given.
+/// Carrying the order out — looking for every way, company by company — follows over the next messages
+/// (`send_pending_slice`), so a tap never waits on the world thinking.
 fn App.head(mut s: App, goal: rules.Goal, face: u64 = 0) {
-    let told: Vec<u64> = []
-    let no = ""
-    let many = s.hand.chosen.len() > 1u64
-    for id in s.hand.chosen.clone() {
-        // Whole companies need nothing more than to be told together.
-        if many && s.hand.only is .None { told.push(id); continue }
-        match s.tell(id, goal) { .Ok(now) => told.push(now), .Err(why) => if why != "" { no = why } }
-    }
-    // Handfuls that stand by others of their kind go with them as one company.
-    if told.len() > 1u64 {
-        let me = s.play.room.world.me
-        for (who, into) in s.play.room.world.mates(me, told) {
-            if s.play.order(.Send(.Group(who), s.chosen_troops_of([who]), .Group(me, into))) is .None { told = [id for id in told if id != who] }
+    if s.hand.chosen.len() == 0u64 { return }
+    s.mark_sent(goal)
+    s.hand.refusal = ""
+    s.hand.pending = .Some(Pending { goal, face, ids: s.hand.chosen.clone(), many: s.hand.chosen.len() > 1u64, only: s.hand.only, few: s.few_now() })
+}
+
+/// One step of an order being carried out: tell the next company, join the next handful, or tell the next of those
+/// sent together. What is left is put back for the next message.
+fn App.send_pending_slice(mut s: App) {
+    let p = match std.mem.replace(mut s.hand.pending, .None) { .Some(p) => p, .None => return }
+    let me = s.play.room.world.me
+    if p.stage == 0u64 {
+        // Telling each of them in turn; whole companies sent together are only told at the drawing-up.
+        if p.at < p.ids.len() {
+            let id = p.ids[p.at]
+            p.at += 1u64
+            if p.many && p.only is .None && p.few is .None { p.told.push(id) }
+            else {
+                match s.tell_p(id, p.goal, p.only, p.few) { .Ok(now) => p.told.push(now), .Err(why) => if why != "" { p.no = why } }
+            }
+            s.hand.pending = .Some(p)
+            return
         }
+        p.stage = 1u64
+        p.at = 0u64
+        s.hand.pending = .Some(p)
+        return
     }
-    if told.len() > 1u64 || face > 0u64 && told.len() > 0u64 {
-        let went: Vec<u64> = []
-        for (id, to, keep) in s.play.room.world.drawn_up(s.play.land, s.play.room.world.me, told, goal, face) {
-            if s.play.order(.Together(id, to, keep)) is .Some(why) { no = why_not(why) } else { went.push(id) }
+    if p.stage == 1u64 {
+        // Handfuls that stand by others of their kind go with them as one company.
+        p.plan = []
+        if p.told.len() > 1u64 {
+            for (who, into) in s.play.room.world.mates(me, p.told.clone()) { p.plan.push((who, .Group(me, into), rules.Keep {})) }
         }
-        told = went
-        s.dirty = true
+        p.stage = 2u64
+        p.at = 0u64
+        s.hand.pending = .Some(p)
+        return
     }
-    s.hand.refusal = no
-    if told.len() == 0u64 { return }
-    s.hand.sent_n += 1u64
-    s.hand.chosen = told
-    s.hand.only = .None
-    s.pulse_target(goal)
+    if p.stage == 2u64 {
+        if p.at < p.plan.len() {
+            let (who, goal, _) = p.plan[p.at]
+            p.at += 1u64
+            if s.play.order(.Send(.Group(who), s.chosen_troops_of([who]), goal)) is .None { p.told = [id for id in p.told.clone() if id != who] }
+            s.hand.pending = .Some(p)
+            return
+        }
+        p.stage = 3u64
+        p.at = 0u64
+        p.plan = []
+        s.hand.pending = .Some(p)
+        return
+    }
+    if p.stage == 3u64 {
+        if p.told.len() > 1u64 || p.face > 0u64 && p.told.len() > 0u64 {
+            p.plan = s.play.room.world.drawn_up(s.play.land, me, p.told.clone(), p.goal, p.face)
+            s.dirty = true
+            p.stage = 4u64
+        } else {
+            // One company, told singly already: nothing more to look for or tell.
+            p.stage = 5u64
+        }
+        p.at = 0u64
+        s.hand.pending = .Some(p)
+        return
+    }
+    if p.stage == 4u64 {
+        // Tell them together, one in this message.
+        if p.at < p.plan.len() {
+            let entry = p.plan[p.at]
+            p.at += 1u64
+            if s.play.order(.Together(entry.0, entry.1, entry.2)) is .Some(why) { p.no = why_not(why) } else { p.went.push(entry.0) }
+            if p.at < p.plan.len() {
+                s.hand.pending = .Some(p)
+                return
+            }
+            p.told = p.went.clone()
+        }
+        p.stage = 5u64
+        s.hand.pending = .Some(p)
+        return
+    }
+    // Done: who went are the ones chosen, and why not, if nobody did.
+    s.hand.refusal = p.no.clone()
+    if p.told.len() > 0u64 {
+        s.hand.chosen = p.told.clone()
+        s.hand.only = .None
+    }
+}
+
+/// Tells one company, or the chosen kind or few in it, where to go. Gives the number of who goes, or why nobody does.
+priv fn App.tell_p(mut s: App, id: u64, goal: rules.Goal, only: Option<rules.Unit>, few: Option<rules.Troops>) -> Result<u64, str> {
+    let me = s.play.room.world.me
+    let .Some(i) = s.play.room.world.group_at(me, id) else { return .Err("") }
+    let all = s.play.room.world.towns[me].groups[i].troops
+    let troops = if few is .Some(f) { f } else if only is .Some(u) { rules.Troops {}.with(u, all.of(u)) } else { all }
+    if troops.total() == 0u64 { return .Err("") }
+    if few is .Some(_) { s.fall_out(id) }
+    if s.play.order(.Send(.Group(id), troops, goal)) is .Some(no) { return .Err(why_not(no)) }
+    s.dirty = true
+    .Ok(if troops == all { id } else { s.play.room.world.groups_made })
 }
 
 /// Tells one company, or the chosen kind in it, where to go. Gives the number of who goes, or why nobody does.
 priv fn App.tell(mut s: App, id: u64, goal: rules.Goal) -> Result<u64, str> {
-    let me = s.play.room.world.me
-    let .Some(i) = s.play.room.world.group_at(me, id) else { return .Err("") }
-    let all = s.play.room.world.towns[me].groups[i].troops
-    let some = s.few_now()
-    let troops = if some is .Some(few) { few } else if s.hand.only is .Some(u) { rules.Troops {}.with(u, all.of(u)) } else { all }
-    if troops.total() == 0u64 { return .Err("") }
-    if some is .Some(_) { s.fall_out(id) }
-    if s.play.order(.Send(.Group(id), troops, goal)) is .Some(no) { return .Err(why_not(no)) }
-    s.dirty = true
-    .Ok(if troops == all { id } else { s.play.room.world.groups_made })
+    let only = s.hand.only
+    let few = s.few_now()
+    s.tell_p(id, goal, only, few)
 }
 
 /// Hears the hand over the map: a frame, and a mouse with its right button. In the box that `camera` moves.
@@ -240,10 +342,10 @@ fn App.troops_hand(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, across: ui.Slid
             let (x, y) = life.point(camera, ev.rect, ev.x, ev.y)
             let hit = s.at(s.under_at(x, y, camera.turn.x, camera.scale.x))
             at = s.can_choose(hit)
-            let foe = s.attack_at(hit)
+            let foe = s.foe_at(hit, true)
             // A hand's tremble is no move.
             v.quiet_within(ui.Rect { x: ev.x - 2.5, y: ev.y - 2.5, w: 5.0, h: 5.0 })
-            if at != s.hand.over || foe != s.hand.foe || !s.mouse { v.answer(.Troops(.Over(at, foe))) }
+            if at != s.hand.over || !same_target_opt(foe.clone(), s.hand.foe.clone()) || !s.mouse { v.answer(.Troops(.Over(at, foe))) }
         } else if at != s.hand.over || s.hand.foe is .Some(_) || !s.mouse { v.answer(.Troops(.Over(at, .None))) }
     }
     if v.pan(if s.kept.settings.drags { .ShiftFrame } else { .Frame }, .Some(across), .Some(down)) is .Some(p) {

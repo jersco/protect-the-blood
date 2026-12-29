@@ -1,14 +1,63 @@
 /// What one of your companies may be sent against with a tap, what it is called, where it stands on the map, and the marks
-/// that say so before and after the tap.
+/// that say so before and after the tap: a hostile thing is pointed at by nearness to its men, not only by landing on
+/// their pictures, and it answers at once, before any way to it is looked for.
 namespace realm
 
-/// What a wall section of `town` at a tile is called: a gate, a palisade, a stone wall or a watchtower.
+/// What kind of hostile thing a target is.
+@derive(Copy, Eq)
+pub enum TargetKind { Company, WallMen, Wall, Building, TownHall, Horde }
+
+/// A hostile thing soldiers may be sent against: its goal, where it stands on the map, the plate over it, and the one
+/// short sentence at the foot saying what will happen.
+pub struct Target {
+    pub goal: rules.Goal,
+    pub kind: TargetKind,
+    /// The town it belongs to and, for a company, its number.
+    pub town: u64 = 0u64,
+    pub group: u64 = 0u64,
+    /// Its tile, for a piece of wall or a building.
+    pub tx: u64 = 0u64,
+    pub ty: u64 = 0u64,
+    /// What sort of wall piece it is, when it is one.
+    pub part: Option<rules.WallPart> = .None,
+    /// Where it stands on the map, how wide its mark is, and whether that mark is a lot.
+    pub x: f32,
+    pub y: f32,
+    pub lift: f32,
+    pub wide: f32,
+    pub lot: bool,
+    /// The small plate over it, and what will happen, in a few words.
+    pub plate: str,
+    pub words: str,
+}
+
+/// Whether two targets are the same thing, however they were come by.
+fn same_target(a: Target, b: Target) -> bool { a.goal == b.goal && a.kind == b.kind }
+
+fn same_target_opt(a: Option<Target>, b: Option<Target>) -> bool {
+    match a { .Some(x) => match b { .Some(y) => same_target(x.clone(), y.clone()), .None => false }, .None => b is .None }
+}
+
+/// A number for a target, so that its marks spring in when it changes.
+priv fn target_hash(t: Target) -> u64 {
+    let h = rules.mix(13u64, t.town, t.group + 3u64)
+    match t.goal {
+        .Group(a, b) => rules.mix(h, a, b + 11u64),
+        .Raze(a, x, y) => rules.mix(rules.mix(h, a, x + 1u64), y, 5u64),
+        .Town(a) => rules.mix(h, a, 7u64),
+        .Horde(a) => rules.mix(h, a, 17u64),
+        _ => h,
+    }
+}
+
+/// What a wall section of `town` at a tile is called: a gate, a tower, a palisade, a stone wall or a house.
 fn App.target_low(s: App, town: u64, x: u64, y: u64) -> str {
     let t = s.world().towns[town]
+    if t.tower_at(x, y) { return "watchtower" }
     if s.world().building_at(town, x, y) is .Some(k) { return kind_low(t.buildings[k].kind) }
     if t.piece_at(x, y) is .Some(k) {
         let p = t.pieces[k]
-        return match p.sort() { .Gate => "gate", .Stone => "stone wall", _ => "palisade" }
+        return match p.sort() { .Gate => "gate", .Stone => "stone wall", .Tower => "watchtower", .Wood => "palisade" }
     }
     if t.wall > 0u64 && t.steps(x, y) == t.ring() { return if t.gate(x, y) { "gate" } else if t.wall >= 2u64 { "stone wall" } else { "palisade" } }
     "wall"
@@ -25,21 +74,20 @@ fn App.wall_tile(s: App, at: Hit) -> Option<(u64, u64)> {
     .Some((tx, ty))
 }
 
-/// Whether a goal is something of another's to be attacked, and where it stands: its foot on the map, the ground's height
-/// there, how wide its mark is, and whether it is a lot or a ring.
-fn App.aim_on_goal(s: App, goal: rules.Goal) -> Option<(f32, f32, f32, f32, bool)> {
+/// Where a goal stands on the map, from what is already known: cheap, and never a search through all the men.
+fn App.target_anchor(s: App, goal: rules.Goal) -> Option<(f32, f32, f32, f32, bool)> {
     let w = s.world()
     let f = s.map.frame
     let ground = s.map.under.surface
     match goal {
         .Raze(t, x, y) => {
-            if w.building_at(t, x, y) is .Some(k) {
+            if w.building_at(t, x, y) is .Some(k) && w.wall_part_at(t, x, y) is .None {
                 let lot = w.towns[t].buildings[k].lot()
                 let (px, py) = show.lot_foot(f, lot)
                 return .Some((px, py, ground.lift_at(f, px, py), 62.0 * (lot.x1 - lot.x0 + 1u64).to_f32(), true))
             }
             let (px, py) = f.place(x.to_f32(), y.to_f32())
-            .Some((px, py, ground.lift_at(f, px, py), 46.0, false))
+            .Some((px, py, ground.lift_at(f, px, py), 58.0, false))
         }
         .Town(t) => {
             let lot = rules.Lot { x0: w.towns[t].tx, y0: w.towns[t].ty, x1: w.towns[t].tx, y1: w.towns[t].ty }
@@ -48,17 +96,16 @@ fn App.aim_on_goal(s: App, goal: rules.Goal) -> Option<(f32, f32, f32, f32, bool
             .Some((px, py, ground.lift_at(f, px, py), 62.0 * (lot.x1 - lot.x0 + 1u64).to_f32(), true))
         }
         .Group(t, id) => {
-            if t == w.me { return .None }
-            for i in 0..s.map.stands.len() {
+            for i in s.map.stays.grown..s.map.stands.len() {
                 if s.map.stands[i] is .Company(ot, oid) && ot == t && oid == id {
                     let one = s.map.world.sprites[s.map.ground + i]
-                    return .Some((one.x, one.y, one.lift, 46.0, false))
+                    if one.ahead < show.ALOFT { return .Some((one.x, one.y, one.lift, 46.0, false)) }
                 }
             }
-            for m in s.map.files_at(s.beat).men {
-                if m.town == t && m.group == id && (m.x != 0.0 || m.y != 0.0) { return .Some((m.x, m.y, m.lift, 46.0, false)) }
-            }
-            .None
+            let .Some(i) = w.group_at(t, id) else { return .None }
+            let g = w.towns[t].groups[i]
+            let (px, py) = f.place(g.tx.to_f32(), g.ty.to_f32())
+            .Some((px, py, ground.lift_at(f, px, py), 46.0, false))
         }
         .Horde(id) => {
             for h in w.hordes {
@@ -72,34 +119,463 @@ fn App.aim_on_goal(s: App, goal: rules.Goal) -> Option<(f32, f32, f32, f32, bool
     }
 }
 
-/// What the hand is over while soldiers are chosen and it can be attacked: where it stands, and that it is a fight.
-fn App.attack_at(s: App, at: Hit) -> Option<Aim> {
-    if s.hand.chosen.len() == 0u64 { return .None }
-    let .Some(goal) = s.goal_at(at) else { return .None }
-    if goal is .Tile(_, _) || goal is .Home || goal is .Shrine(_) || goal is .Wall(_, _) { return .None }
-    if goal is .Group(t, _) && t == s.world().me { return .None }
-    let .Some((x, y, lift, wide, lot)) = s.aim_on_goal(goal) else { return .None }
-    .Some(Aim { x, y, lift, wide, lot, kind: .Fight })
+/// The soldiers of company `id` that would actually be told, given what of them is chosen.
+priv fn App.told_troops(s: App, id: u64) -> rules.Troops {
+    let me = s.world().me
+    let all = if s.world().group_at(me, id) is .Some(i) { s.world().towns[me].groups[i].troops } else { rules.Troops {} }
+    if s.few_now() is .Some(few) { return few }
+    if s.hand.only is .Some(u) { return rules.Troops {}.with(u, all.of(u)) }
+    all
 }
 
-/// A red ring pulses once where soldiers were just sent against something.
-fn App.pulse_target(mut s: App, goal: rules.Goal) {
+/// All the soldiers that would be told where to go, as they are chosen now.
+priv fn App.chosen_told(s: App) -> rules.Troops {
+    if s.few_now() is .Some(few) { return few }
+    let all = s.chosen_troops_of(s.hand.chosen.clone())
+    if s.hand.only is .Some(u) { return rules.Troops {}.with(u, all.of(u)) }
+    all
+}
+
+/// Whether the first of those chosen can get to `goal` at all; looked for only when a target is pointed at.
+priv fn App.way_there(s: App, goal: rules.Goal) -> bool {
+    if s.hand.chosen.len() == 0u64 { return true }
+    let id = s.hand.chosen[0u64]
+    let troops = s.told_troops(id)
+    if troops.total() == 0u64 { return true }
+    s.world().journey(s.play.land, s.world().me, .Group(id), troops, goal) is .Some(_)
+}
+
+/// The most soldiers of a kind in `t`, with that kind.
+priv fn most_kind(t: rules.Troops) -> (rules.Unit, u64) {
+    let (best, most): (rules.Unit, u64) = (.Spearman, 0u64)
+    for u in rules.soldiery() { let c = t.of(u); if c > most { most = c; best = u } }
+    (best, most)
+}
+
+/// "Stone wall" with a capital first letter, for a plate.
+priv fn capped(s: str) -> str {
+    if s.len() == 0u64 { return s.clone() }
+    "${s[0u64..1u64].upper()}${s[1u64..s.len()]}"
+}
+
+/// Whether men of `town` stand up on, or climb to, the wall section at (`tx`, `ty`) or one beside it.
+priv fn defends_section(s: App, town: u64, tx: u64, ty: u64) -> bool {
+    for g in s.world().towns[town].groups {
+        if g.is_up() {
+            if g.goal is .Wall(gx, gy) && rules.steps_apart(gx, gy, tx, ty) <= 1u64 { return true }
+        }
+        if g.climb is .Some(c) && (c.x, c.y) == (tx, ty) { return true }
+    }
+    false
+}
+
+/// The hostile thing `goal` is, with its plate and its sentence; none when it is nothing to attack. With `check`,
+/// whether a way there leads is looked for, which costs a search: a tap that only sends does not wait for it.
+pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> {
+    let w = s.world()
+    let me = w.me
+    let (kind, town, group, tx, ty, part): (TargetKind, u64, u64, u64, u64, Option<rules.WallPart>) = match goal {
+        .Group(t, id) => {
+            if t == me { return .None }
+            let .Some(i) = w.group_at(t, id) else { return .None }
+            let _ = i
+            (.Company, t, id, 0u64, 0u64, .None)
+        }
+        .Horde(_) => (.Horde, 0u64, 0u64, 0u64, 0u64, .None),
+        .Town(t) => {
+            if t == me { return .None }
+            (.TownHall, t, 0u64, 0u64, 0u64, .None)
+        }
+        .Raze(t, x, y) => {
+            if t == me { return .None }
+            if w.wall_part_at(t, x, y) is .Some(p) { (.Wall, t, 0u64, x, y, .Some(p)) }
+            else if w.building_at(t, x, y) is .Some(_) { (.Building, t, 0u64, x, y, .None) }
+            else { return .None }
+        }
+        _ => return .None,
+    }
+    let kind = if kind is .Company {
+        let .Some(i) = w.group_at(town, group) else { return .None }
+        if w.towns[town].groups[i].is_up() { TargetKind.WallMen } else { kind }
+    } else { kind }
+    let .Some((x, y, lift, wide, lot)) = s.target_anchor(goal) else { return .None }
+    // The plate over it.
+    let plate = ""
+    match kind {
+        .Company | .WallMen => {
+            let .Some(i) = w.group_at(town, group) else { return .None }
+            let tr = w.towns[town].groups[i].troops
+            let total = tr.total()
+            let (u, most) = most_kind(tr)
+            if kind is .WallMen && tr.bows() > 0u64 && tr.bows() * 2u64 >= total {
+                plate = "${tr.bows()} ${if tr.crossbowmen > tr.archers { units_low(.Crossbowman, tr.bows()) } else { units_low(.Archer, tr.bows()) }} on the wall"
+            } else if most == total && total > 0u64 {
+                plate = if kind is .WallMen { "$total ${units_low(u, total)} on the wall" } else { "$total ${units_low(u, total)}" }
+            } else if kind is .WallMen {
+                plate = "$total soldiers on the wall"
+            } else {
+                plate = "$total soldiers"
+            }
+        }
+        .Wall => {
+            let pct = w.wall_health_at(town, tx, ty) ?? 100u64
+            plate = "${capped(s.target_low(town, tx, ty))}, $pct% whole"
+        }
+        .Building => {
+            if w.building_at(town, tx, ty) is .Some(k) { plate = kind_name(w.towns[town].buildings[k].kind) }
+        }
+        .TownHall => {
+            plate = w.towns[town].name.clone()
+        }
+        .Horde => {
+            if goal is .Horde(id) {
+                for h in w.hordes { if h.id == id { plate = horde_words(h.beast, h.many) } }
+            }
+        }
+    }
+    if plate == "" { return .None }
+    // What will happen, in one short sentence; and why not, when there is no way.
+    let told = s.chosen_told()
+    let bows = told.bows()
+    let breakers = told.spearmen + told.pikemen + told.swordsmen + told.knights + told.riders + told.laddermen
+    let words = ""
+    if check && !s.way_there(goal) {
+        words = match kind {
+            .Wall => "No way to this ${s.target_low(town, tx, ty)}.",
+            .WallMen => "No way up to them from here.",
+            _ => "No way there for your soldiers.",
+        }
+    } else {
+        match kind {
+            .Company => {
+                words = if bows > 0u64 && breakers > 0u64 { "Your archers shoot first, then the others close in." }
+                    else if bows > 0u64 { "Your archers shoot from afar." }
+                    else { "Your soldiers go for these men." }
+            }
+            .WallMen => {
+                words = if bows > 0u64 { "Your archers shoot at the men on the wall first." } else { "Your men cannot reach them on the wall." }
+            }
+            .Wall => {
+                let low = s.target_low(town, tx, ty)
+                if defends_section(s, town, tx, ty) {
+                    words = if bows > 0u64 { "Your archers shoot at the men on the wall first, then the others break this $low." }
+                        else { "Men on the wall shoot down while yours break this $low." }
+                } else if breakers == 0u64 && told.engines() == 0u64 && told.kings + told.blades == 0u64 {
+                    words = "Arrows do not break the $low down."
+                } else if bows > 0u64 && breakers > 0u64 {
+                    words = "Your archers cover the others while they break this $low."
+                } else {
+                    words = "Your men break this $low down."
+                    if part is .Some(.Stone) && told.rams == 0u64 && told.laddermen == 0u64 { words = "$words Swords take long on stone. A ram or ladders would help." }
+                    if part is .Some(.Tower) && told.rams == 0u64 { words = "$words A ram would help." }
+                }
+            }
+            .Building => {
+                words = if bows > 0u64 && breakers == 0u64 { "Your archers shoot at it from afar." }
+                    else { "Your soldiers tear down ${s.target_words(town, tx, ty)}." }
+            }
+            .TownHall => {
+                words = "Your soldiers attack ${w.towns[town].name}."
+            }
+            .Horde => {
+                words = "Your soldiers go for them."
+                if goal is .Horde(id) {
+                    for h in w.hordes { if h.id == id { words = "Your soldiers go for ${beast_low(h.beast)}." } }
+                }
+            }
+        }
+    }
+    .Some(Target { goal, kind, town, group, tx, ty, part, x, y, lift, wide, lot, plate, words })
+}
+
+/// How far a tap at `tap` is from the body at (`mxx`, `myy`) with that lift, in the map's points.
+priv fn body_off(tap: life.Tap, r: life.Round, mxx: f32, myy: f32, lift: f32) -> f32 {
+    let (dx, sy) = r.on(mxx - tap.x, myy - tap.y)
+    off_body(dx, sy - lift, scene.HEIGHT)
+}
+
+/// The nearest foe a tap is on, its distance, and how far the nearest of one's own is: men as they are drawn now,
+/// marching, fighting or up on a wall, never mind a tree or a house before them. A finger reaches 24 points of the
+/// screen, a mouse 12; nearest wins.
+priv fn App.nearest_men(s: App, tap: life.Tap, mouse: bool) -> (Option<rules.Goal>, f32, f32) {
+    let reach = reach_of(tap, if mouse { 12.0 } else { 24.0 })
+    let r = life.Round.of(tap.turn)
+    let me = s.world().me
+    let (goal, foe_off, own_off): (Option<rules.Goal>, f32, f32) = (.None, reach, reach)
+    for m in s.files_now(s.beat).men {
+        if m.x == 0.0 && m.y == 0.0 { continue }
+        let off = body_off(tap, r, m.x, m.y, m.lift)
+        if m.town == me {
+            if off < own_off { own_off = off }
+            continue
+        }
+        if s.world().ranger_of_key(m.town, m.group) is .Some(_) { continue }
+        if off < foe_off { foe_off = off; goal = .Some(.Group(m.town, m.group)) }
+    }
+    let last: (f32, f32) = (-1.0, -1.0)
+    for i in s.map.stays.grown..s.map.stands.len() {
+        let .Company(t, id) = s.map.stands[i] else { continue }
+        let p = s.map.world.sprites[s.map.ground + i]
+        if p.ahead >= show.ALOFT || p.flat || (p.x, p.y) == last { continue }
+        last = (p.x, p.y)
+        let off = body_off(tap, r, p.x, p.y, p.lift)
+        if t == me {
+            if off < own_off { own_off = off }
+        } else if off < foe_off {
+            foe_off = off
+            goal = .Some(.Group(t, id))
+        }
+    }
+    // What came by night is drawn beast by beast, not in the files.
+    let now = s.world().now.to_f32()
+    let f = s.map.frame
+    for h in s.world().hordes {
+        if !s.horde_seen(h) { continue }
+        for i in 0..h.many {
+            let (htx, hty) = s.horde_man(h, i, now)
+            let (hx, hy) = f.place(htx, hty)
+            let off = body_off(tap, r, hx, hy, s.map.under.surface.lift_at(f, hx, hy))
+            if off < foe_off { foe_off = off; goal = .Some(.Horde(h.id)) }
+        }
+    }
+    (goal, foe_off, own_off)
+}
+
+/// The goal of the foe nearest a tap, when within a finger's or a mouse's reach of any of its men.
+pub fn App.foe_goal_at(s: App, tap: life.Tap, mouse: bool) -> Option<rules.Goal> {
+    let (goal, off, _) = s.nearest_men(tap, mouse)
+    if goal is .Some(_) && off < reach_of(tap, if mouse { 12.0 } else { 24.0 }) { goal } else { .None }
+}
+
+/// As `foe_goal_at`, but a tap nearer one of one's own men than any foe means them, not the foe.
+pub fn App.foe_first_at(s: App, tap: life.Tap, mouse: bool) -> Option<rules.Goal> {
+    let (goal, foe_off, own_off) = s.nearest_men(tap, mouse)
+    if goal is .Some(_) && foe_off <= own_off { goal } else { .None }
+}
+
+/// The hostile thing whose men a tap fell on, without looking for a way there: for a tap that sends at once.
+fn App.foe_men_at(s: App, tap: life.Tap, mouse: bool) -> Option<Target> {
+    let .Some(goal) = s.foe_first_at(tap, mouse) else { return .None }
+    s.make_target(goal, false)
+}
+
+/// What the hand is over that can be attacked while soldiers are chosen: a foe's men first, wherever they are drawn,
+/// then a piece of their wall, a gate, a tower or a building hit as a picture. Whether a way leads there is looked
+/// for only when the thing pointed at changes.
+fn App.foe_at(s: App, at: Hit, mouse: bool) -> Option<Target> {
+    if s.hand.chosen.len() == 0u64 { return .None }
+    let goal = match s.foe_goal_at(at.tap, mouse) {
+        .Some(g) => g,
+        .None => {
+            let .Some(g) = s.goal_at(at) else { return .None }
+            match g {
+                .Group(_, _) | .Horde(_) | .Town(_) | .Raze(_, _, _) => g,
+                _ => return .None,
+            }
+        }
+    }
+    // The same thing pointed at again keeps its sentence: no way to it is looked for twice.
+    if s.hand.foe is .Some(cur) && cur.goal == goal { return .Some(cur.clone()) }
+    s.make_target(goal, true)
+}
+
+/// A tap or click on a foe, with soldiers chosen, flares at once: the thing sent at is marked before any order is
+/// given, so that the picture answers in the same frame the hand did.
+fn App.mark_sent(mut s: App, goal: rules.Goal) {
+    s.hand.sent_n += 1u64
     if goal is .Home || goal is .Tile(_, _) || goal is .Shrine(_) || goal is .Wall(_, _) { return }
     if goal is .Group(t, _) && t == s.world().me { return }
-    let .Some((x, y, lift, wide, _)) = s.aim_on_goal(goal) else { return }
-    s.hand.strike = .Some((x, y, lift, wide))
-    s.hand.strike_n += 1u64
+    if s.make_target(goal, false) is .Some(t) { s.hand.sent = .Some(t) }
 }
 
-/// The sword sign over what the mouse is over while soldiers are chosen and it can be attacked.
-fn App.foe_sign(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+/// The middle of a company as drawn now, and how high its highest stand.
+priv fn company_centre(men: show.Files, town: u64, group: u64) -> Option<(f32, f32, f32)> {
+    let (x, y, lift, n): (f32, f32, f32, u64) = (0.0, 0.0, 0.0, 0u64)
+    for m in men.men {
+        if m.town != town || m.group != group || (m.x == 0.0 && m.y == 0.0) { continue }
+        x += m.x
+        y += m.y
+        if m.lift > lift { lift = m.lift }
+        n += 1u64
+    }
+    if n == 0u64 { return .None }
+    .Some((x / n.to_f32(), y / n.to_f32(), lift))
+}
+
+/// Where a target stands now, and how high over its foot the plate goes.
+priv fn App.target_centre(s: App, t: Target, men: show.Files) -> Option<(f32, f32, f32, f32)> {
+    let f = s.map.frame
+    match t.kind {
+        .Company | .WallMen => {
+            if company_centre(men, t.town, t.group) is .Some((x, y, lift)) { return .Some((x, y, lift, lift + scene.HEIGHT + 16.0)) }
+            .Some((t.x, t.y, t.lift, t.lift + scene.HEIGHT + 16.0))
+        }
+        .Wall => {
+            let (x, y) = f.place(t.tx.to_f32(), t.ty.to_f32())
+            let ground = s.map.under.surface.lift_at(f, x, y)
+            .Some((x, y, ground, ground + s.wall_crest(t.town, t.tx, t.ty) + 18.0))
+        }
+        .Building => {
+            let high = 62.0f32
+            if s.world().building_at(t.town, t.tx, t.ty) is .Some(k) { high = high_of(s.world().towns[t.town].buildings[k]) }
+            .Some((t.x, t.y, t.lift, t.lift + high + 14.0))
+        }
+        .TownHall | .Horde => .Some((t.x, t.y, t.lift, t.lift + 80.0)),
+    }
+}
+
+/// How high over the ground the crest of the wall at a tile is, in points of the map.
+priv fn App.wall_crest(s: App, town: u64, tx: u64, ty: u64) -> f32 {
+    let t = s.world().towns[town]
+    if t.watched(tx, ty) { return show.deck_of(1u64) }
+    if t.stone_walk(tx, ty) { 36.0 } else { 15.0 }
+}
+
+/// A section of wall glowing along its foot and its crest, in `tint`.
+priv fn App.wall_marks(s: App, town: u64, tx: u64, ty: u64, tint: ui.Color, came: Option<f64>, mut out: life.World) {
+    let f = s.map.frame
+    let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+    let ground = s.map.under.surface.lift_at(f, x, y)
+    out.sprites.push(life.mark(.Band, MARK_PX, x, y, ground, 58.0, tint, came))
+    out.sprites.push(life.mark(.Band, MARK_PX, x, y, ground + s.wall_crest(town, tx, ty), 52.0, tint, came))
+    out.sprites.push(life.mark(.Foot, MARK_PX, x, y, ground, 30.0, tint, came))
+}
+
+/// One hostile thing outlined in red: every man of it, a section of wall along crest and foot, or a building's edge.
+priv fn App.draw_target(s: App, t: Target, men: show.Files, alpha: f32, came: Option<f64>, mut out: life.World) {
+    let tint = ui.Color { a: alpha, ..FOE_MARK }
+    match t.kind {
+        .Company | .WallMen => {
+            for m in men.men {
+                if m.town != t.town || m.group != t.group || (m.x == 0.0 && m.y == 0.0) { continue }
+                out.sprites.push(life.mark(.Veiled, MARK_PX, m.x, m.y, m.lift, show.VEIL_TALL, tint, came))
+            }
+            // Those standing about their hall are drawn as standing sprites, not in the files.
+            if company_centre(men.clone(), t.town, t.group) is .None {
+                let last: (f32, f32) = (-1.0, -1.0)
+                for i in s.map.stays.grown..s.map.stands.len() {
+                    if !(s.map.stands[i] is .Company(ot, oid) && ot == t.town && oid == t.group) { continue }
+                    let p = s.map.world.sprites[s.map.ground + i]
+                    if p.ahead >= show.ALOFT || (p.x, p.y) == last { continue }
+                    last = (p.x, p.y)
+                    out.sprites.push(life.mark(.Veiled, MARK_PX, p.x, p.y, p.lift, show.VEIL_TALL, tint, came))
+                }
+            }
+            if t.kind is .WallMen {
+                let faint = ui.Color { a: alpha * 0.5, ..FOE_MARK }
+                if s.world().group_at(t.town, t.group) is .Some(i) {
+                    if s.world().towns[t.town].groups[i].goal is .Wall(wx, wy) { s.wall_marks(t.town, wx, wy, faint, came, mut out) }
+                }
+            }
+        }
+        .Wall => {
+            s.wall_marks(t.town, t.tx, t.ty, tint, came, mut out)
+        }
+        .Building | .TownHall => {
+            out.sprites.push(life.mark(.Lot, MARK_PX, t.x, t.y, t.lift, t.wide, tint, came))
+            out.sprites.push(life.mark(.Band, MARK_PX, t.x, t.y, t.lift, t.wide * 0.92, ui.Color { a: alpha * 0.8, ..FOE_MARK }, came))
+        }
+        .Horde => {
+            if t.goal is .Horde(id) {
+                let f = s.map.frame
+                let now = s.world().now.to_f32()
+                for h in s.world().hordes {
+                    if h.id != id { continue }
+                    for i in 0..h.many {
+                        let (htx, hty) = s.horde_man(h, i, now)
+                        let (hx, hy) = f.place(htx, hty)
+                        out.sprites.push(life.mark(.Ring, MARK_PX, hx, hy, s.map.under.surface.lift_at(f, hx, hy), 44.0, tint, came))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Soft red dots along the ground from each company chosen to where they were just sent, fading within a second.
+priv fn App.sent_lines(s: App, t: Target, men: show.Files, alpha: f32, mut out: life.World) {
+    let .Some((tx, ty, _, _)) = s.target_centre(t.clone(), men.clone()) else { return }
+    let f = s.map.frame
+    let me = s.world().me
+    for id in s.hand.chosen.clone() {
+        let (cx, cy) = match company_centre(men.clone(), me, id) {
+            .Some((x, y, _)) => (x, y),
+            .None => {
+                let .Some(i) = s.world().group_at(me, id) else { continue }
+                let g = s.world().towns[me].groups[i]
+                f.place(g.tx.to_f32(), g.ty.to_f32())
+            }
+        }
+        let (dx, dy) = (tx - cx, ty - cy)
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        let steps = std.num.clamp<u64>((far / 16.0).to_u64(), 2u64, 30u64)
+        for k in 1u64..steps {
+            let at = k.to_f32() / steps.to_f32()
+            let (x, y) = (cx + dx * at, cy + dy * at)
+            out.sprites.push(life.mark(.Foot, MARK_PX, x, y, s.map.under.surface.lift_at(f, x, y), 17.0, ui.Color { a: alpha, ..FOE_MARK }))
+        }
+    }
+}
+
+/// The hostile marks over the map: the thing pointed at in full red, the last thing sent at flaring with its lines,
+/// and what those chosen are already out against faintly, outline only, for as long as the order stands.
+fn App.target_marks(s: App, mut out: life.World, mut v: ui.View<Msg>) {
+    let foe = s.hand.foe.clone()
+    let sent = s.hand.sent.clone()
+    // What those chosen are out against, each once.
+    let goals: Vec<rules.Goal> = []
+    if s.hand.chosen.len() > 0u64 {
+        let me = s.world().me
+        for id in s.hand.chosen.clone() {
+            let .Some(i) = s.world().group_at(me, id) else { continue }
+            match s.world().towns[me].groups[i].goal {
+                .Group(t, _) => if t != me && !goals.contains(s.world().towns[me].groups[i].goal) { goals.push(s.world().towns[me].groups[i].goal) },
+                .Raze(t, _, _) => if t != me && !goals.contains(s.world().towns[me].groups[i].goal) { goals.push(s.world().towns[me].groups[i].goal) },
+                .Town(t) => if t != me && !goals.contains(s.world().towns[me].groups[i].goal) { goals.push(s.world().towns[me].groups[i].goal) },
+                .Horde(_) => if !goals.contains(s.world().towns[me].groups[i].goal) { goals.push(s.world().towns[me].groups[i].goal) },
+                _ => {}
+            }
+        }
+    }
+    if foe is .None && sent is .None && goals.len() == 0u64 { return }
+    let men = s.files_now(s.beat)
+    // The last thing sent at, flaring out over a second.
+    let struck = since(mut v, "sent", s.hand.sent_n)
+    if sent is .Some(t) && struck >= 0.0 {
+        let age = (v.now() % 3600.0).to_f32() - struck
+        if age >= 0.0 && age < 1.0 {
+            s.draw_target(t.clone(), men.clone(), 0.95, came_at(struck), mut out)
+            s.sent_lines(t.clone(), men.clone(), (1.0 - age) * 0.85, mut out)
+        }
+    }
+    // What they are out against stays marked, faintly.
+    for goal in goals.clone() {
+        if foe is .Some(f) && f.goal == goal { continue }
+        if sent is .Some(t) && t.goal == goal { continue }
+        if s.make_target(goal, false) is .Some(t) { s.draw_target(t, men.clone(), 0.45, .None, mut out) }
+    }
+    // What is being pointed at, in full.
+    if s.hand.chosen.len() > 0u64 {
+        match foe.clone() {
+            .Some(t) => {
+                let came = since(mut v, "foe", target_hash(t.clone()))
+                s.draw_target(t, men, 0.95, came_at(came), mut out)
+            }
+            .None => {}
+        }
+    }
+}
+
+/// The small plate over the hostile thing pointed at, with what it is: how many of them, or how much of it stands.
+fn App.target_plate(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
     if s.hand.chosen.len() == 0u64 || s.hand.foe is .None { return }
-    let .Some(a) = s.hand.foe else { return }
-    let high = if a.lot { 86.0 } else { 42.0 }
-    v.col("foe_sign", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
-        v.pin(camera, a.x, a.y * life.DEEP, (a.lift + high) * life.STANDS, 0.5, 0.5)
-        v.stack("plate", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DEEP, 0.84)), border_w: 1.5, border: .Some(FOE_MARK), radius: 16.0, pad: ui.Insets.zero() }) }) { mut v =>
-            icon(mut v, "picture", "sword", 22.0)
+    let .Some(t) = s.hand.foe.clone() else { return }
+    let men = s.files_now(s.beat)
+    let .Some((x, y, _, top)) = s.target_centre(t.clone(), men) else { return }
+    v.col("target_plate", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
+        v.pin(camera, x, y * life.DEEP, top * life.STANDS, 0.5, 1.0)
+        v.row("plate", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, justify: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DEEP, 0.90)), border_w: 1.5, border: .Some(FOE_MARK), radius: 5.0 }) }) { mut v =>
+            v.text("words", t.plate.clone(), v.style(ui.Style { font: e.font_in(vein.family("Grenze Gotisch"), .Subheadline), color: .Some(ink(BONE)) }))
         }
     }
 }

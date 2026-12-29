@@ -267,7 +267,7 @@ priv fn far2(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
 
 /// How far bows shoot, in tiles: from the ground as the rules count for standing companies, from a wall
 /// farther, as they count for those up there.
-fn bow_range_of(f: Fighter) -> f32 { if f.is.lift > 8.0 { 9.0 } else { 6.0 } }
+fn bow_range_of(f: Fighter) -> f32 { if f.is.lift > 8.0 || f.arms != .Crossbow { 9.0 } else { 7.5 } }
 /// Whether `k` is within `i`'s full range, by the square count of the tiles, a third farther from high ground.
 fn Field.bow_in_range(s: Field, i: u64, k: u64) -> bool {
     let (me, it) = (s.all[i], s.all[k])
@@ -298,9 +298,24 @@ fn Field.bow_clear(s: Field, i: u64, k: u64) -> bool {
     }
     true
 }
+/// How far its men are from their places on the whole, once that is more than a step.
+priv fn Field.strayed(s: Field, men: Vec<u64>) -> Option<(f32, f32)> {
+    let (x, y, n) = (0.0f32, 0.0f32, 0.0f32)
+    for i in men {
+        if s.all[i].down || s.all[i].is.lift > 8.0 { continue }
+        let (px, py) = s.slot_pos(i)
+        x += s.bodies[i].x - px; y += s.bodies[i].y - py; n += 1.0
+    }
+    if n == 0.0 { return .None }
+    x /= n
+    y /= n
+    if x * x + y * y > 1.0 { .Some((x, y)) } else { .None }
+}
+/// So near, in tiles, a foe makes those run again who ran once and stopped.
+priv const CORNERED: f32 = 4.0
 /// Whether somebody's company is broken.
 fn Field.foe_broken(s: Field, k: u64) -> bool {
-    if s.company_for(s.all[k]) is .Some(ci) { return s.companies[ci].drill == .Broken }
+    if s.company_for(s.all[k]) is .Some(ci) { return s.companies[ci].runs() }
     false
 }
 
@@ -378,7 +393,13 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
                 if !any_foe || s.all[idx].slot_back < fb { fb = s.all[idx].slot_back; any_foe = true }
             }
             let (frontx, fronty) = (f.ax - f.dx * fb, f.ay - f.dy * fb)
-            meet = .Some(if flank == 0u64 { (frontx + f.dx * CONTACT, fronty + f.dy * CONTACT, 0.0 - f.dx, 0.0 - f.dy) }
+            // Bows by themselves do not go up to them: they stand off as far as they reach, and stay where they are
+            // when the foe comes nearer than that.
+            let bows = for idx in all_members[ci] { if !s.all[idx].shoots() { break false } } else { true }
+            let (off_x, off_y) = unit_of(c.ax - frontx, c.ay - fronty)
+            let off = std.num.min<f32>(far2(c.ax, c.ay, frontx, fronty), bow_range_of(s.all[all_members[ci][0u64]]) - 1.2)
+            meet = .Some(if bows { (frontx + off_x * off, fronty + off_y * off, 0.0 - off_x, 0.0 - off_y) }
+                else if flank == 0u64 { (frontx + f.dx * CONTACT, fronty + f.dy * CONTACT, 0.0 - f.dx, 0.0 - f.dy) }
                 else if flank == 1u64 || flank == 2u64 { (frontx + frx * fside * (f.halfw + CONTACT) + f.dx * f.depth * 0.5, fronty + fry * fside * (f.halfw + CONTACT) + f.dy * f.depth * 0.5, 0.0 - frx * fside, 0.0 - fry * fside) }
                 else {
                     let sign: f32 = if flank % 2u64 == 1u64 { 1.0 } else { -1.0 }
@@ -395,8 +416,9 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
         let auto = foe_near && near_home && c.stance != .Stand && !(c.bidding is .Fight { .. } | .Storm { .. })
         let way_open = if s.around(c.fight) is .Some(b) && meet is .Some((mx, my, _, _)) { s.blocks[b].1.clear(c.ax, c.ay, mx, my, 0.3) } else { true }
         // A broken foe is not cut down for sport, unless this company was told to chase.
-        let foe_broken = foe_co is .Some(fci) && s.companies[fci].drill == .Broken && c.stance != .Chase
-        let wants_fight = (c.bidding is .Fight { .. } || c.bidding is .Storm { .. } || auto && way_open) && meet is .Some(_) && !foe_broken
+        let foe_broken = foe_co is .Some(fci) && s.companies[fci].runs() && c.stance != .Chase
+        let spent = c.broke_at > c.order_at
+        let wants_fight = (c.bidding is .Fight { .. } || c.bidding is .Storm { .. } || auto && way_open) && meet is .Some(_) && !foe_broken && !spent
         // Where the anchor goes, and which way it faces there.
         let base: (f32, f32, f32, f32) = match c.bidding {
             .Hold { x, y, dx, dy } => (x, y, dx, dy)
@@ -408,13 +430,14 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
             }
             .Raze { tx, ty } => { let (ux, uy) = unit_of(c.ax - tx.to_f32(), c.ay - ty.to_f32()); (tx.to_f32() + ux * 0.9, ty.to_f32() + uy * 0.9, 0.0 - ux, 0.0 - uy) }
         }
-        let (desx, desy, desfx, desfy) = if foe_broken { (c.ax, c.ay, c.dx, c.dy) } else { base }
-        let (desx, desy) = if auto && meet is .Some((mx, my, _, _)) { (mx, my) } else { (desx, desy) }
+        let (desx, desy, desfx, desfy) = if foe_broken || spent { (c.ax, c.ay, c.dx, c.dy) } else { base }
+        let (desx, desy) = if auto && !spent && meet is .Some((mx, my, _, _)) { (mx, my) } else { (desx, desy) }
         let at_meet = meet is .Some((mx, my, _, _)) && far2(c.ax, c.ay, mx, my) < 0.5
         // What it is at, from what it has just been through.
         let drill = c.drill
-        if c.started >= 6u64 && alive * 3u64 < c.started && foe_near && (drill == .Melee || drill == .Advance || drill == .Ready) {
+        if c.started >= 6u64 && alive * 3u64 < c.started && foe_near && (c.broke_at < 0.0 || foe_d < CORNERED) && (drill == .Melee || drill == .Advance || drill == .Ready) {
             s.set_drill(ci, .Broken, clock)
+            s.companies[ci].broke_at = clock
         } else if drill == .Broken {
             if !foe_near { s.set_drill(ci, .Reform, clock) }
         } else if foe_broken && (drill == .Melee || drill == .Advance || drill == .Ready) {
@@ -482,7 +505,8 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
             // Pushed back a step at a time: for every man fallen in melee the meeting place is that
             // much behind the foe's front, and the line gives ground there, ranks dressed.
             let (gox, goy) = if drill == .Melee && c.give > 0.0 && bidding_against(c.bidding) is .Some(_) && meet is .Some((mx, my, mfx, mfy)) { (mx - mfx * c.give, my - mfy * c.give) } else { (desx, desy) }
-            (gox, goy, gofx, gofy, pacek)
+            // Where the fight has drifted off, the place of the company goes after its men, and its banner with it.
+            if drill == .Melee && s.strayed(all_members[ci]) is .Some((ex, ey)) { (c.ax + ex, c.ay + ey, gofx, gofy, 1.1f32) } else { (gox, goy, gofx, gofy, pacek) }
         }
         let step = c.pace * pacek * secs
         let d = far2(c.ax, c.ay, gox, goy)
@@ -552,7 +576,7 @@ fn Field.nearer_to(s: Field, k: u64, i: u64, far: f32) -> u64 {
 }
 /// How much room there is at one of the other side: one man, more where one man is not enough.
 priv fn room_at_foe(o: Fighter) -> u64 {
-    if o.is.who is .Beast(.Troll) { 6u64 } else if o.is.who is .Beast(_) | .Soldier(.King | .Assassin | .Rider | .Knight) { 3u64 } else { 1u64 }
+    if o.is.who is .Beast(.Troll) || o.heroic() { 6u64 } else if o.is.who is .Beast(_) | .Soldier(.King | .Assassin | .Rider | .Knight) { 3u64 } else { 1u64 }
 }
 
 /// A soldier of a company looks about: whom he is sent against first, then whoever is at blows with his own,
@@ -718,6 +742,8 @@ fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
     }
     if !me.closes() {
         if foe is .Some(k) && far < (if me.shoots() { 1.4f32 } else { 2.0 }) && me.is.lift <= 8.0 && !busy {
+            // Whoever is caught has a knife.
+            if me.shoots() && far < 0.80 && clock >= me.next { s.turns_to(i, .At(.Push), clock); s.all[i].next = clock + 1.6; return (0.0, 0.0) }
             // Back from whoever is upon them, slower than he comes: they are caught, unless somebody stands before them.
             let (dx, dy) = unit_of(x - s.bodies[k].x, y - s.bodies[k].y)
             return s.bound(i, x + dx * 1.2, y + dy * 1.2, 0.0, me.pace() * 0.6)
@@ -744,36 +770,6 @@ fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
     }
     let .Some(k) = foe else { return s.bound(i, sx, sy, 0.0, me.pace() * (if c.drill == .Reform || c.drill == .March { 1.1 } else { 1.0 })) }
     if s.foe_broken(k) && c.stance != .Chase { return s.bound(i, sx, sy, 0.0, me.pace()) }
-    // Riders do not stop in the press: at the gallop they strike as they pass (the landed Charge
-    // carries them on, `blows.blood`), ride on through, and wheel to come again; held up at the
-    // edge they stand in line at their place until the press lets them out.
-    if me.rides() {
-        if clock < me.passes {
-            let (ox, oy) = (me.off_x - x, me.off_y - y)
-            let left = std.f32.sqrt(ox * ox + oy * oy)
-            if left < 0.7 || (me.goes() < 0.9 && me.stuck > 0.5) { s.all[i].passes = 0.0; s.all[i].stuck = 0.0; s.all[i].thinks = 0.0 }
-            else { s.all[i].stuck = if me.goes() < 0.9 { me.stuck + 0.016 } else { 0.0 }; return s.bound(i, me.off_x, me.off_y, 0.0, me.pace()) }
-        }
-        let (dx, dy) = unit_of(s.bodies[k].x - x, s.bodies[k].y - y)
-        let ahead = std.f32.cos(me.way) * dx + std.f32.sin(me.way) * dy
-        // Pressing on a foe he cannot get through: wheel out round them rather than push for long.
-        if far < 3.0 { s.all[i].stuck = if me.goes() < 0.9 { me.stuck + 0.016 } else { 0.0 } } else { s.all[i].stuck = 0.0 }
-        if !busy && me.stuck > 1.5 { s.all[i].stuck = 0.0; s.rides_on(i, clock); let p = me.pace(); return (std.f32.cos(me.way) * p, std.f32.sin(me.way) * p) }
-        if !busy && clock >= me.next && far < me.reach() + 0.8 && me.goes() > 1.2 && ahead > 0.45 {
-            // Strike at the gallop, then check into the foe as the blow lands: a landed Charge
-            // carries him on through below, a miss or a set spear holds him at the edge.
-            s.strikes(i, clock)
-        }
-        if far < me.reach() + 0.15 && s.all[k].closes() {
-            // Held at the edge: keep the horse moving round the foe from the saddle, and if the
-            // press will not let him move for a second and a half, wheel out and form up again.
-            s.all[i].stuck = if me.goes() < 0.9 { me.stuck + 0.016 } else { 0.0 }
-            if !busy && me.stuck > 1.5 { s.all[i].stuck = 0.0; s.rides_on(i, clock); let p = me.pace(); return (std.f32.cos(me.way) * p, std.f32.sin(me.way) * p) }
-            let a = me.way + me.round * 0.6
-            let p2 = me.pace() * 0.5
-            return (std.f32.cos(a) * p2, std.f32.sin(a) * p2)
-        }
-    }
     let reach = me.reach() + s.bodies[k].wide - 0.215
     if busy {
         let (_, lands) = me.blow_secs()

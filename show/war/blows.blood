@@ -19,8 +19,11 @@ fn max_hp_of(e: Enters) -> f32 {
 /// blows.blood (`Unit.blow`, `Beast.blow`), armour and prey included and height applied by the caller
 /// for shots; a bow in any hand shoots as a bow does; a villager's fork is the mob's own number.
 fn Field.harm_points(s: Field, by: u64, k: u64, edge: Bite) -> f32 {
-    let plain = s.plain_points(by, k, edge)
+    let plain = s.plain_points(by, k, edge) * s.all[k].is.guard.to_f32() / 100.0
     let .Some(a) = s.has(by) else { return plain }
+    // What the forge, their rank and their rage make of it.
+    plain = plain * s.all[a].is.keen.to_f32() / 100.0
+    if edge != .Arrow && edge != .Bolt && edge != .Fire && !s.all[a].shoots() && !s.all[a].casts() { plain = plain * s.all[a].weighs }
     // A blood oath strikes a quarter harder, as in the rules' own rounds.
     if s.all[a].is.who is .Soldier(_) && (for b in s.blood { if b.town == s.all[a].is.town && b.sworn { break true } } else { false }) { plain * 1.25 } else { plain }
 }
@@ -43,6 +46,7 @@ priv fn Field.plain_points(s: Field, by: u64, k: u64, edge: Bite) -> f32 {
         // Against a beast or a villager there is no kind in the table to reckon prey by: what `u`
         // does to a ladderman is its plain blow, which no kind preys on.
         (.Soldier(u), _) => realm.rules.Unit.blow(u, realm.rules.Unit.Ladderman).to_f32()
+        (.Beast(b), .Soldier(v)) => b.blow_on(v).to_f32()
         (.Beast(b), _) => b.blow().to_f32()
         _ => deals_of(at).to_f32() * 3.0
     }
@@ -68,7 +72,7 @@ fn Field.feat_for(s: Field, by: u64, k: u64, edge: Bite, spot: HitSpot) -> Optio
     let feat: Option<realm.rules.Feat> = .None
     // A rider at the gallop onto a man on foot who has not set a point against him, once a charge:
     // while he rides on from the strike he earns no second Charge until he has wheeled and come again.
-    if at.rides() && at.goes() > 1.4 && s.at >= at.passes && !(it.is.who is .Beast(_)) && !it.rides() && !braced_against(s, k, a) { feat = feat_pick(feat, realm.rules.Feat.Charge) }
+    if at.rides() && (at.goes() > 1.4 || at.charges) && s.at >= at.passes && !(it.is.who is .Beast(_)) && !it.rides() && !braced_against(s, k, a) { feat = feat_pick(feat, realm.rules.Feat.Charge) }
     // By hand from behind.
     if edge != .Arrow && edge != .Bolt && edge != .Fire {
         let (dx, dy) = unit_of(s.bodies[k].x - s.bodies[a].x, s.bodies[k].y - s.bodies[a].y)
@@ -177,19 +181,23 @@ fn Field.hit_place(mut s: Field, k: u64, by: u64, edge: Bite) -> (HitSpot, f32) 
 fn Fighter.blow_secs(f: Fighter) -> (f32, f32) {
     match f.does {
         .At(m) => (m.secs(), m.lands())
-        .Strikes => match f.is.who { .Beast(.Troll) => if f.great { (2.9, 1.55) } else { (1.7, 0.72) }, .Beast(.Wolf) => (0.95, 0.40), .Beast(_) => (1.25, 0.52), .Soldier(.Crossbowman) => (4.2, 2.8), .Soldier(.Knight) => (1.7, 0.84), _ => (1.9, 1.0) }
+        .Strikes => match f.is.who { .Beast(.Troll) => if f.great { (2.9, 1.55) } else { (1.7, 0.72) }, .Beast(.Wolf) => (0.95, 0.40), .Beast(_) => (1.25, 0.52), .Soldier(.Crossbowman) => (4.2, 2.8), .Soldier(.Knight) => (1.7, 0.84), .Soldier(.King) => (1.35, 0.55), .Soldier(.Assassin) => (1.05, 0.40), _ => (1.9, 1.0) }
         _ => (0.0, 0.0)
     }
 }
+/// Seconds from the beginning of a rider's blow until it lands.
+fn Fighter.lands_in(f: Fighter) -> f32 { Fighter { does: .Strikes, ..f }.blow_secs().1 }
 priv fn Fighter.edge(f: Fighter) -> Bite {
     match f.is.who {
         .Beast(.Wolf) => .Teeth, .Beast(.Troll) => .Weight, .Beast(_) => .Blade
-        _ => match f.does { .At(.Bash | .Kick) => .Weight, .At(.Cut | .Back | .Chop | .Over) => .Blade, .At(_) => .Point, _ => if f.is.who == .Soldier(.Knight) { .Blade } else { .Point } }
+        _ => match f.does { .At(.Bash | .Kick) => .Weight, .At(.Cut | .Back | .Chop | .Over) => .Blade, .At(_) => .Point, _ => if f.is.who is .Soldier(.Knight | .King | .Assassin) { .Blade } else { .Point } }
     }
 }
 
 /// How much of a swing of drilled foot is over when the next flows out of it: long after it has landed.
 const FLOWS: f32 = 0.74
+/// How much faster a fight hand to hand goes than the rules reckon it, for everybody alike.
+const HARDER: f32 = 2.0
 
 /// A blow begins, a shot or a spell.
 fn Field.strikes(mut s: Field, i: u64, clock: f64) {
@@ -200,7 +208,8 @@ fn Field.strikes(mut s: Field, i: u64, clock: f64) {
         s.all[i].great = s.greatly(i, NOW_AND_THEN)
         if s.all[i].great { s.sounds(.Troll, s.bodies[i].x, s.bodies[i].y); s.gore.dusts(s.bodies[i].x, s.bodies[i].y, 14.0, clock) }
     }
-    if me.is.who is .Beast(_) || me.rides() || me.casts() || me.arms == .Crossbow { s.turns_to(i, .Strikes, clock) }
+    if me.heroic() { s.all[i].heavies += 1u64 }
+    if me.shaped() || me.rides() || me.casts() || me.arms == .Crossbow { s.turns_to(i, .Strikes, clock) }
     else {
         let n = s.throws()
         let blow = me.arms.blow(n)
@@ -222,9 +231,12 @@ fn Field.strikes(mut s: Field, i: u64, clock: f64) {
         }
         // Drilled foot strike again out of the end of the last swing: every blow is seen to land and follow through, and a
         // line at sword's length still dies at a pace that can be followed. Everybody else keeps the rules' time.
-        let drilled_foot = s.my_company(i) is .Some(_) && me.is.who is .Soldier(_) && me.closes() && !me.rides()
+        let drilled_foot = s.my_company(i) is .Some(_) && me.is.who is .Soldier(_) && me.closes() && !me.rides() && !me.heroic()
         let span = if drilled_foot { long * FLOWS } else { std.num.max<f32>(total, long + 0.25) }
         s.all[i].next = clock + span.to_f64()
+        // Who strikes oftener than the rules say does so much less with each blow, and who strikes seldom so much more:
+        // a pike, a sword, a club and a bite each keep their own worth, whatever is seen of them.
+        s.all[i].weighs = HARDER * span / std.num.max<f32>(total, 0.1)
         return
     }
     let rest = if me.shoots() { 1.1 } else if me.casts() { 0.9 } else if me.is.who == .Villager { 1.2 } else { 0.6 }
@@ -294,17 +306,30 @@ fn Field.lands_on(mut s: Field, i: u64, clock: f64) {
     }
     // Whoever never learned it swings wide as often as not — in an old report, where the rules have said who falls.
     if !decides && me.is.who == .Villager && s.all[k].doomed == 0.0 && ((clock.to_u64() + me.is.key) % 5u64) < 2u64 { s.gore.dusts(s.bodies[i].x + ax * 0.6, s.bodies[i].y + ay * 0.6, 5.0, clock); return }
-    let heavy = me.is.who is .Beast(.Wolf) || me.rides() || me.does is .At(.Bash | .Chop | .Kick | .Over)
+    let heavy = me.is.who is .Beast(.Wolf) || me.rides() || me.heroic() || me.does is .At(.Bash | .Chop | .Kick | .Over)
     // Some of those who are ridden down go to the ground, and so do some whom something heavy takes; few of them are thrown.
-    let charges = me.rides() && me.goes() > 1.3
+    let charges = me.rides() && (me.goes() > 1.3 || me.charges)
+    if me.charges { s.all[i].charges = false }
     let great = (charges || heavy && me.arms == .Sword) && s.greatly(i, SELDOM)
     let topples = if decides { charges } else if charges { great || me.heavies % 5u64 < 3u64 } else if me.does is .At(.Kick) { me.heavies % 3u64 == 0u64 } else if me.does is .At(.Bash | .Chop | .Over) { me.heavies % 6u64 == 0u64 } else { false }
     s.is_struck_by(k, me.is.key, ax, ay, me.edge(), heavy, clock, great)
     s.shocks(i, heavy, clock)
     if s.has(me.foe) is .Some(n) { s.shocks(n, heavy, clock) }
     if topples { if s.has(me.foe) is .Some(n) { s.topples(n, ax, ay, if great && charges { 5.5 } else { 2.2 }, .None, clock) } }
+    if me.is.who == .Soldier(.King) { s.cleaves(i, k, ax, ay, clock) }
     // Something of it comes back on whoever struck.
     s.all[i].blood = std.num.min<f32>(me.blood + 0.02, BLOODIED)
+}
+/// A king's sword goes on through whoever else stands before him: each of them has the whole of the blow.
+priv fn Field.cleaves(mut s: Field, i: u64, first: u64, ax: f32, ay: f32, clock: f64) {
+    let me = s.all[i]
+    let done = s.all[first].is.key
+    let near: Vec<u64> = [s.all[k].is.key for k in s.nearby(s.bodies[i].x, s.bodies[i].y, 1.4) if s.all[k].is.fight == me.is.fight && s.all[k].is.side != me.is.side && s.all[k].is.key != done && s.all[k].is.key != 0u64 && !s.all[k].down && s.all[k].over == 0.0 && s.off(i, k) < me.reach() + 0.30]
+    for key in near {
+        let .Some(k) = s.has(key) else { continue }
+        let (dx, dy) = unit_of(s.bodies[k].x - s.bodies[i].x, s.bodies[k].y - s.bodies[i].y)
+        if dx * ax + dy * ay > 0.35 { s.is_struck_by(k, me.is.key, dx, dy, .Blade, true, clock) }
+    }
 }
 /// So much blood is on whoever still stands, at most: whose colours they wear is seen to the end.
 priv const BLOODIED: f32 = 0.26
@@ -439,7 +464,7 @@ fn Field.is_struck_by(mut s: Field, k: u64, by: u64, ax: f32, ay: f32, edge: Bit
     // The blade is met: a man standing ready with sword, spear, halberd or pike raises it to the blow,
     // steel flashes and rings, and he strikes back the sooner — though the blow still takes its toll.
     let busy0 = it.does is .At(_) | .Strikes
-    if !(it.is.who is .Beast(_)) && !it.rides() && !it.casts() && !it.shoots() && !busy0 && (it.arms == .Sword || it.arms == .Spear || it.arms == .Halberd || it.arms == .Pike) && edge != .Arrow && edge != .Bolt && edge != .Fire {
+    if !it.shaped() && !it.rides() && !it.casts() && !it.shoots() && !busy0 && (it.arms == .Sword || it.arms == .Spear || it.arms == .Halberd || it.arms == .Pike) && edge != .Arrow && edge != .Bolt && edge != .Fire {
         s.gore.sparks(x - ax * 0.2, y - ay * 0.2, gy, ax, ay)
         s.sounds(if it.arms == .Sword || it.arms == .Spear { .Shield } else { .Clash }, x, y)
         s.strikes_light(x, y, clock)
@@ -493,7 +518,7 @@ fn Field.is_struck_by(mut s: Field, k: u64, by: u64, ax: f32, ay: f32, edge: Bit
         s.falls(k, ax, ay, hard, edge, clock, great)
         return
     }
-    let foot = !(it.is.who is .Beast(_)) && !it.rides() && !it.casts() && !it.shoots() && !it.is.bones
+    let foot = !it.shaped() && !it.rides() && !it.casts() && !it.shoots() && !it.is.bones
     // Struck while striking, they strike back: a blow that lands does not cancel the swing it interrupts.
     if foot && !(it.does is .At(_) | .Strikes) {
         s.turns_to(k, .At(if heavy { .Jolt } else { .Hit }), clock)
@@ -538,7 +563,7 @@ fn Field.is_struck_ruled(mut s: Field, k: u64, ax: f32, ay: f32, edge: Bite, hea
     if it.is.led { s.gore.sparks(x - ax * 0.2, y - ay * 0.2, high, ax, ay); s.sounds(.Clash, x, y); s.strikes_light(x, y, clock); return }
     // In the middle of a blow of their own nobody wards one off.
     let open = it.does is .At(.Cut | .Back | .Thrust | .Bash | .Jab | .Stab | .Push | .Chop | .Kick | .Over | .Shoot) || it.does is .Strikes
-    if it.is.who is .Beast(_) || it.rides() || it.casts() || it.shoots() {
+    if it.shaped() || it.rides() || it.casts() || it.shoots() {
         s.sounds_cut(k, edge, heavy); s.wounds(k, high, ax, ay, dry, clock, heavy)
         s.shoves(k, ax, ay, if it.is.who == .Beast(.Troll) { 0.0 } else if it.rides() { 0.12 } else { 0.7 })
         return
@@ -586,10 +611,11 @@ fn Field.falls(mut s: Field, k: u64, dx: f32, dy: f32, hard: f32, edge: Bite, cl
     let (x, y) = (s.bodies[k].x, s.bodies[k].y)
     if me.rides() { s.sounds(.Neigh, x, y) }
     let body = life.Body { vx: s.all[k].gx + dx * hard * 0.30, vy: s.all[k].gy + dy * hard * 0.30, ..s.bodies[k] }
-    if me.is.who is .Beast(b) {
-        let up = if burst is .Some(_) && b != .Troll { 0.5 * hard } else { 0.0f32 }
+    if me.shaped() {
+        let troll = me.is.who == .Beast(.Troll)
+        let up = if burst is .Some(_) && !troll { 0.5 * hard } else { 0.0f32 }
         s.fallen.push(Corpse { who: Fighter { hale: 0.0, hurt: clock, act: realm.scene.DIES, phase: 0.0, was_act: me.act, was_phase: me.phase, acted: clock, ..me }, doll: .None, body, gone: 0u32, at: clock, rises: up })
-        if b == .Troll { for _ in 0..4u64 { s.gore.dusts(x, y, 16.0, clock) } }
+        if troll { for _ in 0..4u64 { s.gore.dusts(x, y, 16.0, clock) } }
         s.takes_out(k)
         return
     }
@@ -682,7 +708,7 @@ fn Field.topples(mut s: Field, k: u64, dx: f32, dy: f32, hard: f32, burst: Optio
     // From a wall only those who came up it are thrown and live.
     if me.is.led || me.over > 0.0 || me.is.lift > 0.0 && me.up == .Ground { return }
     let (dx, dy, hard) = s.off_the_wall(k, dx, dy, hard, true)
-    if me.is.who is .Beast(_) || me.rides() { s.shoves(k, dx, dy, if me.is.who is .Beast(.Troll) || me.rides() { 0.2 } else { hard * 0.4 }); return }
+    if me.shaped() || me.rides() { s.shoves(k, dx, dy, if me.is.who is .Beast(.Troll) || me.rides() { 0.2 } else { hard * 0.4 }); return }
     s.lies_as(k, s.thrown(k, dx, dy, hard, burst, clock), clock)
 }
 /// From now on physics has the body of somebody who lives, until they get up.

@@ -1,0 +1,450 @@
+/// The guard of every town, player and computer alike: companies with nothing to do go for whoever is inside the
+/// wall, strikes it or a gate, climbs it, burns what lies outside it or hurts its people. Foes inside are met at
+/// once; at a standing wall bowmen go up and foot gathers behind the struck place, and sallies out only against
+/// engines, small bands and burners it should beat. An order of a ruler who looks on always comes first, and what
+/// he put at a post is taken only for a foe within WATCHFUL. Those who went by themselves keep their foe until it
+/// is beaten, gone or out of the town's reach, and afterwards go back to where they stood.
+namespace realm.rules
+
+/// How long the companies furthest from the alarm wait before they start, in seconds of the world.
+priv const LAST_UP: u64 = 2u64
+
+/// Something at a town with hostile intent: a horde by its number, or a company by its town and number. `wx` and
+/// `wy` are the piece of wall it is at, when it is at or outside one.
+@derive(Copy)
+priv struct Threat { kind: u64, id: u64, town: u64, x: u64, y: u64, force: u64, inside: bool, at_wall: bool, outside: bool, engaged: bool, wx: u64, wy: u64 }
+
+/// A company that could be sent, and what it is good for at a wall.
+@derive(Copy)
+priv struct Candidate { id: u64, x: u64, y: u64, force: u64, shooters: bool, posted: bool }
+
+priv fn mix_in(h: u64, v: u64) -> u64 { h.wrapping_mul(1099511628211u64).wrapping_add(v.wrapping_add(1u64)) }
+
+priv fn Threat.goal(t: Threat) -> Goal { if t.kind == 0u64 { .Horde(t.id) } else { .Group(t.town, t.id) } }
+priv fn Threat.rank(t: Threat) -> u64 { if t.inside { 0u64 } else if t.at_wall { 1u64 } else { 2u64 } }
+
+/// Whether they are mostly bows and sorcery, and so belong up on a wall rather than behind it.
+priv fn Troops.for_wall(t: Troops) -> bool { let shoot = t.bows() + t.sorcerers(); shoot > 0u64 && shoot * 2u64 >= t.total() }
+
+/// Who is defending if the ruler looks on: a company that went for a foe by itself, still out on that errand.
+pub fn World.on_their_own(w: World, town: u64, id: u64) -> bool {
+    let .Some(i) = w.group_at(town, id) else { return false }
+    let g = w.towns[town].groups[i]
+    if !g.auto || g.post is .None { return false }
+    match g.goal { .Horde(_) | .Wall(_, _) | .Tile(_, _) => true, .Group(o, _) => o != town, _ => false }
+}
+
+/// The piece of `town`'s wall nearest to a tile: a drawn piece that stands, or the part of the bought wall there.
+priv fn World.wall_near(w: World, town: u64, x: u64, y: u64) -> (u64, u64) {
+    let t = w.towns[town]
+    let (bx, by) = (t.tx, t.ty)
+    let least = 0xFFFFFFFFu64
+    for p in t.pieces {
+        if !p.stands() { continue }
+        let off = far_sq(p.tx, p.ty, x, y)
+        if off < least { least = off; bx = p.tx; by = p.ty }
+    }
+    if least != 0xFFFFFFFFu64 { return (bx, by) }
+    if t.wall == 0u64 { return (bx, by) }
+    let r = t.ring()
+    let (dx, dy) = (x.to_i64() - t.tx.to_i64(), y.to_i64() - t.ty.to_i64())
+    let (adx, ady) = (if dx < 0i64 { 0i64 - dx } else { dx }, if dy < 0i64 { 0i64 - dy } else { dy })
+    let side_x = adx >= ady
+    let primary_x = if side_x { (if dx >= 0i64 { t.tx + r } else { t.tx.saturating_sub(r) }) } else { (t.tx.to_i64() + std.num.clamp<i64>(dx, 0i64 - r.to_i64(), r.to_i64())).to_u64() }
+    let primary_y = if side_x { (t.ty.to_i64() + std.num.clamp<i64>(dy, 0i64 - r.to_i64(), r.to_i64())).to_u64() } else { (if dy >= 0i64 { t.ty + r } else { t.ty.saturating_sub(r) }) }
+    bx = primary_x
+    by = primary_y
+    least = far_sq(bx, by, x, y)
+    for off in 0..17u64 {
+        let k = off.to_i64() - 8i64
+        let (cx, cy) = if side_x { (bx, (by.to_i64() + k).to_u64()) } else { ((bx.to_i64() + k).to_u64(), by) }
+        if w.wall_part_at(town, cx, cy) is .Some(_) {
+            let far = far_sq(cx, cy, x, y)
+            if far < least { least = far; bx = cx; by = cy }
+        }
+    }
+    (bx, by)
+}
+
+/// The tile behind a piece of wall, where foot waits for a breach: as close behind it as one can stand.
+priv fn World.behind_wall(w: World, land: Land, town: u64, wx: u64, wy: u64) -> (u64, u64) {
+    if w.foot_of(land, town, wx, wy) is .Some(at) { return at }
+    let t = w.towns[town]
+    for dist in 1u64..5u64 {
+        let toward_x = if wx > t.tx { wx.saturating_sub(dist) } else if wx < t.tx { wx + dist } else { wx }
+        let toward_y = if wy > t.ty { wy.saturating_sub(dist) } else if wy < t.ty { wy + dist } else { wy }
+        if w.standable(land, toward_x, toward_y) { return (toward_x, toward_y) }
+        if w.standable(land, toward_x, wy) { return (toward_x, wy) }
+        if w.standable(land, wx, toward_y) { return (wx, toward_y) }
+    }
+    (t.tx, t.ty)
+}
+
+/// Whoever is at `town` to be dealt with, soonest first: inside the wall, at a standing wall, then outside it.
+priv fn World.guard_threats(w: World, land: Land, town: u64) -> Vec<Threat> {
+    let t = w.towns[town]
+    let (tx, ty) = (t.tx, t.ty)
+    let ring = t.ring()
+    let area = t.reach() + OUTLYING
+    let walled = t.guarded() > 0u64
+    let closed = walled && !t.gapped()
+    let inside_lim = if walled { ring } else { t.reach() }
+    let out: Vec<Threat> = []
+    for h in w.hordes {
+        if h.town != town || h.mood != .Comes || h.many == 0u64 { continue }
+        let d = steps_apart(tx, ty, h.tx, h.ty)
+        if d > area + 2u64 { continue }
+        let inside = d <= inside_lim || (!walled && d <= area)
+        let at_wall = false
+        let (wx, wy) = (h.tx, h.ty)
+        if closed && !inside && d <= ring + 2u64 {
+            if h.climbs() || h.fighting > 0u64 { at_wall = true }
+            else if h.way.len() > 0u64 {
+                let tile = h.way[h.way.len() - 1u64]
+                if w.wall_part_at(town, tile % land.size, tile / land.size) is .Some(_) { at_wall = true }
+            }
+        }
+        let outside = !inside && !at_wall && h.fighting > 0u64 && d <= area
+        if !inside && !at_wall && !outside { continue }
+        if at_wall || outside { let near = w.wall_near(town, h.tx, h.ty); wx = near.0; wy = near.1 }
+        let counted = h.many * h.life() / 50u64
+        let force = if counted < h.many { h.many } else { counted }
+        let ins = inside
+        let atw = at_wall
+        // What is on the wall itself is fought from behind and above it, not run at through it.
+        if ins && w.wall_part_at(town, h.tx, h.ty) is .Some(_) { ins = false; atw = true; wx = h.tx; wy = h.ty }
+        out.push(Threat { kind: 0u64, id: h.id, town, x: h.tx, y: h.ty, force, inside: ins, at_wall: atw, outside, engaged: false, wx, wy })
+    }
+    for o in 0..w.towns.len() {
+        if o == town || w.pact(o, town) { continue }
+        let war = w.at_war(o, town)
+        for g in w.towns[o].groups {
+            if g.beaten || g.troops.total() == 0u64 { continue }
+            let d = steps_apart(tx, ty, g.tx, g.ty)
+            if d > area + 2u64 { continue }
+            let intent_town = g.goal.against() == .Some(town)
+            let intent_group = if g.goal is .Group(t2, _) { t2 == town } else { false }
+            let engaged = g.battle != 0u64 && w.battle_at(g.battle) is .Some(bk) && (w.battles[bk].attacker == town || w.battles[bk].defender == town)
+            if !intent_town && !intent_group && !engaged && !war { continue }
+            let inside = (d <= inside_lim || (!walled && d <= area)) && (intent_town || intent_group || engaged || war)
+            let at_wall = false
+            let outside = false
+            let (wx, wy) = (g.tx, g.ty)
+            match g.goal {
+                .Raze(t2, rx, ry) => if t2 == town {
+                    if w.wall_part_at(town, rx, ry) is .Some(_) { wx = rx; wy = ry; if g.hacks > 0u64 { at_wall = true } }
+                    else if g.hacks > 0u64 && steps_apart(tx, ty, rx, ry) > ring { outside = true }
+                }
+                _ => {}
+            }
+            if walled && !inside && intent_town && d <= ring + 2u64 { at_wall = true }
+            if walled && intent_town && g.troops.engines() > 0u64 && d <= ring + 3u64 { at_wall = true }
+            if !inside && !at_wall && !outside { continue }
+            if (at_wall || outside) && (wx, wy) == (g.tx, g.ty) { let near = w.wall_near(town, g.tx, g.ty); wx = near.0; wy = near.1 }
+            out.push(Threat { kind: 1u64, id: g.id, town: o, x: g.tx, y: g.ty, force: g.troops.force(), inside, at_wall, outside, engaged, wx, wy })
+        }
+    }
+    out.sort_by({ a, b =>
+        if a.rank() < b.rank() { std.Ordering.Less }
+        else if a.rank() > b.rank() { std.Ordering.Greater }
+        else if steps_apart(tx, ty, a.x, a.y) < steps_apart(tx, ty, b.x, b.y) { std.Ordering.Less }
+        else if steps_apart(tx, ty, a.x, a.y) > steps_apart(tx, ty, b.x, b.y) { std.Ordering.Greater }
+        else if a.kind < b.kind || (a.kind == b.kind && a.town < b.town) || (a.kind == b.kind && a.town == b.town && a.id < b.id) { std.Ordering.Less }
+        else if a.kind == b.kind && a.town == b.town && a.id == b.id { std.Ordering.Equal }
+        else { std.Ordering.Greater } })
+    out
+}
+
+/// Whether a company of the town has nothing to do and stands where the guard may take it.
+priv fn World.can_guard(w: World, town: u64, g: Group) -> bool {
+    if g.battle != 0u64 || g.beaten || g.held || g.troops.total() == 0u64 || g.troops.kings > 0u64 || g.troops.blades > 0u64 { return false }
+    if g.troops.engines() > 0u64 && g.troops.engines() == g.troops.total() { return false }
+    let t = w.towns[town]
+    if !(t.steps(g.tx, g.ty) <= t.reach() + OUTLYING || g.goal is .Wall(_, _)) { return false }
+    // On an errand of the ruler's it stays; coming home it may be turned to.
+    if g.way.len() > 0u64 { return g.goal == .Home }
+    match g.goal { .Home => true, .Tile(_, _) => true, .Wall(_, _) => true, _ => false }
+}
+
+/// Whether a company that went by itself is out for this threat.
+priv fn Group.serves(g: Group, th: Threat) -> bool {
+    match g.goal {
+        .Horde(id) => th.kind == 0u64 && th.id == id
+        .Group(o, id) => th.kind == 1u64 && th.town == o && th.id == id
+        .Wall(x, y) => (th.at_wall || th.outside) && steps_apart(x, y, th.wx, th.wy) <= 3u64
+        .Tile(x, y) => (th.at_wall || th.outside) && steps_apart(x, y, th.wx, th.wy) <= 3u64
+        _ => false
+    }
+}
+
+/// Whether a company that went by itself still has its foe: beaten, gone, or farther than FOLLOWS beyond the town's land ends it.
+priv fn World.auto_valid(w: World, town: u64, g: Group, threats: Vec<Threat>) -> bool {
+    if g.beaten { return false }
+    let bound = w.towns[town].reach() + OUTLYING + FOLLOWS
+    match g.goal {
+        .Horde(id) => w.horde_at(id) is .Some(k) && w.hordes[k].mood == .Comes && w.towns[town].steps(w.hordes[k].tx, w.hordes[k].ty) <= bound
+        .Group(o, id) => w.group_at(o, id) is .Some(j) && !w.towns[o].groups[j].beaten && w.towns[town].steps(w.towns[o].groups[j].tx, w.towns[o].groups[j].ty) <= bound
+        .Wall(_, _) | .Tile(_, _) => { let ok = false; for th in threats { if g.serves(th) { ok = true } }; ok }
+        _ => false
+    }
+}
+
+/// Sends a company for a foe by itself, keeping where it stood in its post; `delay` is the moment to hear the alarm.
+priv fn World.guard_go(mut w: World, land: Land, town: u64, id: u64, goal: Goal, delay: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[i].post is .None { w.towns[town].groups[i].post = .Some(w.towns[town].groups[i].goal) }
+    w.towns[town].groups[i].goal = goal
+    w.towns[town].groups[i].auto = true
+    w.towns[town].groups[i].goes_at = if delay > 0u64 { w.now + delay } else { 0u64 }
+    if delay > 0u64 {
+        w.towns[town].groups[i].way = []
+        w.towns[town].groups[i].next = 0u64
+        w.towns[town].groups[i].since = w.now
+        return
+    }
+    w.aim(land, town, id)
+    let .Some(j) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[j].way.len() == 0u64 && w.towns[town].groups[j].battle == 0u64 { w.meet(town, id) }
+}
+
+/// The moment a company that heard the alarm starts: it sets out for the foe it was given.
+fn World.guard_starts(mut w: World, land: Land, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[i].goes_at == 0u64 || w.towns[town].groups[i].goes_at > w.now { return }
+    w.towns[town].groups[i].goes_at = 0u64
+    if w.towns[town].groups[i].battle != 0u64 || !w.towns[town].groups[i].auto { return }
+    w.aim(land, town, id)
+    let .Some(j) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[j].way.len() == 0u64 && w.towns[town].groups[j].battle == 0u64 { w.meet(town, id) }
+}
+
+/// Sends a company back to where it stood before it went for a foe by itself.
+priv fn World.send_back(mut w: World, land: Land, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    let .Some(post) = w.towns[town].groups[i].post else { return }
+    w.towns[town].groups[i].post = .None
+    w.towns[town].groups[i].auto = false
+    w.towns[town].groups[i].goal = post
+    w.towns[town].groups[i].goes_at = 0u64
+    w.aim(land, town, id)
+    w.settle_in(town, id)
+}
+
+/// Whether `troops` of `town` should win against this threat, as `World.would_fare` tells it; kept until it changes.
+priv fn World.sally_wins(mut w: World, town: u64, th: Threat, troops: Troops) -> bool {
+    if troops.total() == 0u64 || w.under_truce(town) { return false }
+    let key = 0u64
+    key = mix_in(key, th.kind)
+    key = mix_in(key, th.id)
+    key = mix_in(key, th.town)
+    key = mix_in(key, th.force)
+    for u in soldiery() { key = mix_in(key, troops.of(u)) }
+    if th.kind == 1u64 && w.group_at(th.town, th.id) is .Some(j) { for u in soldiery() { key = mix_in(key, w.towns[th.town].groups[j].troops.of(u)) } }
+    if key == w.towns[town].guard_key { return w.towns[town].guard_wins }
+    let wins = w.would_fare(town, troops, th.goal()) == .Some(.Wins)
+    w.towns[town].guard_key = key
+    w.towns[town].guard_wins = wins
+    wins
+}
+
+/// Those that could be sent, nearest to a tile first.
+priv fn guard_nearest(pool: Vec<Candidate>, x: u64, y: u64) -> Vec<Candidate> {
+    let out = pool.clone()
+    out.sort_by({ a, b => if far_sq(a.x, a.y, x, y) < far_sq(b.x, b.y, x, y) { std.Ordering.Less } else if far_sq(a.x, a.y, x, y) > far_sq(b.x, b.y, x, y) { std.Ordering.Greater } else { a.id.cmp(b.id) } })
+    out
+}
+
+/// Looks a town's guard to what is at it now. Reckoned only when the threats or those who could meet them have
+/// changed, so that however often the world is advanced the same companies go the same way.
+fn World.guard_town(mut w: World, land: Land, town: u64) {
+    let threats = w.guard_threats(land, town)
+    let any_auto = false
+    let h = 14695981039346656037u64
+    for th in threats {
+        h = mix_in(h, th.kind)
+        h = mix_in(h, th.id)
+        h = mix_in(h, th.town)
+        h = mix_in(h, th.x)
+        h = mix_in(h, th.y)
+        h = mix_in(h, th.force)
+        h = mix_in(h, if th.inside { 1u64 } else { 0u64 })
+        h = mix_in(h, if th.at_wall { 1u64 } else { 0u64 })
+        h = mix_in(h, if th.outside { 1u64 } else { 0u64 })
+        h = mix_in(h, th.wx)
+        h = mix_in(h, th.wy)
+    }
+    for g in w.towns[town].groups {
+        if g.auto { any_auto = true }
+        h = mix_in(h, g.id)
+        h = mix_in(h, g.tx)
+        h = mix_in(h, g.ty)
+        h = mix_in(h, g.troops.force())
+        h = mix_in(h, g.troops.total())
+        h = mix_in(h, if g.auto { 1u64 } else { 0u64 })
+        h = mix_in(h, if g.posted { 1u64 } else { 0u64 })
+        h = mix_in(h, if g.held { 1u64 } else { 0u64 })
+        h = mix_in(h, if g.beaten { 1u64 } else { 0u64 })
+        h = mix_in(h, if g.battle != 0u64 { 1u64 } else { 0u64 })
+        h = mix_in(h, if g.way.len() > 0u64 { 1u64 } else { 0u64 })
+        h = mix_in(h, if g.goes_at > 0u64 { 1u64 } else { 0u64 })
+        let code = match g.goal {
+            .Home => 0u64
+            .Tile(x, y) => { h = mix_in(h, x); h = mix_in(h, y); 1u64 }
+            .Town(t2) => { h = mix_in(h, t2); 2u64 }
+            .Shrine(k) => { h = mix_in(h, k); 3u64 }
+            .Group(o, id) => { h = mix_in(h, o); h = mix_in(h, id); 4u64 }
+            .Horde(id) => { h = mix_in(h, id); 5u64 }
+            .Raze(t2, x, y) => { h = mix_in(h, t2); h = mix_in(h, x); h = mix_in(h, y); 6u64 }
+            .Wall(x, y) => { h = mix_in(h, x); h = mix_in(h, y); 7u64 }
+        }
+        h = mix_in(h, code)
+    }
+    let want = if threats.len() == 0u64 && !any_auto { 0u64 } else { h }
+    if want == w.towns[town].guard_sig { return }
+    w.towns[town].guard_sig = want
+    if threats.len() == 0u64 {
+        for i in 0..w.towns[town].groups.len() { w.towns[town].groups[i].held = false }
+    }
+    // Those who went by themselves keep their foe until it is beaten, gone or out of reach; a new command from
+    // elsewhere (a goal no guard gives) simply stands.
+    let autos: Vec<u64> = [g.id for g in w.towns[town].groups if g.auto]
+    for id in autos {
+        let .Some(i) = w.group_at(town, id) else { continue }
+        if w.towns[town].groups[i].battle != 0u64 { continue }
+        let g = w.towns[town].groups[i].clone()
+        let taken = match g.goal {
+            .Town(_) | .Raze(_, _, _) | .Shrine(_) | .Home => true
+            .Group(o, _) => o == town
+            .Tile(x, y) => w.towns[town].steps(x, y) > w.towns[town].ring()
+            _ => false
+        }
+        if taken {
+            w.towns[town].groups[i].auto = false
+            w.towns[town].groups[i].post = .None
+            w.towns[town].groups[i].goes_at = 0u64
+        } else if !w.auto_valid(town, g, threats) {
+            w.send_back(land, town, id)
+        }
+    }
+    // A horde moving on is followed: look for it again once it has walked two tiles from the way's end.
+    for id in autos {
+        let .Some(i) = w.group_at(town, id) else { continue }
+        if !w.towns[town].groups[i].auto || w.towns[town].groups[i].goes_at > 0u64 || w.towns[town].groups[i].way.len() == 0u64 { continue }
+        let .Horde(hid) = w.towns[town].groups[i].goal else { continue }
+        let .Some(k) = w.horde_at(hid) else { continue }
+        let tile = w.towns[town].groups[i].way[0u64]
+        if steps_apart(tile % land.size, tile / land.size, w.hordes[k].tx, w.hordes[k].ty) > 2u64 { w.aim(land, town, id) }
+    }
+    if threats.len() == 0u64 { return }
+    let pool: Vec<Candidate> = []
+    for g in w.towns[town].groups {
+        if !g.auto && w.can_guard(town, g) { pool.push(Candidate { id: g.id, x: g.tx, y: g.ty, force: g.troops.force(), shooters: g.troops.for_wall(), posted: g.posted }) }
+    }
+    let used: Vec<u64> = []
+    let fresh = 0u64
+    for th in threats {
+        let need = std.num.max<u64>(th.force + th.force / 2u64, th.force + 1u64)
+        let assigned = 0u64
+        for g in w.towns[town].groups { if g.auto && g.serves(th) { assigned += g.troops.force() } }
+        if th.inside || th.engaged {
+            for c in guard_nearest(pool, th.x, th.y) {
+                if assigned >= need { break }
+                if used.contains(c.id) { continue }
+                if c.posted && steps_apart(c.x, c.y, th.x, th.y) > WATCHFUL { continue }
+                let delay = if fresh == 0u64 { 0u64 } else if fresh == 1u64 { 1u64 } else { LAST_UP }
+                w.guard_go(land, town, c.id, th.goal(), delay)
+                fresh += 1u64
+                used.push(c.id)
+                assigned += c.force
+            }
+            continue
+        }
+        let behind = w.behind_wall(land, town, th.wx, th.wy)
+        let up_goal = if w.towns[town].mans(th.wx, th.wy) && w.led_up(land, town, th.wx, th.wy) { Goal.Wall(th.wx, th.wy) } else { Goal.Tile(behind.0, behind.1) }
+        let foot_goal = Goal.Tile(behind.0, behind.1)
+        if th.at_wall {
+            let shooters_up = 0u64
+            for g in w.towns[town].groups { if g.auto && g.serves(th) && g.troops.for_wall() { shooters_up += g.troops.force() } }
+            for c in guard_nearest(pool, th.wx, th.wy) {
+                if shooters_up >= need { break }
+                if used.contains(c.id) || !c.shooters { continue }
+                if c.posted && steps_apart(c.x, c.y, th.x, th.y) > WATCHFUL { continue }
+                let delay = if fresh == 0u64 { 0u64 } else if fresh == 1u64 { 1u64 } else { LAST_UP }
+                w.guard_go(land, town, c.id, up_goal, delay)
+                fresh += 1u64
+                used.push(c.id)
+                shooters_up += c.force
+                assigned += c.force
+            }
+            // Foot behind the struck place, ready for a breach; out they go only if they should win against it.
+            let foot_troops = Troops {}
+            let foot_back: Vec<u64> = []
+            for g in w.towns[town].groups {
+                let behind_foot = match g.goal { .Tile(_, _) => g.auto && g.serves(th) && !g.troops.for_wall(), _ => false }
+                if behind_foot { foot_troops = foot_troops.and(g.troops); foot_back.push(g.id) }
+            }
+            let foot_new: Vec<u64> = []
+            for c in guard_nearest(pool, th.wx, th.wy) {
+                if assigned >= need && foot_troops.total() > 0u64 { break }
+                if used.contains(c.id) || c.shooters { continue }
+                if c.posted && steps_apart(c.x, c.y, th.x, th.y) > WATCHFUL { continue }
+                foot_new.push(c.id)
+                if w.group_at(town, c.id) is .Some(i) { foot_troops = foot_troops.and(w.towns[town].groups[i].troops) }
+                assigned += c.force
+            }
+            if w.sally_wins(town, th, foot_troops) {
+                for id in foot_back {
+                    let delay = if fresh == 0u64 { 0u64 } else if fresh == 1u64 { 1u64 } else { LAST_UP }
+                    w.guard_go(land, town, id, th.goal(), delay)
+                    fresh += 1u64
+                }
+                for id in foot_new {
+                    let delay = if fresh == 0u64 { 0u64 } else if fresh == 1u64 { 1u64 } else { LAST_UP }
+                    w.guard_go(land, town, id, th.goal(), delay)
+                    fresh += 1u64
+                    used.push(id)
+                }
+            } else {
+                for id in foot_new {
+                    let delay = if fresh == 0u64 { 0u64 } else if fresh == 1u64 { 1u64 } else { LAST_UP }
+                    w.guard_go(land, town, id, foot_goal, delay)
+                    fresh += 1u64
+                    used.push(id)
+                }
+            }
+            continue
+        }
+        // Outside a standing wall: out through the gate only when they should win; else bows up where they reach it.
+        let cand_troops = Troops {}
+        let cand: Vec<u64> = []
+        let cand_force = 0u64
+        for c in guard_nearest(pool, th.x, th.y) {
+            if cand_force >= need { break }
+            if used.contains(c.id) { continue }
+            if c.posted && steps_apart(c.x, c.y, th.x, th.y) > WATCHFUL { continue }
+            cand.push(c.id)
+            cand_force += c.force
+            if w.group_at(town, c.id) is .Some(i) { cand_troops = cand_troops.and(w.towns[town].groups[i].troops) }
+        }
+        if w.sally_wins(town, th, cand_troops) {
+            for id in cand {
+                let delay = if fresh == 0u64 { 0u64 } else if fresh == 1u64 { 1u64 } else { LAST_UP }
+                w.guard_go(land, town, id, th.goal(), delay)
+                fresh += 1u64
+                used.push(id)
+            }
+        } else if w.towns[town].guarded() > 0u64 && !w.towns[town].gapped() && steps_apart(th.wx, th.wy, th.x, th.y) <= WALL_REACH {
+            let shooters_up = 0u64
+            for c in guard_nearest(pool, th.wx, th.wy) {
+                if shooters_up >= need { break }
+                if used.contains(c.id) || !c.shooters { continue }
+                if c.posted && steps_apart(c.x, c.y, th.x, th.y) > WATCHFUL { continue }
+                let delay = if fresh == 0u64 { 0u64 } else if fresh == 1u64 { 1u64 } else { LAST_UP }
+                w.guard_go(land, town, c.id, up_goal, delay)
+                fresh += 1u64
+                used.push(c.id)
+                shooters_up += c.force
+            }
+        }
+    }
+}

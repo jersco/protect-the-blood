@@ -1,0 +1,90 @@
+/// The guard of a town whose ruler looks on: who goes by themselves, who waits behind a standing wall, what an order does.
+namespace realm.rules.rules_tests
+
+priv fn guard_group(mut w: realm.rules.World, town: u64, troops: realm.rules.Troops, tx: u64, ty: u64, goal: realm.rules.Goal) -> u64 {
+    w.groups_made += 1u64
+    let id = w.groups_made
+    w.towns[town].groups.push(realm.rules.Group { id, troops, tx, ty, goal })
+    id
+}
+
+/// The first standable tile east of the hall within `most` tiles.
+priv fn inside_tile(w: realm.rules.World, l: realm.rules.Land, town: u64, most: u64) -> (u64, u64) {
+    let (tx, ty) = (w.towns[town].tx, w.towns[town].ty)
+    for d in 2u64..most {
+        if w.standable(l, tx + d, ty) { return (tx + d, ty) }
+    }
+    (tx, ty)
+}
+
+test "the guard sends those at home against a foe inside the wall while the ruler looks on" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    assert !w.towns[0u64].bot && !w.towns[0u64].away
+    let (tx, ty) = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let spears = guard_group(mut w, 0u64, realm.rules.Troops { spearmen: 20u64 }, tx, ty, .Home)
+    let bows = guard_group(mut w, 0u64, realm.rules.Troops { archers: 10u64 }, tx, ty, .Home)
+    let (fx, fy) = inside_tile(w, l, 0u64, 8u64)
+    let foe = guard_group(mut w, 1u64, realm.rules.Troops { spearmen: 12u64 }, fx, fy, .Town(0u64))
+    w.guard_town(l, 0u64)
+    let .Some(i) = w.group_at(0u64, spears) else { assert false; return }
+    assert w.towns[0u64].groups[i].goal == .Group(1u64, foe)
+    assert w.on_their_own(0u64, spears)
+    // The rest, not needed against so few, stay by the hall.
+    let .Some(j) = w.group_at(0u64, bows) else { assert false; return }
+    assert w.towns[0u64].groups[j].goal == .Home && !w.on_their_own(0u64, bows)
+    w.advance(l, w.now + 3600u64)
+    assert !w.on_their_own(0u64, spears)
+    let .Some(k) = w.group_at(1u64, foe) else { return }
+    assert w.towns[1u64].groups[k].beaten
+}
+
+test "the guard puts bowmen up on a standing wall and foot behind the struck place" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    w.towns[0u64].wall = 2u64
+    w.advance(l, w.now + 60u64)
+    let (tx, ty) = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let ring = w.towns[0u64].ring()
+    let bows = guard_group(mut w, 0u64, realm.rules.Troops { archers: 12u64 }, tx, ty, .Home)
+    let foot = guard_group(mut w, 0u64, realm.rules.Troops { spearmen: 12u64 }, tx, ty, .Home)
+    let (wx, wy) = (tx + 3u64, ty + ring)
+    let at = (0u64, 0u64)
+    for d in 1u64..4u64 { if at == (0u64, 0u64) && w.standable(l, wx, wy + d) { at = (wx, wy + d) } }
+    assert at != (0u64, 0u64)
+    let foe = guard_group(mut w, 1u64, realm.rules.Troops { spearmen: 40u64 }, at.0, at.1, .Raze(0u64, wx, wy))
+    w.guard_town(l, 0u64)
+    let .Some(i) = w.group_at(0u64, bows) else { assert false; return }
+    assert w.towns[0u64].groups[i].goal == .Wall(wx, wy)
+    let .Some(j) = w.group_at(0u64, foot) else { assert false; return }
+    let .Some(behind) = w.foot_of(l, 0u64, wx, wy) else { assert false; return }
+    assert w.towns[0u64].groups[j].goal == .Tile(behind.0, behind.1)
+    assert w.towns[0u64].groups[j].goal != .Group(1u64, foe)
+    w.advance(l, w.now + 7200u64)
+    let up = false
+    for g in w.towns[0u64].groups { if g.is_up() { up = true } }
+    assert up && w.on_their_own(0u64, bows)
+}
+
+test "the guard: an order given during the alarm holds, and a stopped company is not taken again" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    let (tx, ty) = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let spears = guard_group(mut w, 0u64, realm.rules.Troops { spearmen: 20u64 }, tx, ty, .Home)
+    let bows = guard_group(mut w, 0u64, realm.rules.Troops { archers: 10u64 }, tx, ty, .Home)
+    let (fx, fy) = inside_tile(w, l, 0u64, 8u64)
+    let foe = guard_group(mut w, 1u64, realm.rules.Troops { spearmen: 12u64 }, fx, fy, .Town(0u64))
+    w.guard_town(l, 0u64)
+    let .Some(i) = w.group_at(0u64, spears) else { assert false; return }
+    assert w.towns[0u64].groups[i].goal == .Group(1u64, foe)
+    // Stop: stay on the hall tile.
+    assert w.order(l, 0u64, .Send(.Group(spears), realm.rules.Troops { spearmen: 20u64 }, .Tile(tx, ty))) is .None
+    w.guard_town(l, 0u64)
+    w.advance(l, w.now + 1800u64)
+    let .Some(k) = w.group_at(0u64, spears) else { assert false; return }
+    assert w.towns[0u64].groups[k].goal == .Tile(tx, ty)
+    assert !w.on_their_own(0u64, spears)
+    // The bowmen were taken instead, nearest left.
+    let .Some(m) = w.group_at(0u64, bows) else { assert false; return }
+    assert w.towns[0u64].groups[m].goal == .Group(1u64, foe) || w.towns[0u64].groups[m].battle != 0u64
+}

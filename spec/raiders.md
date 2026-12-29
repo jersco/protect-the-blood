@@ -64,3 +64,14 @@ Outlaws, on a night without a full moon, against a town that has not been easy p
 4. Soldiers who come near enough are fought; farther off the raiders keep at the house.
 5. Wolves and outlaws run when a third of them is left. The dead and trolls never run.
 6. At cockcrow they go back.
+
+## What the townsfolk do
+
+| When | They |
+|---|---|
+| Those who come are far, or outside a wall that stands | go on with their work |
+| They are near, or in the town | run into the hall or the nearest tower |
+| There is no way in | crouch where they are |
+| The danger is over | go back to what they were at |
+
+It is the same for a raid by night and for soldiers of another king, in your town and in theirs. In the code: `show/people/flight.blood`.

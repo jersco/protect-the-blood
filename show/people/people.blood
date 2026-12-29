@@ -430,6 +430,13 @@ priv fn Watchers.hides(mut o: Watchers, mut world: life.World, l: realm.rules.La
     let (x, y) = threshold(t.frame, hall, door)
     o.bring(mut world, l, t, mut ways, who, HIDES, (x, y, facing(hall.middle().0.to_i64() - door.0.to_i64(), hall.middle().1.to_i64() - door.1.to_i64()), WALK), look, n, HASTE)
 }
+/// Where somebody has to stay who runs from what has come and has no way in: none for whoever is in, or on the way.
+priv fn Watchers.stuck(o: Watchers, t: Around, who: u64, door: (u64, u64), hall: realm.rules.Lot) -> Option<(f32, f32)> {
+    let .Some(k) = o.roll.way_of(who) else { return .None }
+    let way = o.roll.ways[k]
+    let (x, y) = threshold(t.frame, hall, door)
+    if way.what == HIDES && way.secs == 0.0 && way.since > 0.0 && std.f32.abs(way.x - x) + std.f32.abs(way.y - y) > 30.0 { .Some((way.x, way.y)) } else { .None }
+}
 
 /// Where somebody runs to from `from`: the hall's door, or a standing tower's, whichever is nearer.
 priv fn hide_place(l: realm.rules.Land, shut: Vec<u8>, t: realm.rules.Town, from: (u64, u64)) -> ((u64, u64), realm.rules.Lot) {
@@ -712,7 +719,7 @@ fn folk_mine(l: realm.rules.Land, w: realm.rules.World, f: Frame, shut: Vec<u8>,
 /// The people of one town: its gangs at their work, its builders at their sites, and - for your own town, with
 /// `mine_in` - those who walk on from where they were. `around` and `ways` go through and come back, as the
 /// ways they walk are learnt on the way.
-pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.Land, w: realm.rules.World, move around: Around, f: Frame, speed: u64, move mine_in: Option<Watchers>, i: u64, mut ways: Ways) -> (Option<Watchers>, Around) {
+pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.Land, w: realm.rules.World, move around: Around, f: Frame, speed: u64, move mine_in: Option<Watchers>, i: u64, mut ways: Ways, bell: Option<f32> = .None) -> (Option<Watchers>, Around) {
     let mine_in = mine_in
     let taken = std.mem.replace(mut mine_in, Option<Watchers>.None)
     let mine = match taken { .Some(m) => m, .None => Watchers { roll: Roll {}, was: [], clock: 0.0, hall: (0.0, 0.0), home: (0.0, 0.0) } }
@@ -770,12 +777,20 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
             if own && called is .None && (scared(w, i, e.to) || scared(w, i, e.from) || was_scared(w, i, f, mine.was, who) || way_threatened(w, i, ways.way(l, e.from, e.to))) {
                     let (door, lot) = hide_place(l, shut, w.towns[i], e.from)
                 if mine.hides(mut world, l, around, mut ways, who, door, lot, look, n) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })) }
+                else if mine.stuck(around, who, door, lot) is .Some(at) { cowers(mut world, at, look, n); people.push(.Villager(one)) }
                 continue
             }
             if own {
                 let what = realm.rules.mix(realm.rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, (e.out.at + e.work.at * 4096u64) * 2u64 + (if e.stays { 1u64 } else { 0u64 })), if called is .Some((x, y, _, _)) { 4096u64 + x.to_u64() * 8192u64 + y.to_u64() } else if e.seat is .Some(_) { g + 8u64 * (j + 1u64) } else { g }, 23u64)
                 if mine.bring(mut world, l, around, mut ways, who, what, begins(around, e, n), look, n, if called is .Some(_) { HASTE } else { 1.0 }) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })); continue }
                 if mine.roll.way_of(who) is .Some(k) { there = mine.roll.ways[k].there }
+            }
+            if bell is .Some(gone) && called is .None {
+                if !around.seen_at(e.to) { continue }
+                let (door, lot) = hide_place(l, shut, w.towns[i], e.to)
+                let from = if e.seat is .Some((x, y, _)) { around.stands_at(x, y) } else { spot(around, e.to, (0.0, 0.0)) }
+                if runs_in(mut world, l, around, mut ways, from, door, lot, look, n, gone) { people.push(.Villager(one)) }
+                continue
             }
             let before = world.walks.len()
             walk(mut world, l, around, mut ways, e, look, n, own, there)
@@ -788,9 +803,16 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
         for j in 0..post.who.len() {
             let who = post.who[j]
             let n = realm.rules.mix(who - 1u64, i, l.seed + 5u64)
+            if bell is .Some(gone) {
+                if !around.seen_at(post.at) { continue }
+                let (door, lot) = hide_place(l, shut, w.towns[i], post.at)
+                if runs_in(mut world, l, around, mut ways, spot(around, post.at, (0.0, 0.0)), door, lot, looks(i, n >> 3u64), n, gone) { people.push(.Villager(Person { town: i, job: .Resting, who: 0u64 })) }
+                continue
+            }
             if own && (scared(w, i, post.at) || was_scared(w, i, f, mine.was, who)) {
                     let (door, lot) = hide_place(l, shut, w.towns[i], post.at)
                 if mine.hides(mut world, l, around, mut ways, who, door, lot, looks(i, n >> 3u64), n) is .Some((left, secs)) { people.push(.Villager(Person { town: i, job: .Resting, who, left, secs })) }
+                else if mine.stuck(around, who, door, lot) is .Some(at) { cowers(mut world, at, looks(i, n >> 3u64), n); people.push(.Villager(Person { town: i, job: .Resting, who })) }
                 continue
             }
             if post.clear {
@@ -852,7 +874,7 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
 
 /// One town's people made anew on their own: their walkers, walks and bends, the roll brought up to date (for
 /// your own town, whose people walk on from where they were), the ways learnt on the way, and the solid ground.
-pub fn folk_make(l: realm.rules.Land, w: realm.rules.World, f: Frame, speed: u64, clock: f64, move after: Vec<u8>, mut ways: Ways, walls: Vec<(u64, u64)>, move solid: Solid, move roll: Roll, move was: Vec<(u64, f32, f32)>, i: u64, fresh: Vec<realm.rules.Unit>) -> (Vec<Walker>, Vec<life.Walk>, Vec<life.Bend>, Roll, Solid) {
+pub fn folk_make(l: realm.rules.Land, w: realm.rules.World, f: Frame, speed: u64, clock: f64, move after: Vec<u8>, mut ways: Ways, walls: Vec<(u64, u64)>, move solid: Solid, move roll: Roll, move was: Vec<(u64, f32, f32)>, i: u64, fresh: Vec<realm.rules.Unit>, bell: Option<f64> = .None) -> (Vec<Walker>, Vec<life.Walk>, Vec<life.Bend>, Roll, Solid) {
     let shut: Vec<u8> = Vec.filled<u8>(l.size * l.size, 0u8)
     for (x, y) in walls { if x < l.size && y < l.size { shut[y * l.size + x] = 1u8 } }
     let around = Around { walls: walls.clone(), shut, seen: after, frame: f, solid }
@@ -861,7 +883,7 @@ pub fn folk_make(l: realm.rules.Land, w: realm.rules.World, f: Frame, speed: u64
     let people: Vec<Walker> = []
     let own = i == w.me
     let (mine, roll): (Option<Watchers>, Roll) = if own { (.Some(folk_mine(l, w, f, around.shut, move roll, move was, clock, fresh)), Roll {}) } else { (.None, roll) }
-    let (back, around) = folk_town(mut world, mut people, l, w, move around, f, speed, mine, i, mut ways)
+    let (back, around) = folk_town(mut world, mut people, l, w, move around, f, speed, mine, i, mut ways, if bell is .Some(since) { .Some((clock - since).to_f32()) } else { .None })
     let roll = match back { .Some(m) => m.roll, .None => roll }
     let roll = if own {
         let roll = roll

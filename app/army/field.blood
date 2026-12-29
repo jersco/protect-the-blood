@@ -21,6 +21,8 @@ struct Handed {
     fights: Vec<Fights> = []
     storms: Vec<Storming> = []
     works: Vec<Works> = []
+    /// Who has which place at a house that is broken and on a wall that is held (places.blood).
+    places: Places = Places {}
 }
 
 /// A company that breaks a building of town `of`, and the tile it came to it from.
@@ -545,7 +547,8 @@ fn App.field_gang(mut s: App) {
         let fell = (for c in news.hordes { if c.fallen > 0u64 { break true } } else { false }) || (for c in news.companies { if c.fallen.total() > 0u64 { break true } } else { false })
         let hit = news.blows.len() > 0u64
         let _ = s.play.order(.Field(news))
-        if hit { s.see_wrecks(false) }
+        // Somebody struck it before all eyes: what falls of it is seen to fall.
+        if hit { s.builds.tried = true; s.see_wrecks(true) }
         if hit || fell { s.see_measures() }
         if fell { s.dirty = true }
     }
@@ -590,13 +593,21 @@ priv fn App.wall_unsaid(_s: App, b: life.Blocks, walls: Vec<(u64, u64)>) -> bool
 /// Tells the field who is there now. Whoever it has is hidden where the map would draw them.
 fn App.to_the_field(mut s: App) {
     // The places of those who break a building, and how many of each company have theirs.
-    let houses: Vec<(u64, u64, Vec<(f32, f32, f32, f32)>, Option<(u64, u64, u64)>, u64)> = []
+    let houses: Vec<(u64, u64, Vec<(f32, f32, f32, f32)>, Option<(u64, u64, u64)>)> = []
     for (t, id) in s.handed.companies.clone() {
         let .Some(i) = s.world().group_at(t, id) else { continue }
         let g = s.world().towns[t].groups[i].clone()
         let (places, what) = s.at_the_house(t, g)
-        if places.len() > 0u64 { houses.push((t, id, places, what, 0u64)) }
+        if places.len() > 0u64 { houses.push((t, id, places, what)) }
     }
+    let kept = std.mem.replace(mut s.handed.places, Places {})
+    s.enter_all(houses, mut kept)
+    kept.sweep()
+    s.handed.places = move kept
+}
+
+/// The same, with the places of those who break a building, and those everybody keeps.
+priv fn App.enter_all(mut s: App, houses: Vec<(u64, u64, Vec<(f32, f32, f32, f32)>, Option<(u64, u64, u64)>)>, mut kept: Places) {
     let w = s.world()
     let f = s.map.frame
     let any_afield = s.handed.companies.len() > 0u64 || s.handed.hordes.len() > 0u64
@@ -629,7 +640,6 @@ fn App.to_the_field(mut s: App) {
             blocks.push(s.block_about(one.fight, x, y, if storm is .Some(o) && !o.fallen { [] } else { walls }, storm is .Some(o) && o.fallen))
         }
     }
-    let posted: Vec<(u64, u64, u64)> = []
     let arms: Vec<rules.Arms> = [w.arms(t) for t in 0..w.towns.len()]
     // Companies the guard has sent to a horde at the town are in its fight from where they are on the road, not
     // only once they are posted at their ranks: they run the rest of the way in the field.
@@ -663,8 +673,9 @@ fn App.to_the_field(mut s: App) {
                 if m.town == b.town && !e.led && !b.broken {
                     // Who holds the wall has a post at it, and goes up to it.
                     let far = m.unit.shoots() || m.unit.sorcerer()
-                    let nth = for k in 0..posted.len() { if posted[k].0 == b.fight { let (f, x, y) = posted[k]; posted[k] = if far { (f, x + 1u64, y) } else { (f, x, y + 1u64) }; break if far { x } else { y } } } else { posted.push((b.fight, if far { 1u64 } else { 0u64 }, if far { 0u64 } else { 1u64 })); 0u64 }
-                    let (px, py, up) = if m.unit.mounted() { holds_at(show.Besieged { walk: [], ..b.clone() }, false, nth) } else { holds_at(b, far, nth) }
+                    // Those with bows up on the walk, and every second of the others; the rest behind the gate.
+                    let aloft = !m.unit.mounted() && b.walk.len() > 0u64 && (far || kept.of(rules.mix(b.fight, 3u64, 1u64), m.who) % 2u64 == 0u64)
+                    let (px, py, up) = on_the_walk(b, if aloft { kept.of(rules.mix(b.fight, 1u64, 1u64), m.who) } else { 99999u64 }) ?? behind_the_gate(b, kept.of(rules.mix(b.fight, 2u64, 1u64), m.who))
                     let high = b.high()
                     there.push(show.Enters { fight: fid, side: 2u64, dx: b.dx, dy: b.dy, gap: 1.0, stays: up, ahead: false, post_x: px, post_y: py, lift: if e.lift > 8.0 { high } else { 0.0 }, post_lift: if up { high } else { 0.0 }, ..e })
                     continue
@@ -674,13 +685,16 @@ fn App.to_the_field(mut s: App) {
             // and the field takes any lift above zero for one, holding the man out of its step.
             if !m.unit.shoots() && !m.unit.sorcerer() {
                 let mine: Option<u64> = for n in 0..houses.len() { if houses[n].0 == m.town && houses[n].1 == m.group { break .Some(n) } } else { .None }
-                if mine is .Some(n) && houses[n].4 < houses[n].2.len() {
-                    let (px, py, rx, ry) = houses[n].2[houses[n].4]
-                    houses[n].4 += 1u64
+                let nth = if mine is .Some(_) { kept.of(rules.mix(m.town, m.group, 7u64), m.who) } else { 0u64 }
+                if mine is .Some(n) && nth < houses[n].2.len() {
+                    let (px, py, rx, ry) = houses[n].2[nth]
+                    if m.unit == .Ladderman { e.kind = 5u32 }
                     there.push(show.Enters { fight: fid, side: company_side(w, m.town, g), post_x: px, post_y: py, dx: rx, dy: ry, gap: 1.0, stays: false, ahead: false, lift: 0.0, post_lift: 0.0, sprang: g.sprang, raid: true, breaks: houses[n].3, ..e })
                     continue
                 }
             }
+            // A ladder is left where it stood: nobody carries one about in a town they are in already.
+            if m.unit == .Ladderman && in_through_a_gap(w, m.town, g) { e.kind = 5u32 }
             there.push(show.Enters { fight: fid, side: company_side(w, m.town, g), dx: fdx, dy: fdy, gap: 1.0, stays: false, ahead: false, lift: 0.0, post_lift: 0.0, sprang: g.sprang, ..e })
             continue
         }

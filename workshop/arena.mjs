@@ -5,29 +5,43 @@
 //   spins     how far they turn in all, in degrees a second
 //   idle      share of the time that hands which have nobody in reach stand still after the first ten seconds' charge
 //   near      share of the time somebody is closer than a body's width to somebody else
+//   jump      the greatest jump in one frame, as a share of the running pace over that frame (never above 1.6)
+//   slot      mean distance in tiles from their place in the ranks
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-const [program, out, scenes = 'lines', secs = '20'] = process.argv.slice(2)
+const [program, out, scenes = 'line', secs = '90'] = process.argv.slice(2)
 mkdirSync(out, { recursive: true })
-const SIDE = 266, SCALE = 14, COLS = 6
+const SIDE = 266, COLS = 6
 for (const scene of scenes.split(',')) {
   const lines = execFileSync(program, [scene, secs], { maxBuffer: 1 << 30 }).toString().split('\n')
-  const walls = [], posts = [], frames = []
+  const walls = [], posts = [], frames = [], coords = []
   for (const l of lines) {
     const [k, ...n] = l.split(' '), v = n.map(Number)
-    if (k === 'B') walls.push(v); else if (k === 'P') posts.push(v)
-    else if (k === 'F') frames.push({ all: [], down: [] })
-    else if (k === 'A') frames.at(-1).all.push({ key: v[0], side: v[1], x: v[2], y: v[3], way: v[4], pace: v[5], wish: v[6], off: v[7], busy: v[8], kind: v[9] })
+    if (k === 'M') { console.log(l); continue }
+    if (k === 'B') { walls.push(v); coords.push(v[0] + 1, v[1] + 1) }
+    else if (k === 'P') { posts.push(v); coords.push(v[0] + 1, v[1] + 1) }
+    else if (k === 'F') frames.push({ all: [], down: [], arrows: [] })
+    else if (k === 'A') { frames.at(-1).all.push({ key: v[0], side: v[1], x: v[2], y: v[3], way: v[4], pace: v[5], wish: v[6], off: v[7], busy: v[8], kind: v[9], drill: v[10] ?? 99, place: v[11] ?? 0 }); coords.push(v[2] + 1, v[3] + 1) }
+    else if (k === 'S') { frames.at(-1).arrows.push(v) }
     else if (k === 'D') frames.at(-1).down.push(v)
   }
-  let n = 0, pressed = 0, spins = 0, idle = 0, hands = 0, near = 0, jerks = 0
+  coords.sort((a, b) => a - b)
+  const maxv = Math.max(19, coords[Math.floor(coords.length * 0.98)] ?? 19)
+  const SCALE = 252 / maxv
+  let n = 0, pressed = 0, spins = 0, idle = 0, hands = 0, near = 0, jerks = 0, slot_sum = 0, slot_n = 0, jump = 0
   const was = new Map()
   frames.forEach((f, t) => {
     for (const a of f.all) {
       n++
+      slot_sum += a.place; slot_n++
       const b = was.get(a.key) ?? []
       if (a.wish > 0.5 && a.pace < 0.2) pressed++
-      if (b.length) { let d = a.way - b.at(-1).way; d -= Math.round(d / 6.2831853) * 6.2831853; spins += Math.abs(d) * 57.3 * 10 }
+      if (b.length) {
+        let d = a.way - b.at(-1).way; d -= Math.round(d / 6.2831853) * 6.2831853; spins += Math.abs(d) * 57.3 * 10
+        const step = Math.hypot(a.x - b.at(-1).x, a.y - b.at(-1).y)
+        const pace = Math.max(a.pace, b.at(-1).pace)
+        if (pace > 0.3 && t > 0) jump = Math.max(jump, step / (pace * 0.1))
+      }
       if (b.length > 3) { const o = b.at(-1), p = b.at(-4); const d1 = [a.x - o.x, a.y - o.y], d0 = [b.at(-3).x - p.x, b.at(-3).y - p.y], l = Math.hypot(...d1) * Math.hypot(...d0); if (l > 0.0016 && (d1[0] * d0[0] + d1[1] * d0[1]) / l < -0.2 && a.kind !== 1) jerks++ }
       if (t > 60 && a.kind === 0 && a.off < 50) { hands++; if (a.off > 1.35 && a.pace < 0.15 && a.busy === 0) idle++ }
       if (f.all.some(o => o !== a && Math.hypot(o.x - a.x, o.y - a.y) < 0.30)) near++
@@ -35,7 +49,7 @@ for (const scene of scenes.split(',')) {
     }
   })
   const pc = (a, b) => (100 * a / Math.max(b, 1)).toFixed(1) + '%'
-  console.log(scene.padEnd(8), 'pressed', pc(pressed, n), ' jerky', (jerks / (n / 600)).toFixed(1), ' spins', (spins / n).toFixed(0), ' idle', pc(idle, hands), ' near', pc(near, n), ' left', [1, 2].map(s => frames.at(-1).all.filter(a => a.side === s).length).join(':'))
+  console.log(scene.padEnd(8), 'pressed', pc(pressed, n), ' jerky', (jerks / (n / 600)).toFixed(1), ' spins', (spins / n).toFixed(0), ' idle', pc(idle, hands), ' near', pc(near, n), ' jump', jump.toFixed(2) + 'x', ' slot', (slot_sum / Math.max(slot_n, 1)).toFixed(2), ' left', [1, 2].map(s => frames.at(-1).all.filter(a => a.side === s).length).join(':'))
   // The pictures.
   const shots = frames.filter((_, t) => t % 10 === 0), rows = Math.ceil(shots.length / COLS), W = COLS * SIDE, H = rows * SIDE
   const px = Buffer.alloc(W * H * 3, 38)
@@ -46,9 +60,11 @@ for (const scene of scenes.split(',')) {
     for (const [x, y] of walls) for (let j = -7; j < 7; j++) for (let i = -7; i < 7; i++) dot(ox, oy, at(x) + i, at(y) + j, 0.6, [120, 116, 110])
     for (const [x, y, r] of posts) dot(ox, oy, at(x), at(y), r * SCALE + 1, [40, 110, 50])
     for (const [side, x, y] of f.down) dot(ox, oy, at(x), at(y), 2.4, side === 1 ? [110, 30, 30] : [30, 50, 110])
+    for (const [x, y] of f.arrows) dot(ox, oy, at(x), at(y), 1.1, [255, 230, 150])
     for (const a of f.all) {
       const c = a.side === 1 ? [235, 80, 60] : [90, 150, 250], r = a.kind === 1 ? 4.6 : 3.2
       dot(ox, oy, at(a.x), at(a.y), r, a.kind === 3 ? c.map(v => v * 0.7) : c)
+      if (a.drill <= 5) dot(ox, oy, at(a.x), at(a.y), 0.8, [[180,180,180],[255,255,255],[160,255,160],[255,170,60],[255,80,80],[120,200,255],[255,60,255]][a.drill])
       for (let k = 2; k < (a.busy === 1 ? 10 : 6); k++) dot(ox, oy, at(a.x) + Math.cos(a.way) * k, at(a.y) + Math.sin(a.way) * k, 0.7, a.busy === 1 ? [255, 255, 160] : a.busy === 2 ? [255, 60, 255] : [240, 240, 240])
     }
   })

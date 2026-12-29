@@ -1,108 +1,273 @@
-/// `blood run --release realm.arena.main -- SCENE SECONDS`: plays one of the scenes and prints it, ten pictures a second.
+/// `blood run --release realm.arena.main -- SCENE SECONDS`: plays one scene of told companies in the field
+/// and prints it, ten pictures a second, with the measures at the end. `duel` and `volley` print their
+/// counts instead of pictures. Scenes: line, flank, storm, raid, big.
 namespace realm.arena
 
-/// Who stands on a side: so many of a kind.
-priv struct Lot { who: realm.show.Who, kind: u32, many: u64 }
-priv struct Scene { one: Vec<Lot>, two: Vec<Lot>, blocks: life.Blocks }
-
-priv const SPEAR: u32 = 5u32
-priv fn foot(many: u64) -> Lot { Lot { who: .Soldier(.Spearman), kind: SPEAR, many } }
-priv fn swords(many: u64) -> Lot { Lot { who: .Soldier(.Swordsman), kind: 52u32, many } }
-priv fn pikes(many: u64) -> Lot { Lot { who: .Soldier(.Pikeman), kind: 44u32, many } }
-priv fn bows(many: u64) -> Lot { Lot { who: .Soldier(.Archer), kind: 7u32, many } }
-priv fn riders(many: u64) -> Lot { Lot { who: .Soldier(.Rider), kind: 9u32, many } }
-priv fn beasts(b: realm.rules.Beast, many: u64) -> Lot { Lot { who: .Beast(b), kind: 0u32, many } }
-
-priv const WIDE: u64 = 19u64
-/// Open ground, or what `solid` says of each square.
-priv fn ground(solid: fn(u64, u64) -> bool, posts: Vec<(f32, f32, f32)>) -> life.Blocks { life.Blocks { left: 0i64, top: 0i64, wide: WIDE, solid: [solid(k % WIDE, k / WIDE) for k in 0..WIDE * WIDE], posts: posts.clone() } }
-
-priv fn scene(name: str) -> Scene {
-    let open = ground({ _x, _y => false }, [])
-    match name {
-        "lines" => Scene { one: [foot(7u64), swords(5u64)], two: [foot(12u64)], blocks: open }
-        "big" => Scene { one: [foot(10u64), swords(6u64), pikes(4u64), bows(6u64)], two: [foot(14u64), swords(6u64), riders(5u64), bows(4u64)], blocks: open }
-        // A wall between them with one way round it.
-        "wall" => Scene { one: [foot(10u64)], two: [swords(8u64)], blocks: ground({ x, y => x == 9u64 && y < 12u64 }, []) }
-        // A gate in it.
-        "gate" => Scene { one: [foot(8u64), swords(4u64)], two: [foot(10u64)], blocks: ground({ x, y => x == 9u64 && y != 9u64 && y != 10u64 }, []) }
-        "grove" => Scene { one: [foot(8u64), swords(4u64)], two: [foot(12u64)], blocks: ground({ _x, _y => false }, [((3u64 + k * 7u64 % 13u64).to_f32() + 0.3 * (k % 3u64).to_f32(), (3u64 + k * 5u64 % 13u64).to_f32() - 0.25 * (k % 4u64).to_f32(), 0.16) for k in 0..24u64]) }
-        "houses" => Scene { one: [foot(10u64), riders(3u64)], two: [foot(8u64), swords(4u64)], blocks: ground({ x, y => x >= 8u64 && x <= 9u64 && y >= 5u64 && y <= 7u64 || x >= 9u64 && x <= 11u64 && y >= 11u64 && y <= 12u64 }, []) }
-        "riders" => Scene { one: [riders(7u64)], two: [swords(8u64), bows(4u64)], blocks: open }
-        "bows" => Scene { one: [foot(8u64), bows(6u64)], two: [swords(9u64)], blocks: open }
-        "wolves" => Scene { one: [beasts(.Wolf, 7u64)], two: [foot(8u64)], blocks: open }
-        "troll" => Scene { one: [beasts(.Troll, 1u64)], two: [foot(8u64), pikes(3u64)], blocks: open }
-        _ => Scene { one: [beasts(.Dead, 12u64)], two: [foot(9u64)], blocks: ground({ x, y => x == 9u64 && y != 8u64 && y != 9u64 }, []) }
-    }
+priv struct Scene {
+    entries: Vec<realm.show.Enters>
+    tolds: Vec<(u64, u64, realm.show.Bidding, realm.show.Stance)>
+    blocks: life.Blocks
+    sieges: Vec<realm.show.Besieged>
+    wide: u64
 }
 
-/// Everybody of a side, in rows, those with bows behind.
-priv fn drawn_up(lots: Vec<Lot>, side: u64) -> Vec<realm.show.Enters> {
+priv fn kind_of(u: realm.rules.Unit) -> u32 {
+    match u {
+        .Spearman => 5u32, .Archer => 7u32, .Rider => 9u32, .Pikeman => 44u32, .Crossbowman => 48u32,
+        .Swordsman => 52u32, .Knight => 56u32, .Ladderman => 82u32, _ => 5u32
+    }
+}
+priv fn ground(wide: u64, solid: fn(u64, u64) -> bool, posts: Vec<(f32, f32, f32)>) -> life.Blocks {
+    life.Blocks { left: 0i64, top: 0i64, wide, solid: [solid(k % wide, k / wide) for k in 0..wide * wide], posts: posts.clone() }
+}
+priv fn open_ground(wide: u64) -> life.Blocks { ground(wide, { _x, _y => false }, []) }
+
+/// One man entering the field at a place, facing `dx`, `dy`.
+priv fn man(side: u64, company: u64, town: u64, who: realm.show.Who, key: u64, x: f32, y: f32, dx: f32, dy: f32) -> realm.show.Enters {
+    let kind = match who { .Soldier(u) => kind_of(u), _ => 0u32 }
+    realm.show.Enters { key, fight: 4u64, side, who, town, group: company, x, y, post_x: x, post_y: y, dx, dy, kind, seed: (realm.rules.mix(key, 9u64, 7u64) % 65536u64).to_u16() }
+}
+/// A company drawn up in rows about its anchor, kinds in the order given, spears first.
+priv fn company(side: u64, co: u64, town: u64, lots: Vec<(realm.rules.Unit, u64)>, ax: f32, ay: f32, dx: f32, dy: f32, key0: u64) -> Vec<realm.show.Enters> {
     let out: Vec<realm.show.Enters> = []
-    let way: f32 = if side == 1u64 { 1.0 } else { -1.0 }
-    let (hands, behind) = (0u64, 0u64)
-    let all = 0u64
-    for l in lots { if l.who != .Soldier(.Archer) { all += l.many } }
-    for l in lots {
-        for _ in 0..l.many {
-            let shoots = l.who == .Soldier(.Archer)
-            let i = if shoots { behind += 1u64; behind - 1u64 } else { hands += 1u64; hands - 1u64 }
-            let deep = 0.30 + (i / 7u64).to_f32() * 0.52 + (if shoots { 0.75 + ((all + 6u64) / 7u64).to_f32() * 0.52 } else { 0.0 })
-            let aside = ((i % 7u64).to_f32() - 3.0) * 0.42
-            let n = out.len()
-            let (px, py) = (9.0 - way * deep, 9.0 + aside)
-            let wall: f32 = if side == 1u64 { -3.0 } else { 3.0 }
-            out.push(realm.show.Enters { key: side * 1000u64 + n + 1u64, fight: 4u64, side, who: l.who, town: side, x: px + wall, y: py * 0.6 + 3.6, post_x: px, post_y: py, dx: way, dy: 0.0, kind: l.kind, seed: (realm.rules.mix(side, n, 9u64) % 65536u64).to_u16() })
+    let idx = 0u64
+    for (u, many) in lots {
+        for _ in 0..many {
+            let (row, col) = (idx / 6u64, idx % 6u64)
+            let aside = (col.to_f32() - 2.5) * 0.42
+            let back = row.to_f32() * 0.38
+            let x = ax + (0.0 - dy) * aside - dx * back
+            let y = ay + dx * aside - dy * back
+            out.push(man(side, co, town, .Soldier(u), key0 + idx + 1u64, x, y, dx, dy))
+            idx += 1u64
         }
     }
     out
+}
+priv fn join(into: Vec<realm.show.Enters>, more: Vec<realm.show.Enters>) -> Vec<realm.show.Enters> {
+    let out = into.clone()
+    for e in more { out.push(e) }
+    out
+}
+
+priv fn scene(name: str) -> Scene {
+    match name {
+        "flank" => {
+            let a = company(1u64, 1u64, 1u64, [(realm.rules.Unit.Spearman, 12u64), (realm.rules.Unit.Archer, 4u64)], 4.0, 6.5, 1.0, 0.0, 1000u64)
+            let b = company(1u64, 2u64, 1u64, [(realm.rules.Unit.Spearman, 12u64), (realm.rules.Unit.Archer, 4u64)], 4.0, 11.5, 1.0, 0.0, 2000u64)
+            let d = company(2u64, 1u64, 2u64, [(realm.rules.Unit.Spearman, 16u64), (realm.rules.Unit.Archer, 4u64)], 11.5, 9.0, -1.0, 0.0, 3000u64)
+            Scene { entries: join(join(a, b), d), tolds: [
+                (1u64, 1u64, realm.show.Bidding.Fight { side: 2u64, company: 1u64 }, realm.show.Stance.Guard),
+                (1u64, 2u64, realm.show.Bidding.Fight { side: 2u64, company: 1u64 }, realm.show.Stance.Guard),
+                (2u64, 1u64, realm.show.Bidding.Hold { x: 11.5, y: 9.0, dx: -1.0, dy: 0.0 }, realm.show.Stance.Guard)], blocks: open_ground(19u64), sieges: [], wide: 19u64 }
+        }
+        "storm" => {
+            let att = company(1u64, 1u64, 1u64, [(realm.rules.Unit.Spearman, 14u64), (realm.rules.Unit.Ladderman, 6u64), (realm.rules.Unit.Archer, 10u64)], 4.0, 9.0, 1.0, 0.0, 1000u64)
+            let def: Vec<realm.show.Enters> = []
+            for i in 0..8u64 {
+                let y = 6.2 + i.to_f32() * 0.8
+                let e = man(2u64, 1u64, 2u64, .Soldier(.Archer), 3000u64 + i + 1u64, 9.0, y, -1.0, 0.0)
+                def.push(realm.show.Enters { lift: 36.0, post_lift: 36.0, stays: true, ..e })
+            }
+            for i in 0..4u64 {
+                let y = 6.6 + i.to_f32() * 0.8
+                let e = man(2u64, 1u64, 2u64, .Soldier(.Spearman), 3100u64 + i + 1u64, 9.1, y, -1.0, 0.0)
+                def.push(realm.show.Enters { lift: 36.0, post_lift: 36.0, stays: true, ..e })
+            }
+            for i in 0..2u64 {
+                let y = 7.5 + i.to_f32() * 1.0
+                def.push(man(2u64, 1u64, 2u64, .Soldier(.Spearman), 3200u64 + i + 1u64, 10.6, y, -1.0, 0.0))
+            }
+            let walk: Vec<f32> = []
+            for i in 0..15u64 { walk.push(i.to_f32() - 7.0) }
+            Scene { entries: join(att, def), tolds: [
+                (1u64, 1u64, realm.show.Bidding.Storm { tx: 9u64, ty: 9u64 }, realm.show.Stance.Guard),
+                (2u64, 1u64, realm.show.Bidding.Hold { x: 9.0, y: 9.0, dx: -1.0, dy: 0.0 }, realm.show.Stance.Guard)],
+                blocks: open_ground(19u64),
+                sieges: [realm.show.Besieged { fight: 4u64, x: 9.0, y: 9.0, dx: -1.0, dy: 0.0, stone: true, broken: false, walk, ladders: 3u64, room: 10u64 }], wide: 19u64 }
+        }
+        "raid" => {
+            let blocks = ground(19u64, { x, y => (x >= 5u64 && x <= 8u64 && y >= 5u64 && y <= 6u64) || (x >= 11u64 && x <= 14u64 && y >= 5u64 && y <= 6u64) || (x >= 5u64 && x <= 8u64 && y >= 12u64 && y <= 13u64) || (x >= 11u64 && x <= 14u64 && y >= 12u64 && y <= 13u64) }, [])
+            let horde: Vec<realm.show.Enters> = []
+            for i in 0..12u64 {
+                let x = 3.0 + (i % 4u64).to_f32() * 0.5
+                let y = 8.0 + (i / 4u64).to_f32() * 0.9
+                horde.push(man(1u64, 7u64, 2u64, .Beast(.Outlaw), 5000u64 + i + 1u64, x, y, 1.0, 0.0))
+            }
+            for i in 0..3u64 {
+                horde.push(man(1u64, 8u64, 2u64, .Beast(.Wolf), 5100u64 + i + 1u64, 2.4, 8.4 + i.to_f32() * 0.9, 1.0, 0.0))
+            }
+            let sol = company(2u64, 1u64, 2u64, [(realm.rules.Unit.Spearman, 10u64), (realm.rules.Unit.Archer, 6u64)], 14.0, 9.0, -1.0, 0.0, 3000u64)
+            Scene { entries: join(horde, sol), tolds: [
+                (2u64, 1u64, realm.show.Bidding.Hold { x: 13.8, y: 9.0, dx: -1.0, dy: 0.0 }, realm.show.Stance.Guard)], blocks, sieges: [], wide: 19u64 }
+        }
+        "big" => {
+            let lots: Vec<(realm.rules.Unit, u64)> = [(realm.rules.Unit.Spearman, 84u64), (realm.rules.Unit.Swordsman, 24u64), (realm.rules.Unit.Pikeman, 12u64), (realm.rules.Unit.Archer, 30u64)]
+            let a = company(1u64, 1u64, 1u64, lots.clone(), 9.5, 12.0, 1.0, 0.0, 1000u64)
+            let b = company(2u64, 1u64, 2u64, lots, 14.5, 12.0, -1.0, 0.0, 200000u64)
+            Scene { entries: join(a, b), tolds: [
+                (1u64, 1u64, realm.show.Bidding.Fight { side: 2u64, company: 1u64 }, realm.show.Stance.Guard),
+                (2u64, 1u64, realm.show.Bidding.Fight { side: 1u64, company: 1u64 }, realm.show.Stance.Guard)], blocks: open_ground(25u64), sieges: [], wide: 25u64 }
+        }
+        _ => {
+            let a = company(1u64, 1u64, 1u64, [(realm.rules.Unit.Spearman, 12u64), (realm.rules.Unit.Archer, 8u64)], 5.5, 9.0, 1.0, 0.0, 1000u64)
+            let b = company(2u64, 1u64, 2u64, [(realm.rules.Unit.Spearman, 12u64), (realm.rules.Unit.Archer, 8u64)], 12.5, 9.0, -1.0, 0.0, 2000u64)
+            Scene { entries: join(a, b), tolds: [
+                (1u64, 1u64, realm.show.Bidding.Fight { side: 2u64, company: 1u64 }, realm.show.Stance.Guard),
+                (2u64, 1u64, realm.show.Bidding.Fight { side: 1u64, company: 1u64 }, realm.show.Stance.Guard)], blocks: open_ground(19u64), sieges: [], wide: 19u64 }
+        }
+    }
 }
 
 pub fn main() {
     provide { std.sys.Host } {
         let args = std.os.args()
-        let name = if args.len() > 0u64 { args[0u64].clone() } else { "lines" }
+        let name = if args.len() > 0u64 { args[0u64].clone() } else { "line" }
         let n = if args.len() > 1u64 { std.text.parse_u64(args[1u64]) ?? 0u64 } else { 0u64 }
-        std.sys.Stdio.write_out(if name == "redrawn" { redrawn(if n > 0u64 { n } else { 20u64 }) } else if name == "census" { census(if n > 0u64 { n } else { 3u64 }) } else { played(name, if n > 0u64 { n } else { 20u64 }) }) ?? ()
+        let out = if name == "redrawn" { redrawn(if n > 0u64 { n } else { 20u64 }) }
+            else if name == "census" { census(if n > 0u64 { n } else { 3u64 }) }
+            else if name == "duel" { duel() }
+            else if name == "volley" { volley_all() }
+            else { played(name, if n > 0u64 { n } else { 90u64 }) }
+        std.sys.Stdio.write_out(out) ?? ()
     }
 }
 
-priv fn played(name: str, secs: u64) -> str {
+/// One pair, ten times, fresh each time: the same number of blows every time.
+priv fn duel() -> str {
     let out = ""
-    let s = scene(name)
-    // Behind a wall both sides start from where they are and not from a line through it.
-    let apart: f32 = if name == "wall" || name == "gate" || name == "houses" || name == "dead" { 2.4 } else { 0.0 }
+    let want = realm.rules.Unit.blows_to_fell(realm.rules.Unit.Spearman, realm.rules.Unit.Spearman)
+    let (same, first_hits) = (0u64, 0u64)
+    for run in 0..10u64 {
+        let field = realm.show.Field {}
+        let a = man(1u64, 1u64, 1u64, .Soldier(.Spearman), 1001u64, 8.0, 9.0, 1.0, 0.0)
+        let b = man(2u64, 1u64, 2u64, .Soldier(.Spearman), 2001u64, 10.0, 9.0, -1.0, 0.0)
+        field.meet([a, b], [], [(4u64, open_ground(19u64))], 10.0)
+        field.told(1u64, 1u64, realm.show.Bidding.Fight { side: 2u64, company: 1u64 }, realm.show.Stance.Guard)
+        field.told(2u64, 1u64, realm.show.Bidding.Fight { side: 1u64, company: 1u64 }, realm.show.Stance.Guard)
+        let (secs, winner) = (0.0f64, 0u64)
+        for tick in 0..60u64 * 120u64 {
+            let clock = 10.0 + tick.to_f64() / 60.0
+            field.goes_on(clock)
+            let aw = field.has(1001u64) is .Some(_)
+            let bw = field.has(2001u64) is .Some(_)
+            if aw && !bw { winner = 1001u64; secs = clock - 10.0; break }
+            if bw && !aw { winner = 2001u64; secs = clock - 10.0; break }
+        }
+        let (ha, hb) = (field.hits_of(1001u64), field.hits_of(2001u64))
+        if run == 0u64 { first_hits = if winner == 1001u64 { ha } else { hb } }
+        let winner_hits = if winner == 1001u64 { ha } else { hb }
+        if winner_hits == first_hits { same += 1u64 }
+        out.push("duel run $run winner=$winner hits_winner=$winner_hits hits_loser=${if winner == 1001u64 { hb } else { ha }} secs=$secs blows_to_fell_rules=$want\n")
+    }
+    out.push("duel: $same of 10 runs the same number of blows by the winner\n")
+    out
+}
+
+/// Twenty archers at twenty of a kind, until they have all fallen or time runs out.
+priv fn volley_run(label: str, entries: Vec<realm.show.Enters>, tolds: Vec<(u64, u64, realm.show.Bidding, realm.show.Stance)>, blocks: life.Blocks, move sieges: Vec<realm.show.Besieged>, secs: u64, runners: bool) -> str {
     let field = realm.show.Field {}
-    let one = [realm.show.Enters { post_x: e.post_x - apart, ..e } for e in drawn_up(s.one, 1u64)]
-    let two = [realm.show.Enters { post_x: e.post_x + apart, ..e } for e in drawn_up(s.two, 2u64)]
-    for k in 0..s.blocks.solid.len() { if s.blocks.solid[k] { out.push("B ${k % WIDE} ${k / WIDE}\n") } }
-    for (x, y, r) in s.blocks.posts { out.push("P $x $y $r\n") }
-    let (lost_one, lost_two) = (0.0f32, 0.0f32)
-    let dice = 5u64
+    let (start1, start2) = (0u64, 0u64)
+    for e in entries { if e.side == 1u64 { start1 += 1u64 } else { start2 += 1u64 } }
+    field.meet(entries, [], [(4u64, blocks.clone())], 10.0)
+    for (side, co, bidding, stance) in tolds { field.told(side, co, bidding, stance) }
+    if sieges.len() > 0u64 { field.sees_sieges(sieges, 10.0) }
+    let (lost1, lost2, secs_run) = (0u64, 0u64, 0.0f64)
     for tick in 0..secs * 60u64 {
         let clock = 10.0 + tick.to_f64() / 60.0
-        if tick % 100u64 == 0u64 || tick == 0u64 {
-            // Blow for blow, as the rules have it: each side loses by how many the other has.
-            if tick > 60u64 {
-                // It takes ten of them to make up for a troll.
-                lost_one += two.len().to_f32() * (if name == "troll" { 0.007 } else { 0.065 })
-                lost_two += one.len().to_f32() * (if name == "troll" { 0.5 } else { 0.070 })
-                while lost_one >= 1.0 && one.len() > 0u64 { lost_one -= 1.0; dice = realm.rules.mix(dice, 3u64, tick); let k = dice % one.len(); one = [one[i] for i in 0..one.len() if i != k] }
-                while lost_two >= 1.0 && two.len() > 0u64 { lost_two -= 1.0; dice = realm.rules.mix(dice, 7u64, tick); let k = dice % two.len(); two = [two[i] for i in 0..two.len() if i != k] }
-            }
-            let there: Vec<realm.show.Enters> = []
-            if one.len() > 0u64 && two.len() > 0u64 { for e in one { there.push(e) }; for e in two { there.push(e) } }
-            let left: Vec<(u64, f32, f32)> = []
-            if there.len() == 0u64 { for e in one { left.push((e.key, e.post_x, e.post_y)) }; for e in two { left.push((e.key, e.post_x, e.post_y)) } }
-            field.meet(there, left, [(4u64, life.Blocks { solid: s.blocks.solid.clone(), posts: s.blocks.posts.clone(), ..s.blocks })], clock)
-        }
         field.goes_on(clock)
+        if tick % 60u64 == 59u64 {
+            let news = field.news()
+            for t in news.companies { if t.town == 1u64 { lost1 += t.fallen.total() } else if t.town == 2u64 { lost2 += t.fallen.total() } }
+            if runners {
+                if field.anchor_of(2u64, 1u64) is .Some((ax, _, _, _)) {
+                    if ax > 15.0 { field.told(2u64, 1u64, realm.show.Bidding.Go { x: 3.0, y: 9.0 }, realm.show.Stance.Guard) }
+                    else if ax < 3.5 { field.told(2u64, 1u64, realm.show.Bidding.Go { x: 16.0, y: 9.0 }, realm.show.Stance.Guard) }
+                }
+            }
+            secs_run = clock - 10.0
+            if lost2 >= start2 || lost1 >= start1 { break }
+        }
+    }
+    let (shots, hits, fell) = (field.loosed_by_side(1u64), field.hits_by_side(1u64), lost2)
+    "$label: shots=$shots hits=$hits fell=$fell shots_per_fell=${if fell > 0u64 { shots / fell } else { 0u64 }} secs=$secs_run (attackers lost $lost1)\n"
+}
+
+priv fn volley_all() -> str {
+    let out = ""
+    // Standing: twenty archers against twenty archers, four and a half tiles front to front.
+    let a = company(1u64, 1u64, 1u64, [(realm.rules.Unit.Archer, 20u64)], 5.0, 9.0, 1.0, 0.0, 1000u64)
+    let b = company(2u64, 1u64, 2u64, [(realm.rules.Unit.Archer, 20u64)], 9.5, 9.0, -1.0, 0.0, 2000u64)
+    out.push(volley_run("volley standing", join(a, b), [
+        (1u64, 1u64, realm.show.Bidding.Hold { x: 5.0, y: 9.0, dx: 1.0, dy: 0.0 }, realm.show.Stance.Stand),
+        (2u64, 1u64, realm.show.Bidding.Hold { x: 9.5, y: 9.0, dx: -1.0, dy: 0.0 }, realm.show.Stance.Stand)], open_ground(19u64), [], 150u64, false))
+    // Running across: twenty archers shooting south at twenty spearmen running across their front.
+    let a2 = company(1u64, 1u64, 1u64, [(realm.rules.Unit.Archer, 20u64)], 9.0, 3.8, 0.0, 1.0, 1000u64)
+    let b2 = company(2u64, 1u64, 2u64, [(realm.rules.Unit.Spearman, 20u64)], 3.0, 9.0, 1.0, 0.0, 2000u64)
+    out.push(volley_run("volley running", join(a2, b2), [
+        (1u64, 1u64, realm.show.Bidding.Hold { x: 9.0, y: 3.8, dx: 0.0, dy: 1.0 }, realm.show.Stance.Stand),
+        (2u64, 1u64, realm.show.Bidding.Go { x: 16.0, y: 9.0 }, realm.show.Stance.Guard)], open_ground(19u64), [], 180u64, true))
+    // Up on a wall: twenty archers on the ground against twenty on a stone wall behind merlons.
+    let a3 = company(1u64, 1u64, 1u64, [(realm.rules.Unit.Archer, 20u64)], 4.5, 9.0, 1.0, 0.0, 1000u64)
+    let def: Vec<realm.show.Enters> = []
+    for i in 0..20u64 {
+        let y = 5.5 + i.to_f32() * 0.37
+        let e = man(2u64, 1u64, 2u64, .Soldier(.Archer), 2000u64 + i + 1u64, 9.0, y, -1.0, 0.0)
+        def.push(realm.show.Enters { lift: 36.0, post_lift: 36.0, stays: true, ..e })
+    }
+    let walk: Vec<f32> = []
+    for i in 0..15u64 { walk.push(i.to_f32() - 7.0) }
+    out.push(volley_run("volley wall", join(a3, def), [
+        (1u64, 1u64, realm.show.Bidding.Hold { x: 4.5, y: 9.0, dx: 1.0, dy: 0.0 }, realm.show.Stance.Stand),
+        (2u64, 1u64, realm.show.Bidding.Hold { x: 9.0, y: 9.0, dx: -1.0, dy: 0.0 }, realm.show.Stance.Stand)],
+        open_ground(19u64),
+        [realm.show.Besieged { fight: 4u64, x: 9.0, y: 9.0, dx: -1.0, dy: 0.0, stone: true, walk, ladders: 0u64, room: 0u64 }], 180u64, false))
+    out
+}
+
+priv fn played(name: str, secs: u64) -> str needs { std.sys.Clock } {
+    let out = ""
+    let s = scene(name)
+    for k in 0..s.blocks.solid.len() { if s.blocks.solid[k] { out.push("B ${k % s.wide} ${k / s.wide}\n") } }
+    for (x, y, r) in s.blocks.posts { out.push("P $x $y $r\n") }
+    let field = realm.show.Field {}
+    field.meet(s.entries.clone(), [], [(4u64, s.blocks.clone())], 10.0)
+    for (side, co, bidding, stance) in s.tolds.clone() { field.told(side, co, bidding, stance) }
+    if s.sieges.len() > 0u64 { field.sees_sieges(s.sieges.clone(), 10.0) }
+    let (start1, start2) = (0u64, 0u64)
+    for e in s.entries { if e.side == 1u64 { start1 += 1u64 } else { start2 += 1u64 } }
+    let timer = std.time.Timer.start()
+    let (took_ns, end_at) = (0u64, 0.0f64)
+    let (lost1, lost2) = (0u64, 0u64)
+    for tick in 0..secs * 60u64 {
+        let clock = 10.0 + tick.to_f64() / 60.0
+        let before = timer.elapsed_ns()
+        field.goes_on(clock)
+        took_ns += timer.elapsed_ns() - before
+        if tick % 60u64 == 59u64 {
+            let news = field.news()
+            for t in news.companies { if t.town == 1u64 { lost1 += t.fallen.total() } else if t.town == 2u64 { lost2 += t.fallen.total() } }
+            for h in news.hordes { lost1 += h.fallen }
+            if end_at == 0.0 {
+                let broken = if for (side, co, _, _) in s.tolds { if field.company_drill(side, co) == .Some(realm.show.Drill.Broken) { break true } } else { false } { true } else { false }
+                if broken || lost1 >= start1 || lost2 >= start2 { end_at = clock - 10.0 }
+            }
+        }
         if tick % 6u64 == 0u64 {
             let (all, down) = field.witness()
             out.push("F ${tick / 6u64}\n")
-            for a in all { out.push("A ${a.key} ${a.side} ${a.x} ${a.y} ${a.way} ${a.pace} ${a.wish} ${a.off} ${a.busy} ${if a.mounted { 1u64 } else if a.beast { 2u64 } else if a.shoots { 3u64 } else { 0u64 }}\n") }
+            for a in all {
+                let kind: u64 = if a.mounted { 1u64 } else if a.beast { 2u64 } else if a.shoots { 3u64 } else { 0u64 }
+                out.push("A ${a.key} ${a.side} ${a.x} ${a.y} ${a.way} ${a.pace} ${a.wish} ${a.off} ${a.busy} $kind ${a.drill} ${a.place}\n")
+            }
+            for (x, y) in field.arrows_now() { out.push("S $x $y\n") }
             for (side, x, y) in down { out.push("D $side $x $y\n") }
         }
     }
+    let news = field.news()
+    for t in news.companies { if t.town == 1u64 { lost1 += t.fallen.total() } else if t.town == 2u64 { lost2 += t.fallen.total() } }
+    for h in news.hordes { lost1 += h.fallen }
+    let ms = took_ns.to_f64() / (secs * 60u64).to_f64() / 1000000.0
+    out.push("M $name secs=${if end_at > 0.0 { end_at } else { secs.to_f64() }} alive1=${start1 - lost1} alive2=${start2 - lost2} lost1=$lost1 lost2=$lost2 ms_per_step=$ms steps=${secs * 60u64}\n")
     out
 }

@@ -60,6 +60,433 @@ priv fn App.in_the_way(s: App, x: u64, y: u64, walls: Vec<(u64, u64)>) -> life.B
     life.Blocks { left, top, wide, solid, posts }
 }
 
+/// The field's clock goes on as the world's does, in steps no longer than this many seconds of it however fast it plays.
+priv const FIELD_STEP: f64 = 0.034
+/// A fight in the field that is not a battle's: its number has this high bit, and never collides with one.
+priv const FIELD_FIGHT: u64 = 0x4000_0000_0000_0000u64
+
+/// One company's side in the field: its town and two, apart from the beasts' side of one.
+fn field_side(town: u64) -> u64 { town + 2u64 }
+fn horde_fight(id: u64) -> u64 { FIELD_FIGHT | 1u64 | (id << 1u64) }
+fn pair_fight(ta: u64, ia: u64, tb: u64, ib: u64) -> u64 {
+    let (a, b) = ((ta << 40u64) | ia, (tb << 40u64) | ib)
+    let lo = std.num.min<u64>(a, b)
+    let hi = std.num.max<u64>(a, b)
+    FIELD_FIGHT | ((rules.mix(lo, hi, 71u64) & 0x1FFF_FFFF_FFFF_FFFEu64) | 2u64)
+}
+/// The way a map person is drawn facing, from the heading they are drawn at: an eighth of a turn to a step.
+fn facing_vec(share: f32) -> (f32, f32) {
+    if share < 0.0 { return (1.0, 0.0) }
+    let d = std.f32.floor(9.0 - share * 8.0 + 0.5)
+    let dir = ((d % 8.0) + 8.0) % 8.0
+    let a = 0.0 - dir * 0.785398
+    (std.f32.cos(a), std.f32.sin(a))
+}
+/// The heading a map person is drawn at for a way in tiles.
+fn face_share_of(way: f32) -> f32 {
+    let e = std.f32.floor(0.0 - way / 0.785398 + 0.5)
+    let dir = ((e % 8.0) + 8.0) % 8.0
+    let s = (9.0 - dir) / 8.0
+    s - std.f32.floor(s)
+}
+
+/// The field goes on from where it was by `dt` seconds of the wall clock, as many times faster as the world is played,
+/// and never in one longer step.
+fn App.field_runs(mut s: App, dt: f64, now: f64) {
+    if !s.field_started { s.field_started = true; s.field_clock = now; s.field.goes_on(now); return }
+    let speed = s.play.speed().to_f64()
+    let total = std.num.max<f64>(dt, 0.0) * speed
+    if total <= 0.0 { return }
+    let steps = std.num.max<u64>(std.f64.ceil(total / FIELD_STEP).to_u64(), 1u64)
+    let each = total / steps.to_f64()
+    let n = 0u64
+    while n < steps { s.field_clock += each; s.field.goes_on(s.field_clock); n += 1u64 }
+}
+
+/// Whether the player sees a tile on the map.
+fn App.sees_tile(s: App, tx: u64, ty: u64) -> bool {
+    let n = s.map.frame.size
+    if tx >= n || ty >= n { return false }
+    let at = ty * n + tx
+    at < s.map.seen.len() && s.map.seen[at] > 0u8
+}
+
+/// Whether this company has a foe it may fight, or what it was sent against, within twelve tiles.
+fn App.company_has_mark(s: App, town: u64, i: u64) -> bool {
+    let w = s.world()
+    let g = w.towns[town].groups[i]
+    let (gx, gy) = (g.tx, g.ty)
+    let near = 12u64
+    match g.goal {
+        .Group(t2, id2) => if t2 != town && t2 < w.towns.len() && w.group_at(t2, id2) is .Some(j) {
+            let o = w.towns[t2].groups[j]
+            if rules.steps_apart(gx, gy, o.tx, o.ty) <= near { return true }
+        }
+        .Town(t2) => if t2 != town && t2 < w.towns.len() {
+            let t = w.towns[t2]
+            if rules.steps_apart(gx, gy, t.tx, t.ty) <= near { return true }
+        }
+        .Raze(t2, x, y) => if t2 != town && t2 < w.towns.len() && w.batterable(t2, x, y) {
+            if rules.steps_apart(gx, gy, x, y) <= near { return true }
+        }
+        .Horde(id) => if w.horde_at(id) is .Some(k) {
+            let h = w.hordes[k]
+            if rules.steps_apart(gx, gy, h.tx, h.ty) <= near { return true }
+        }
+        .Tile(x, y) => for k in 0..w.hordes.len() {
+            let h = w.hordes[k]
+            if h.mood == .Den && h.town == town && (h.tx, h.ty) == (x, y) && rules.steps_apart(gx, gy, x, y) <= near { return true }
+        }
+        _ => {}
+    }
+    for o in 0..w.towns.len() {
+        if o == town { continue }
+        for j in 0..w.towns[o].groups.len() {
+            let og = w.towns[o].groups[j]
+            if og.beaten || og.troops.total() == 0u64 { continue }
+            if rules.steps_apart(gx, gy, og.tx, og.ty) <= near && w.quarrel(town, i, o, j) { return true }
+        }
+    }
+    for k in 0..w.hordes.len() {
+        let h = w.hordes[k]
+        if h.town != town || h.many == 0u64 || h.mood == .Goes { continue }
+        if rules.steps_apart(gx, gy, h.tx, h.ty) <= near && (h.afield || w.stands_to(k, g)) { return true }
+    }
+    false
+}
+
+/// Whether this company is to be taken into the field: not already, not in a fight of rounds, and its mark is near and
+/// seen by the player when `seen` is true.
+fn App.company_draws_in(s: App, town: u64, i: u64, seen: bool) -> bool {
+    let w = s.world()
+    let g = w.towns[town].groups[i]
+    if g.afield || g.battle != 0u64 || g.beaten || g.troops.total() == 0u64 { return false }
+    if !s.company_has_mark(town, i) { return false }
+    if !seen { return true }
+    // Where the mark is: the company's own goal or the nearest foe it has a quarrel with.
+    let (gx, gy) = (g.tx, g.ty)
+    let near = 12u64
+    match g.goal {
+        .Group(t2, id2) => if t2 != town && t2 < w.towns.len() && w.group_at(t2, id2) is .Some(j) {
+            let o = w.towns[t2].groups[j]
+            if rules.steps_apart(gx, gy, o.tx, o.ty) <= near && s.sees_tile(o.tx, o.ty) { return true }
+        }
+        .Town(t2) => if t2 != town && t2 < w.towns.len() {
+            let t = w.towns[t2]
+            if rules.steps_apart(gx, gy, t.tx, t.ty) <= near && s.sees_tile(t.tx, t.ty) { return true }
+        }
+        .Raze(t2, x, y) => if t2 != town && t2 < w.towns.len() && w.batterable(t2, x, y) {
+            if rules.steps_apart(gx, gy, x, y) <= near && s.sees_tile(x, y) { return true }
+        }
+        .Horde(id) => if w.horde_at(id) is .Some(k) {
+            let h = w.hordes[k]
+            if rules.steps_apart(gx, gy, h.tx, h.ty) <= near && s.sees_tile(h.tx, h.ty) { return true }
+        }
+        .Tile(x, y) => for k in 0..w.hordes.len() {
+            let h = w.hordes[k]
+            if h.mood == .Den && h.town == town && (h.tx, h.ty) == (x, y) && rules.steps_apart(gx, gy, x, y) <= near && s.sees_tile(x, y) { return true }
+        }
+        _ => {}
+    }
+    for o in 0..w.towns.len() {
+        if o == town { continue }
+        for j in 0..w.towns[o].groups.len() {
+            let og = w.towns[o].groups[j]
+            if og.beaten || og.troops.total() == 0u64 { continue }
+            if rules.steps_apart(gx, gy, og.tx, og.ty) <= near && s.sees_tile(og.tx, og.ty) && w.quarrel(town, i, o, j) { return true }
+        }
+    }
+    for k in 0..w.hordes.len() {
+        let h = w.hordes[k]
+        if h.town != town || h.many == 0u64 || h.mood == .Goes { continue }
+        if rules.steps_apart(gx, gy, h.tx, h.ty) <= near && s.sees_tile(h.tx, h.ty) && (h.afield || w.stands_to(k, g)) { return true }
+    }
+    false
+}
+
+/// Whether a horde has a foe it may fight within twelve tiles, or was already fighting.
+fn App.horde_has_mark(s: App, k: u64) -> bool {
+    let w = s.world()
+    let h = w.hordes[k]
+    if h.many == 0u64 || h.mood == .Goes { return false }
+    if h.fighting > 0u64 { return true }
+    let near = 12u64
+    for g in w.towns[h.town].groups {
+        if g.beaten || g.troops.total() == 0u64 || g.battle != 0u64 { continue }
+        if rules.steps_apart(g.tx, g.ty, h.tx, h.ty) > near { continue }
+        if g.goal == .Horde(h.id) || g.afield || w.stands_to(k, g) { return true }
+        if h.mood == .Den && g.goal == .Tile(h.tx, h.ty) { return true }
+    }
+    false
+}
+
+/// Whether a horde is to be taken into the field: not already, and its mark is near and seen when `seen` is true.
+fn App.horde_draws_in(s: App, k: u64, seen: bool) -> bool {
+    let w = s.world()
+    let h = w.hordes[k]
+    if h.afield { return false }
+    if !s.horde_has_mark(k) { return false }
+    if !seen { return true }
+    if h.fighting > 0u64 { return s.sees_tile(h.tx, h.ty) }
+    if !s.sees_tile(h.tx, h.ty) { return false }
+    let near = 12u64
+    for g in w.towns[h.town].groups {
+        if g.beaten || g.troops.total() == 0u64 || g.battle != 0u64 { continue }
+        if rules.steps_apart(g.tx, g.ty, h.tx, h.ty) > near { continue }
+        if g.goal == .Horde(h.id) || g.afield || w.stands_to(k, g) { return true }
+        if h.mood == .Den && g.goal == .Tile(h.tx, h.ty) { return true }
+    }
+    false
+}
+
+/// The company `town`/`id` has near it to fight, or none for a company alone in the field.
+fn App.company_fight(s: App, town: u64, id: u64) -> u64 {
+    let w = s.world()
+    let .Some(i) = w.group_at(town, id) else { return pair_fight(town, id, town, id) }
+    let g = w.towns[town].groups[i]
+    if g.goal is .Horde(hid) && w.horde_at(hid) is .Some(_) { return horde_fight(hid) }
+    for k in 0..w.hordes.len() {
+        let h = w.hordes[k]
+        if h.town == town && h.many > 0u64 && h.mood != .Goes && !h.afield && w.stands_to(k, g) && rules.steps_apart(g.tx, g.ty, h.tx, h.ty) <= 12u64 { return horde_fight(h.id) }
+    }
+    let best: Option<u64> = .None
+    let least = 13u64
+    for o in 0..w.towns.len() {
+        if o == town { continue }
+        for j in 0..w.towns[o].groups.len() {
+            let og = w.towns[o].groups[j]
+            if og.beaten || og.troops.total() == 0u64 || og.battle != 0u64 { continue }
+            let far = rules.steps_apart(g.tx, g.ty, og.tx, og.ty)
+            if far <= least && far <= 12u64 && w.quarrel(town, i, o, j) {
+                least = far
+                best = .Some(pair_fight(town, id, o, og.id))
+            }
+        }
+    }
+    best ?? pair_fight(town, id, town, id)
+}
+
+/// What a company is told in the field for its goal now, and how far it may be drawn.
+fn App.bidding_for(s: App, town: u64, g: rules.Group) -> (show.Bidding, show.Stance) {
+    let w = s.world()
+    let fx = 1.0f32
+    let fy = 0.0f32
+    if g.face != 0u64 {
+        if rules.step_of(g.face) is .Some((dx, dy)) { fx = dx.to_f32(); fy = dy.to_f32() }
+    }
+    if g.face == 0u64 && g.goal is .Tile(x, y) {
+        let (ax, ay) = ((x.to_i64() - g.tx.to_i64()).to_f32(), (y.to_i64() - g.ty.to_i64()).to_f32())
+        let n = std.f32.sqrt(ax * ax + ay * ay)
+        if n > 0.01 { fx = ax / n; fy = ay / n }
+    }
+    let bid: show.Bidding = match g.goal {
+        .Home => { let t = w.towns[town]; show.Bidding.Go { x: t.tx.to_f32(), y: t.ty.to_f32() } }
+        .Tile(x, y) => show.Bidding.Hold { x: x.to_f32(), y: y.to_f32(), dx: fx, dy: fy }
+        .Wall(x, y) => show.Bidding.Hold { x: x.to_f32(), y: y.to_f32(), dx: fx, dy: fy }
+        .Shrine(k) => if k < w.shrines.len() { show.Bidding.Go { x: w.shrines[k].tx.to_f32(), y: w.shrines[k].ty.to_f32() } } else { show.Bidding.Go { x: g.tx.to_f32(), y: g.ty.to_f32() } }
+        .Group(t2, id2) => if t2 == town && w.group_at(t2, id2) is .Some(j) { let o = w.towns[t2].groups[j]; show.Bidding.Go { x: o.tx.to_f32(), y: o.ty.to_f32() } } else { show.Bidding.Fight { side: field_side(t2), company: id2 } }
+        .Town(t2) => if t2 < w.towns.len() { show.Bidding.Storm { tx: w.towns[t2].tx, ty: w.towns[t2].ty } } else { show.Bidding.Hold { x: g.tx.to_f32(), y: g.ty.to_f32(), dx: fx, dy: fy } }
+        .Raze(t2, x, y) => if t2 < w.towns.len() && w.wall_part_at(t2, x, y) is .Some(_) { show.Bidding.Storm { tx: x, ty: y } } else { show.Bidding.Raze { tx: x, ty: y } }
+        .Horde(id) => if w.horde_at(id) is .Some(k) { let h = w.hordes[k]; show.Bidding.Go { x: h.tx.to_f32(), y: h.ty.to_f32() } } else { show.Bidding.Go { x: g.tx.to_f32(), y: g.ty.to_f32() } }
+    }
+    let stance: show.Stance = if g.posted || g.goal is .Wall(_, _) { .Stand } else { .Guard }
+    (bid, stance)
+}
+
+/// Tells the field what each company afield is to do now.
+fn App.field_tells(mut s: App) {
+    let list: Vec<(u64, u64, show.Bidding, show.Stance)> = []
+    for t in 0..s.play.room.world.towns.len() {
+        for g in s.play.room.world.towns[t].groups {
+            if !g.afield { continue }
+            let (bid, stance) = s.bidding_for(t, g)
+            list.push((t, g.id, bid, stance))
+        }
+    }
+    for (t, id, bid, stance) in list { s.field.told(field_side(t), id, bid, stance) }
+}
+
+/// Stops a map walk where it is drawn and hides it while the field has the man.
+fn App.freeze_walk(mut s: App, k: u64) {
+    if k >= s.map.world.walks.len() { return }
+    let now = life.walker(s.map.world.walks[k], s.map.world, s.beat - s.map.at, s.beat)
+    let old = s.map.world.walks[k]
+    s.map.world.walks[k] = life.Walk { sprite: life.Sprite { size: 0.0, ..now }, to_x: now.x, to_y: now.y, to_lift: now.lift, secs: 0.0, done: 0.0, off_x: 0.0, off_y: 0.0, off_lift: 0.0, off_secs: 0.0, ..old }
+}
+
+/// Hides and stops the map men of every company the field has in hand.
+fn App.field_freeze(mut s: App) {
+    if s.field_companies.len() == 0u64 { return }
+    for i in 0..s.map.files.men.len() {
+        let m = s.map.files.men[i]
+        if !s.field_companies.contains((m.town, m.group)) { continue }
+        if !s.field.holds(m.who) { continue }
+        if m.walk is .Some(k) { s.freeze_walk(k) }
+    }
+}
+
+/// Puts a man back on the map where the field left him, with the way he faced, so that no step is seen.
+fn App.field_give_back_company(mut s: App, town: u64, id: u64) {
+    let w = s.play.room.world
+    let f = s.map.frame
+    let surface = s.map.under.surface
+    for i in 0..s.map.files.men.len() {
+        let m = s.map.files.men[i]
+        if m.town != town || m.group != id { continue }
+        let .Some(k) = m.walk else { continue }
+        if k >= s.map.world.walks.len() { continue }
+        let alive = if w.group_at(town, id) is .Some(gi) { m.nth < show.shown(w.towns[town].groups[gi].troops.of(m.unit), m.per) || m.unit.hero() is .Some(_) } else { false }
+        if !alive { s.map.world.walks[k].sprite.size = 0.0; continue }
+        let .Some(fi) = s.field.has(m.who) else { continue }
+        let one = s.field.all[fi]
+        let (x, y) = (s.field.bodies[fi].x, s.field.bodies[fi].y)
+        let (mx, my) = f.place(x, y)
+        let lift = surface.lift_at(f, mx, my) + (if one.is.lift > 2.0 { one.is.lift } else { 0.0 })
+        let face = face_share_of(one.way)
+        let old = s.map.world.walks[k]
+        let heading = ((face - std.f32.floor(face)) * 65535.0).to_u32().to_u16()
+        let cut = life.Cut { x: heading, ..old.sprite.cut }
+        s.map.world.walks[k] = life.Walk { sprite: life.Sprite { x: mx, y: my, lift: lift, cut, size: 1.0, ahead: 0.0, ..old.sprite }, to_x: mx, to_y: my, to_lift: lift, secs: 0.0, done: 0.0, off_x: 0.0, off_y: 0.0, off_lift: 0.0, off_secs: 0.0, faced: face, faced_at: s.beat, turns: 0.001, ..old }
+    }
+}
+
+fn App.field_company_tile(s: App, town: u64, id: u64, tx: u64, ty: u64) -> (u64, u64) {
+    let sx = 0.0f32
+    let sy = 0.0f32
+    let n = 0u64
+    for i in 0..s.field.all.len() {
+        let one = s.field.all[i]
+        if one.is.town == town && one.is.group == id && one.is.who is .Soldier(_) && one.over == 0.0 {
+            sx += s.field.bodies[i].x; sy += s.field.bodies[i].y; n += 1u64
+        }
+    }
+    if n == 0u64 { return (tx, ty) }
+    let (nx, ny) = (std.num.max<f32>(sx / n.to_f32(), 0.0).to_u64(), std.num.max<f32>(sy / n.to_f32(), 0.0).to_u64())
+    (nx, ny)
+}
+fn App.field_horde_tile(s: App, id: u64, tx: u64, ty: u64) -> (u64, u64) {
+    let sx = 0.0f32
+    let sy = 0.0f32
+    let n = 0u64
+    for i in 0..s.field.all.len() {
+        let one = s.field.all[i]
+        if one.is.group == id && one.is.who is .Beast(_) && one.over == 0.0 {
+            sx += s.field.bodies[i].x; sy += s.field.bodies[i].y; n += 1u64
+        }
+    }
+    if n == 0u64 { return (tx, ty) }
+    (std.num.max<f32>(sx / n.to_f32(), 0.0).to_u64(), std.num.max<f32>(sy / n.to_f32(), 0.0).to_u64())
+}
+
+/// A company has just been told its goal: if it is afield, the field hears it at once and not at the next reckoning.
+fn App.field_tell_company(mut s: App, town: u64, id: u64) {
+    let .Some(gi) = s.play.room.world.group_at(town, id) else { return }
+    let g = s.play.room.world.towns[town].groups[gi]
+    if !g.afield { return }
+    let (bid, stance) = s.bidding_for(town, g)
+    s.field.told(field_side(town), id, bid, stance)
+}
+
+/// The field's four-times-a-second reckoning: who comes in, who goes back, what each company is told, and the news.
+fn App.field_gang(mut s: App) {
+    if s.played.roam is .Some(_) || s.played.fray is .Some(_) { return }
+    let now = s.play.room.world.now
+    // Who comes in: only a company that itself has a foe or its mark within twelve tiles where the player sees it.
+    let enters_c: Vec<(u64, u64, u64, u64)> = []
+    let enters_h: Vec<(u64, u64, u64)> = []
+    for t in 0..s.play.room.world.towns.len() {
+        let n = s.play.room.world.towns[t].groups.len()
+        for i in 0..n {
+            if s.company_draws_in(t, i, true) {
+                let g = s.play.room.world.towns[t].groups[i]
+                enters_c.push((t, g.id, g.tx, g.ty))
+            }
+        }
+    }
+    for k in 0..s.play.room.world.hordes.len() {
+        if s.horde_draws_in(k, true) {
+            let h = s.play.room.world.hordes[k]
+            enters_h.push((h.id, h.tx, h.ty))
+        }
+    }
+    let me = s.play.room.world.me
+    for (t, id, tx, ty) in enters_c {
+        let a = rules.Afield { companies: [rules.Tidings { town: t, id, tx, ty, engaged: true }] }
+        let _ = s.play.order(.Field(a))
+    }
+    for (id, tx, ty) in enters_h {
+        let a = rules.Afield { hordes: [rules.Culled { id, tx, ty, fallen: 0u64, by: me, engaged: true }] }
+        let _ = s.play.order(.Field(a))
+    }
+    // Those afield are in the field, and those the field has given back are on the map again.
+    let afield_g: Vec<(u64, u64)> = []
+    for t in 0..s.play.room.world.towns.len() { for g in s.play.room.world.towns[t].groups { if g.afield { afield_g.push((t, g.id)) } } }
+    let afield_h: Vec<u64> = [h.id for h in s.play.room.world.hordes if h.afield]
+    let gone_g: Vec<(u64, u64)> = [p for p in s.field_companies if !afield_g.contains(p)]
+    for (t, id) in gone_g {
+        s.field_give_back_company(t, id)
+        s.field_companies = [p for p in s.field_companies if p != (t, id)]
+    }
+    s.field_hordes = [id for id in s.field_hordes if afield_h.contains(id)]
+    for (t, id) in afield_g {
+        if s.field_companies.contains((t, id)) { continue }
+        for i in 0..s.map.files.men.len() {
+            let m = s.map.files.men[i]
+            if m.town != t || m.group != id { continue }
+            if !s.field.holds(m.who) { if m.walk is .Some(k) { s.freeze_walk(k) } }
+        }
+        s.field_companies.push((t, id))
+    }
+    for id in afield_h { if !s.field_hordes.contains(id) { s.field_hordes.push(id) } }
+    s.field_tells()
+    // Those with no foe within twelve tiles for five seconds are given back.
+    let exits_c: Vec<(u64, u64, u64, u64)> = []
+    let exits_h: Vec<(u64, u64, u64)> = []
+    for (t, id) in s.field_companies.clone() {
+        let .Some(gi) = s.play.room.world.group_at(t, id) else { continue }
+        let draws = s.company_has_mark(t, gi)
+        let key = (t << 32u64) | (id & 0xFFFF_FFFFu64)
+        if draws { s.field_quiet = [q for q in s.field_quiet if q.0 != key]; continue }
+        let had = s.field_quiet.contains((key, 0u64, 0.0))
+        let at0 = now.to_f64()
+        if had { for (k, _, at) in s.field_quiet { if k == key { at0 = at } } } else { s.field_quiet.push((key, 0u64, now.to_f64())) }
+        if now.to_f64() - at0 >= 5.0 {
+            let g = s.play.room.world.towns[t].groups[gi]
+            let (tx, ty) = s.field_company_tile(t, id, g.tx, g.ty)
+            exits_c.push((t, id, tx, ty))
+            s.field_quiet = [q for q in s.field_quiet if q.0 != key]
+        }
+    }
+    for id in s.field_hordes.clone() {
+        let .Some(k) = s.play.room.world.horde_at(id) else { continue }
+        let draws = s.horde_has_mark(k)
+        let key = 0x8000_0000_0000_0000u64 | id
+        if draws { s.field_quiet = [q for q in s.field_quiet if q.0 != key]; continue }
+        let had = s.field_quiet.contains((key, 0u64, 0.0))
+        let at0 = now.to_f64()
+        if had { for (kk, _, at) in s.field_quiet { if kk == key { at0 = at } } } else { s.field_quiet.push((key, 0u64, now.to_f64())) }
+        if now.to_f64() - at0 >= 5.0 {
+            let h = s.play.room.world.hordes[k]
+            let (tx, ty) = s.field_horde_tile(id, h.tx, h.ty)
+            exits_h.push((id, tx, ty))
+            s.field_quiet = [q for q in s.field_quiet if q.0 != key]
+        }
+    }
+    for (t, id, tx, ty) in exits_c {
+        let a = rules.Afield { companies: [rules.Tidings { town: t, id, tx, ty, engaged: false }] }
+        let _ = s.play.order(.Field(a));
+    }
+    for (id, tx, ty) in exits_h {
+        let a = rules.Afield { hordes: [rules.Culled { id, tx, ty, fallen: 0u64, by: s.play.room.world.me, engaged: false }] }
+        let _ = s.play.order(.Field(a));
+    }
+    // The news the field has for the rules, as one order.
+    let news = s.field.news()
+    if !news.nothing() { let _ = s.play.order(.Field(news)); s.dirty = true }
+    s.to_the_field()
+    if s.field.ends(s.field_clock) { s.field.let_go(s.field_clock) }
+}
+
 /// The number of one of a horde in the field.
 fn beast_key(h: u64, i: u64) -> u64 { show.WILD_KEYS | (h % 60_000_000u64 * 64u64 + i) }
 
@@ -71,12 +498,19 @@ fn fights_in_the_field(w: rules.World, town: u64, g: rules.Group, map: show.Map)
     false
 }
 
+/// What is in the way about a fight, kept while it is the same fight.
+fn App.block_for(s: App, id: u64, tx: u64, ty: u64, walls: Vec<(u64, u64)>) -> (u64, life.Blocks) {
+    for (fid, b) in s.field.blocks { if fid == id { return (id, b.clone()) } }
+    (id, s.in_the_way(tx, ty, walls))
+}
+
 /// Tells the field who is there now. Whoever it has is hidden where the map would draw them.
 fn App.to_the_field(mut s: App) {
     let w = s.world()
     let f = s.map.frame
-    if s.field.all.len() == 0u64 && w.battles.len() == 0u64 && !(if for h in w.hordes { if h.fighting > 0u64 { break true } } else { false } { true } else { false })
-        && !(if for t in w.towns { if for g in t.groups { if g.tears() { break true } } else { false } { break true } } else { false } { true } else { false }) { s.field.sees_sieges([], s.beat); return }
+    let any_afield = s.field_companies.len() > 0u64 || s.field_hordes.len() > 0u64
+    if !any_afield && s.field.all.len() == 0u64 && w.battles.len() == 0u64 && !(if for h in w.hordes { if h.fighting > 0u64 || h.afield { break true } } else { false } { true } else { false })
+        && !(if for t in w.towns { if for g in t.groups { if g.tears() || g.afield { break true } } else { false } { break true } } else { false } { true } else { false }) { s.field.sees_sieges([], s.beat); return }
     let there: Vec<show.Enters> = []
     let left: Vec<(u64, f32, f32)> = []
     let blocks: Vec<(u64, life.Blocks)> = []
@@ -87,7 +521,9 @@ fn App.to_the_field(mut s: App) {
         if s.battle_seen(b) { blocks.push((b.id * 4u64, s.in_the_way(b.tx, b.ty, if b.assault && b.wall > 0u64 { [] } else { walls }))) }
     }
     for h in w.hordes {
-        if s.horde_seen(h) && h.fighting > 0u64 && !h.wall { blocks.push((h.id * 4u64 + 1u64, s.in_the_way(h.tx, h.ty, walls))) }
+        if !s.horde_seen(h) || h.wall || !(h.fighting > 0u64 || h.afield) { continue }
+        let id = if h.afield { horde_fight(h.id) } else { h.id * 4u64 + 1u64 }
+        blocks.push(s.block_for(id, h.tx, h.ty, walls))
     }
     let sieges: Vec<show.Besieged> = if away { [] } else { s.walls_stormed() }
     // Companies the guard has sent to a horde at the town are in its fight from where they are on the road, not
@@ -105,6 +541,15 @@ fn App.to_the_field(mut s: App) {
         let (ax, ay) = (m.aim_x / 24.0, m.aim_y / 12.0)
         let (dx, dy) = show.unit_of((ax + ay) / 2.0, (ay - ax) / 2.0)
         let fight: Option<(u64, u64, bool)> = .None
+        if !away && w.group_at(m.town, m.group) is .Some(ai) && w.towns[m.town].groups[ai].afield {
+            let g = w.towns[m.town].groups[ai]
+            if !e.led && m.nth >= show.shown(g.troops.of(m.unit), m.per) { continue }
+            let now = life.walker(s.map.world.walks[k], s.map.world, s.beat - s.map.at, s.beat)
+            let (fdx, fdy) = facing_vec(now.cut.x.to_f32() / 65535.0)
+            let fid = s.company_fight(m.town, m.group)
+            there.push(show.Enters { fight: fid, side: field_side(m.town), dx: fdx, dy: fdy, gap: 1.0, stays: false, ahead: false, ..e })
+            continue
+        }
         if (m.casts || muster.contains((m.town << 40u64) | m.group)) && !away && w.group_at(m.town, m.group) is .Some(i) {
             let g = w.towns[m.town].groups[i]
             // Fallen since the map was drawn.
@@ -167,6 +612,7 @@ fn App.to_the_field(mut s: App) {
         for j in 0..w.hordes.len() {
             let h = w.hordes[j]
             if !s.horde_seen(h) { continue }
+            let hf = if h.afield { horde_fight(h.id) } else { h.id * 4u64 + 1u64 }
             let (dx, dy) = s.horde_facing(h)
             let round = s.at_a_house(j)
             let raid = s.raid_posts(j)
@@ -175,21 +621,21 @@ fn App.to_the_field(mut s: App) {
             let at = (now - now.saturating_sub(5000u64)).to_f32() + s.since_whole()
             for i in 0..h.many {
                 let key = beast_key(h.id, i)
-                if h.fighting == 0u64 { if s.field.has(key) is .Some(_) { let (x, y) = s.horde_man(near, i, at + 60.0); left.push((key, x, y)) }; continue }
+                if h.fighting == 0u64 && !h.afield { if s.field.has(key) is .Some(_) { let (x, y) = s.horde_man(near, i, at + 60.0); left.push((key, x, y)) }; continue }
                 let (x, y) = s.horde_man(near, i, at)
                 if i < raid.len() {
                     // In a town and nobody met: at work on a house, until somebody comes to fight them.
                     let (px, py, dx, dy) = raid[i]
-                    there.push(show.Enters { key, fight: h.id * 4u64 + 1u64, side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x, y, post_x: px, post_y: py, dx, dy, gap: 0.9, raid: true, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16() })
+                    there.push(show.Enters { key, fight: hf, side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x, y, post_x: px, post_y: py, dx, dy, gap: 0.9, raid: true, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16() })
                     continue
                 }
                 if i < round.len() {
                     let (px, py, dx, dy) = round[i]
-                    there.push(show.Enters { key, fight: h.id * 4u64 + 1u64, side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x, y, post_x: px, post_y: py, dx, dy, gap: 0.4, stays: true, ahead: beats, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16() })
+                    there.push(show.Enters { key, fight: hf, side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x, y, post_x: px, post_y: py, dx, dy, gap: 0.4, stays: true, ahead: beats, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16() })
                     continue
                 }
                 let (px, py) = s.horde_man(h, i, h.fighting.to_f32() + 1000.0)
-                there.push(show.Enters { key, fight: h.id * 4u64 + 1u64, side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x, y, post_x: px, post_y: py, dx, dy, gap: 0.9, stays: h.wall, ahead: i < 6u64, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16() })
+                there.push(show.Enters { key, fight: hf, side: 1u64, who: .Beast(h.beast), town: h.town, group: h.id, x, y, post_x: px, post_y: py, dx, dy, gap: 0.9, stays: h.wall, ahead: i < 6u64, seed: (rules.mix(h.id, i, 41u64) % 65536u64).to_u16() })
             }
         }
         // A horde that is gone from the map and was not beaten has made off.
@@ -200,7 +646,7 @@ fn App.to_the_field(mut s: App) {
             if !slain { left.push((e.is.key, e.is.x, e.is.y)) }
         }
     }
-    s.field.sees_sieges(move sieges, s.beat)
+    s.field.sees_sieges(move sieges, s.field_clock)
     // Nor has anybody their place in it.
     for t in s.play.room.world.towns {
         for n in 0..there.len() {
@@ -209,7 +655,7 @@ fn App.to_the_field(mut s: App) {
             there[n].post_y = y
         }
     }
-    s.field.meet(there, left, move blocks, s.beat)
+    s.field.meet(there, left, move blocks, s.field_clock)
     s.hide_the_fighting()
 }
 
@@ -283,6 +729,7 @@ fn App.trace_frame(mut s: App) {
         line.push(" ${me.is.key},${(s.field.bodies[i].x * 100.0).to_i64()},${(s.field.bodies[i].y * 100.0).to_i64()},${deg.to_i64()},${(speed * 100.0).to_i64()},${pose},${phase}")
     }
     let muster: Vec<u64> = []
+    for t in 0..w.towns.len() { for g in w.towns[t].groups { if g.afield { muster.push((t << 40u64) | g.id) } } }
     for j in 0..w.hordes.len() {
         if w.hordes[j].fighting == 0u64 { continue }
         for g in w.towns[w.hordes[j].town].groups { if w.stands_to(j, g) { muster.push((w.hordes[j].town << 40u64) | g.id) } }

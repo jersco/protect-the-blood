@@ -74,6 +74,26 @@ fn World.field_fight_between(w: World, a: u64, b: u64) -> Option<u64> {
     .None
 }
 
+/// Whether a foe of a company is within twelve tiles, to give a fight to the rounds when it passes out of sight.
+priv fn World.field_foe_near(w: World, town: u64, id: u64) -> bool {
+    let .Some(i) = w.group_at(town, id) else { return false }
+    let g = w.towns[town].groups[i]
+    for o in 0..w.towns.len() {
+        if o == town { continue }
+        for j in 0..w.towns[o].groups.len() {
+            let og = w.towns[o].groups[j]
+            if og.beaten || og.troops.total() == 0u64 { continue }
+            if steps_apart(g.tx, g.ty, og.tx, og.ty) <= 12u64 && w.quarrel(town, i, o, j) { return true }
+        }
+    }
+    for k in 0..w.hordes.len() {
+        let h = w.hordes[k]
+        if h.town != town || h.many == 0u64 || h.mood == .Goes { continue }
+        if steps_apart(g.tx, g.ty, h.tx, h.ty) <= 12u64 && (h.afield || w.stands_to(k, g)) { return true }
+    }
+    false
+}
+
 /// Whether a goal of `town`'s goes for `other` as a town or one of its buildings.
 fn World.attacks_town(w: World, town: u64, other: u64) -> bool {
     for g in w.towns[town].groups {
@@ -101,6 +121,21 @@ priv fn World.field_sides(w: World, t: u64, bt: u64) -> (u64, u64) {
     if my_group && !their_group { return (t, bt) }
     if their_group && !my_group { return (bt, t) }
     (bt, t)
+}
+
+/// Whether a fight of `a` against `b` is a storm of `b`'s wall, and whether those who came mean to sack the place.
+priv fn World.field_assault(w: World, a: u64, b: u64) -> (bool, bool) {
+    let town_goal = false
+    let wall_goal = false
+    for g in w.towns[a].groups {
+        if g.beaten { continue }
+        match g.goal {
+            .Town(t) => if t == b { town_goal = true }
+            .Raze(t, x, y) => if t == b && w.wall_part_at(b, x, y) is .Some(_) { wall_goal = true }
+            _ => {}
+        }
+    }
+    (town_goal || wall_goal, town_goal)
 }
 
 /// Whether news of `theirs` concerns `town`: its own, its foe's, or a town it is at war with.
@@ -206,7 +241,11 @@ pub fn World.field_news_order(mut w: World, land: Land, town: u64, a: Afield) {
         let before = w.towns[t.town].groups[i].troops
         let fallen = t.fallen
         let k: Option<u64> = .None
-        if t.by is .Some(bt) && bt != t.town { let (aa, bb) = w.field_sides(t.town, bt); k = .Some(w.field_fight_for(.Some((t.town, t.id, before)), aa, bb, t.tx, t.ty, false, false)) }
+        if t.by is .Some(bt) && bt != t.town {
+            let (aa, bb) = w.field_sides(t.town, bt)
+            let (assault, sacks) = w.field_assault(aa, bb)
+            k = .Some(w.field_fight_for(.Some((t.town, t.id, before)), aa, bb, t.tx, t.ty, assault, sacks))
+        }
         if k is .None { for n in 0..w.field_fights.len() { let f = w.field_fights[n]; if f.attacker == t.town || f.defender == t.town { k = .Some(n); break } } }
         if k is .Some(n) {
             let side = if w.field_fights[n].attacker == t.town { 1u64 } else if w.field_fights[n].defender == t.town { 0u64 } else { 2u64 }
@@ -243,7 +282,7 @@ pub fn World.field_news_order(mut w: World, land: Land, town: u64, a: Afield) {
             w.towns[t.town].groups[i].afield = false
             if w.towns[t.town].groups[i].troops.total() == 0u64 {
                 w.destroyed(t.town, t.id)
-            } else if !w.in_sight(w.me, t.tx, t.ty) {
+            } else if !w.in_sight(w.me, t.tx, t.ty) && w.field_foe_near(t.town, t.id) {
                 fall_back.push((t.town, t.id))
             } else if w.towns[t.town].groups[i].post is .Some(_) {
                 w.send_back(land, t.town, t.id)
@@ -276,6 +315,8 @@ pub fn World.field_news_order(mut w: World, land: Land, town: u64, a: Afield) {
         if !c.engaged {
             w.hordes[k].afield = false
             if w.hordes[k].many > 0u64 && w.hordes[k].next == 0u64 { w.hordes[k].next = std.num.max<u64>(w.now, 1u64) }
+        } else {
+            w.hordes[k].afield = true
         }
         if w.hordes[k].many == 0u64 { w.routed(land, k) }
     }

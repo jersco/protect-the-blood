@@ -163,6 +163,13 @@ pub struct App {
     /// Where there are fights in sight, and were a moment ago.
     fought: Vec<Fought> = []
     pub field: show.Field = show.Field {}
+    /// The field's own clock, its four-times-a-second reckoning, and the companies and hordes it has in hand.
+    field_at: f64 = 0.0
+    field_clock: f64 = 0.0
+    field_started: bool = false
+    field_companies: Vec<(u64, u64)> = []
+    field_hordes: Vec<u64> = []
+    field_quiet: Vec<(u64, u64, f64)> = []
     /// How those near the eye move from one picture to the next.
     bearings: show.Bearings = show.Bearings {}
     /// The beasts on foot, and when it was last looked for who frightens them.
@@ -233,9 +240,10 @@ impl ui.App<Msg> for App {
             s.held = true
             f.time = s.beat
         } else {
-            if s.held { s.held = false; s.map.held(f.time - s.beat); s.field.held_still(f.time - s.beat); s.shown = 0u64 }
+            let dt = if s.held { s.held = false; s.map.held(f.time - s.beat); s.shown = 0u64; 0.0 } else { f.time - s.beat }
             s.beat = f.time
-            s.field.goes_on(f.time)
+            s.field_runs(dt, f.time)
+            if s.beat >= s.field_at + 0.25 { s.field_at = s.beat; s.field_gang() }
             s.trace_frame()
             s.sees(f)
             s.fog_frame(mut f)
@@ -412,11 +420,9 @@ priv fn App.refresh(mut s: App, wall: f64) {
     if left.len() != s.hand.chosen.len() { s.hand.chosen = left }
     let roam: Option<(u64, u64)> = if s.played.roam is .Some(r) { .Some(r.told) } else { .None }
     let piece: Option<(u64, u64)> = if s.played.roam is .Some(r) && r.walk.who == .Assassin { .Some((r.walk.x0, r.walk.y0)) } else { .None }
-    // Whoever has won goes home from where the fight left them.
-    let freed = s.field.ends(s.beat)
     // A new drawing of the whole map is the dearest thing a frame does: at most one a second, however often
-    // what is drawn changes in between. What the player has just ordered, a fight that ended, a fountain that stirs
-    // and another land are drawn at once.
+    // what is drawn changes in between. What the player has just ordered, a fountain that stirs and another land
+    // are drawn at once. A fight beginning or ending draws nothing anew.
     let same_land = s.map.under.seed == s.play.land.seed
     let stamp = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat)
     let ordered = s.play.given != s.redraw_given || s.map.stays.stirred.len() > 0u64
@@ -424,19 +430,8 @@ priv fn App.refresh(mut s: App, wall: f64) {
     // first: each drawing spends a few hundred work, except what the player has just ordered, a fight that
     // ended and another land, which are drawn at once as before.
     let pending = s.map.pending()
-    // One heavy job a step: a round of making belongs to a step that did not also play the world on, unless it
-    // is the player's own order, a fight that ended or another land, which are drawn at once regardless.
-    let due = freed || !same_land || pending || (stamp != s.shown && (ordered || wall >= s.redraw_at + 1.0))
-    s.heavy.map_due = due
-    let first = ordered || freed || !same_land
-    if due && (first || !s.heavy.ticked) {
-        s.heavy.mapped = true
-        s.heavy.last = 2u64
-        // What the player has just ordered and another land are drawn whole at once. A fight that ended and
-        // a fountain stirring are drawn at once too, but in a round: in a grown town at war they happen most
-        // steps, and drawing the whole land for every one would leave nothing to spread.
-        let budget = if s.play.given != s.redraw_given || !same_land { show.BUDGET_ALL } else { show.ROUND_UNITS }
-        let walks_before = s.map.stays.keep.walks_stamp
+    if !same_land || pending || (stamp != s.shown && (ordered || wall >= s.redraw_at + 1.0)) {
+        let budget = if ordered || !same_land { show.BUDGET_ALL } else { show.ROUND_UNITS }
         s.redraw_at = wall
         s.redraw_given = s.play.given
         // Another land has other people.
@@ -445,7 +440,7 @@ priv fn App.refresh(mut s: App, wall: f64) {
         let was: Vec<(u64, f32, f32)> = if same { s.folk_now(s.beat) } else { [] }
         let files = if same { s.files_now(s.beat) } else { show.Files {} }
         let faces: Vec<(u64, f32)> = if same { s.map.faces(s.beat) } else { [] }
-        if !same { s.field = show.Field {} } else if freed { s.field.let_go(s.beat) }
+        if !same { s.field = show.Field {}; s.field_companies = []; s.field_hordes = [] }
         let under = std.mem.replace(mut s.map.under, show.Ground {})
         let under = if under.seed == s.play.land.seed { under } else { show.Ground.new(s.play.land) }
         let old = if same { s.map.hand_over() } else { show.Before {} }
@@ -454,9 +449,8 @@ priv fn App.refresh(mut s: App, wall: f64) {
         s.shown = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat)
         s.fog_seen = s.map.fog.stamp
         s.roaming.meet(show.grazers(s.play.land, s.play.room.world, s.map.seen), s.map.solid)
-        // The notes of who walks where are made only when the walks changed: a round that made no people's
-        // walks and no companies leaves them as they were said.
-        if s.map.stays.keep.walks_stamp != walks_before || s.played.watching is .Some(_) || s.dev.look { s.map.packed.says(s.map.world, show.sheet()) }
+        // Whoever the field has in hand stays hidden where the map would draw him, though the map is new.
+        s.field_freeze()
     }
     // A saved group loses those of its companies that are gone.
     let bands_changed = false
@@ -470,7 +464,6 @@ priv fn App.refresh(mut s: App, wall: f64) {
     }
     if bands_changed { s.dirty = true }
     s.march_on()
-    s.to_the_field()
     s.look_for_fights()
 }
 
@@ -670,6 +663,13 @@ fn App.let_go(mut s: App) {
     s.later = 0u64
     s.shut = false
     s.kept.place.hush = 0u64
+    s.field = show.Field {}
+    s.field_companies = []
+    s.field_hordes = []
+    s.field_quiet = []
+    s.field_started = false
+    s.field_clock = 0.0
+    s.field_at = 0.0
     s.dirty = true
 }
 

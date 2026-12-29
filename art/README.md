@@ -36,6 +36,7 @@ picture compiles nothing.
   `node workshop/forge/store.mjs` (see Adaptions below).
 - **The emblem:** `emblem.film` is one tower that wears a crown and weeps blood. Built with Bloodshot it gives `icon.png`
   (`EMBLEM_LOOK=0`), the emblem alone (`1`) and its mask (`2`); `icon-dark.png` and `icon-tinted.png` are made of those two.
+  The picture that stands while the game loads, `launch.png` and `launch.webp`, is `launch.html` taken with a browser.
 - **Sculptures and dead trees:** `sculpt.film` carves the weeping saint, the gargoyle, the hand, the drowned cathedral, the
   basin of blood and three dead trees out of distance fields with bloodshot's own mesher and thins them; `sh carve.sh WORK
   [NUMBER …]` writes them into `sculpts/*.glb` in half a minute, and `sculpt.py` lays the stuffs of the land on them. Then

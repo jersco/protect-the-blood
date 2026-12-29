@@ -19,7 +19,7 @@ import solid
 CORNER = np.dtype([('p', '<i2', 3), ('part', '<u2'), ('n', 'i1', 4), ('uv', '<i2', 2), ('b', 'u1', 4)])
 # How many tiles the lots of the kinds that may be turned are wide: `Kind.cells`.
 WIDE = {'house': 2, 'barracks': 3, 'stable': 3, 'camp': 2, 'quarry': 2, 'store': 2, 'smelter': 2, 'smithy': 2, 'orchard': 3, 'piggery': 2,
-        'bakery': 2, 'granary': 2, 'market': 3, 'armoury': 2, 'sanctum': 2, 'tower': 1, 'farm': 3, 'site.1': 1, 'site.2': 2, 'site.3': 3}
+        'bakery': 2, 'granary': 2, 'market': 3, 'armoury': 2, 'sanctum': 2, 'tower': 1, 'stair': 1, 'wall': 1, 'farm': 3, 'site.1': 1, 'site.2': 2, 'site.3': 3}
 # Those whose walls are stretched to the edge of the lot: the others are fields, or fill theirs already.
 FITS = ('house', 'barracks', 'stable', 'store', 'smithy', 'bakery', 'granary', 'armoury')
 RIM = 0.05

@@ -70,9 +70,10 @@ def _palisade_run(m, a, b, h=1.0, seed=3):
     m.beam('timber_dark', v(a, 0.20, back + 0.03), v(b, 0.20, back + 0.03), 0.04, 0.035)
 
 
-def _stone_run(m, a, b, seed=5):
+def _stone_run(m, a, b, seed=5, door=0.0):
     """A stone wall from x=a to x=b along the x axis: a battered foot, a body with stepped buttresses, a flagged walk at
-    STONE_WALK wide enough for two rows, and a crenellated parapet along each side."""
+    STONE_WALK wide enough for two rows, and a crenellated parapet along each side. The one toward +z is left open `door` to
+    either side of the middle, where stairs come up."""
     g = rng(seed)
     mid, long = (a + b) / 2, b - a
     walk, half = STONE_WALK, STONE_DEEP / 2
@@ -106,11 +107,15 @@ def _stone_run(m, a, b, seed=5):
     sill = walk + 0.10
     for s in (-1, 1):
         z = s * (inner + outer) / 2
-        m.box('ashlar', v(mid, (walk - 0.03 + sill) / 2, z), (long, sill - walk + 0.03, outer - inner), skip=('-y',),
-              offset=(mid, 0.2))
-        m.box('rock_pale', v(mid, sill + 0.013, z), (long, 0.026, outer - inner + 0.02))
+        gap = door if s > 0 else 0.0
+        for left, right in ((a, mid - gap), (mid + gap, b)) if gap else ((a, b),):
+            m.box('ashlar', v((left + right) / 2, (walk - 0.03 + sill) / 2, z), (right - left, sill - walk + 0.03, outer - inner),
+                  skip=('-y',), offset=(mid, 0.2))
+            m.box('rock_pale', v((left + right) / 2, sill + 0.013, z), (right - left, 0.026, outer - inner + 0.02))
         for i in range(4):
             x = mid - 0.375 + i * 0.25
+            if abs(x - mid) < gap:
+                continue
             m.box('ashlar', v(x, sill + 0.026 + 0.07, z), (0.14, 0.14, outer - inner), jitter=0.004,
                   seed=seed * 9 + i + int(z * 100), offset=(g.random(), g.random()), skip=('-y',))
             m.box('rock_pale', v(x, sill + 0.026 + 0.14 + 0.011, z), (0.156, 0.022, outer - inner + 0.02))
@@ -130,6 +135,13 @@ def straight(age, seed=3):
     g = rng(seed, 3)
     for i in range(7):
         R.tuft(m, (g.uniform(-0.46, 0.46), 0, g.choice([-1, 1]) * g.uniform(0.47, 0.53)), g.uniform(0.05, 0.08), seed * 7 + i)
+    return m
+
+
+def opened():
+    """A straight piece of stone whose inner side, +z, is open for stairs."""
+    m = Model()
+    _stone_run(m, -0.5, 0.5, seed=3, door=0.18)
     return m
 
 

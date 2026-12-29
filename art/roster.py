@@ -23,6 +23,7 @@ import scatter
 import sculpt
 import sites
 import spans
+import stairs
 import walls
 import works
 from mesh import Model
@@ -151,6 +152,8 @@ def buildings(solid=False):
     if solid:
         for n in range(len(spans.KINDS)):
             out.append(Thing('span.%d' % n, lambda n=n: spans.piece(n), _reach(1, 1.0)))
+        for n in range(len(stairs.KINDS)):
+            out.append(Thing('stair.%d' % n, lambda n=n: stairs.piece(n), _reach(2, 1.65)))
         for age in AGES:
             out.append(Thing('tower.%d' % age, lambda age=age: _collar(homes.tower(age), 900 + age), _reach(1, 3.2), own=True))
             out.append(Thing('smelter.%d' % age, lambda age=age: _collar(forge.smelter(age), 1100 + age), _reach(2, 2.4), own=True))

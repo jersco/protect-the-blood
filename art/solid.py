@@ -35,7 +35,7 @@ GRAIN = ('sprouts', 'wheat', 'wheat_green')
 # Stuffs first used by the farm: they go after the others so that their numbers stay.
 FRESH = ('furrow',) + GRAIN + ('berry', 'core_leaf', 'skin') + ('hexglass', 'hexfire', 'hexcore', 'blood') + ('rock_black', 'char', 'ember', 'ash', 'moor', 'scales')
 KINDS = ('hall', 'house', 'farm', 'barracks', 'stable', 'camp', 'quarry', 'store', 'shrine', 'site', 'rubble', 'wall', 'tower', 'relic',
-         'boulder', 'gold', 'stone', 'span', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury',
+         'boulder', 'gold', 'stone', 'span', 'stair', 'smelter', 'smithy', 'orchard', 'piggery', 'bakery', 'granary', 'market', 'armoury',
          'sanctum', 'gloom', 'clutter', 'hearth', 'bench', 'stump', 'pit', 'fish', 'banner')
 # Of leaves: each is made four times, from near to far, and turned about as it stands, so that no side of it is the sunny one.
 WOODS = ('tree', 'bush', 'berry', 'berry_picked', 'dead')
@@ -44,7 +44,7 @@ BLADES = ('grass', 'bloom', 'heather', 'reeds', 'tuft', 'leaf')
 # How many triangles, near and from far.
 MOST = {'hall': (12000, 1100), 'house': (3000, 260), 'farm': (11000, 500), 'barracks': (5000, 420), 'stable': (5000, 420), 'camp': (2400, 220),
         'quarry': (3000, 240), 'store': (2800, 220), 'shrine': (3000, 260), 'site': (1400, 160), 'rubble': (400, 60), 'wall': (1350, 90),
-        'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140),
+        'tower': (2600, 220), 'relic': (700, 100), 'boulder': (430, 60), 'gold': (700, 90), 'stone': (500, 80), 'span': (1500, 140), 'stair': (620, 110),
         'smelter': (3000, 240), 'smithy': (3000, 240), 'orchard': (4500, 340), 'piggery': (3000, 240), 'bakery': (3000, 240),
         'granary': (3000, 240), 'market': (4500, 360), 'armoury': (3000, 240), 'sanctum': (5200, 420),
         'gloom': (1600, 220), 'clutter': (520, 90), 'hearth': (2600, 260), 'bench': (420, 60), 'stump': (260, 60), 'pit': (900, 160), 'fish': (180, 60), 'banner': (900, 170)}
@@ -60,7 +60,9 @@ STAYS = {'banner': (0.003, 1)}
 SEWN = {'sewn': 'plaster_white', 'edge': 'char', 'hem': 'gilt'}
 # The gloom shapes, each to its own room: gibbet oak, stocks, shrine, charnel wall, cairn, lantern post, headstones,
 # charm tree, plague mound, barricade, chapel end, bone heap.
-GLOOM = {'gloom.0': (900, 130), 'gloom.1': (320, 70), 'gloom.2': (720, 120), 'gloom.3': (1600, 210), 'gloom.4': (900, 110),
+# A piece of wall that is open for stairs has as many as any other.
+GLOOM = {'stair.4': (1350, 90),
+         'gloom.0': (900, 130), 'gloom.1': (320, 70), 'gloom.2': (720, 120), 'gloom.3': (1600, 210), 'gloom.4': (900, 110),
          'gloom.5': (400, 60), 'gloom.6': (420, 80), 'gloom.7': (1000, 130), 'gloom.8': (760, 100), 'gloom.9': (780, 110),
          'gloom.10': (1600, 230), 'gloom.11': (1450, 190),
          # the sculptures: saint, gargoyle, hand, ruin, basin

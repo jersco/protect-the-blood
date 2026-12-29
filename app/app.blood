@@ -49,6 +49,8 @@ pub enum Msg {
     Cross(CrossMsg), Heard(u64), Racking(rules.Arm)
     /// How many kings the next land is for; the realms of your own, and looking back at one (games.blood).
     Crowd(u64), Games(GamesMsg)
+    /// The title screen: see app/title/title.blood.
+    Title(TitleMsg)
     /// What is done while a house is looked into, and which road the king or the assassin takes.
     Inside(Inside), Woods(bool)
     /// A hero of yours is to take the field; and a company to be chosen and looked at.
@@ -171,6 +173,8 @@ pub struct App {
     pub house: Indoors = Indoors {}
     pub played: Played = Played {}
     pub sheets: Sheets = Sheets {}
+    /// The title screen over the land, when the game was opened anew (app/title/title.blood).
+    pub title: Title = Title {}
 
     /// The card at the foot and the notices at the top as they last were, for them to leave with.
     card: Card = .None
@@ -278,14 +282,28 @@ priv fn first_map() -> show.Map {
 }
 
 pub fn App.load(data: str) -> App {
-    let (play, kept, by_hand) = read_saved(data)
+    let (loaded, kept, by_hand, had, failed) = read_saved(data)
+    // Opened anew, the title stands: over your own town at dusk when one was saved, else over a grown town made
+    // for it, the fresh realm kept apart in `fresh` so the backdrop is never written down as a game.
+    let hint = kept.place.hint
+    kept.place.hint = hint + 1u64
+    let (play, title) = if had {
+        loaded.paused = true
+        (loaded, Title { up: true, loading: true, saved: true, hint })
+    } else {
+        let fresh = loaded
+        fresh.paused = true
+        let backdrop = backdrop_play(fresh.room.world.seed, fresh.room.world.towns.len())
+        backdrop.paused = true
+        (backdrop, Title { up: true, loading: true, failed, raw: if failed { data.clone() } else { "" }, backdrop: true, fresh: .Some(fresh), hint })
+    }
     play.room.world.light_fires(play.land)
     let map = show.draw_map(play.land, show.Ground.new(play.land), play.room.world, show.Show { speed: play.speed() })
     let crowd = play.room.world.towns.len()
     // What was kept is come back to: the time since is not lived through, and the eye opens where it was.
     let there_at = play.room.wall.to_f64() / 1000.0
     let eye = Eye { rests: kept.place.eye }
-    let app = App { kept, play, map, eye, back: there_at > 0.0, there_at, sheets: Sheets { crowd } }
+    let app = App { kept, play, map, eye, back: there_at > 0.0, there_at, sheets: Sheets { crowd }, title, dirty: true }
     app.takes_up(move by_hand)
     app
 }
@@ -410,8 +428,9 @@ priv fn App.refresh(mut s: App) {
     s.map.packed.says(s.map.world, show.sheet())
 }
 
-/// Whether the world before the eye stands still: a paused realm of one's own.
-fn App.still(s: App) -> bool { s.says_paused() && !s.shows_first() }
+/// Whether the world before the eye stands still: a paused realm of one's own. Under the title the realm stands
+/// still but the picture lives: wind, fire and mist go on, only the world's seconds do not.
+fn App.still(s: App) -> bool { s.says_paused() && !s.shows_first() && !s.title.up }
 
 /// Seconds of the world gone since the last whole one it was brought to, by the clock of the engine.
 fn App.since_whole(s: App) -> f32 {
@@ -570,6 +589,10 @@ fn App.begin(mut s: App, seed: u64, towns: u64, wall: f64) {
     s.waited = false
     s.back = false
     s.eye.rests = .None
+    // A realm begun from the title: the backdrop town is let go of, and the landing (title.blood) may finish.
+    s.title.new_started = true
+    s.title.backdrop = false
+    s.title.fresh = .None
     s.let_go()
 }
 
@@ -595,7 +618,7 @@ fn App.let_go(mut s: App) {
 
 /// Whether this only opens, turns or closes something to read or to choose from, and orders nothing.
 priv fn Msg.turns_a_page(m: Msg) -> bool {
-    m is .Open(_) | .OpenAt(_, _) | .Sheet(_) | .Shelf(_) | .RealmTab(_) | .Visit(_) | .Racking(_) | .Muster(_) | .Fold(_) | .Close | .LetGo | .Heard(_) | .Told(_) | .HideTell(_) | .Gate(_)
+    m is .Open(_) | .OpenAt(_, _) | .Sheet(_) | .Shelf(_) | .RealmTab(_) | .Visit(_) | .Racking(_) | .Muster(_) | .Fold(_) | .Close | .LetGo | .Heard(_) | .Told(_) | .HideTell(_) | .Gate(_) | .Title(_)
 }
 
 pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -625,9 +648,9 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let was_has = s.town_has()
     let held = s.hears(msg)
     match msg {
-        .Start => if !s.ticking { s.ticking = true; s.games_begin(); cmds.after(s.period(), .Step); cmds.after(std.time.millis(500i64), .Noise(.Listen)); s.winds_up(mut cmds); s.asks_when_left(mut cmds) }
+        .Start => if !s.ticking { s.ticking = true; s.games_begin(); cmds.after(s.period(), .Step); cmds.after(std.time.millis(500i64), .Noise(.Listen)); s.winds_up(mut cmds); s.asks_when_left(mut cmds); s.title_begins(wall, mut cmds) }
         .Step => { cmds.after(s.period(), .Step); if s.eye.opened < OPENS { s.eye.opened += 1u64 }; s.music_tick(wall, mut cmds); s.games_tick(mut cmds); s.looks_on(wall, mut cmds); s.keeps(wall) }
-        .Tapped(tap) => s.on_tap(tap, mut cmds)
+        .Tapped(tap) => if s.title_shown() { s.update(.Title(.SkipFade), mut cmds) } else { s.on_tap(tap, mut cmds) }
         .Troops(what) => { s.on_troops(what); if what is .All { s.look_company(mut cmds) } }
         .Fireside => { s.go_to(s.play.room.world.towns[s.play.room.world.me].fire(), 1.8, mut cmds); s.hand.picked = .Some(s.what_fire()) }
         .GroupSave(n) => s.save_group(n)
@@ -700,6 +723,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Fray(what) => s.on_fray(what, mut cmds)
         .Roam(what) => s.on_roam(what, mut cmds)
         .Crowd(i) => s.sheets.crowd = CROWDS[std.num.min<u64>(i, CROWDS.len() - 1u64)]
+        .Title(what) => s.on_title(what, wall, mut cmds)
         .Games(what) => { let was = s.kept.games.here; s.on_games(what.clone(), wall, mut cmds); restarted = was != s.kept.games.here || s.play.looks_back() }
         .Town(what) => s.on_town(what, wall)
         .Order(o) => { let _ = s.give(o) }

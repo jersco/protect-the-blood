@@ -1,0 +1,277 @@
+/// The title screen: what stands over the land when the game is opened anew, and how the player leaves it into their
+/// realm. The land behind it is the player's own town at dusk, or a grown town made for the title when there is no
+/// saved realm; its hour stands, and only wind, fire and mist move. The drawing is in screen.blood, the town made
+/// for the title in backdrop.blood.
+namespace realm
+
+/// What is done on the title screen.
+@derive(Copy, Eq)
+pub enum TitleMsg {
+    /// The first picture stands (told by the drawing, in screen.blood).
+    Ready
+    /// A beat while the title stands: the leaving is timed by it, and the hour goes over to the realm's own.
+    Pulse
+    /// A tap while the name comes in: it comes at once.
+    SkipFade
+    /// The keys: one step up (-1) or down (1) among the entries, then the chosen one.
+    Move(i64), Pick
+    /// Straight to the first entry, and to the entries of the new-game panel.
+    Primary, NewGame, Back, Kings(u64), BeginNew
+    /// Your games, Settings and How to play: the sheets that are there, opened over the title.
+    Games, Settings, Help
+    /// From the game back to the title (the round key at the right, in hud/rail.blood).
+    Leave
+    /// The saved realm could not be read: read it again.
+    Again
+    /// An address that asks for the workbench by words goes straight into the game, as before.
+    Skip
+}
+
+/// What the title screen is doing. Nothing of it is saved: a realm saved under the title is the player's fresh realm
+/// (`fresh`), never the backdrop town, which is made only to be looked at.
+pub struct Title {
+    /// The intro stands (loading first, then the entries).
+    pub up: bool = false
+    loading: bool = false
+    /// The camera has been put where the title looks from.
+    landed: bool = false
+    /// The saved realm could not be read.
+    failed: bool = false
+    raw: str = ""
+    /// A saved realm waits to go on: Continue, not Begin.
+    saved: bool = false
+    /// `play` is the grown town made for the title; the player's fresh realm is in `fresh`.
+    pub backdrop: bool = false
+    fresh: Option<realm.room.Play> = .None
+    /// The new-game panel stands in place of the entries.
+    panel: bool = false
+    /// The entries sink and the eye glides into the realm. `new_started` when the realm after Begin has begun (or
+    /// at once, for Continue), so the landing waits for nothing that is not written down first.
+    leaving: bool = false
+    new_started: bool = false
+    leave_at: f64 = 0.0
+    /// How far the leaving has come, in thousandths: the hour goes by it from dusk to the realm's own.
+    frac: u64 = 0
+    /// Beats since the title stood, and how many beats the ground under it still fades for.
+    pulses: u64 = 0
+    fade: u64 = 0
+    /// The key the arrows and Enter are on.
+    focus: u64 = 0
+    /// The name came in at a tap, not by waiting.
+    skip: bool = false
+    /// Which helpful sentence the loading screen shows: one more each time the game is opened.
+    hint: u64 = 0
+}
+
+/// Dusk, in minutes after midnight: the hour the title stands at.
+const DUSK: u64 = 1140u64
+/// How long the leaving takes, in seconds of the wall clock.
+const LEAVING_SECS: f64 = 1.2
+/// The least time the loading picture stands, in beats of a quarter second: long enough for the first picture.
+const LOADING_BEATS: u64 = 3u64
+
+/// Whether the title (or its leaving) is over the land, and the bar and shields are not yet in.
+fn App.title_shown(s: App) -> bool { s.title.up || s.title.leaving }
+
+/// Whether the entries stand and the eye rests where the title looks from.
+fn App.title_at(s: App) -> bool { s.title.up && !s.title.leaving }
+
+/// The hour shown: dusk while the title stands, going over to the realm's own as the eye glides in.
+fn App.title_hour(s: App) -> u64 {
+    let real = show.minute(s.world())
+    if !s.title.leaving { return DUSK }
+    let f = s.title.frac
+    if real >= DUSK { DUSK + (real - DUSK) * f / 1000u64 } else { DUSK - (DUSK - real) * f / 1000u64 }
+}
+
+/// Whether an address asks for the workbench with steps (app/bench/dev.blood): the title stands aside for it.
+fn title_has_steps(path: str) -> bool {
+    if !path.contains("do=") { return false }
+    std.text.split(path, "do=")[1u64].len() > 0u64
+}
+
+/// The game was opened: while the title stands the realm does not go on, and a beat keeps its leaving timed.
+fn App.title_begins(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if !s.title.up { return }
+    s.play.pauses(true)
+    cmds.after(std.time.millis(250i64), .Title(.Pulse))
+}
+
+/// How many entries the arrows move among, on the title or on the new-game panel.
+priv fn App.title_count(s: App) -> u64 {
+    if s.title.panel { return 6u64 }
+    if s.title.saved { 5u64 } else { 4u64 }
+}
+
+/// What waits in the saved realm, under Continue.
+fn App.continue_words(s: App) -> str {
+    let t = s.town()
+    "Day ${s.world().now / rules.DAY + 1u64}, hall of level ${t.level}, ${counted(t.villagers, "villager", "villagers")}"
+}
+
+/// The entries sink away: the eye glides home, a low stroke sounds, and the realm goes on when the glide lands.
+fn App.title_leaving(mut s: App, new_game: bool, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    s.title.leaving = true
+    s.title.leave_at = wall
+    s.title.frac = 0u64
+    s.music_tap(wall, mut cmds)
+    s.acts("deep", 0.30, wall, mut cmds)
+    if new_game { return }
+    s.title.new_started = true
+    if s.rests() is .Some(r) { s.go_to((r.x.to_u64(), r.y.to_u64()), std.num.max<f32>(r.near, 0.5), mut cmds) } else { s.go_home(mut cmds) }
+}
+
+/// The glide has landed: the title is gone, the realm goes on, and the bar and shields come in.
+priv fn App.title_landed(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    s.title.up = false
+    s.title.leaving = false
+    s.title.loading = false
+    s.title.backdrop = false
+    s.title.fresh = .None
+    s.update(.Pause(false), mut cmds)
+}
+
+/// A new game from the title, with no saved realm to put away first: the backdrop town is let go of (it was never
+/// a game), and a new realm begins as `Games(.New)` begins one.
+priv fn App.title_begin_new(mut s: App, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.title.backdrop {
+        let seed = rules.next_seed(s.play.room.world.seed, s.sheets.crowd)
+        s.begin(seed, s.sheets.crowd, wall)
+        s.lists_realm()
+        s.go_home(mut cmds)
+        return
+    }
+    s.title_leaving(true, wall, mut cmds)
+    s.update(.Games(.New), mut cmds)
+}
+
+/// What the chosen entry does.
+priv fn App.title_choose(mut s: App, at: u64, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    if s.title.panel {
+        match at {
+            0u64 => s.update(.Title(.Kings(0u64)), mut cmds),
+            1u64 => s.update(.Title(.Kings(1u64)), mut cmds),
+            2u64 => s.update(.Title(.Kings(2u64)), mut cmds),
+            3u64 => s.update(.Title(.Kings(3u64)), mut cmds),
+            4u64 => s.title_begin_new(wall, mut cmds),
+            _ => { s.title.panel = false; s.title.focus = if s.title.saved { 1u64 } else { 0u64 } }
+        }
+        return
+    }
+    if s.title.saved {
+        match at {
+            0u64 => s.title_leaving(false, wall, mut cmds),
+            1u64 => s.update(.Title(.NewGame), mut cmds),
+            2u64 => s.update(.Title(.Games), mut cmds),
+            3u64 => s.update(.Title(.Settings), mut cmds),
+            _ => s.update(.Title(.Help), mut cmds),
+        }
+    } else {
+        match at {
+            0u64 => s.update(.Title(.NewGame), mut cmds),
+            1u64 => s.update(.Title(.Games), mut cmds),
+            2u64 => s.update(.Title(.Settings), mut cmds),
+            _ => s.update(.Title(.Help), mut cmds),
+        }
+    }
+}
+
+fn App.on_title(mut s: App, what: TitleMsg, wall: f64, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Ready => s.title.landed = true
+        .SkipFade => if s.title.up && !s.title.loading && !s.title.leaving { s.title.skip = true }
+        .Skip => {
+            s.title.up = false
+            s.title.leaving = false
+            s.title.loading = false
+            s.title.backdrop = false
+            s.title.fresh = .None
+            s.play.pauses(false)
+        }
+        .Pulse => {
+            if !s.title_shown() { return }
+            s.title.pulses += 1u64
+            if s.title.leaving {
+                s.title.frac = std.num.min<u64>(((wall - s.title.leave_at) / LEAVING_SECS * 1000.0).to_u64(), 1000u64)
+                let landed = s.title.new_started && wall >= s.title.leave_at + LEAVING_SECS
+                if landed || wall >= s.title.leave_at + 3.0 { s.title_landed(wall, mut cmds); return }
+                cmds.after(std.time.millis(100i64), .Title(.Pulse))
+                return
+            }
+            if s.title.fade > 0u64 { s.title.fade -= 1u64 }
+            if s.title.loading && s.title.landed && s.title.pulses >= LOADING_BEATS && !s.title.failed {
+                s.title.loading = false
+                s.title.fade = 4u64
+            }
+            cmds.after(std.time.millis(250i64), .Title(.Pulse))
+        }
+        .Move(by) => {
+            if !s.title_at() { return }
+            let n = s.title_count()
+            if by > 0i64 { s.title.focus = if s.title.focus + 1u64 >= n { 0u64 } else { s.title.focus + 1u64 } }
+            else if by < 0i64 { s.title.focus = if s.title.focus == 0u64 { n - 1u64 } else { s.title.focus - 1u64 } }
+        }
+        .Pick => if s.title_at() { s.title_choose(s.title.focus, wall, mut cmds) }
+        .Primary => if s.title_at() { s.title_choose(0u64, wall, mut cmds) }
+        .NewGame => {
+            if !s.title_at() { return }
+            s.title.failed = false
+            s.title.loading = false
+            s.title.fade = 0u64
+            s.title.panel = true
+            for i in 0..CROWDS.len() { if CROWDS[i] == s.sheets.crowd { s.title.focus = i } }
+            if s.title.focus > 3u64 { s.title.focus = 0u64 }
+        }
+        .Back => if s.title.panel { s.title.panel = false; s.title.focus = if s.title.saved { 1u64 } else { 0u64 } }
+        .Kings(i) => {
+            let k = std.num.min<u64>(i, CROWDS.len() - 1u64)
+            s.sheets.crowd = CROWDS[k]
+            s.title.focus = k
+        }
+        .BeginNew => if s.title.panel { s.title_begin_new(wall, mut cmds) }
+        .Games => { s.sheets.panel = .Realm; s.sheets.realm_tab = 3u64 }
+        .Settings => { s.sheets.panel = .Realm; s.sheets.realm_tab = 2u64 }
+        .Help => s.turn_help(.Contents)
+        .Leave => {
+            if s.play.with_friends() || s.title.up { return }
+            s.marks_place()
+            s.empties()
+            s.dirty = true
+            s.play.pauses(true)
+            s.title = Title { up: true, saved: true }
+            s.title_begins(wall, mut cmds)
+        }
+        .Again => {
+            // The saved realm could not be read at the opening: read what was kept once more.
+            let r = read_realm(s.title.raw.clone())
+            if r is .Some(found) {
+                let (p, _kept, _by_hand) = found
+                s.play = p
+                s.play.pauses(true)
+                s.title.up = true
+                s.title.loading = true
+                s.title.landed = false
+                s.title.failed = false
+                s.title.saved = true
+                s.title.backdrop = false
+                s.title.fresh = .None
+                s.title.pulses = 0u64
+                s.shown = 0u64
+                s.dirty = true
+            }
+        }
+    }
+}
+
+/// Helpful sentences for the loading picture, each true in the rules and read there: which stands is in `Place.hint`.
+fn loading_hint(n: u64) -> str {
+    match n % 7u64 {
+        0u64 => "Bowmen on a wall reach those below, and those below cannot reach them.",
+        1u64 => "A storehouse hides 400 of each good from raiders.",
+        2u64 => "New people come to the fire only while a bed is free.",
+        3u64 => "Word comes in the afternoon of what will stir at dusk.",
+        4u64 => "The nearer a farm stands to your hall or granary, the more it brings in.",
+        5u64 => "Raise your hall, and your town can grow.",
+        _ => "A stone wall is stronger than a palisade.",
+    }
+}

@@ -47,7 +47,7 @@ They gather speed, strike as they arrive and ride on through those who only shoo
 | Rule | Number | In the code |
 |---|---|---|
 | A company takes notice of a foe | 12.0 tiles | `FOE_NEAR` |
-| A company on guard goes to meet a foe, from its post | 6.5 tiles | `GUARDS` |
+| A company on guard goes to meet a foe, from its post | 6.0 tiles | `GUARDS` |
 | First ranks stand this far apart when they meet | 0.78 tiles | `CONTACT` |
 | Nobody draws a bow nearer than | 0.9 tiles | `POINT_BLANK` |
 | Those who ran have got away at | 5.5 tiles | `AWAY` |

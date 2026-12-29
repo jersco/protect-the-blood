@@ -1,0 +1,111 @@
+/// Flags, stances and the leash: spec/flags.md.
+namespace realm.rules.rules_tests
+
+priv fn flag_group(mut w: realm.rules.World, town: u64, troops: realm.rules.Troops, tx: u64, ty: u64) -> u64 {
+    w.groups_made += 1u64
+    w.towns[town].groups.push(realm.rules.Group { id: w.groups_made, troops, tx, ty, goal: .Tile(tx, ty) })
+    w.groups_made
+}
+/// Open ground in a row far from every town: a tile from which one walks so many east.
+priv fn open_row(w: realm.rules.World, l: realm.rules.Land, long: u64) -> (u64, u64) {
+    for y in 12u64..l.size - 12u64 { for x in 12u64..l.size - 12u64 - long {
+        if for t in w.towns { if t.steps(x, y) < t.reach() + realm.rules.OUTLYING + realm.rules.FOLLOWS + 1u64 { break true } } else { false } { continue }
+        if for d in 0u64..long { if !w.standable(l, x + d, y) || w.wooded(l, x + d, y) { break true } } else { false } { continue }
+        return (x, y)
+    } }
+    (0u64, 0u64)
+}
+priv fn flag_at_now(w: realm.rules.World, id: u64) -> realm.rules.Group {
+    let .Some(i) = w.group_at(0u64, id) else { return realm.rules.Group { id: 0u64, troops: realm.rules.Troops {}, tx: 0u64, ty: 0u64, goal: .Home } }
+    w.towns[0u64].groups[i].clone()
+}
+
+test "a patrol goes round its flags, and another order ends it" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    let (x, y) = open_row(w, l, 12u64)
+    assert x > 0u64
+    let id = flag_group(mut w, 0u64, realm.rules.Troops { spearmen: 6u64 }, x, y)
+    assert w.order(l, 0u64, .Mark(id, realm.rules.At { tx: x + 5u64, ty: y }, true)) is .None
+    assert flag_at_now(w, id).state() == .Patrol
+    let (far, back) = (0u64, 0u64)
+    for _ in 0..600u64 {
+        w.advance(l, w.now + 60u64)
+        let g = flag_at_now(w, id)
+        if g.tx == x + 5u64 { far += 1u64 }
+        if far > 0u64 && g.tx == x { back += 1u64 }
+    }
+    assert far > 0u64 && back > 0u64
+    assert flag_at_now(w, id).state() == .Patrol
+    assert w.order(l, 0u64, .Send(.Group(id), realm.rules.Troops { spearmen: 6u64 }, .Tile(x + 2u64, y))) is .None
+    assert flag_at_now(w, id).marks.len() == 0u64 && flag_at_now(w, id).state() != .Patrol
+}
+
+test "places given one after another are gone to in turn, and then it stands" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    let (x, y) = open_row(w, l, 12u64)
+    let id = flag_group(mut w, 0u64, realm.rules.Troops { spearmen: 6u64 }, x, y)
+    for d in [4u64, 1u64, 7u64] { assert w.order(l, 0u64, .Mark(id, realm.rules.At { tx: x + d, ty: y }, false)) is .None }
+    let been: Vec<u64> = []
+    for _ in 0..600u64 {
+        w.advance(l, w.now + 60u64)
+        let g = flag_at_now(w, id)
+        if been.len() == 0u64 || been[been.len() - 1u64] != g.tx { been.push(g.tx) }
+    }
+    let g = flag_at_now(w, id)
+    assert g.tx == x + 7u64 && g.marks.len() == 0u64 && g.state() == .Idle
+    assert been.contains(x + 4u64) && been.contains(x + 1u64)
+}
+
+test "a foe on the way holds them up, and then they go on to their flag" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    let (x, y) = open_row(w, l, 12u64)
+    let id = flag_group(mut w, 0u64, realm.rules.Troops { spearmen: 30u64 }, x, y)
+    let foe = flag_group(mut w, 1u64, realm.rules.Troops { spearmen: 1u64 }, x + 3u64, y)
+    if w.group_at(1u64, foe) is .Some(k) { w.towns[1u64].groups[k].goal = .Town(0u64) }
+    for d in [4u64, 9u64] { assert w.order(l, 0u64, .Mark(id, realm.rules.At { tx: x + d, ty: y }, false)) is .None }
+    let fought = false
+    for _ in 0..1200u64 {
+        w.advance(l, w.now + 60u64)
+        if flag_at_now(w, id).state() == .Combat { fought = true }
+    }
+    let g = flag_at_now(w, id)
+    assert fought && g.tx == x + 9u64 && g.state() == .Idle
+}
+
+test "a flag set on a house stands beside it" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    let hall = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let (x, y) = for y in hall.1..hall.1 + 12u64 { if w.standable(l, hall.0, y) { break (hall.0, y) } } else { (0u64, 0u64) }
+    assert x > 0u64
+    let id = flag_group(mut w, 0u64, realm.rules.Troops { spearmen: 4u64 }, x, y + 3u64)
+    assert !w.standable(l, x, y - 1u64)
+    assert w.order(l, 0u64, .Mark(id, realm.rules.At { tx: x, ty: y - 1u64 }, false)) is .None
+    let g = flag_at_now(w, id)
+    assert g.marks.len() == 1u64 && w.standable(l, g.marks[0u64].tx, g.marks[0u64].ty)
+}
+
+test "each stance goes as far as its leash and back to its place" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    let (x, y) = open_row(w, l, 24u64)
+    assert x > 0u64
+    for (stance, off, goes) in [(realm.rules.Stance.Hold, 5u64, false), (realm.rules.Stance.Defend, 5u64, true), (realm.rules.Stance.Defend, 11u64, false), (realm.rules.Stance.Hunt, 11u64, true)] {
+        let one = w.clone()
+        let id = flag_group(mut one, 0u64, realm.rules.Troops { spearmen: 30u64 }, x, y)
+        let foe = flag_group(mut one, 1u64, realm.rules.Troops { spearmen: 2u64 }, x + off, y)
+        if one.group_at(1u64, foe) is .Some(k) { one.towns[1u64].groups[k].goal = .Town(0u64) }
+        assert one.order(l, 0u64, .Bear(id, stance)) is .None
+        assert (flag_at_now(one, id).goal == .Group(1u64, foe)) == goes
+        if !goes { continue }
+        assert flag_at_now(one, id).state() == .Combat
+        // The foe is gone all at once far away: they let it be and go back.
+        if one.group_at(0u64, id) is .Some(i) { one.towns[0u64].groups[i].tx = x + stance.leash() + 1u64 }
+        one.back_to_post(l)
+        let g = flag_at_now(one, id)
+        assert g.goal == .Tile(x, y) && g.state() == .Return && g.spares == .Some(.Group(1u64, foe))
+    }
+}

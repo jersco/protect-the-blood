@@ -1,0 +1,131 @@
+/// What a company is at, how far it lets itself be drawn, and the flags it walks by: spec/flags.md. Its post, where it
+/// belongs, is kept apart from whom it is after: a foe draws it out, its leash calls it back.
+namespace realm.rules
+
+/// How far a company goes for a foe nobody sent it against.
+@derive(Copy, Eq, std.Json)
+pub enum Stance {
+    /// Not a step. It strikes and shoots at whoever comes into reach.
+    Hold
+    /// A few tiles, and back again.
+    Defend
+    /// After whoever it sees, far from its post.
+    Hunt
+}
+pub fn stances() -> [Stance; 3] { [.Hold, .Defend, .Hunt] }
+/// From how far it goes for a foe, in steps.
+pub fn Stance.eyes(s: Stance) -> u64 { match s { .Hold => 0u64, .Defend => WATCHFUL, .Hunt => 15u64 } }
+/// How far from its post it follows him, in steps.
+pub fn Stance.leash(s: Stance) -> u64 { match s { .Hold => 0u64, .Defend => 6u64, .Hunt => 20u64 } }
+
+/// What a company is at, one of these at a time.
+@derive(Copy, Eq)
+pub enum CompanyState { Idle, March, Patrol, Combat, Return }
+pub fn Group.state(g: Group) -> CompanyState {
+    if g.battle != 0u64 || g.afield || g.auto { return .Combat }
+    if g.returns { return .Return }
+    if g.patrol { return .Patrol }
+    if g.way.len() > 0u64 { .March } else { .Idle }
+}
+
+/// No more flags than these for one company.
+pub const MOST_MARKS: u64 = 8u64
+/// For so long a foe whom its leash made it let go is let be: three seconds as they are played.
+pub const LETS_BE: u64 = 180u64
+
+/// The flag it is bound for.
+pub fn Group.mark_now(g: Group) -> Option<At> { if g.mark < g.marks.len() { .Some(g.marks[g.mark]) } else { .None } }
+
+/// How far from where it was set a flag may slip, for one can only stand where somebody can.
+pub const MARK_SLIPS: u64 = 3u64
+/// Where a flag set there stands: on that tile, or on the nearest one around it that is free.
+priv fn World.mark_stands(w: World, land: Land, at: At) -> At {
+    let near: Option<(u64, At)> = .None
+    for y in at.ty.saturating_sub(MARK_SLIPS)..std.num.min<u64>(at.ty + MARK_SLIPS + 1u64, land.size) { for x in at.tx.saturating_sub(MARK_SLIPS)..std.num.min<u64>(at.tx + MARK_SLIPS + 1u64, land.size) {
+        let far = steps_apart(at.tx, at.ty, x, y)
+        if far <= MARK_SLIPS && w.standable(land, x, y) && (if near is .Some(n) { far < n.0 } else { true }) { near = .Some((far, At { tx: x, ty: y })) }
+    } }
+    if near is .Some(n) { n.1 } else { at }
+}
+
+/// Why a flag cannot be added there.
+fn World.mark_refusal(w: World, land: Land, town: u64, id: u64, at: At) -> Option<Refused> {
+    let at = w.mark_stands(land, at)
+    let .Some(i) = w.group_at(town, id) else { return .Some(.Nobody) }
+    let g = w.towns[town].groups[i]
+    if g.marks.len() >= MOST_MARKS { return .Some(.Groups) }
+    if at.tx >= land.size || at.ty >= land.size || !w.standable(land, at.tx, at.ty) { return .Some(.NoRoad) }
+    let from = if g.marks.len() > 0u64 { let last = g.marks[g.marks.len() - 1u64]; (last.tx, last.ty) } else { (g.tx, g.ty) }
+    if w.tiles(land, from, (at.tx, at.ty)) is .None { .Some(.NoRoad) } else { .None }
+}
+
+/// One flag more: on a patrol, which goes round from where the company stands now, or after those it is sent to already.
+fn World.add_mark(mut w: World, land: Land, town: u64, id: u64, at: At, patrol: bool) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    let g = w.towns[town].groups[i].clone()
+    let at = w.mark_stands(land, at)
+    let (marks, on, starts): (Vec<At>, u64, bool) = if patrol && !g.patrol { ([At { tx: g.tx, ty: g.ty }, at], 1u64, true) }
+        else if !patrol && g.patrol { ([at], 0u64, true) }
+        else if g.marks.len() == 0u64 && g.way.len() > 0u64 && g.goal is .Tile(x, y) { ([At { tx: x, ty: y }, at], 0u64, false) }
+        else { let more = g.marks.clone(); more.push(at); (more, g.mark, g.marks.len() == 0u64) }
+    w.towns[town].groups[i].marks = marks
+    w.towns[town].groups[i].mark = on
+    w.towns[town].groups[i].patrol = patrol
+    let sent = g.goal.against() is .Some(_) || g.goal is .Horde(_)
+    if starts && !(sent && !patrol) { w.to_mark(land, town, id) }
+}
+
+/// Off to the flag it is bound for, its flags kept.
+fn World.to_mark(mut w: World, land: Land, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    let g = w.towns[town].groups[i].clone()
+    let .Some(at) = g.mark_now() else { return }
+    w.head(land, town, id, .Tile(at.tx, at.ty))
+    let .Some(j) = w.group_at(town, id) else { return }
+    w.towns[town].groups[j].marks = g.marks
+    w.towns[town].groups[j].mark = g.mark
+    w.towns[town].groups[j].patrol = g.patrol
+}
+
+/// Come to its flag, a company goes on to the next; says whether it does.
+fn World.passes_mark(mut w: World, land: Land, town: u64, id: u64) -> bool {
+    let .Some(i) = w.group_at(town, id) else { return false }
+    let g = w.towns[town].groups[i].clone()
+    if g.way.len() > 0u64 || g.battle != 0u64 || g.afield || g.auto { return false }
+    let .Some(at) = g.mark_now() else { return false }
+    if g.goal != .Tile(at.tx, at.ty) || (g.tx, g.ty) != (at.tx, at.ty) { return false }
+    if g.patrol { w.towns[town].groups[i].mark = (g.mark + 1u64) % g.marks.len() }
+    else {
+        w.towns[town].groups[i].marks = [g.marks[k] for k in 1..g.marks.len()]
+        if g.marks.len() == 1u64 { return false }
+    }
+    w.to_mark(land, town, id)
+    true
+}
+
+/// Whether the leash still reaches from where a company left its post to where it is.
+fn Group.on_leash(g: Group) -> bool {
+    let .Some(from) = g.anchor else { return true }
+    steps_apart(from.tx, from.ty, g.tx, g.ty) <= g.stance.leash()
+}
+
+/// Companies that stand about or go by flags look out for a foe, as far as their stance lets them. On the town's own
+/// land that is the guard's (guard.blood), but for those who hunt.
+fn World.looks_out(mut w: World, land: Land) {
+    for t in 0..w.towns.len() {
+        if w.towns[t].bot || w.towns[t].away { continue }
+        let ids: Vec<u64> = [g.id for g in w.towns[t].groups if w.may_go(t, g)]
+        for id in ids {
+            let .Some(i) = w.group_at(t, id) else { continue }
+            let g = w.towns[t].groups[i].clone()
+            let .Some(foe) = w.next_foe(land, t, i, g.stance.eyes()) else { continue }
+            w.towns[t].groups[i].anchor = .Some(At { tx: g.tx, ty: g.ty })
+            w.guard_go(land, t, id, foe, 0u64)
+        }
+    }
+}
+priv fn World.may_go(w: World, t: u64, g: Group) -> bool {
+    if g.stance == .Hold || g.battle != 0u64 || g.afield || g.auto || g.beaten || g.held || g.wait_hidden || g.troops.total() == 0u64 || g.troops.heroes() + g.troops.engines() > 0u64 { return false }
+    if !(g.goal is .Tile(_, _)) || g.way.len() > 0u64 && g.marks.len() == 0u64 { return false }
+    g.stance == .Hunt || w.towns[t].steps(g.tx, g.ty) > w.towns[t].reach() + OUTLYING + FOLLOWS
+}

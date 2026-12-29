@@ -1,13 +1,7 @@
 // The land of the small map: one record for each diamond-shaped cell of the square of land the small map fits.
 // One instanced draw, one diamond for a record, and the veil of the large map over it: dark mist where nothing is
 // known, burning back as the land is known, a cold dim wash where it is known but not watched, and clear where watched.
-struct Cell {
-    @location(0) x: u32,      // u8: the cell's place across the fit
-    @location(1) y: u32,      // u8: down the fit
-    @location(2) known: u32,  // u8: how known the cell is, 0 not at all to 255 wholly
-    @location(3) watched: u32,// u8: how watched it is now, 0 to 255
-    @location(4) colour: vec4<f32>, // unorm8: the colour of the land
-}
+#include "records.part.wgsl"
 
 struct Varying {
     @builtin(position) position: vec4<f32>,

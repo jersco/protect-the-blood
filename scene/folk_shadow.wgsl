@@ -1,6 +1,7 @@
 #include "life/light.part.wgsl"
 #include "life/lamps.part.wgsl"
 #include "life/numbers.part.wgsl"
+#include "records.part.wgsl"
 #include "folk.part.wgsl"
 
 // The soft shadow under every person, horse and cart: faded at its rim, so it is `discard`ed where it is nothing.

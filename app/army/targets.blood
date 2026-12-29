@@ -8,9 +8,13 @@ namespace realm
 pub enum TargetKind { Company, WallMen, Wall, Building, TownHall, Horde }
 
 /// A hostile thing soldiers may be sent against: its goal, where it stands on the map, the plate over it, and the one
-/// short sentence at the foot saying what will happen.
+/// short sentence at the foot saying what will happen. `go` is where those chosen are actually told to go: the goal,
+/// unless archers alone cannot reach it from where they stand, when it is the nearest ground they can shoot from.
 pub struct Target {
     pub goal: rules.Goal,
+    pub go: rules.Goal = .Tile(0u64, 0u64),
+    /// Whether those chosen are too far to shoot at it, so the ring of ground they could shoot from is shown.
+    pub far: bool = false,
     pub kind: TargetKind,
     /// The town it belongs to and, for a company, its number.
     pub town: u64 = 0u64,
@@ -169,6 +173,142 @@ priv fn defends_section(s: App, town: u64, tx: u64, ty: u64) -> bool {
     false
 }
 
+/// The tile of the wall a company up on one stands on, goes to or came from.
+priv fn section_of(g: rules.Group) -> (u64, u64) {
+    if g.goal is .Wall(x, y) { return (x, y) }
+    if g.climb is .Some(c) { return (c.x, c.y) }
+    (g.tx, g.ty)
+}
+
+/// The companies of `town` up on the wall at, or beside, (`tx`, `ty`).
+priv fn up_groups_near(s: App, town: u64, tx: u64, ty: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for g in s.world().towns[town].groups {
+        if !g.is_up() { continue }
+        let (x, y) = section_of(g)
+        if rules.steps_apart(x, y, tx, ty) <= 1u64 { out.push(g.id) }
+    }
+    out
+}
+
+/// All the soldiers up on the wall at, or beside, (`tx`, `ty`) of `town`.
+priv fn defend_troops(s: App, town: u64, tx: u64, ty: u64) -> rules.Troops {
+    let all = rules.Troops {}
+    for id in up_groups_near(s, town, tx, ty) {
+        if s.world().group_at(town, id) is .Some(i) { all = all.and(s.world().towns[town].groups[i].troops) }
+    }
+    all
+}
+
+/// How much health, in the rules' tenths, a whole company of `t` has between them.
+priv fn pool_of(t: rules.Troops) -> u64 {
+    let n = 0u64
+    for u in rules.soldiery() { n += t.of(u) * u.whole() }
+    n
+}
+
+/// What `side` deals a tenth, in hundredths of health, against `other` as they stand: every blow a fixed number
+/// (`Unit.blow`), at the fixed pace of its kind (`Unit.between`). Shots from below a wall do `ranged_scale`
+/// hundredths of it (`rules.FROM_BELOW`); hands do nothing where they cannot reach.
+priv fn side_dps(side: rules.Troops, other: rules.Troops, ranged_scale: u64, melee_ok: bool) -> u64 {
+    let total = other.total()
+    if total == 0u64 { return 0u64 }
+    let dps = 0u64
+    for u in rules.soldiery() {
+        let n = side.of(u)
+        if n == 0u64 { continue }
+        if !u.shoots() && !melee_ok { continue }
+        let harm = 0u64
+        for v in rules.soldiery() { harm += other.of(v) * u.blow(v) }
+        let harm = harm / total
+        if u.shoots() && ranged_scale < 100u64 { harm = harm * ranged_scale / 100u64 }
+        if harm == 0u64 { continue }
+        dps += n * harm * 100u64 / std.num.max<u64>(u.between(), 1u64)
+    }
+    dps
+}
+
+/// How a fight between `att` and `def` comes out, by the fixed numbers alone: who breaks first, under a third
+/// left, and about how many of the attackers are still standing then. None where nobody can fell anybody.
+/// From below a wall the attackers' shots do a third of their harm, and their hands nothing, unless they climb.
+priv fn forecast(att: rules.Troops, def: rules.Troops, from_below: bool, att_climbs: bool) -> Option<(bool, u64)> {
+    let (at, dt) = (att.total(), def.total())
+    if at == 0u64 || dt == 0u64 { return .None }
+    let reach = !from_below || att_climbs
+    let att_dps = side_dps(att, def, if from_below { rules.FROM_BELOW } else { 100u64 }, reach)
+    let def_dps = side_dps(def, att, 100u64, reach)
+    if att_dps == 0u64 && def_dps == 0u64 { return .None }
+    let ap = pool_of(att) * 100u64
+    let dp = pool_of(def) * 100u64
+    let (ap0, dp0) = (ap, dp)
+    for _ in 0..4000u64 {
+        let hit_def = att_dps * 100u64
+        let hit_att = def_dps * 100u64
+        dp = dp.saturating_sub(hit_def)
+        ap = ap.saturating_sub(hit_att)
+        if ap * 3u64 <= ap0 { return .Some((false, 0u64)) }
+        if dp * 3u64 <= dp0 {
+            let back = std.num.max<u64>((at * ap + ap0 / 2u64) / ap0, 1u64)
+            return .Some((true, std.num.min<u64>(back, at)))
+        }
+    }
+    .Some((false, 0u64))
+}
+
+/// "Your 20 swordsmen would beat them and about 13 come back", for a win by `survivors` of `att`.
+priv fn win_words(att: rules.Troops, survivors: u64) -> str {
+    let total = att.total()
+    let (u, most) = most_kind(att)
+    let who = if most * 2u64 >= total { "$total ${units_low(u, total)}" } else { "$total soldiers" }
+    if survivors >= total { "Your $who would beat them, every one of them comes back." }
+    else { "Your $who would beat them and about $survivors come back." }
+}
+
+/// The nearest ground outside `town`'s wall from which the wall section at (`sx`, `sy`) is within bowshot, or
+/// none when there is no such ground: archers alone go there to shoot at men up on a wall.
+priv fn App.bow_ring_tile(s: App, town: u64, sx: u64, sy: u64, from: (u64, u64)) -> Option<(u64, u64)> {
+    let w = s.world()
+    let land = s.play.land
+    let size = land.size.to_i64()
+    let ring = w.towns[town].ring()
+    let reach = rules.BOW_REACH.to_f32()
+    let (best, least): (Option<(u64, u64)>, u64) = (.None, 0xFFFFFFFFu64)
+    for k in 0..24u64 {
+        let a = k.to_f32() * 0.2617994
+        let rx = (sx.to_f32() + reach * std.f32.cos(a) + 0.5).to_i64()
+        let ry = (sy.to_f32() + reach * std.f32.sin(a) + 0.5).to_i64()
+        if rx < 0i64 || ry < 0i64 || rx >= size || ry >= size { continue }
+        let (x, y) = (rx.to_u64(), ry.to_u64())
+        if !w.standable(land, x, y) || w.towns[town].steps(x, y) <= ring { continue }
+        let far = rules.steps_apart(x, y, from.0, from.1)
+        if far < least { least = far; best = .Some((x, y)) }
+    }
+    best
+}
+
+/// Where those chosen are actually told to go for `goal`: the goal itself, unless archers alone are sent at men
+/// up on a wall and cannot reach them from where they stand, when it is the nearest ground they can shoot from.
+priv fn App.ring_goal(s: App, goal: rules.Goal) -> (rules.Goal, bool) {
+    let .Group(t, id) = goal else { return (goal, false) }
+    let w = s.world()
+    let me = w.me
+    if t == me || s.hand.chosen.len() == 0u64 { return (goal, false) }
+    let .Some(i) = w.group_at(t, id) else { return (goal, false) }
+    let g = w.towns[t].groups[i]
+    if !g.is_up() { return (goal, false) }
+    let att = s.chosen_told()
+    let breakers = att.spearmen + att.pikemen + att.swordsmen + att.knights + att.riders + att.laddermen
+    if att.bows() == 0u64 || breakers > 0u64 || att.engines() > 0u64 { return (goal, false) }
+    let .Some(ci) = w.group_at(me, s.hand.chosen[0u64]) else { return (goal, false) }
+    let mine = w.towns[me].groups[ci]
+    let section = section_of(g)
+    if rules.steps_apart(mine.tx, mine.ty, section.0, section.1) <= rules.BOW_REACH { return (goal, false) }
+    match s.bow_ring_tile(t, section.0, section.1, (mine.tx, mine.ty)) {
+        .Some(at) => (.Tile(at.0, at.1), true),
+        .None => (goal, false),
+    }
+}
+
 /// The hostile thing `goal` is, with its plate and its sentence; none when it is nothing to attack. With `check`,
 /// whether a way there leads is looked for, which costs a search: a tap that only sends does not wait for it.
 pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> {
@@ -198,6 +338,14 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
         let .Some(i) = w.group_at(town, group) else { return .None }
         if w.towns[town].groups[i].is_up() { TargetKind.WallMen } else { kind }
     } else { kind }
+    // The tile the ring of bowshot ground is drawn around, for men up on a wall.
+    if kind is .WallMen {
+        let .Some(i) = w.group_at(town, group) else { return .None }
+        let sec = section_of(w.towns[town].groups[i])
+        tx = sec.0
+        ty = sec.1
+    }
+    let (go, far) = s.ring_goal(goal)
     let .Some((x, y, lift, wide, lot)) = s.target_anchor(goal) else { return .None }
     // The plate over it.
     let plate = ""
@@ -215,6 +363,20 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
                 plate = "$total soldiers on the wall"
             } else {
                 plate = "$total soldiers"
+            }
+            // What it takes to fell one of them, by the bows chosen: fixed numbers, and from below worse.
+            let att = s.chosen_told()
+            if att.bows() > 0u64 && total > 0u64 {
+                let shooter = if att.crossbowmen >= att.archers { rules.Unit.Crossbowman } else { rules.Unit.Archer }
+                let blows = shooter.blows_to_fell(u)
+                let blows = if kind is .WallMen {
+                    let harm = shooter.blow(u) * rules.FROM_BELOW / 100u64
+                    if harm > 0u64 { (u.whole() + harm - 1u64) / harm } else { blows }
+                } else { blows }
+                if blows > 0u64 {
+                    let shot = if shooter is .Crossbowman { if blows == 1u64 { "bolt" } else { "bolts" } } else if blows == 1u64 { "arrow" } else { "arrows" }
+                    plate = "$plate: $blows $shot to fell one"
+                }
             }
         }
         .Wall => {
@@ -234,32 +396,69 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
         }
     }
     if plate == "" { return .None }
-    // What will happen, in one short sentence; and why not, when there is no way.
+    // What will happen, in one short sentence, by the fixed numbers: who breaks first, and about how many of
+    // yours come back. Nothing is rolled, and no percentage is spoken. And why not, when there is no way.
     let told = s.chosen_told()
     let bows = told.bows()
     let breakers = told.spearmen + told.pikemen + told.swordsmen + told.knights + told.riders + told.laddermen
+    let climbs = told.laddermen + told.towers > 0u64
+    // Archers within bowshot of men on a wall can shoot at them from where they stand, way or no way to the men.
+    let near_bows = false
+    if kind is .WallMen && bows > 0u64 && !far && s.hand.chosen.len() > 0u64 {
+        if w.group_at(me, s.hand.chosen[0u64]) is .Some(ci) {
+            let mine = w.towns[me].groups[ci]
+            near_bows = rules.steps_apart(mine.tx, mine.ty, tx, ty) <= rules.BOW_REACH
+        }
+    }
+    let reached = !check || near_bows || s.way_there(go)
     let words = ""
-    if check && !s.way_there(goal) {
+    if check && !reached {
         words = match kind {
             .Wall => "No way to this ${s.target_low(town, tx, ty)}.",
             .WallMen => "No way up to them from here.",
             _ => "No way there for your soldiers.",
         }
+    } else if far {
+        words = "Too far to shoot. Your archers go where they can reach them."
     } else {
         match kind {
             .Company => {
-                words = if bows > 0u64 && breakers > 0u64 { "Your archers shoot first, then the others close in." }
-                    else if bows > 0u64 { "Your archers shoot from afar." }
-                    else { "Your soldiers go for these men." }
+                let .Some(i) = w.group_at(town, group) else { return .None }
+                words = match forecast(told, w.towns[town].groups[i].troops, false, true) {
+                    .Some((true, back)) => win_words(told, back),
+                    .Some((false, _)) => "They are too many for your soldiers.",
+                    .None => "Your soldiers go for these men.",
+                }
             }
             .WallMen => {
-                words = if bows > 0u64 { "Your archers shoot at the men on the wall first." } else { "Your men cannot reach them on the wall." }
+                if bows == 0u64 && !climbs {
+                    words = "Your men cannot reach them on the wall."
+                } else {
+                    let .Some(i) = w.group_at(town, group) else { return .None }
+                    words = match forecast(told, w.towns[town].groups[i].troops, true, climbs) {
+                        .Some((true, _)) => if bows > 0u64 { "Your archers fell the men on the wall first." } else { "Your men climb to them and beat them there." },
+                        .Some((false, _)) => "Too few: the men on the wall hold.",
+                        .None => "Your soldiers go for the men on the wall.",
+                    }
+                }
             }
             .Wall => {
                 let low = s.target_low(town, tx, ty)
-                if defends_section(s, town, tx, ty) {
-                    words = if bows > 0u64 { "Your archers shoot at the men on the wall first, then the others break this $low." }
-                        else { "Men on the wall shoot down while yours break this $low." }
+                let defs = defend_troops(s, town, tx, ty)
+                if defs.total() > 0u64 {
+                    let who = if defs.bows() * 2u64 >= defs.total() { "archers" } else { "men" }
+                    if bows > 0u64 && breakers == 0u64 && told.engines() == 0u64 {
+                        words = "Their $who on the wall are covered by the stone: climb or bring a ram."
+                    } else if bows > 0u64 {
+                        words = match forecast(told, defs, true, climbs) {
+                            .Some((true, _)) => "Your archers shoot at the men on the wall first, then the others break this $low.",
+                            .Some((false, _)) => "Too few archers: the men on the wall hold.",
+                            .None => "Your archers shoot at the men on the wall first, then the others break this $low.",
+                        }
+                    } else {
+                        words = "Men on the wall shoot down while yours break this $low."
+                        if part is .Some(.Stone) && told.rams == 0u64 && told.laddermen == 0u64 { words = "$words Swords take long on stone. A ram or ladders would help." }
+                    }
                 } else if breakers == 0u64 && told.engines() == 0u64 && told.kings + told.blades == 0u64 {
                     words = "Arrows do not break the $low down."
                 } else if bows > 0u64 && breakers > 0u64 {
@@ -275,7 +474,11 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
                     else { "Your soldiers tear down ${s.target_words(town, tx, ty)}." }
             }
             .TownHall => {
-                words = "Your soldiers attack ${w.towns[town].name}."
+                words = match forecast(told, w.towns[town].garrison(), false, true) {
+                    .Some((true, back)) => win_words(told, back),
+                    .Some((false, _)) => "Too few: they would hold.",
+                    .None => "Your soldiers attack ${w.towns[town].name}.",
+                }
             }
             .Horde => {
                 words = "Your soldiers go for them."
@@ -285,7 +488,7 @@ pub fn App.make_target(s: App, goal: rules.Goal, check: bool) -> Option<Target> 
             }
         }
     }
-    .Some(Target { goal, kind, town, group, tx, ty, part, x, y, lift, wide, lot, plate, words })
+    .Some(Target { goal, go, far, kind, town, group, tx, ty, part, x, y, lift, wide, lot, plate, words })
 }
 
 /// How far a tap at `tap` is from the body at (`mxx`, `myy`) with that lift, in the map's points.
@@ -381,11 +584,16 @@ fn App.foe_at(s: App, at: Hit, mouse: bool) -> Option<Target> {
 
 /// A tap or click on a foe, with soldiers chosen, flares at once: the thing sent at is marked before any order is
 /// given, so that the picture answers in the same frame the hand did.
-fn App.mark_sent(mut s: App, goal: rules.Goal) {
+fn App.mark_sent(mut s: App, goal: rules.Goal) -> rules.Goal {
     s.hand.sent_n += 1u64
-    if goal is .Home || goal is .Tile(_, _) || goal is .Shrine(_) || goal is .Wall(_, _) { return }
-    if goal is .Group(t, _) && t == s.world().me { return }
-    if s.make_target(goal, false) is .Some(t) { s.hand.sent = .Some(t) }
+    if goal is .Home || goal is .Tile(_, _) || goal is .Shrine(_) || goal is .Wall(_, _) { return goal }
+    if goal is .Group(t, _) && t == s.world().me { return goal }
+    if s.make_target(goal, false) is .Some(t) {
+        let go = t.go.clone()
+        s.hand.sent = .Some(t)
+        return go
+    }
+    goal
 }
 
 /// The middle of a company as drawn now, and how high its highest stand.
@@ -469,7 +677,16 @@ priv fn App.draw_target(s: App, t: Target, men: show.Files, alpha: f32, came: Op
             }
         }
         .Wall => {
-            s.wall_marks(t.town, t.tx, t.ty, tint, came, mut out)
+            // The defenders up there first, the section they stand on second: both are shown.
+            let defs = up_groups_near(s, t.town, t.tx, t.ty)
+            for gid in defs.clone() {
+                for m in men.men {
+                    if m.town != t.town || m.group != gid || (m.x == 0.0 && m.y == 0.0) { continue }
+                    out.sprites.push(life.mark(.Veiled, MARK_PX, m.x, m.y, m.lift, show.VEIL_TALL, tint, came))
+                }
+            }
+            let wall_tint = if defs.len() > 0u64 { ui.Color { a: alpha * 0.55, ..FOE_MARK } } else { tint }
+            s.wall_marks(t.town, t.tx, t.ty, wall_tint, came, mut out)
         }
         .Building | .TownHall => {
             out.sprites.push(life.mark(.Lot, MARK_PX, t.x, t.y, t.lift, t.wide, tint, came))
@@ -489,6 +706,24 @@ priv fn App.draw_target(s: App, t: Target, men: show.Files, alpha: f32, came: Op
                 }
             }
         }
+    }
+    if t.far { s.bow_ring_marks(t.clone(), tint, mut out) }
+}
+
+/// The ring of ground from which a wall section is within bowshot, as soft marks on the ground all round it.
+priv fn App.bow_ring_marks(s: App, t: Target, tint: ui.Color, mut out: life.World) {
+    let f = s.map.frame
+    let (cx, cy) = f.place(t.tx.to_f32(), t.ty.to_f32())
+    let (ox, _) = f.place(0.0, 0.0)
+    let (ax, _) = f.place(1.0, 0.0)
+    let (_, oy) = f.place(0.0, 0.0)
+    let (_, ay) = f.place(0.0, 1.0)
+    let reach = rules.BOW_REACH.to_f32()
+    let (rw, rh) = (reach * std.f32.abs(ax - ox), reach * std.f32.abs(ay - oy))
+    for k in 0..28u64 {
+        let a = k.to_f32() * 0.2243995
+        let (x, y) = (cx + rw * std.f32.cos(a), cy + rh * std.f32.sin(a))
+        out.sprites.push(life.mark(.Foot, MARK_PX, x, y, s.map.under.surface.lift_at(f, x, y), 19.0, tint))
     }
 }
 

@@ -130,7 +130,12 @@ _Avoid_: client
 
 **Card**: what lies at the foot of the screen, about one thing. There is one at a time.
 
-**Sheet**: a page that lies over the land: Build, People, Realm, King.
-_Avoid_: menu, modal
+**Sheet**: a page that lies over the land: Build, People, Realm, King, Rivals.
+_Avoid_: modal
+
+**Game menu**: the sheet that holds the game itself and not the realm: go on, settings, how to play, your games, back to the
+start menu. The realm stands still while it is open. No other sheet is called a menu.
+
+**Rivals**: the sheet about the other towns. A town in it that the computer leads is a neighbour.
 
 **Look**: the shape a building was given out of the several there are for its kind.

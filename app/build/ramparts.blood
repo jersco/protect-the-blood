@@ -6,12 +6,12 @@ namespace realm
 @derive(Copy, Eq)
 pub enum Rampart { Wall, Gate, Tower, Nothing }
 
-/// The line that is being drawn, in wood or in stone: the one in hand, how the finger pulls it, the tile a mouse points at,
-/// and the last one built, to take back.
+/// The line that is being drawn, in wood or in stone: the one in hand, the pull a finger has it in, the tile a mouse points
+/// at, and the last one built, to take back.
 @derive(Copy)
 pub struct Fencing {
     pub what: Rampart = .Wall, pub stone: bool = false, pub line: Option<rules.Fence> = .None, pub set: u64 = 0,
-    pub soft: u64 = 0, pub mark: Option<(u64, u64)> = .None, pub over: Option<(u64, u64)> = .None, pub last: Option<rules.Fence> = .None,
+    pull: Option<WallPull> = .None, pub over: Option<(u64, u64)> = .None, pub last: Option<rules.Fence> = .None,
 }
 
 pub enum Masonry {
@@ -65,23 +65,23 @@ fn App.on_masonry(mut s: App, what: Masonry) {
             if f.single() { s.hand.fencing = .Some(f.begin(tile)); return }
             if tile == (l.x1, l.y1) { return }
             match l.led(tile, exact) {
-                .Some(next) => s.hand.fencing = .Some(Fencing { line: .Some(next), soft: 0u64, mark: .None, ..f })
-                // It has all the corners a line can have: it is built, and the next goes on from its end.
-                .None => if s.lay(f) && s.hand.fencing is .Some(on) && on.line is .Some(l) { s.hand.fencing = .Some(Fencing { line: l.led(tile, exact), ..on }) }
+                .Some(next) => s.hand.fencing = .Some(Fencing { line: .Some(next), pull: .None, ..f })
+                // It has all the corners a line can have, and the card says so. Only "Build" builds.
+                .None => s.builds.shakes += 1u64
             }
         }
         .Press(x, y) => { s.on_masonry(.Point(x, y)); s.on_masonry(.Grip) }
-        .Grip => if s.hand.fencing is .Some(f) { s.hand.fencing = .Some(Fencing { soft: 0u64, mark: .None, over: .None, ..f }) }
+        .Grip => if s.hand.fencing is .Some(f) { s.hand.fencing = .Some(Fencing { pull: .None, over: .None, ..f }) }
         .Over(tile) => if s.hand.fencing is .Some(f) { s.hand.fencing = .Some(Fencing { over: if tile is .Some((x, y)) { .Some(s.within(x, y)) } else { .None }, ..f }) }
         .Pull(last, (px, py)) => if s.hand.fencing is .Some(f) && f.line is .Some(l) {
             let tile = s.within(px, py)
             if f.single() { s.hand.fencing = .Some(f.begin(tile)); return }
-            let p = rules.Pull { line: l, soft: f.soft, mark: f.mark }.to(tile, last)
-            s.hand.fencing = .Some(Fencing { line: .Some(p.line), soft: p.soft, mark: p.mark, over: .None, ..f })
+            let p = (f.pull ?? grips(l, last)).to(tile)
+            s.hand.fencing = .Some(Fencing { line: .Some(p.line()), pull: .Some(p), over: .None, ..f })
         }
         .Build => if s.hand.fencing is .Some(f) && f.line is .Some(_) { if !s.lay(f) { s.builds.shakes += 1u64 } }
         .Undo => if s.hand.fencing is .Some(f) {
-            if f.line is .Some(l) && (l.x0, l.y0) != (l.x1, l.y1) { s.hand.fencing = .Some(Fencing { line: .Some(l.shorter()), soft: 0u64, mark: .None, ..f }) }
+            if f.line is .Some(l) && l.drawn_out() { s.hand.fencing = .Some(Fencing { line: .Some(l.shorter()), pull: .None, ..f }) }
             else if f.last is .Some(done) {
                 if s.give(.Fence(rules.Fence { what: .Nothing, ..done })) { s.hand.fencing = .Some(Fencing { last: .None, ..f }.begin((done.x0, done.y0))) }
                 else { s.builds.shakes += 1u64 }
@@ -134,7 +134,7 @@ priv fn App.within(s: App, x: u64, y: u64) -> (u64, u64) {
 
 /// The line begun afresh on a tile.
 priv fn Fencing.begin(f: Fencing, at: (u64, u64)) -> Fencing {
-    Fencing { line: .Some(rules.Fence { what: .Wall, stone: f.stone, x0: at.0, y0: at.1, x1: at.0, y1: at.1, straight: true }), soft: 0u64, mark: .None, ..f }
+    Fencing { line: .Some(rules.Fence { what: .Wall, stone: f.stone, x0: at.0, y0: at.1, x1: at.0, y1: at.1, straight: true }), pull: .None, ..f }
 }
 
 /// The line as it is ordered.
@@ -367,13 +367,14 @@ fn App.masonry_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fencing) {
             detail = "Trees are in the way. ${pieces_words(many + trees)} for ${cost_words(full)}. Clear the trees, or draw round them."
             if shy > 0u64 { detail = "$detail\nSomething else is in the way of ${pieces_words(shy)} too." }
         }
-        else if many == 0u64 { if f.line is .Some(l) && (l.x0, l.y0) != (l.x1, l.y1) { detail = "No wall can stand there, or there is one already." } }
+        else if many == 0u64 { if f.line is .Some(l) && l.drawn_out() { detail = "No wall can stand there, or there is one already." } }
         else {
             let costs = cost_words(plan.price)
             detail = "${pieces_words(many)} for $costs. Ready in ${wait_words(plan.price.secs / s.play.speed())}."
             if no is .Some(why) { detail = "$detail\n${why_not(why)}" } else if shy > 0u64 { detail = "$detail\nThere is something in the way of ${pieces_words(shy)}. The wall is not built until the way is clear." } else if gated { detail = "$detail\nIt closes round your town, so a gate is built too." }
         }
     }
+    if f.what == .Wall && f.line is .Some(l) && l.full() { detail = "$detail\nThis line has all the corners it can have. Build it, then go on from its end." }
     framed(mut v, e, "masonry", "wall", title, detail, .Masonry(.Leave)) { mut v =>
         // One low strip: the parts as small plates with a picture, then the stuff as one switch, and Build.
         tile_row(mut v, e, "parts", [
@@ -385,7 +386,7 @@ fn App.masonry_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fencing) {
         let go: Msg = match no_cell { .Some(why) => .Refuse(why), .None => .Masonry(.Build) }
         // The stuff as one switch, and Build, all on the one line.
         v.row("do", ui.Box { w: .Fill, align: .Center, gap: GAP }) { mut v =>
-            if f.last is .Some(_) || f.line is .Some(l) && (l.x0, l.y0) != (l.x1, l.y1) { card_key(mut v, e, Key { key: "back", words: "Take back", said: "Take back the last stretch", tap: .Masonry(.Undo) }) }
+            if f.last is .Some(_) || f.line is .Some(l) && l.drawn_out() { card_key(mut v, e, Key { key: "back", words: "Take back", said: "Take back the last stretch", tap: .Masonry(.Undo) }) }
             if f.what == .Wall || f.what == .Gate {
                 card_key(mut v, e, Key { key: "wood", words: "Wood", said: "Wood", tap: .Masonry(.Of(false)), strong: !f.stone })
                 card_key(mut v, e, Key { key: "stone", words: "Stone", said: "Stone", tap: .Masonry(.Of(true)), strong: f.stone })

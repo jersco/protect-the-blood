@@ -162,7 +162,8 @@ The rules keep the cells the people have trod (`Town.trod`).
 - A saved world is carried on, never thrown away.
 - What a player may not know is not sent to them (`World.seen_by`), and is a private field.
 - Physics is for the eye; rules decide.
-- Nothing in a fight is rolled: the same blow numbers serve the field and the rounds nobody sees; `chance` is where a thing is seen to look, never who falls.
+- Nothing in a fight is rolled: the same blow numbers serve the field and the rounds nobody sees, and a feat (behind, charge, braced, ambush, head, fifth) is earned by what is done, never by luck. `chance` is where a thing is seen to look, never who falls.
+- Nobody is told how a fight will go. A reckoning stays inside the rules for the computer's rulers and how many soldiers a tap sends, from kinds, numbers and walls only, never by playing the fight ahead.
 - One owner of a man's place at a time: the map's walk stops while the field has him and begins anew from where the field leaves him; no step at a handover is longer than his pace.
 - Starting or ending a fight, and every handover, draws nothing anew and does no work over all tiles or towns in a frame.
 - A file holds one idea and says in its first line which. Tests lie beside what they test.

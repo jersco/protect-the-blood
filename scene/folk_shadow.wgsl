@@ -11,9 +11,9 @@ fn fs(v: Varying) -> @location(0) vec4<f32> {
     let c = v.n.xy;
     // Dark by the feet, softer and fainter where the head falls.
     let far = c.x * 0.5 + 0.5;
-    let edge = length(vec2<f32>(max(abs(c.x) - 0.55, 0.0) / 0.45, c.y / mix(0.62, 1.0, far)));
+    let edge = length(vec2<f32>(max(abs(c.x) - 0.40, 0.0) / 0.38, c.y / mix(0.55, 0.85, far)));
     let sunny = v.sun * smoothstep(0.0, 0.2, numbers.hour.sun.w);
-    var a = (1.0 - smoothstep(mix(0.30, 0.06, far), 1.0, edge)) * mix(0.30, mix(0.80, 0.44, far), sunny);
+    var a = (1.0 - smoothstep(mix(0.35, 0.08, far), 0.92, edge)) * mix(0.30, mix(0.80, 0.44, far), sunny);
     if (v.lamp.x > 0.0) {
         // Beside a lamp it is that of a person: coat, shoulders, neck and head, softer toward the head.
         let coat = mix(0.44, 0.62, smoothstep(-1.0, 0.25, c.x)) * (1.0 - smoothstep(0.30, 0.52, c.x));

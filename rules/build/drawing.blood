@@ -1,0 +1,122 @@
+/// A line of wall in the hand: how it follows a finger over the tiles. What is laid of it stays where it is. Its end goes
+/// straight on, and where the finger turns off a corner is set and the line goes on that way; drawn back, it grows shorter.
+namespace realm.rules
+
+/// A line that is being drawn. `soft`: how many corners at its end this pull set, which still go along with the finger;
+/// `mark`: where the finger was on the line last.
+@derive(Copy)
+pub struct Pull { pub line: Fence, pub soft: u64 = 0, pub mark: Option<(u64, u64)> = .None }
+
+/// A leg shorter than this still slides along the one before it, and so far to its side the finger leaves a leg.
+priv const SHORT: u64 = 3u64
+priv const ASIDE: u64 = 2u64
+
+/// The points that make a line through `points`: what lies on the straight way between two others is no corner.
+priv fn plain(points: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    let kept: Vec<(u64, u64)> = []
+    for p in points {
+        while kept.len() > 1u64 {
+            let (a, b) = (kept[kept.len() - 2u64], kept[kept.len() - 1u64])
+            if b == p || a.0 == b.0 && b.0 == p.0 || a.1 == b.1 && b.1 == p.1 { let _ = kept.pop() ?? (0u64, 0u64) } else { break }
+        }
+        if kept.len() == 0u64 || kept[kept.len() - 1u64] != p { kept.push(p) }
+    }
+    kept
+}
+
+/// The line through these points, each straight on from the one before it or square to it.
+pub fn Fence.through(f: Fence, points: Vec<(u64, u64)>) -> Fence {
+    let kept = plain(points)
+    let (a, b) = (kept[0u64], kept[kept.len() - 1u64])
+    let corners: Vec<(u64, u64)> = []
+    for i in 1..kept.len() { if i + 1u64 < kept.len() { corners.push(kept[i]) } }
+    let out = Fence { x0: a.0, y0: a.1, x1: b.0, y1: b.1, first: 0u64, ..f }.with_bends(corners)
+    out.straight = out.bend == 0u64
+    out
+}
+
+/// The line without its last leg.
+pub fn Fence.shorter(f: Fence) -> Fence {
+    let points = f.points()
+    if points.len() > 1u64 { let _ = points.pop() ?? (0u64, 0u64) }
+    f.through(points)
+}
+
+/// The line on to a tile that was tapped: along its last leg first, then square to it. One tile to the side counts as
+/// straight on, but for `exact`. None when it would take more corners than a line has.
+pub fn Fence.led(f: Fence, to: (u64, u64), exact: bool = false) -> Option<Fence> {
+    let points = f.points()
+    let end = points[points.len() - 1u64]
+    let (dx, dy) = (apart(end.0, to.0), apart(end.1, to.1))
+    if dx == 0u64 && dy == 0u64 { return .Some(f) }
+    let from = if points.len() > 1u64 { points[points.len() - 2u64] } else { end }
+    let flat = if from == end { dx >= dy } else { from.1 == end.1 }
+    // Back over what is laid it turns off first.
+    let back = from != end && (if flat { (to.0 > end.0) != (end.0 > from.0) && dx > 0u64 } else { (to.1 > end.1) != (end.1 > from.1) && dy > 0u64 })
+    let (along, side) = if flat { (dx, dy) } else { (dy, dx) }
+    let slim = if exact { 0u64 } else { 1u64 }
+    let (on, square) = if flat { ((to.0, end.1), (end.0, to.1)) } else { ((end.0, to.1), (to.0, end.1)) }
+    if side <= slim { points.push(on) }
+    else if along <= slim { points.push(square) }
+    else { points.push(if back { square } else { on }); points.push(to) }
+    if plain(points.clone()).len() > MAX_BEND + 2u64 { .None } else { .Some(f.through(points)) }
+}
+
+/// The line as its end, or its beginning, follows a finger that has come to a tile, however far it went at once.
+pub fn Pull.to(p: Pull, to: (u64, u64), last: bool) -> Pull {
+    let points = p.line.points()
+    if !last { points.reverse() }
+    let out = p
+    let (x, y) = points[points.len() - 1u64]
+    let (dx, dy) = (apart(x, to.0), apart(y, to.1))
+    let most = std.num.max<u64>(dx, dy)
+    for k in 1..=most {
+        let at = (part_way(x, to.0, k, most), part_way(y, to.1, k, most))
+        out.step(mut points, at)
+    }
+    if !last { points.reverse() }
+    out.line = p.line.through(points)
+    out
+}
+
+/// One tile of the finger's way.
+priv fn Pull.step(mut p: Pull, mut points: Vec<(u64, u64)>, at: (u64, u64)) {
+    for _ in 0..12u64 {
+        if points.len() == 1u64 { points.push(points[0u64]) }
+        let n = points.len()
+        let (from, end) = (points[n - 2u64], points[n - 1u64])
+        if from == end {
+            if n > 2u64 { let _ = points.pop() ?? (0u64, 0u64); p.soft = p.soft.saturating_sub(1u64); continue }
+            if from == at { p.mark = .Some(at); return }
+        }
+        let flat = if from == end { apart(from.0, at.0) >= apart(from.1, at.1) } else { from.1 == end.1 }
+        let (a0, a1, a2) = if flat { (from.0, end.0, at.0) } else { (from.1, end.1, at.1) }
+        let side = if flat { apart(from.1, at.1) } else { apart(from.0, at.0) }
+        // Drawn back past the corner it came from: the leg is gone.
+        if from != end && (a2 == a0 || (a2 > a0) != (a1 > a0)) {
+            if n > 2u64 { let _ = points.pop() ?? (0u64, 0u64); p.soft = p.soft.saturating_sub(1u64); continue }
+            points[n - 1u64] = from
+            if from == at { p.mark = .Some(at); return }
+            if a2 == a0 { continue }
+        }
+        let on = if flat { (at.0, from.1) } else { (from.0, at.1) }
+        if side < ASIDE || n >= MAX_BEND + 2u64 {
+            points[n - 1u64] = on
+            if side == 0u64 || p.mark is .None { p.mark = .Some(at) }
+            return
+        }
+        // Off to the side. A corner this pull set only just now, or a finger that goes aslant, takes that corner along.
+        let (mx, my) = p.mark ?? end
+        let (went, aside) = if flat { (apart(mx, at.0), apart(my, at.1)) } else { (apart(my, at.1), apart(mx, at.0)) }
+        if p.soft > 0u64 && n > 2u64 && (apart(a0, a1) < SHORT || aside <= went) {
+            let _ = points.pop() ?? (0u64, 0u64)
+            p.soft -= 1u64
+            continue
+        }
+        points[n - 1u64] = on
+        points.push(at)
+        p.soft += 1u64
+        p.mark = .Some(at)
+        return
+    }
+}

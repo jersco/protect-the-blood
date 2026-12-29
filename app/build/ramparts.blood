@@ -6,12 +6,12 @@ namespace realm
 @derive(Copy, Eq)
 pub enum Rampart { Wall, Gate, Tower, Nothing }
 
-/// The line that is being drawn, in wood or in stone, from its first tile to its last: the way found for it, which
-/// way round it was drawn first, the first peg of a chain of runs, and the last run built, to take back.
+/// The line that is being drawn, in wood or in stone: the one in hand, how the finger pulls it, the tile a mouse points at,
+/// and the last one built, to take back.
 @derive(Copy)
 pub struct Fencing {
-    pub what: Rampart = .Wall, pub stone: bool = false, pub at: Option<((u64, u64), (u64, u64))> = .None, pub set: u64 = 0,
-    pub way: Option<rules.Fence> = .None, pub first: u64 = 0, pub home: Option<(u64, u64)> = .None, pub last: Option<rules.Fence> = .None,
+    pub what: Rampart = .Wall, pub stone: bool = false, pub line: Option<rules.Fence> = .None, pub set: u64 = 0,
+    pub soft: u64 = 0, pub mark: Option<(u64, u64)> = .None, pub over: Option<(u64, u64)> = .None, pub last: Option<rules.Fence> = .None,
 }
 
 pub enum Masonry {
@@ -19,12 +19,18 @@ pub enum Masonry {
     With(Rampart)
     /// In stone, or in wood.
     Of(bool)
-    /// A tile that is tapped: the first, or the next corner.
+    /// A tile that is tapped: where the line begins, or its next corner.
     Point(u64, u64)
-    /// A finger drawn over the land, from one tile to another.
-    Draw((u64, u64), (u64, u64))
+    /// The mouse is pressed on a tile, to draw on from there.
+    Press(u64, u64)
+    /// A finger takes hold of an end: what is laid stays from now on.
+    Grip
+    /// A finger has drawn an end to a tile: the last one, or the first.
+    Pull(bool, (u64, u64))
+    /// The mouse points at a tile, or at none.
+    Over(Option<(u64, u64)>)
     Build
-    /// The last run built, taken back.
+    /// The last leg taken off the line in hand, or the last run built taken back.
     Undo
     /// The trees on the line in hand, cleared.
     ClearTrees
@@ -50,75 +56,36 @@ fn App.on_masonry(mut s: App, what: Masonry) {
         .With(what) => if s.hand.fencing is .Some(f) {
             // A gate or a tower goes where the line was drawn to.
             let one = Fencing { what, ..f }
-            s.hand.fencing = .Some(Fencing { at: if one.single() && f.at is .Some((_, to)) { .Some((to, to)) } else { f.at }, ..one })
+            s.hand.fencing = .Some(if one.single() && f.line is .Some(l) { one.begin((l.x1, l.y1)) } else { one })
         }
         .Of(stone) => if s.hand.fencing is .Some(f) { s.hand.fencing = .Some(Fencing { stone, ..f }) }
         .Point(px, py) => if s.hand.fencing is .Some(f) {
-            let (x, y) = s.within(px, py)
-            match f.at {
-                .None => {
-                    let nf = Fencing { at: .Some(((x, y), (x, y))), home: .Some((x, y)), way: .None, first: 0u64, ..f }
-                    s.hand.fencing = .Some(s.route(nf))
-                }
-                .Some((a, b)) => {
-                    if f.single() {
-                        let nf = Fencing { at: .Some(((x, y), (x, y))), way: .None, ..f }
-                        s.hand.fencing = .Some(s.route(nf))
-                    } else if a == b {
-                        // The peg stands alone: this tap is the other end of the line.
-                        let nf = Fencing { at: .Some((a, (x, y))), way: .None, home: if f.home is .None { .Some(a) } else { f.home }, ..f }
-                        s.hand.fencing = .Some(s.route(nf))
-                    } else if (x, y) == b {
-                        // A tap on the end peg itself changes nothing.
-                    } else if f.home is .Some(home) && (x, y) == home && f.last is .Some(_) && s.give(s.fence_order(f)) {
-                        // Back on the first peg: the ring is finished.
-                        let done = s.routed_fence(f)
-                        s.hand.fencing = .Some(Fencing { at: .Some(((x, y), (x, y))), way: .None, first: 0u64, home: .None, last: .Some(done), set: f.set + 1u64, ..f })
-                    } else if rules.steps_apart(x, y, b.0, b.1) > 1u64 && s.give(s.fence_order(f)) {
-                        // A tap further on goes on from the last end: the run in hand is built, and a new one begins.
-                        let done = s.routed_fence(f)
-                        let nf = Fencing { at: .Some((b, (x, y))), way: .None, first: 0u64, last: .Some(done), set: f.set + 1u64, ..f }
-                        s.hand.fencing = .Some(s.route(nf))
-                    } else {
-                        let nf = Fencing { at: .Some((a, (x, y))), way: .None, ..f }
-                        s.hand.fencing = .Some(s.route(nf))
-                    }
-                }
+            let (tile, exact) = s.joined(f, s.within(px, py))
+            let .Some(l) = f.line else { s.hand.fencing = .Some(f.begin(tile)); return }
+            if f.single() { s.hand.fencing = .Some(f.begin(tile)); return }
+            if tile == (l.x1, l.y1) { return }
+            match l.led(tile, exact) {
+                .Some(next) => s.hand.fencing = .Some(Fencing { line: .Some(next), soft: 0u64, mark: .None, ..f })
+                // It has all the corners a line can have: it is built, and the next goes on from its end.
+                .None => if s.lay(f) && s.hand.fencing is .Some(on) && on.line is .Some(l) { s.hand.fencing = .Some(Fencing { line: l.led(tile, exact), ..on }) }
             }
         }
-        .Draw(from, to) => if s.hand.fencing is .Some(f) {
-            let (a, b) = (s.within(from.0, from.1), s.within(to.0, to.1))
-            let start = if f.single() { b } else { a }
-            let same = match f.at { .Some(p) => p.0 == start && p.1 == b, .None => false }
-            if same {
-                // The finger is still on the same tile: the line stands as it was worked out.
-            } else {
-                // Which way the finger went first is kept while the line is drawn, so that it does not jump about.
-                let first = f.first
-                if f.at is .Some((oa, ob)) {
-                    if oa != a {
-                        first = 0u64
-                        if a.0 != oa.0 && a.1 == oa.1 { first = 1u64 }
-                        if a.1 != oa.1 && a.0 == oa.0 { first = 2u64 }
-                    } else if b.0 != ob.0 && b.1 == ob.1 { first = 1u64 }
-                    else if b.1 != ob.1 && b.0 == ob.0 { first = 2u64 }
-                }
-                let nf = Fencing { at: .Some((start, b)), way: .None, first, home: if f.home is .None { .Some(start) } else { f.home }, ..f }
-                s.hand.fencing = .Some(s.route(nf))
-            }
+        .Press(x, y) => { s.on_masonry(.Point(x, y)); s.on_masonry(.Grip) }
+        .Grip => if s.hand.fencing is .Some(f) { s.hand.fencing = .Some(Fencing { soft: 0u64, mark: .None, over: .None, ..f }) }
+        .Over(tile) => if s.hand.fencing is .Some(f) { s.hand.fencing = .Some(Fencing { over: if tile is .Some((x, y)) { .Some(s.within(x, y)) } else { .None }, ..f }) }
+        .Pull(last, (px, py)) => if s.hand.fencing is .Some(f) && f.line is .Some(l) {
+            let tile = s.within(px, py)
+            if f.single() { s.hand.fencing = .Some(f.begin(tile)); return }
+            let p = rules.Pull { line: l, soft: f.soft, mark: f.mark }.to(tile, last)
+            s.hand.fencing = .Some(Fencing { line: .Some(p.line), soft: p.soft, mark: p.mark, over: .None, ..f })
         }
-        .Build => if s.hand.fencing is .Some(f) && f.at is .Some((_, to)) {
-            if s.give(s.fence_order(f)) {
-                let last: Option<rules.Fence> = if f.what == .Wall { .Some(s.routed_fence(f)) } else { f.last }
-                s.hand.fencing = .Some(Fencing { at: if f.what == .Wall { .Some((to, to)) } else { .None }, way: .None, first: 0u64, last, set: f.set + 1u64, ..f })
+        .Build => if s.hand.fencing is .Some(f) && f.line is .Some(_) { if !s.lay(f) { s.builds.shakes += 1u64 } }
+        .Undo => if s.hand.fencing is .Some(f) {
+            if f.line is .Some(l) && (l.x0, l.y0) != (l.x1, l.y1) { s.hand.fencing = .Some(Fencing { line: .Some(l.shorter()), soft: 0u64, mark: .None, ..f }) }
+            else if f.last is .Some(done) {
+                if s.give(.Fence(rules.Fence { what: .Nothing, ..done })) { s.hand.fencing = .Some(Fencing { last: .None, ..f }.begin((done.x0, done.y0))) }
+                else { s.builds.shakes += 1u64 }
             }
-            else { s.builds.shakes += 1u64 }
-        }
-        .Undo => if s.hand.fencing is .Some(f) && f.last is .Some(done) {
-            if s.give(.Fence(rules.Fence { what: .Nothing, ..done })) {
-                s.hand.fencing = .Some(Fencing { at: .Some(((done.x0, done.y0), (done.x0, done.y0))), way: .None, first: 0u64, home: .Some((done.x0, done.y0)), last: .None, ..f })
-            }
-            else { s.builds.shakes += 1u64 }
         }
         .ClearTrees => if s.hand.fencing is .Some(f) {
             // Clearing orders for exactly the line's tiles, one for each straight run of trees on it.
@@ -165,44 +132,48 @@ priv fn App.within(s: App, x: u64, y: u64) -> (u64, u64) {
     (std.num.clamp<u64>(x, t.tx.saturating_sub(far), std.num.min<u64>(t.tx + far, most)), std.num.clamp<u64>(y, t.ty.saturating_sub(far), std.num.min<u64>(t.ty + far, most)))
 }
 
-priv fn Fencing.base(f: Fencing) -> rules.Fence {
-    let (a, b) = f.at ?? ((0u64, 0u64), (0u64, 0u64))
-    rules.Fence { what: match f.what { .Gate => .Gate, .Nothing => .Nothing, _ => .Wall }, stone: f.stone, x0: a.0, y0: a.1, x1: b.0, y1: b.1, first: f.first }
+/// The line begun afresh on a tile.
+priv fn Fencing.begin(f: Fencing, at: (u64, u64)) -> Fencing {
+    Fencing { line: .Some(rules.Fence { what: .Wall, stone: f.stone, x0: at.0, y0: at.1, x1: at.0, y1: at.1, straight: true }), soft: 0u64, mark: .None, ..f }
 }
 
+/// The line as it is ordered.
 priv fn Fencing.asked(f: Fencing) -> rules.Fence {
-    match f.way {
-        .Some(w2) => rules.Fence { what: match f.what { .Gate => .Gate, .Nothing => .Nothing, _ => .Wall }, stone: f.stone, ..w2 },
-        .None => f.base(),
-    }
+    let line = f.line ?? rules.Fence { what: .Wall, stone: false, x0: 0u64, y0: 0u64, x1: 0u64, y1: 0u64, straight: true }
+    rules.Fence { what: match f.what { .Gate => .Gate, .Nothing => .Nothing, _ => .Wall }, stone: f.stone, ..line }
 }
 
-/// The way found for the line in hand, stored in it so that what is ordered is what was shown.
-priv fn App.route(s: App, f: Fencing) -> Fencing {
-    if f.what != .Wall || f.at is .None { return Fencing { way: .None, ..f } }
-    let w = s.world()
-    Fencing { way: .Some(w.wall_way(s.play.land, w.me, f.base())), ..f }
+/// A tile that was tapped, or the end of an own wall or of the line itself close by, which it then joins exactly.
+priv fn App.joined(s: App, f: Fencing, at: (u64, u64)) -> ((u64, u64), bool) {
+    if f.what != .Wall { return (at, false) }
+    let end = if f.line is .Some(l) {
+        if l.tiles().len() > 6u64 && rules.steps_apart(at.0, at.1, l.x0, l.y0) <= 1u64 { return ((l.x0, l.y0), true) }
+        (l.x1, l.y1)
+    } else { at }
+    match s.town().drawn(s.play.land).wall_end_near(at.0, at.1, end) { .Some(p) => (p, true), .None => (at, false) }
 }
 
-/// The line to build: the way stored in hand, worked out when the finger reached the tile it ends on — never
-/// searched for again while the line merely stands in the hand, however long it is looked at.
-priv fn App.routed_fence(s: App, f: Fencing) -> rules.Fence {
-    if f.way is .Some(_) || f.what != .Wall { return f.asked() }
-    let w = s.world()
-    w.wall_way(s.play.land, w.me, f.base())
+/// Orders the line in hand; the next one goes on from its end. Whether it was taken.
+priv fn App.lay(mut s: App, f: Fencing) -> bool {
+    let line = f.asked()
+    if !s.give(s.fence_order(f)) { return false }
+    let next = Fencing { line: .None, last: if f.what == .Wall { .Some(line) } else { f.last }, set: f.set + 1u64, ..f }
+    s.hand.fencing = .Some(if f.what == .Wall { next.begin((line.x1, line.y1)) } else { next })
+    true
 }
 
 priv fn App.fence_order(s: App, f: Fencing) -> rules.Order {
-    if f.what != .Tower { return .Fence(s.routed_fence(f)) }
-    let (_, b) = f.at ?? ((0u64, 0u64), (0u64, 0u64))
-    .Build(.Tower, b.0, b.1)
+    if f.what != .Tower { return .Fence(f.asked()) }
+    let l = f.asked()
+    .Build(.Tower, l.x1, l.y1)
 }
 
 /// What the line comes to; a tower is one tile of it.
 priv fn App.planned(s: App, f: Fencing) -> rules.Drawn {
     let w = s.world()
-    if f.what != .Tower { return w.line_of(s.play.land, w.me, s.routed_fence(f)) }
-    let (_, at) = f.at ?? ((0u64, 0u64), (0u64, 0u64))
+    if f.what != .Tower { return w.line_of(s.play.land, w.me, f.asked()) }
+    let l = f.asked()
+    let at = (l.x1, l.y1)
     let fits = w.plot(s.play.land, w.me, .Tower, at.0, at.1) && !w.wooded(s.play.land, at.0, at.1)
     rules.Drawn { tiles: [at], laid: [if fits { .Piece } else if w.wooded(s.play.land, at.0, at.1) { .Trees } else { .No }], price: rules.building_price(.Tower, 1u64) }
 }
@@ -211,36 +182,73 @@ priv fn App.planned(s: App, f: Fencing) -> rules.Drawn {
 fn App.masonry(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, f: Fencing, mut layers: Vec<life.Layer>) {
     v.key(.Escape, ui.Mods {}, .Masonry(.Leave))
     v.key(.Enter, ui.Mods {}, .Masonry(.Build))
-    let plan: Option<rules.Drawn> = if f.at is .Some(_) { .Some(s.planned(f)) } else { .None }
+    let plan: Option<rules.Drawn> = if f.line is .Some(_) { .Some(s.planned(f)) } else { .None }
     layers.push(life.Layer { sheet: show.board_sheet(), world: s.lines(f, plan), lit: false })
     layers.push(life.Layer { sheet: show.sheet(), world: s.pieces_to_be(f, plan), sheer: true, over: true })
 }
 
-/// A peg at either end of the line, to take hold of and pull; elsewhere a finger moves the land.
+/// A peg at either end of the line, to take hold of and pull, and a small one on each of its corners. A mouse draws from
+/// wherever it is pressed; elsewhere a finger moves the land.
 fn App.pegs(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, was: Fencing) {
-    let .Some(_) = was.at else { return }
-    // The pegs stand on the ends of the way worked out, where the wall will join or end.
-    let (from, to) = match was.way {
-        .Some(w2) => ((w2.x0, w2.y0), (w2.x1, w2.y1)),
-        .None => was.at ?? ((0u64, 0u64), (0u64, 0u64)),
-    }
+    if s.mouse { s.draws(mut v, camera, was) }
+    let .Some(line) = was.line else { return }
+    let points = line.points()
+    let end = points.len() - 1u64
     let f = s.map.frame
     let ground = s.map.under.surface
-    let same = from.0 == to.0 && from.1 == to.1
     v.stack("pegs", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        for i in 1..end {
+            let foot = f.place(points[i].0.to_f32(), points[i].1.to_f32())
+            v.col("corner$i", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0) }) { mut v =>
+                v.pin(camera, foot.0, foot.1 * life.DEEP, ground.lift_at(f, foot.0, foot.1) * life.STANDS, 0.5, 0.5)
+                v.painted(ui.Painted { painter: PEG })
+            }
+        }
         // The one that was drawn to lies over the other.
         for last in [false, true] {
-            if !last && same { continue }
-            let at = if last { to } else { from }
+            let at = points[if last { end } else { 0u64 }]
+            if !last && at == points[end] { continue }
             let foot = f.place(at.0.to_f32(), at.1.to_f32())
             v.col(if last { "to" } else { "from" }, ui.Box { w: .Fixed(56.0), h: .Fixed(56.0) }) { mut v =>
                 v.pin(camera, foot.0, foot.1 * life.DEEP, ground.lift_at(f, foot.0, foot.1) * life.STANDS, 0.5, 0.5)
                 v.painted(ui.Painted { painter: PEG })
-                if s.carried(mut v, camera, foot) is .Some((x, y)) && f.tile(x, y) is .Some(there) && (there.0 != at.0 || there.1 != at.1) {
-                    v.feel(.Tick)
-                    v.answer(.Masonry(if last { .Draw(from, there) } else { .Draw(there, to) }))
-                }
+                let held = s.carried(mut v, camera, foot)
+                if v.finger() is .Some(ev) && ev.kind is .Start { v.answer(.Masonry(.Grip)) }
+                else if held is .Some((x, y)) && f.tile(x, y) is .Some(there) { s.pulls(mut v, last, at, there) }
             }
+        }
+    }
+}
+
+/// Says that an end that is at `at` is drawn to another tile, once for each.
+priv fn App.pulls(s: App, mut v: ui.View<Msg>, last: bool, at: (u64, u64), there: (u64, u64)) {
+    let kept = v.kept("pulls", 2u64)
+    let (x, y) = (there.0.to_f32() + 1.0, there.1.to_f32() + 1.0)
+    if kept[0u64] != x || kept[1u64] != y { if there != at || kept[0u64] != 0.0 { v.feel(.Tick); v.answer(.Masonry(.Pull(last, there))) } }
+    kept[0u64] = x; kept[1u64] = y
+    if v.finger() is .Some(ev) && (ev.kind is .End || ev.kind is .Cancel) { kept[0u64] = 0.0; kept[1u64] = 0.0 }
+    v.keep("pulls", move kept)
+}
+
+/// The tile that is seen at a point of the screen.
+priv fn App.tile_under(s: App, camera: ui.Zoom, all: ui.Rect, x: f32, y: f32) -> Option<(u64, u64)> {
+    let (sx, sy) = life.point(camera, all, x, y)
+    let (wx, wy) = s.map.under.surface.relief.under(s.map.frame.tiles(), sx, sy, camera.turn.x)
+    s.map.frame.tile(wx, wy)
+}
+
+/// The mouse with a wall in hand: pressed and pulled it draws, from the end of the line or from where it was pressed, and
+/// the tile it is over is lit with the way there.
+priv fn App.draws(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, was: Fencing) {
+    let all = ui.Rect { x: 0.0, y: 0.0, w: v.width(), h: v.height() }
+    v.col("draws", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if v.pan(.Any) is .Some(ev) {
+            // An event has one answer: the pull goes on with the next.
+            if ev.kind is .Start { if s.tile_under(camera, all, ev.x - ev.dx, ev.y - ev.dy) is .Some((x, y)) { v.feel(.Tick); v.answer(.Masonry(.Press(x, y))) } }
+            else if s.tile_under(camera, all, ev.x, ev.y) is .Some(there) { s.pulls(mut v, true, (0u64, 0u64), there) }
+        } else if v.hover() is .Some(ev) {
+            let over: Option<(u64, u64)> = if ev.kind is .End { .None } else { s.tile_under(camera, all, ev.rect.x + ev.x, ev.rect.y + ev.y) }
+            if over != was.over { v.answer(.Masonry(.Over(over))) }
         }
     }
 }
@@ -269,6 +277,12 @@ priv fn App.lines(s: App, f: Fencing, plan: Option<rules.Drawn>) -> life.World {
             let tint = match p.laid[i] { .No => show.faded(show.NO, 0.8), .Trees => show.faded(show.NO, 0.8), .Gate => ui.Color { r: 1.0, g: 0.80, b: 0.38, a: 0.9 }, .Skip => show.faded(mine, 0.3), .Piece => if f.what == .Nothing { show.faded(show.NO, 0.6) } else { mine } }
             lit_tile(mut sprites, map, p.tiles[i].0, p.tiles[i].1, tint, p.laid[i] == .No || p.laid[i] == .Trees)
         }
+    }
+    // Where the mouse is, and the way there from the end of the line.
+    if f.over is .Some(over) {
+        let (tile, exact) = s.joined(f, over)
+        let ahead: Vec<(u64, u64)> = if !f.single() && f.line is .Some(l) && l.led(tile, exact) is .Some(next) { next.tiles() } else { [tile] }
+        for (x, y) in ahead { if s.play.land.walkable(x, y) && !(plan is .Some(p) && p.tiles.contains((x, y))) { lit_tile(mut sprites, map, x, y, show.faded(mine, 0.32), false) } }
     }
     s.on_ground(move sprites)
 }
@@ -331,11 +345,11 @@ fn App.masonry_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fencing) {
     let w = s.world()
     let town = w.towns[w.me]
     let title = "Draw your walls"
-    let detail = if town.guarded() > 0u64 { "Your walls close round the town. Raiders must break them to get in." } else if town.pieces.len() > 0u64 { "Your walls are still open. Raiders walk round them, so close the gap." } else { "Tap where the wall should begin and where it should turn, or pull its end." }
+    let detail = if town.guarded() > 0u64 { "Your walls close round the town. Raiders must break them to get in." } else if town.pieces.len() > 0u64 { "Your walls are still open. Raiders walk round them, so close the gap." } else if s.mouse { "Press on the ground and pull. The wall follows you and turns where you turn. A click sets a corner." } else { "Tap where the wall should begin, then pull its end. It turns where you turn, and a tap sets a corner." }
     let ready = false
     let trees = 0u64
     let no_cell: Option<rules.Refused> = .None
-    if f.at is .Some(_) {
+    if f.line is .Some(_) {
         let plan = s.planned(f)
         let shy = [l for l in plan.laid if l == .No].len()
         trees = [l for l in plan.laid if l == .Trees].len()
@@ -353,7 +367,7 @@ fn App.masonry_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fencing) {
             detail = "Trees are in the way. ${pieces_words(many + trees)} for ${cost_words(full)}. Clear the trees, or draw round them."
             if shy > 0u64 { detail = "$detail\nSomething else is in the way of ${pieces_words(shy)} too." }
         }
-        else if many == 0u64 { if f.at is .Some((a, b)) && (a.0 != b.0 || a.1 != b.1) { detail = "No wall can stand there, or there is one already." } }
+        else if many == 0u64 { if f.line is .Some(l) && (l.x0, l.y0) != (l.x1, l.y1) { detail = "No wall can stand there, or there is one already." } }
         else {
             let costs = cost_words(plan.price)
             detail = "${pieces_words(many)} for $costs. Ready in ${wait_words(plan.price.secs / s.play.speed())}."
@@ -371,7 +385,7 @@ fn App.masonry_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fencing) {
         let go: Msg = match no_cell { .Some(why) => .Refuse(why), .None => .Masonry(.Build) }
         // The stuff as one switch, and Build, all on the one line.
         v.row("do", ui.Box { w: .Fill, align: .Center, gap: GAP }) { mut v =>
-            if f.last is .Some(_) { card_key(mut v, e, Key { key: "back", words: "Take back", said: "Take back last run", tap: .Masonry(.Undo) }) }
+            if f.last is .Some(_) || f.line is .Some(l) && (l.x0, l.y0) != (l.x1, l.y1) { card_key(mut v, e, Key { key: "back", words: "Take back", said: "Take back the last stretch", tap: .Masonry(.Undo) }) }
             if f.what == .Wall || f.what == .Gate {
                 card_key(mut v, e, Key { key: "wood", words: "Wood", said: "Wood", tap: .Masonry(.Of(false)), strong: !f.stone })
                 card_key(mut v, e, Key { key: "stone", words: "Stone", said: "Stone", tap: .Masonry(.Of(true)), strong: f.stone })

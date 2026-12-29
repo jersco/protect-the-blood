@@ -27,6 +27,31 @@ fn App.yard_of(s: App, k: rules.Kind) -> Option<(u64, u64)> {
     .None
 }
 
+/// The chain of houses the arms come through, drawn as pictures joined by arrows: a missing link is dimmed, and a tap
+/// opens that house's card if it stands, or begins placing it if none does.
+fn App.chain_row(s: App, mut v: ui.View<Msg>, e: vein.Env, here: rules.Kind) {
+    let town = s.town()
+    let chain: Vec<rules.Kind> = match here {
+        .Smelter => [.Quarry, .LumberCamp, .Smelter, .Smithy]
+        .Smithy => [.Smelter, .Smithy, .Barracks]
+        .Armoury => [.LumberCamp, .Armoury, .Barracks]
+        .Barracks => [.Armoury, .Smithy, .Barracks]
+        .Stable => [.Armoury, .Smithy, .Stable]
+        _ => []
+    }
+    if chain.len() == 0u64 { return }
+    v.row("chain", ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, justify: .Center, gap: TIGHT }) { mut v =>
+        for i in 0..chain.len() {
+            let k = chain[i]
+            let stands = town.standing(k) > 0u64
+            let tap: Msg = if stands { match s.yard_of(k) { .Some((x, y)) => .Town(.Site(x, y)), .None => .Board(.Take(k)) } } else { .Board(.Take(k)) }
+            key_press(mut v, e, "link${k.index()}", "${kind_name(k)}", ui.Box { w: .Fixed(46.0), h: .Fixed(46.0) }, tap, KeyLook { index: if k == here { CHOSEN } else { 1u64 }, off: !stands }) { mut v => icon(mut v, "picture", kind_picture(k), 32.0) }
+            if i + 1u64 < chain.len() { vein.span(mut v, e, "arrow$i", "→", .Headline, .Secondary) }
+        }
+    }
+    v.row("chainwords", ui.Box { w: .Fill, align: .Center }) { mut v => vein.text(mut v, e, "words", chain_use(here), SMALL, .Secondary) }
+}
+
 fn App.yard_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, tx: u64, ty: u64) {
     let w = s.world()
     let town = w.towns[w.me]
@@ -56,6 +81,7 @@ fn App.yard_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, tx: u64, t
     }
     let words = if !open { why } else if line.len() > 0u64 { "These are being trained. Tap one to take them back." } else if kind == .Sanctum { "You have ${town.sorcerers()} of ${town.circle()} sorcerers. ${recruit_words(town)}" } else { recruit_words(town) }
     framed(mut v, e, "yard", kind_picture(kind), kind_name(kind), words, .Close) { mut v =>
+        if kind == .Barracks || kind == .Stable { s.chain_row(mut v, e, kind) }
         // Three in a row at most, all as wide and as high as each other: a barracks trains five kinds.
         let most = if units.len() == 4u64 { 2u64 } else { std.num.min<u64>(units.len(), 3u64) }
         let each = (panel_width(mut v, e) - 2.0 * EDGE - (most - 1u64).to_f32() * GAP) / most.to_f32()
@@ -63,6 +89,7 @@ fn App.yard_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, tx: u64, t
             v.row("units$line", ui.Box { w: .Fill, gap: GAP }) { mut v => for k in line * most..std.num.min<u64>(line * most + most, units.len()) { s.unit_key(mut v, e, units[k], each) } }
         }
         if line.len() > 0u64 {
+            let waiting_first = town.waited_arm(line[0u64])
             v.row("line", ui.Box { w: .Fill, h: .Fixed(TOUCH), align: .Center, gap: TIGHT }) { mut v =>
                 for i in 0..std.num.min<u64>(line.len(), 6u64) {
                     let q = town.queue[line[i]]
@@ -78,7 +105,17 @@ fn App.yard_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, tx: u64, t
                 }
                 if line.len() > 6u64 { vein.span(mut v, e, "more", "+${line.len() - 6u64}", .Headline, .Secondary) }
                 v.spacer("gap", .Fill, .Fixed(1.0))
-                vein.ticking(mut v, e, "left", .Down(s.moment(town.queue[line[0u64]].done)), .Title3, .Primary)
+                if waiting_first is .None { vein.ticking(mut v, e, "left", .Down(s.moment(town.queue[line[0u64]].done)), .Title3, .Primary) }
+            }
+            // The first in line may be waiting for their arms: what, and when the house will hang it.
+            if waiting_first is .Some(a) {
+                let ready: Option<str> = match town.at_forge(a.maker()) { .Some(f) => if f.arm == a { .Some(wait_words(f.until.saturating_sub(w.now) / s.play.speed())) } else { .None }, .None => .None }
+                let one = if a == .Armour { "armour" } else { "a ${arm_one(a)}" }
+                let waits = match ready {
+                    .Some(t) => "Waits for $one, ready in $t",
+                    .None => if town.has(.Iron, w.now) < a.price().iron { "Waits for $one. There is no iron for the ${kind_low(a.maker())} yet." } else { "Waits for $one. The ${kind_low(a.maker())} makes it first." }
+                }
+                v.row("waits", ui.Box { w: .Fill, align: .Center }) { mut v => vein.text(mut v, e, "words", waits, SMALL, .Secondary) }
             }
         }
         // What helps now is the one strong key; the others then stand back.
@@ -191,8 +228,8 @@ priv fn App.smithy_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, tx:
         else { "Each step takes iron and makes your soldiers' weapons or armour better." }
     let soldier_crafts: Vec<rules.Craft> = [c for c in rules.crafts() if c.bearer() == .Soldiers]
     framed(mut v, e, "yard", kind_picture(.Smithy), kind_name(.Smithy), words, .Close) { mut v =>
-        if town.standing(.Armoury) > 0u64 { s.racks_part(mut v, e, [.Sword, .Armour]) }
-        else { v.row("no_racks", ui.Box { w: .Fill, align: .Center }) { mut v => vein.text(mut v, e, "words", "Build an armoury too. Swords and armour are kept there for your soldiers.", SMALL, .Red) } }
+        s.chain_row(mut v, e, .Smithy)
+        s.racks_part(mut v, e, [.Sword, .Armour])
         v.row("crafts", ui.Box { w: .Fill, gap: e.space(.Near) }) { mut v =>
             for c in soldier_crafts { s.craft_key(mut v, e, c); }
         }
@@ -286,7 +323,9 @@ priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wi
     for r in rules.resources() { if price.of(r) > 0u64 { goods.push(r) } }
     let narrow = wide <= 140.0
     let prows = if narrow { std.num.max<u64>((goods.len() + 1u64) / 2u64, 1u64) } else { 1u64 }
-    let cost_h = prows.to_f32() * 19.0 + if arms { 19.0 } else { 0.0 }
+    // Before ordering: what arms are lacking, and that the house that makes them makes them first.
+    let needs_line = u.wants_arms() && town.unarmed(u) is .Some(_)
+    let cost_h = prows.to_f32() * 19.0 + if arms { 19.0 } else { 0.0 } + if needs_line { 19.0 } else { 0.0 }
     v.col("column${unit_picture(u)}", ui.Box { w: .Fixed(wide), gap: TIGHT }) { mut v =>
         v.stack("both", ui.Box { w: .Fill, h: .Fixed(TOUCH + 22.0 + cost_h + GAP) }) { mut v =>
             key_press(mut v, e, "unit${unit_picture(u)}", "Train a ${unit_name(u)}, ${wait_words(price.secs / s.play.speed())}", ui.Box { w: .Fill, h: .Fill }, .Order(.Train(u)), KeyLook { index: 1u64, off }) { mut v =>
@@ -319,6 +358,11 @@ priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wi
                                         }
                                     }
                                 }
+                            }
+                            if needs_line {
+                                let kit = u.kit()
+                                let needs = if kit.len() > 1u64 { "Needs a ${arm_one(kit[0u64])} and ${arm_one(kit[1u64])}. The ${kind_low(kit[0u64].maker())} makes them first." } else { "Needs a ${arm_one(kit[0u64])}. The ${kind_low(kit[0u64].maker())} makes it first." }
+                                v.row("needs", ui.Box { w: .Fill, h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "words", needs, SMALL, .Secondary, 0.7) }
                             }
                         }
                     }

@@ -7,7 +7,7 @@ pub fn wild(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: realm.rule
     if seen[tile] == 0u8 || taken & WALLED != 0u8 { return }
     let (tx, ty) = (tile % l.size, tile / l.size)
     if w.patch_at(tile) is .Some(p) {
-        if p.stage != .Bare { thing(mut all, mut shadows, l, tile, p.what, p.stage, seen, f, year, clear) }
+        if p.stage != .Bare { thing(mut all, mut shadows, l, tile, p.what, p.stage, grow_step(l, w, tile, p), seen, f, year, clear) }
         return
     }
     let .Some(i) = l.item_at(tx, ty) else { return }
@@ -15,7 +15,39 @@ pub fn wild(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: realm.rule
     // Whoever has a lair in a wood has broken the trees round it, so there is room to fight them.
     let broken = what == .Tree && taken & BROKEN != 0u8
     if broken && realm.rules.mix(tx, ty, 41u64) % 3u64 > 0u64 { return }
-    thing(mut all, mut shadows, l, tile, what, if broken { .Spent } else { .Stands }, seen, f, year, clear)
+    let stage: realm.rules.Stage = if broken { .Spent } else { .Stands }
+    thing(mut all, mut shadows, l, tile, what, stage, grow_step(l, w, tile, realm.rules.Patch { tile, what, stage, left: l.holds(what, tile) * realm.rules.PART }), seen, f, year, clear)
+}
+
+/// What a dig on `tile` has left in it, or `was` when nobody is digging there.
+priv fn dig_left(w: realm.rules.World, tile: u64, was: u64) -> u64 {
+    for t in w.towns { for d in t.digs { if d.tile == tile { return d.left } } }
+    was
+}
+
+/// How far grown or worked a thing is, for its picture: a sapling in three sizes over its day, a rock in four steps
+/// as it is worked away.
+priv fn grow_step(l: realm.rules.Land, w: realm.rules.World, tile: u64, p: realm.rules.Patch) -> u64 {
+    if p.what == .Tree && p.stage == .Young { return std.num.min<u64>(w.now.saturating_sub(p.since) * 3u64 / realm.rules.YOUNG_SECS, 2u64) }
+    if (p.what == .Stone || p.what == .Gold) && p.stage == .Stands {
+        let full = l.holds(p.what, tile) * realm.rules.PART
+        if full == 0u64 { return 0u64 }
+        let left = dig_left(w, tile, p.left)
+        let quarters = std.num.min<u64>(left * 4u64 / full, 4u64)
+        return if quarters >= 4u64 { 0u64 } else { std.num.min<u64>(4u64 - quarters, 3u64) }
+    }
+    0u64
+}
+
+/// Every step of growing or working that shows in the picture, in one stamp for `show.redraw` (keeping.blood).
+pub fn grown_stamp(l: realm.rules.Land, w: realm.rules.World) -> u64 {
+    let n = 77u64
+    for p in w.patches { if p.stage == .Young || p.stage == .Stands { n = realm.rules.mix(n, p.tile, grow_step(l, w, p.tile, p)) } }
+    for t in w.towns { for d in t.digs {
+        let .Some(what) = l.item_at(d.tile % l.size, d.tile / l.size) else { continue }
+        n = realm.rules.mix(n, d.tile, grow_step(l, w, d.tile, realm.rules.Patch { tile: d.tile, what, stage: .Stands, left: d.left }))
+    } }
+    n
 }
 
 /// How much it is the time of year about `middle`: wholly within a month and a bit of it.
@@ -70,7 +102,7 @@ priv fn wild_cut(what: realm.rules.Wild, stage: realm.rules.Stage, n: u64) -> li
 }
 
 /// One thing on a tile.
-pub fn thing(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: realm.rules.Land, tile: u64, what: realm.rules.Wild, stage: realm.rules.Stage, seen: Vec<u8>, f: Frame, year: u64, clear: Option<(u64, u64)>) {
+pub fn thing(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: realm.rules.Land, tile: u64, what: realm.rules.Wild, stage: realm.rules.Stage, grow: u64, seen: Vec<u8>, f: Frame, year: u64, clear: Option<(u64, u64)>) {
     let (tx, ty) = (tile % l.size, tile / l.size)
     let k = seen[tile].to_u64()
     if k == 0u64 { return }
@@ -99,7 +131,7 @@ pub fn thing(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: realm.rul
     let hue = if what == .Tree && stage == .Spent { ui.Color { r: 0.74, g: 0.71, b: 0.67, a: hue.a } } else { hue }
     // Beasts and bushes are no larger than they are beside a man.
     // Rich rock stands larger, so that it is seen from far off.
-    let size: f32 = match what { .Game => 0.70, .Fish => 0.62, .Berries => 0.72, .Tree => if stage == .Young { 0.44 } else if stage == .Spent { stature(n) * 0.8 } else { stature(n) }, .Gold | .Stone => if l.rich(what, tile) { 1.3 } else { 1.0 } }
+    let size: f32 = match what { .Game => 0.70, .Fish => 0.62, .Berries => 0.72, .Tree => if stage == .Young { match grow { 0u64 => 0.30, 1u64 => 0.44, _ => 0.58 } } else if stage == .Spent { stature(n) * 0.8 } else { stature(n) }, .Gold | .Stone => (if l.rich(what, tile) { 1.3 } else { 1.0 }) * match grow { 0u64 => 1.0, 1u64 => 0.85, 2u64 => 0.70, _ => 0.55 } }
     // Bare rock at the bottom of a hole is not as white as in the sun.
     let hue = if stage == .Pit { ui.Color { r: 0.76 * tint.r, g: 0.76 * tint.g, b: 0.79 * tint.b, a: hue.a } } else { hue }
     let hue = if what == .Berries { ui.Color { r: 0.30 * tint.r, g: 0.38 * tint.r, b: 0.20 * tint.r, a: 1.0 } } else { hue }

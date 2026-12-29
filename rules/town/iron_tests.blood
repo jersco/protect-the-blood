@@ -23,12 +23,14 @@ test "a smelter turns stone and wood to iron at work, and stops when either is m
     w.advance(l, w.now + 2u64 * realm.rules.HOUR)
     assert w.towns[0u64].standing(.Smelter) == 1u64 && w.towns[0u64].places(.Iron) == 6u64
     assert w.order(l, 0u64, .Work(.Iron, 1u64)) is .None
-    let (wood0, stone0, iron0) = (w.towns[0u64].has(.Wood, w.now), w.towns[0u64].has(.Stone, w.now), w.towns[0u64].has(.Iron, w.now))
+    let (wood0, stone0, iron0) = (w.towns[0u64].parts(.Wood, w.now), w.towns[0u64].parts(.Stone, w.now), w.towns[0u64].parts(.Iron, w.now))
     let an_hour = realm.rules.IRON_AN_HOUR
     w.advance(l, w.now + realm.rules.HOUR)
-    assert w.towns[0u64].has(.Iron, w.now) == iron0 + an_hour
-    assert w.towns[0u64].has(.Wood, w.now) == wood0 - an_hour * realm.rules.IRON_WOOD
-    assert w.towns[0u64].has(.Stone, w.now) == stone0 - an_hour * realm.rules.IRON_STONE
+    // Two iron from one stone and two wood, exact in parts.
+    assert w.towns[0u64].parts(.Iron, w.now) == iron0 + an_hour * realm.rules.PART
+    assert w.towns[0u64].parts(.Wood, w.now) == wood0 - an_hour * realm.rules.PART * realm.rules.IRON_WOOD / realm.rules.IRON_BATCH
+    assert w.towns[0u64].parts(.Stone, w.now) == stone0 - an_hour * realm.rules.PART * realm.rules.IRON_STONE / realm.rules.IRON_BATCH
+    let iron0 = w.towns[0u64].has(.Iron, w.now)
     // It leaves the last hundred of both for building: down to them the work stands still.
     let _ = w.order(l, 0u64, .Work(.Iron, 1u64))
     w.towns[0u64].stock[realm.rules.Res.Stone.index()] = (realm.rules.IRON_KEEPS + an_hour) * realm.rules.PART
@@ -69,12 +71,13 @@ test "iron arms are crafted at a smithy and cost iron" {
     assert w.towns[0u64].has(.Iron, w.now) == 60u64
     w.advance(l, w.now + 3u64 * realm.rules.HOUR)
     assert w.towns[0u64].craft(.Spears) == 1u64 && w.towns[0u64].arms().spears == 112u64
-    // The new line: swords hit harder, plate takes less.
+    // The new line: swords hit harder, plate takes less. Blades is for swordsmen and knights, not spearmen.
     assert realm.rules.Craft.index(.Blades) == 13u64 && realm.rules.Craft.index(.Plate) == 14u64
     assert realm.rules.Craft.price(.Blades, 0u64).iron == 50u64 && realm.rules.Craft.price(.Plate, 0u64).iron == 60u64
     assert w.order(l, 0u64, .Craft(.Blades)) is .None
     w.advance(l, w.now + 3u64 * realm.rules.HOUR)
-    assert w.towns[0u64].craft(.Blades) == 1u64 && w.towns[0u64].arms().spears == 122u64
+    assert w.towns[0u64].craft(.Blades) == 1u64 && w.towns[0u64].arms().swords == 110u64 && w.towns[0u64].arms().spears == 112u64
+    assert w.towns[0u64].arms().with(.Swordsman) == 110u64 && w.towns[0u64].arms().with(.Knight) == 110u64 && w.towns[0u64].arms().with(.Spearman) == 112u64 && w.towns[0u64].arms().with(.Pikeman) == 112u64 && w.towns[0u64].arms().with(.Crossbowman) == 100u64
     w.towns[0u64].stock[realm.rules.Res.Iron.index()] = 100u64 * realm.rules.PART
     assert w.order(l, 0u64, .Craft(.Plate)) is .None
     w.advance(l, w.now + 4u64 * realm.rules.HOUR)
@@ -106,29 +109,117 @@ test "a world saved without iron loads and goes on" {
     assert back.towns[0u64].has(.Iron, back.now) == 0u64
 }
 
-test "ore becomes a sword and armour, and those become a swordsman and a knight" {
+test "ore becomes a sword and armour, and a swordsman ordered before they hang waits in line for them" {
     let l = land()
     let w = realm.rules.new_world(l)
     still(mut w)
     stock(mut w, 4000u64, 4000u64, 4000u64, 4000u64, 400u64)
-    for kind in [realm.rules.Kind.Barracks, .Stable, .Armoury] {
+    for kind in [realm.rules.Kind.Barracks, .Stable] {
         let .Some((x, y)) = w.free_plot(l, 0u64, kind) else { assert false; return }
         w.towns[0u64].buildings.push(realm.rules.Building { kind, tx: x, ty: y })
     }
-    // Without a smith nobody makes a sword, and without one hanging there nobody becomes a swordsman.
+    // No smelter, no smithy, no armoury: the refusal names the first missing link, smelter before smithy,
+    // and a smithy may not be put up until a smelter stands.
     assert w.refusal(l, 0u64, .Rack(.Sword, 5u64)) is .Some(.Needs(.Smithy))
+    assert w.refusal(l, 0u64, .Train(.Swordsman)) is .Some(.Needs(.Smelter))
+    assert w.refusal(l, 0u64, .Train(.Pikeman)) is .Some(.Needs(.Armoury))
+    let .Some((sx, sy)) = w.free_plot(l, 0u64, .Smithy) else { assert false; return }
+    assert w.refusal(l, 0u64, .Build(.Smithy, sx, sy)) is .Some(.Needs(.Smelter))
+    let .Some((x, y)) = w.free_plot(l, 0u64, .Smelter) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .Smelter, tx: x, ty: y })
     assert w.refusal(l, 0u64, .Train(.Swordsman)) is .Some(.Needs(.Smithy))
+    assert w.refusal(l, 0u64, .Build(.Smithy, sx, sy)) is .None
+    // The smithy works without an armoury: swords and armour hang even though none stands.
     let .Some((x, y)) = w.free_plot(l, 0u64, .Smithy) else { assert false; return }
     w.towns[0u64].buildings.push(realm.rules.Building { kind: .Smithy, tx: x, ty: y })
-    assert w.refusal(l, 0u64, .Train(.Swordsman)) is .Some(.Unarmed(.Sword))
-    assert w.order(l, 0u64, .Rack(.Sword, 5u64)) is .None
-    w.advance(l, w.now + 6u64 * realm.rules.HOUR)
-    let (swords, armour) = (w.towns[0u64].racked(.Sword), w.towns[0u64].racked(.Armour))
-    assert swords >= 2u64 && armour >= 2u64
-    assert w.order(l, 0u64, .Train(.Swordsman)) is .None && w.order(l, 0u64, .Train(.Knight)) is .None
-    assert w.towns[0u64].racked(.Sword) <= swords - 2u64 + 1u64 && w.towns[0u64].racked(.Armour) <= armour - 2u64 + 1u64
-    w.advance(l, w.now + 2u64 * realm.rules.HOUR)
-    assert w.towns[0u64].garrison().swordsmen == 1u64 && w.towns[0u64].garrison().knights == 1u64
+    // Ordered before anything hangs: accepted, and waiting.
+    assert w.order(l, 0u64, .Train(.Swordsman)) is .None
+    assert w.towns[0u64].queue.len() == 1u64 && w.towns[0u64].queue[0u64].armed == false
+    assert w.towns[0u64].waited_arm(0u64) is .Some(realm.rules.Arm.Sword)
+    // A spearman behind him, who needs no arms to wait for, is done long before the sword is ready.
+    assert w.order(l, 0u64, .Train(.Spearman)) is .None
+    w.advance(l, w.now + 2000u64)
+    assert w.towns[0u64].garrison().spearmen == 1u64 && w.towns[0u64].garrison().swordsmen == 0u64
+    w.advance(l, w.now + realm.rules.HOUR)
+    assert w.towns[0u64].garrison().swordsmen == 1u64 && w.towns[0u64].queue.len() == 0u64
+    assert w.towns[0u64].standing(.Armoury) == 0u64 && w.towns[0u64].racked(.Sword) + w.towns[0u64].racked(.Armour) > 0u64
+}
+
+test "two waiting swordsmen never count on the same sword, and cancelling frees the claim" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    stock(mut w, 4000u64, 4000u64, 4000u64, 4000u64, 400u64)
+    for kind in [realm.rules.Kind.Barracks, .Smelter, .Smithy] {
+        let .Some((x, y)) = w.free_plot(l, 0u64, kind) else { assert false; return }
+        w.towns[0u64].buildings.push(realm.rules.Building { kind, tx: x, ty: y })
+    }
+    assert w.order(l, 0u64, .Rack(.Sword, 0u64)) is .None && w.order(l, 0u64, .Rack(.Armour, 0u64)) is .None
+    assert w.order(l, 0u64, .Train(.Swordsman)) is .None && w.order(l, 0u64, .Train(.Swordsman)) is .None
+    assert w.towns[0u64].queue.len() == 2u64
+    // One sword hangs: it is the first one's, not free for the next, and cancelling the second frees nothing twice.
+    w.towns[0u64].racks = [0u64, 0u64, 0u64, 0u64, 0u64, 1u64, 0u64]
+    assert w.towns[0u64].available(.Sword) == 0u64
+    assert w.order(l, 0u64, .Untrain(1u64)) is .None
+    assert w.towns[0u64].queue.len() == 1u64 && w.towns[0u64].available(.Sword) == 0u64 && w.towns[0u64].racked(.Sword) == 1u64
+    w.advance(l, w.now + 3u64 * realm.rules.HOUR)
+    assert w.towns[0u64].garrison().swordsmen == 1u64
+}
+
+test "a pike waits for the armoury alone, with no smithy or smelter standing" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    stock(mut w, 4000u64, 4000u64, 4000u64, 4000u64, 400u64)
+    for kind in [realm.rules.Kind.Barracks, .Armoury] {
+        let .Some((x, y)) = w.free_plot(l, 0u64, kind) else { assert false; return }
+        w.towns[0u64].buildings.push(realm.rules.Building { kind, tx: x, ty: y })
+    }
+    assert w.order(l, 0u64, .Train(.Pikeman)) is .None
+    assert w.towns[0u64].queue.len() == 1u64 && w.towns[0u64].waited_arm(0u64) is .Some(realm.rules.Arm.Pike)
+    w.advance(l, w.now + 1000u64)
+    assert w.towns[0u64].garrison().pikemen == 1u64
+}
+
+test "a smithy that already stands works on the iron in store, smelter or no smelter" {
+    let l = land()
+    let w = realm.rules.new_world(l)
+    still(mut w)
+    stock(mut w, 4000u64, 4000u64, 4000u64, 4000u64, 400u64)
+    let .Some((x, y)) = w.free_plot(l, 0u64, .Smithy) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .Smithy, tx: x, ty: y })
+    assert w.order(l, 0u64, .Rack(.Sword, 2u64)) is .None
+    w.advance(l, w.now + 1000u64)
+    assert w.towns[0u64].racked(.Sword) >= 1u64
+}
+
+/// A town at work: woodcutters, miners and smelters, with its neighbours standing still.
+fn smelting_world(l: realm.rules.Land) -> realm.rules.World {
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    stock(mut w, 4000u64, 4000u64, 4000u64, 100u64, 0u64)
+    let .Some((qx, qy)) = w.free_plot(l, 0u64, .Quarry) else { assert false; return w }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .Quarry, tx: qx, ty: qy })
+    let .Some((sx, sy)) = w.free_plot(l, 0u64, .Smelter) else { assert false; return w }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .Smelter, tx: sx, ty: sy })
+    let .Some((cx, cy)) = w.free_plot(l, 0u64, .LumberCamp) else { assert false; return w }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .LumberCamp, tx: cx, ty: cy })
+    w.towns[0u64].villagers = 40u64
+    assert w.order(l, 0u64, .Work(.Iron, 3u64)) is .None
+    assert w.order(l, 0u64, .Work(.Wood, 6u64)) is .None
+    assert w.order(l, 0u64, .Work(.Stone, 4u64)) is .None
+    w
+}
+
+test "iron comes out the same however often advance is called" {
+    let l = land()
+    let whole = smelting_world(l)
+    let stepped = smelting_world(l)
+    whole.advance(l, 3u64 * realm.rules.HOUR)
+    let at = 0u64
+    while at < 3u64 * realm.rules.HOUR { stepped.advance(l, at + 61u64); at += 61u64 }
+    stepped.advance(l, 3u64 * realm.rules.HOUR)
+    for r in realm.rules.resources() { assert whole.towns[0u64].parts(r, whole.now) == stepped.towns[0u64].parts(r, stepped.now) }
 }
 
 test "worth for worth pikes stop knights, crossbows stop swords and swords stop spears" {

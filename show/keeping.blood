@@ -51,6 +51,8 @@ struct Keeping {
     roll: Roll = Roll {}
     todo: Vec<u64> = []
     at: f64 = 0.0
+    /// The land these parts were made for: another land keeps nothing.
+    land: u64 = 0
 }
 
 /// Part codes: a town's parts are `town * 8 + kind` (0 buildings, 1 wall with companies and flights, 2 drawn
@@ -64,7 +66,7 @@ const PART_SOLID: u64 = 1004u64
 const PART_BEAR: u64 = 1005u64
 
 /// Work charged for making a part anew, in the units `redraw` spends its budget by.
-const ROUND_UNITS: u64 = 260u64
+pub const ROUND_UNITS: u64 = 260u64
 
 /// A stamp begins from its part, so that nothing stands at 0, which is an empty part's stamp.
 fn stamp_of(part: u64) -> u64 { realm.rules.mix(1099511628211u64, part, 97u64) }
@@ -127,7 +129,7 @@ fn town_companies_stamp(w: realm.rules.World, i: u64, files: Files) -> u64 {
 
 /// What of a town is on the march and in a fight, for its people's walks: who stands up to what came by night
 /// walks to it, and who is scared runs home. Everything else about the walks is in `town_folk_stamp`.
-fn town_folk_stamp(w: realm.rules.World, i: u64, walls_stamp: u64, patches_stamp: u64, carved_by: u64, fog_stamp: u64, speed: u64) -> u64 {
+fn town_folk_stamp(w: realm.rules.World, i: u64, walls_stamp: u64, patches_stamp: u64, carved_by: u64, fog_stamp: u64, speed: u64, solid_stamp: u64) -> u64 {
     let t = w.towns[i]
     let n = stamp_of(4000u64 + i)
     n = realm.rules.mix(n, t.villagers * 131u64 + t.mood * 17u64 + t.level * 7u64 + realm.rules.hour_of(w.now) * 3u64 + (if t.roused { 1000u64 } else { 0u64 }), t.work.len())
@@ -144,21 +146,17 @@ fn town_folk_stamp(w: realm.rules.World, i: u64, walls_stamp: u64, patches_stamp
         let mood: u64 = match h.mood { .Comes => 1u64, .Stalks => 2u64, _ => 0u64 }
         n = realm.rules.mix(n, h.id * 1000003u64 + h.tx * 65536u64 + h.ty, h.many * 7u64 + mood * 131u64 + (if h.fighting > 0u64 { 1000u64 } else { 0u64 }) + (if h.wall { 17u64 } else { 0u64 }))
     }
-    n = realm.rules.mix(n, walls_stamp, patches_stamp ^ carved_by ^ fog_stamp ^ speed)
+    n = realm.rules.mix(n, walls_stamp, patches_stamp ^ carved_by ^ fog_stamp ^ speed ^ solid_stamp)
     n
 }
 
 /// Everything the growing things and the carved ground depend on, in one stamp: the patches as they stand, what
 /// the towns have built and walled, the fog, the year in tenths, and where a watched fight clears a view.
-fn bear_stamp(l: realm.rules.Land, w: realm.rules.World, fog_stamp: u64, year: u64, clearing: Option<(u64, u64)>, ways_stamp: u64) -> u64 {
+fn bear_stamp(l: realm.rules.Land, w: realm.rules.World, fog_stamp: u64, year: u64, clearing: Option<(u64, u64)>, ways_stamp: u64, patches_stamp: u64) -> u64 {
     let n = stamp_of(5000u64)
     n = realm.rules.mix(n, l.seed, (year + 3u64) / 10u64 * 10u64)
     n = realm.rules.mix(n, if clearing is .Some((x, y)) { x * 4096u64 + y + 1u64 } else { 0u64 }, fog_stamp)
-    n = realm.rules.mix(n, ways_stamp, w.patches.len() + w.lairs.len() * 131u64 + w.rings.len() * 17u64)
-    for p in w.patches {
-        let stage: u64 = match p.stage { .Stands => 1u64, .Spent => 2u64, .Young => 3u64, .Pit => 4u64, .Bare => 5u64 }
-        n = realm.rules.mix(n, p.tile, stage)
-    }
+    n = realm.rules.mix(n, ways_stamp, patches_stamp ^ (w.lairs.len() * 131u64 + w.rings.len() * 17u64))
     for t in w.towns {
         let (fx, fy) = t.fire()
         n = realm.rules.mix(n, fx * 65536u64 + fy + t.wall * 131u64, t.ring() * 17u64 + t.pieces.len() * 7u64 + t.buildings.len() * 3u64)
@@ -177,4 +175,171 @@ fn ways_stamp(w: realm.rules.World, walls: Vec<(u64, u64)>, fog_stamp: u64) -> u
     for (x, y) in walls { n = realm.rules.mix(n, x * 65536u64 + y, 3u64) }
     for t in w.towns { n = realm.rules.mix(n, t.wall * 31u64 + t.land, t.pieces.len()) }
     n
+}
+
+/// A town's flights, wall and companies together, as they stand.
+fn town_wallco_stamp(w: realm.rules.World, i: u64, files: Files, battles: u64, buildings: u64, wall: u64, grounds_by: u64, walls_stamp: u64, fog_stamp: u64) -> u64 {
+    let n = stamp_of(7000u64 + i)
+    n = realm.rules.mix(n, town_companies_stamp(w, i, files), buildings ^ wall)
+    n = realm.rules.mix(n, battles ^ walls_stamp ^ fog_stamp, grounds_by)
+    n
+}
+
+/// A town's drawn wall pieces.
+fn town_drawn_stamp(w: realm.rules.World, i: u64, buildings: u64, wall: u64, fog_stamp: u64) -> u64 {
+    let n = stamp_of(8000u64 + i)
+    realm.rules.mix(n, wall ^ buildings, fog_stamp)
+}
+
+/// A town's gloom things: where they stand was found by `grounds_by`, and how well each is seen by the fog.
+fn town_gloom_stamp(i: u64, grounds_by: u64, fog_stamp: u64) -> u64 {
+    realm.rules.mix(stamp_of(9000u64 + i), grounds_by, fog_stamp)
+}
+
+/// The hearths: how well each fire is seen.
+fn hearths_stamp(w: realm.rules.World, fog_stamp: u64) -> u64 {
+    let n = stamp_of(9500u64)
+    for t in w.towns { let (fx, fy) = t.fire(); n = realm.rules.mix(n, fx * 65536u64 + fy, 3u64) }
+    realm.rules.mix(n, fog_stamp, w.towns.len())
+}
+
+/// What stands about the dens, and how well each is seen.
+fn dens_stamp(w: realm.rules.World, fog_stamp: u64) -> u64 {
+    let n = stamp_of(9600u64)
+    for q in w.lairs { n = realm.rules.mix(n, q.tx * 65536u64 + q.ty, 7u64) }
+    realm.rules.mix(n, fog_stamp, w.lairs.len())
+}
+
+/// The shrines as they stand, and how well each is seen.
+fn shrines_stamp(w: realm.rules.World, fog_stamp: u64) -> u64 {
+    let n = stamp_of(9700u64)
+    for s in w.shrines { n = realm.rules.mix(n, s.tx * 65536u64 + s.ty, (if s.holder is .Some(h) { h + 1u64 } else { 0u64 })) }
+    realm.rules.mix(n, fog_stamp, w.shrines.len())
+}
+
+/// The crossings as they stand — spans built, bridges being built, rings awake — and how well each is seen.
+fn crossings_stamp(w: realm.rules.World, fog_stamp: u64) -> u64 {
+    let n = stamp_of(9800u64)
+    for s in w.spans {
+        let kind: u64 = match s.kind { .Bridge => 1u64, .Ferry => 2u64, .Pass => 3u64 }
+        n = realm.rules.mix(n, s.x0 * 16777216u64 + s.y0 * 4096u64 + s.x1 * 64u64 + s.y1, kind)
+    }
+    for t in w.towns {
+        if t.spanning is .Some(q) { n = realm.rules.mix(n, q.x0 * 4096u64 + q.y0, q.share(w.now) + t.tx) }
+    }
+    for r in w.rings { n = realm.rules.mix(n, r.tx * 65536u64 + r.ty, if r.awake(w.now) { 1u64 } else { 2u64 }) }
+    realm.rules.mix(n, fog_stamp, w.spans.len() + w.rings.len())
+}
+
+/// The solid ground: what is carved, what grows, and what the towns have built and walled.
+fn solid_stamp(w: realm.rules.World, carved_by: u64, patches_stamp: u64, towns_stamp: u64) -> u64 {
+    realm.rules.mix(stamp_of(9900u64), carved_by, patches_stamp ^ towns_stamp ^ (w.shrines.len() * 131u64))
+}
+
+/// Whether anything of the map is still to be made anew.
+pub fn Map.pending(m: Map) -> bool { m.stays.keep.todo.len() > 0u64 }
+
+/// No limit: a map drawn from nothing, or what the player has just ordered.
+pub const BUDGET_ALL: u64 = 18446744073709551615u64
+
+/// One town's buildings made anew.
+fn make_buildings(w: realm.rules.World, i: u64, seen: Vec<u8>, f: Frame, piece: Option<(u64, u64)>) -> KeptPart {
+    let standing: Vec<Standing> = []
+    let shadows: Vec<life.Sprite> = []
+    let fields: Vec<life.Sprite> = []
+    buildings_town(mut standing, mut shadows, mut fields, w, i, seen, f, piece)
+    KeptPart { standing, shadows, fields, ..KeptPart {} }
+}
+
+/// One town's flights, wall and standing companies made anew, with where every man was posted.
+fn make_wallco(l: realm.rules.Land, w: realm.rules.World, i: u64, grown: Vec<u8>, seen: Vec<u8>, f: Frame, files: Files, rings: Vec<(u64, u64, u64)>, walls_off: Vec<(u64, u64)>, drill: Vec<(u64, u64)>, stairs: Vec<realm.rules.Stair>) -> (KeptPart, Vec<Posted>) {
+    let standing: Vec<Standing> = []
+    let shadows: Vec<life.Sprite> = []
+    let posted: Vec<Posted> = []
+    flights(mut standing, w.towns[i], i, stairs.clone(), grown.clone(), f)
+    wall(mut standing, mut shadows, l, w.towns[i], i, stairs.clone(), w.towns[i].wall, .None, grown.clone(), f)
+    companies(mut standing, mut posted, files, l, w, i, w.towns[i], rings, walls_off, drill, seen, f)
+    (KeptPart { standing, shadows, ..KeptPart {} }, posted)
+}
+
+/// One town's drawn wall pieces made anew.
+fn make_drawn(l: realm.rules.Land, w: realm.rules.World, i: u64, seen: Vec<u8>, f: Frame, stairs: Vec<realm.rules.Stair>) -> KeptPart {
+    let standing: Vec<Standing> = []
+    let shadows: Vec<life.Sprite> = []
+    drawn_walls(mut standing, mut shadows, l, w.towns[i], i, stairs, seen, f)
+    KeptPart { standing, shadows, ..KeptPart {} }
+}
+
+/// The hearths made anew.
+fn make_hearths(w: realm.rules.World, grown: Vec<u8>, f: Frame) -> KeptPart {
+    let standing: Vec<Standing> = []
+    let fields: Vec<life.Sprite> = []
+    for t in w.towns {
+        let (fx, fy) = t.fire()
+        if grown[fy * f.size + fx] != 0u8 { hearth(mut standing, mut fields, f, (fx, fy), grown[fy * f.size + fx].to_u64()) }
+    }
+    KeptPart { standing, fields, ..KeptPart {} }
+}
+
+/// What stands about the dens made anew.
+fn make_dens(l: realm.rules.Land, w: realm.rules.World, seen: Vec<u8>, f: Frame) -> KeptPart {
+    let standing: Vec<Standing> = []
+    dens(mut standing, l, w, seen, f)
+    KeptPart { standing, ..KeptPart {} }
+}
+
+/// The shrines made anew.
+fn make_shrines(l: realm.rules.Land, w: realm.rules.World, seen: Vec<u8>, f: Frame) -> KeptPart {
+    let standing: Vec<Standing> = []
+    let shadows: Vec<life.Sprite> = []
+    let fields: Vec<life.Sprite> = []
+    for k in 0..w.shrines.len() { shrine(mut standing, mut shadows, mut fields, l, w.shrines[k], k, seen, f) }
+    KeptPart { standing, shadows, fields, ..KeptPart {} }
+}
+
+/// The crossings made anew.
+fn make_crossings(g: Surface, w: realm.rules.World, seen: Vec<u8>, f: Frame) -> KeptPart {
+    let standing: Vec<Standing> = []
+    let fields: Vec<life.Sprite> = []
+    crossings(mut standing, mut fields, g, w, seen, f)
+    KeptPart { standing, fields, ..KeptPart {} }
+}
+
+/// A copy of the solid ground, for the map and for the keeping at once.
+fn solid_clone(s: Solid) -> Solid {
+    Solid { size: s.size, shut: s.shut.clone(), at: s.at.clone(), posts: s.posts.clone(), lows: s.lows.clone(), large: s.large.clone() }
+}
+
+/// Carries a kept part of the walks on by `dt` seconds of the engine's clock, as `Map.held` carries a whole map:
+/// where each walk stands is reckoned from the last drawing's clock, so what is kept must be told the time has gone by.
+fn carry_folk(mut folk: KeptFolk, dt: f64) {
+    for k in 0..folk.walks.len() { folk.walks[k].off_since += dt; folk.walks[k].faced_at += dt }
+    for k in 0..folk.walkers.len() {
+        match folk.walkers[k] {
+            .Villager(p) => folk.walkers[k] = .Villager(Person { left: p.left + dt, ..p })
+            .Builder(b) => folk.walkers[k] = .Builder(Builder { left: b.left + dt, ..b })
+            _ => {}
+        }
+    }
+}
+
+/// What making a part anew charges against the budget, by how much there is to make: enough that a frame makes
+/// only a few towns' worth, and never all at once unless it is asked for at once.
+fn part_cost(code: u64, w: realm.rules.World) -> u64 {
+    if code == PART_SOLID { return 150u64 }
+    if code == PART_BEAR { return 120u64 }
+    if code >= 1000u64 {
+        if code == PART_HEARTHS { return 40u64 }
+        if code == PART_DENS { return 60u64 + w.lairs.len() * 10u64 }
+        if code == PART_SHRINES { return 60u64 + w.shrines.len() * 10u64 }
+        return 60u64 + w.spans.len() * 15u64 + w.rings.len() * 2u64
+    }
+    let i = code / 8u64
+    let kind = code % 8u64
+    let t = w.towns[i]
+    if kind == 0u64 { return 30u64 + t.buildings.len() * 6u64 }
+    if kind == 1u64 { return 30u64 + t.pieces.len() * 2u64 + t.stairs.len() * 4u64 + t.groups.len() * 30u64 }
+    if kind == 2u64 { return 30u64 + t.pieces.len() * 3u64 }
+    if kind == 3u64 { return 30u64 }
+    40u64 + t.villagers * 20u64 + (t.buildings.len() + t.clears.len() + t.pieces.len()) * 10u64
 }

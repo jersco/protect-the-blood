@@ -403,10 +403,10 @@ pub struct Show { pub all: bool = false, pub speed: u64 = 1, pub faces: Vec<(u64
     pub files: Files = Files {} }
 
 /// The map as it is drawn, on the surface of its land.
-pub fn draw_map(l: realm.rules.Land, move under: Ground, w: realm.rules.World, show: Show) -> Map { redraw(l, move under, w, show, Before {}) }
+pub fn draw_map(l: realm.rules.Land, move under: Ground, w: realm.rules.World, show: Show) -> Map { redraw(l, move under, w, show, Before {}, BUDGET_ALL) }
 
 /// The same after another map of the same land, of which it takes over what is still so.
-pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, show: Show, move old: Before) -> Map {
+pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, show: Show, move old: Before, budget: u64) -> Map {
     // The report of a watched fight, and where its attackers came to and from. No mist lies over a fight that is shown,
     // however far the eye steps back, and no tree stands between the eye and those marching in.
     let fought: Option<u64> = if show.watch is .Some(watch) { report_at(w, watch.report) } else { .None }
@@ -421,92 +421,215 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
     fog.sync(l, w, show, show.clock.to_f32(), f.tiles())
     let seen = fog.seen()
     let grown = fog.grown()
-    let standing: Vec<Standing> = []
-    let shadows: Vec<life.Sprite> = []
-    let fields: Vec<life.Sprite> = []
-    let cuts: Vec<life.Cut> = []
-    folk_cuts(mut cuts)
+    // A fight being watched and the dark tale are made whole every time, as before: their parts change with
+    // every round and every second, and no stamp would hold for a frame.
+    let bypass = show.watch is .Some(_) || show.look
     let walls = w.walls()
     old.stays.carve(w, l, f, walls)
     let ways_off = off_limits(l, w, walls)
-    let solid = solid_of(l, w, old.stays.carved)
     let files = files_of(w, show.files)
-    let posted: Vec<Posted> = []
-    // The middles of the towns with a wall round them.
     let rings: Vec<(u64, u64, u64)> = [(t.tx, t.ty, t.ring()) for t in w.towns if t.wall > 0u64]
-    // The year runs with the season, from the first day of spring.
     let year = show.year ?? (w.now % realm.rules.SEASON) * 1000u64 / realm.rules.SEASON
     under.surface.span(w)
     // The streets first, since no tree stands in one.
     old.ways.ready(l, w, ways_off, seen)
-    bear(mut old, l, under.surface, w, grown, f, year, clearing)
-    buildings(mut standing, mut shadows, mut fields, w, grown, f, show.piece)
-    let fountains: Vec<(f32, Option<f32>)> = [old.stays.fountain(i, w.towns[i].fountain, show.clock) for i in 0..w.towns.len()]
+    // What each part depends on, in one stamp each (keeping.blood); the patches are hashed once and handed round.
+    let fog_stamp = fog.stamp
+    let patches_stamp = stamp_of(4242u64)
+    for p in w.patches {
+        let stage: u64 = match p.stage { .Stands => 1u64, .Spent => 2u64, .Young => 3u64, .Pit => 4u64, .Bare => 5u64 }
+        patches_stamp = realm.rules.mix(patches_stamp, p.tile, stage)
+    }
+    let w_stamp = ways_stamp(w, walls, fog_stamp)
+    let battles_s = battles_stamp(w)
+    let carved_by = old.stays.carved_by
+    let b_stamps: Vec<u64> = []
+    let wall_stamps: Vec<u64> = []
+    let towns_stamp = stamp_of(31337u64)
     for i in 0..w.towns.len() {
-        if i != w.me && !town_shows(grown, l.size, w.towns[i]) { continue }
-        for (tx, ty, which) in old.stays.grounds[i].gloom {
-            let sight = grown[ty * l.size + tx].to_u64()
-            if sight == 0u64 { continue }
-            let (x, y) = f.place(tx.to_f32(), ty.to_f32())
-            if which == 16u64 {
-                let wet = dim(sight)
-                // Under the oath a red light lies about the basin, on the ground under all that stands.
-                if w.towns[i].oath > w.now { fields.push(life.Sprite { cut: pool_cut(), x, y, flat: true, ahead: -28.0, size: 2.0, tint: ui.Color { r: 1.0, g: 0.16, b: 0.12, a: 0.45 * wet.a }, glows: true, late: true }) }
-                put(mut standing, .Fountain(i), life.Sprite { cut: gloom_cut(which), x, y, tint: ui.Color { r: 0.80 * wet.r, g: 0.83 * wet.g, b: 0.86 * wet.b, a: wet.a } })
-                let (fill, phase) = fountains[i]
-                fountain_blood(mut standing, tx, ty, i, grown, f, fill, phase, w.towns[i].oath > w.now, show.clock)
-            } else {
-                put(mut standing, .Air, life.Sprite { cut: gloom_cut(which), x, y, tint: dim(sight) })
+        let bs = town_buildings_stamp(w, i)
+        let piece_mix = if show.piece is .Some((px, py)) { px * 65536u64 + py + 1u64 } else { 0u64 }
+        b_stamps.push(realm.rules.mix(bs, piece_mix, fog_stamp))
+        let ws = town_wall_stamp(w, i)
+        wall_stamps.push(ws)
+        towns_stamp = realm.rules.mix(towns_stamp, bs ^ ws, i + 1u64)
+    }
+    let solid_s = solid_stamp(w, carved_by, patches_stamp, towns_stamp)
+    let wallco_stamps: Vec<u64> = []
+    let drawn_stamps: Vec<u64> = []
+    let gloom_stamps: Vec<u64> = []
+    let folk_stamps: Vec<u64> = []
+    let folk_clean: Vec<bool> = []
+    for i in 0..w.towns.len() {
+        let grounds_by = if i < old.stays.grounds.len() { old.stays.grounds[i].by } else { 0u64 }
+        wallco_stamps.push(town_wallco_stamp(w, i, files, battles_s, b_stamps[i], wall_stamps[i], grounds_by, w_stamp, fog_stamp))
+        drawn_stamps.push(town_drawn_stamp(w, i, b_stamps[i], wall_stamps[i], fog_stamp))
+        gloom_stamps.push(town_gloom_stamp(i, grounds_by, fog_stamp))
+        let fs = town_folk_stamp(w, i, w_stamp, patches_stamp, carved_by, fog_stamp, show.speed, solid_s)
+        folk_stamps.push(fs)
+        folk_clean.push(!bypass && i < old.stays.keep.towns.len() && old.stays.keep.towns[i].folk.stamp == fs && fs != 0u64)
+    }
+    let hearths_s = hearths_stamp(w, fog_stamp)
+    let dens_s = dens_stamp(w, fog_stamp)
+    let shrines_s = shrines_stamp(w, fog_stamp)
+    let crossings_s = crossings_stamp(w, fog_stamp)
+    let bear_s = bear_stamp(l, w, fog_stamp, year, clearing, w_stamp, patches_stamp)
+    // What is kept, sized to this land and these towns; another land keeps nothing.
+    let keep = std.mem.replace(mut old.stays.keep, Keeping {})
+    if keep.land != l.seed { keep = Keeping { land: l.seed } }
+    while keep.towns.len() < w.towns.len() { keep.towns.push(TownKeep {}) }
+    if keep.towns.len() > w.towns.len() { keep.towns.truncate(w.towns.len()) }
+    if keep.roll.made == 0u64 && keep.roll.gangs.len() == 0u64 { keep.roll = show.roll.again() }
+    // What must be made anew, your own town first: its buildings, wall, drawn pieces and gloom, then the solid
+    // ground and what grows, then its people's walks, then the other towns, then the land's own parts.
+    let wants: Vec<u64> = []
+    let me = w.me
+    if bypass || keep.towns[me].buildings.stamp != b_stamps[me] { wants.push(me * 8u64) }
+    if bypass || keep.towns[me].wallco.stamp != wallco_stamps[me] { wants.push(me * 8u64 + 1u64) }
+    if bypass || keep.towns[me].drawn.stamp != drawn_stamps[me] { wants.push(me * 8u64 + 2u64) }
+    if bypass || keep.towns[me].gloom_fountain || keep.towns[me].gloom.stamp != gloom_stamps[me] { wants.push(me * 8u64 + 3u64) }
+    if bypass || keep.solid_stamp != solid_s { wants.push(PART_SOLID) }
+    if bypass || keep.bear_stamp != bear_s { wants.push(PART_BEAR) }
+    if !folk_clean[me] { wants.push(me * 8u64 + 4u64) }
+    for i in 0..w.towns.len() {
+        if i == me { continue }
+        if bypass || keep.towns[i].buildings.stamp != b_stamps[i] { wants.push(i * 8u64) }
+        if bypass || keep.towns[i].wallco.stamp != wallco_stamps[i] { wants.push(i * 8u64 + 1u64) }
+        if bypass || keep.towns[i].drawn.stamp != drawn_stamps[i] { wants.push(i * 8u64 + 2u64) }
+        if bypass || keep.towns[i].gloom_fountain || keep.towns[i].gloom.stamp != gloom_stamps[i] { wants.push(i * 8u64 + 3u64) }
+        if !folk_clean[i] { wants.push(i * 8u64 + 4u64) }
+    }
+    if bypass || keep.hearths.stamp != hearths_s { wants.push(PART_HEARTHS) }
+    if bypass || keep.dens.stamp != dens_s { wants.push(PART_DENS) }
+    if bypass || keep.shrines.stamp != shrines_s { wants.push(PART_SHRINES) }
+    if bypass || keep.crossings.stamp != crossings_s { wants.push(PART_CROSSINGS) }
+    // Make anew what is wanted within the budget; the rest stands as it was made before, whole.
+    let left = budget
+    let todo: Vec<u64> = []
+    let solid = std.mem.replace(mut keep.solid, Solid {})
+    let stairs_all: Vec<Vec<realm.rules.Stair>> = [w.stairs_of(l, i) for i in 0..w.towns.len()]
+    let fountains: Vec<(f32, Option<f32>)> = [old.stays.fountain(i, w.towns[i].fountain, show.clock) for i in 0..w.towns.len()]
+    for code in wants {
+        let cost = part_cost(code, w)
+        if !bypass && cost > left { todo.push(code); continue }
+        left = left.saturating_sub(cost)
+        if code == PART_SOLID {
+            solid = solid_of(l, w, old.stays.carved)
+            keep.solid_stamp = solid_s
+        } else if code == PART_BEAR {
+            bear(mut old, l, under.surface, w, grown, f, year, clearing)
+            keep.bear_stamp = bear_s
+        } else if code >= 1000u64 {
+            if code == PART_HEARTHS { keep.hearths = make_hearths(w, grown, f); keep.hearths.stamp = hearths_s }
+            else if code == PART_DENS { keep.dens = make_dens(l, w, grown, f); keep.dens.stamp = dens_s }
+            else if code == PART_SHRINES { keep.shrines = make_shrines(l, w, grown, f); keep.shrines.stamp = shrines_s }
+            else if code == PART_CROSSINGS { keep.crossings = make_crossings(under.surface, w, grown, f); keep.crossings.stamp = crossings_s }
+        } else {
+            let i = code / 8u64
+            let kind = code % 8u64
+            if kind == 0u64 { keep.towns[i].buildings = make_buildings(w, i, grown, f, show.piece); keep.towns[i].buildings.stamp = b_stamps[i] }
+            else if kind == 1u64 {
+                let drill = if i < old.stays.grounds.len() { old.stays.grounds[i].drill.clone() } else { [] }
+                let (part, posted) = make_wallco(l, w, i, grown, seen, f, files, rings.clone(), ways_off.clone(), drill, stairs_all[i].clone())
+                keep.towns[i].wallco = part
+                keep.towns[i].wallco.stamp = wallco_stamps[i]
+                keep.towns[i].posted = posted
+            } else if kind == 2u64 { keep.towns[i].drawn = make_drawn(l, w, i, grown, f, stairs_all[i].clone()); keep.towns[i].drawn.stamp = drawn_stamps[i] }
+            else if kind == 3u64 {
+                let spots = if i < old.stays.grounds.len() { old.stays.grounds[i].gloom.clone() } else { [] }
+                let (standing, fields, has_fountain) = gloom_town(l, w, i, spots, grown, f, show.clock, fountains[i].0, fountains[i].1)
+                keep.towns[i].gloom = KeptPart { stamp: gloom_stamps[i], standing, fields, ..KeptPart {} }
+                keep.towns[i].gloom_fountain = has_fountain
+            } else if kind == 4u64 {
+                let was: Vec<(u64, f32, f32)> = if i == w.me { show.was.clone() } else { [] }
+                let roll_in = std.mem.replace(mut keep.roll, Roll {})
+                let (people, walks, bends, roll_out, solid_out) = folk_make(l, w, f, show.speed, show.clock, seen.clone(), mut old.ways, ways_off.clone(), move solid, move roll_in, move was, i)
+                solid = solid_out
+                keep.roll = roll_out
+                keep.towns[i].folk = KeptFolk { stamp: folk_stamps[i], walkers: people, walks, bends, bends_from: 0u64 }
             }
         }
     }
-    if show.look { cluttered(mut standing, w, grown, f) }
-    for t in w.towns { let (fx, fy) = t.fire(); if grown[fy * f.size + fx] != 0u8 { hearth(mut standing, mut fields, f, (fx, fy), grown[fy * f.size + fx].to_u64()) } }
-    for i in 0..w.towns.len() {
-        let t = w.towns[i]
-        let stairs = w.stairs_of(l, i)
-        flights(mut standing, t, i, stairs, grown, f)
-        if fought is .Some(k) && w.reports[k].defender == i && w.reports[k].shrine is .None {
-            // As it stood when they came, and the gate down once it was broken.
-            let r = w.reports[k]
-            let played = std.num.min<u64>(if show.watch is .Some(watch) { watch.round } else { 0u64 }, r.rounds.len())
-            let down = r.wall_level > 0u64 && (if played == 0u64 { r.wall } else { r.rounds[played - 1u64].wall }) == 0u64
-            wall(mut standing, mut shadows, l, t, i, stairs, r.wall_level, if down { .Some(gate_of(w, r).0) } else { .None }, grown, f)
-        } else {
-            wall(mut standing, mut shadows, l, t, i, stairs, t.wall, .None, grown, f)
-            companies(mut standing, mut posted, files, l, w, i, t, rings, ways_off, if i < old.stays.grounds.len() { old.stays.grounds[i].drill } else { [] }, seen, f)
+    keep.todo = todo
+    // Kept walks are carried on by the time gone by since they were made, as `Map.held` carries a whole map.
+    let dt = show.clock - keep.at
+    if dt != 0.0 {
+        for i in 0..keep.towns.len() {
+            if folk_clean[i] { carry_folk(mut keep.towns[i].folk, dt) }
+        }
+        if folk_clean[me] {
+            for k in 0..keep.roll.ways.len() { keep.roll.ways[k].since += dt; keep.roll.ways[k].there += dt }
         }
     }
-    dens(mut standing, l, w, grown, f)
-    herald_banner(mut standing, l, w, f, show.speed)
-    for i in 0..w.towns.len() { drawn_walls(mut standing, mut shadows, l, w.towns[i], i, w.stairs_of(l, i), grown, f) }
-    for k in 0..w.shrines.len() {
-        shrine(mut standing, mut shadows, mut fields, l, w.shrines[k], k, grown, f)
-    }
-    crossings(mut standing, mut fields, under.surface, w, grown, f)
+    keep.at = show.clock
+    let cuts: Vec<life.Cut> = []
+    folk_cuts(mut cuts)
     let world = life.World { wide: f.wide, high: f.high, cuts }
     let walkers: Vec<Walker> = []
-    let after: Vec<u8> = Vec.with_capacity<u8>(seen.len())
-    let shown: Vec<u8> = Vec.with_capacity<u8>(seen.len())
-    let sight_name = 1u64
-    for s in seen {
-        after.push(s)
-        shown.push(s)
-        sight_name = (sight_name ^ s.to_u64()).wrapping_mul(1099511628211u64)
+    for i in 0..keep.towns.len() {
+        let base_bends = world.bends.len()
+        let from = keep.towns[i].folk.bends_from
+        for walk in keep.towns[i].folk.walks.clone() {
+            let bend = (walk.bend.to_i64() + base_bends.to_i64() - from.to_i64()).to_u32()
+            world.walks.push(life.Walk { bend, ..walk })
+        }
+        for bend in keep.towns[i].folk.bends.clone() { world.bends.push(bend) }
+        for one in keep.towns[i].folk.walkers.clone() { walkers.push(move one) }
     }
-    let ways = std.mem.replace(mut old.ways, Ways {})
-    let (roll, ways, solid) = add_people(mut world, mut walkers, l, w, move after, f, show.speed, show.roll.again(), show.was.clone(), show.clock, move ways, ways_off, move solid)
     for (who, faced) in show.faces {
         for k in 0..walkers.len() {
             let one = match walkers[k] { .Villager(p) => p.who, .Builder(b) => b.who, _ => 0u64 }
             if one == who { world.walks[k].faced = faced; world.walks[k].faced_at = show.clock; break }
         }
     }
+    // The standing picture, in the order it has always been made in: buildings, gloom, hearths, each town's
+    // flights, wall and companies, dens, herald, drawn walls, shrines, crossings. Its shadows and lights on
+    // the ground go before it, each part's in the order its makers always put them.
+    let standing_all: Vec<Standing> = []
+    let shadows_all: Vec<life.Sprite> = []
+    let fields_all: Vec<life.Sprite> = []
+    for i in 0..keep.towns.len() {
+        for s in keep.towns[i].buildings.standing.clone() { standing_all.push(move s) }
+        for s in keep.towns[i].buildings.shadows.clone() { shadows_all.push(move s) }
+        for s in keep.towns[i].buildings.fields.clone() { fields_all.push(move s) }
+    }
+    for i in 0..keep.towns.len() {
+        for s in keep.towns[i].gloom.standing.clone() { standing_all.push(move s) }
+        for s in keep.towns[i].gloom.fields.clone() { fields_all.push(move s) }
+    }
+    if show.look { cluttered(mut standing_all, w, grown, f) }
+    for s in keep.hearths.standing.clone() { standing_all.push(move s) }
+    for s in keep.hearths.fields.clone() { fields_all.push(move s) }
+    for i in 0..keep.towns.len() {
+        for s in keep.towns[i].wallco.standing.clone() { standing_all.push(move s) }
+        for s in keep.towns[i].wallco.shadows.clone() { shadows_all.push(move s) }
+    }
+    for s in keep.dens.standing.clone() { standing_all.push(move s) }
+    herald_banner(mut standing_all, l, w, f, show.speed)
+    for i in 0..keep.towns.len() {
+        for s in keep.towns[i].drawn.standing.clone() { standing_all.push(move s) }
+        for s in keep.towns[i].drawn.shadows.clone() { shadows_all.push(move s) }
+    }
+    for s in keep.shrines.standing.clone() { standing_all.push(move s) }
+    for s in keep.shrines.shadows.clone() { shadows_all.push(move s) }
+    for s in keep.shrines.fields.clone() { fields_all.push(move s) }
+    for s in keep.crossings.standing.clone() { standing_all.push(move s) }
+    for s in keep.crossings.fields.clone() { fields_all.push(move s) }
     let shots: Vec<Dart> = []
-    if show.watch is .Some(watch) { battle(mut world, mut shots, mut standing, mut walkers, w, watch, f, show.clock) }
-    else { stand_up(mut world, mut walkers, mut files, posted); road(mut world, mut walkers, mut files, l, w, seen, under.surface, f, show.speed, solid); rangers_road(mut world, mut walkers, mut files, l, w, f, show.speed) }
+    if show.watch is .Some(watch) { battle(mut world, mut shots, mut standing_all, mut walkers, w, watch, f, show.clock) }
+    else {
+        let posted_all: Vec<Posted> = []
+        for i in 0..keep.towns.len() {
+            for p in keep.towns[i].posted.clone() { posted_all.push(move p) }
+        }
+        stand_up(mut world, mut walkers, mut files, posted_all)
+        road(mut world, mut walkers, mut files, l, w, seen, under.surface, f, show.speed, solid)
+        rangers_road(mut world, mut walkers, mut files, l, w, f, show.speed)
+    }
+    let sight_name = 1u64
+    for s in seen { sight_name = (sight_name ^ s.to_u64()).wrapping_mul(1099511628211u64) }
     // The ground is made anew only where feet have worn it otherwise, and takes the colours of the time of year.
-    let worn = paths(w, shown, l.size, ways.streets)
+    let worn = paths(w, seen, l.size, old.ways.streets)
     let trodden = realm.rules.mix(if show.look { 5u64 } else { 3u64 }, year, l.seed)
     for p in worn { trodden = realm.rules.mix(trodden, f32.to_bits(p.ax).to_u64() << 32u64 | f32.to_bits(p.ay).to_u64(), f32.to_bits(p.bx).to_u64() << 32u64 | f32.to_bits(p.by).to_u64()) }
     if under.land.mesh.paints.len() == 0u64 || trodden != old.stays.worn {
@@ -516,18 +639,20 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
         old.stays.worn = trodden
     }
     let ground = under.surface
+    old.sprites.truncate(old.stays.grown)
+    old.stands.truncate(old.stays.grown)
     let sprites = std.mem.replace(mut old.sprites, [])
     let stands = std.mem.replace(mut old.stands, [])
-    for s in lying(ground, f, move shadows, move fields) { sprites.push(s); stands.push(.Air) }
-    for s in standing {
+    for s in lying(ground, f, move shadows_all, move fields_all) { sprites.push(s); stands.push(.Air) }
+    for s in standing_all {
         stands.push(s.what)
         sprites.push(ground.stood(f, s.sprite))
     }
     world.sprites = move sprites
     ground.relief.carry(f.tiles(), mut world)
     if show.watch is .None { catch_up_all(mut world, mut files, l, w, ground, f, show.clock); bear_boats(mut world, mut walkers, w, l.size); bear_banners(mut world, mut walkers, w, stands) }
-    let lights = lights_of(w, shown, f, if show.look { 0.35 } else { 0.7 })
-    if show.look { post_lights(mut lights, w, shown, f) }
+    let lights = lights_of(w, seen, f, if show.look { 0.35 } else { 0.7 })
+    if show.look { post_lights(mut lights, w, seen, f) }
     for one in mut lights { one.lift = ground.lift_at(f, one.x, one.y) }
     let bulks = if show.look { bulks_of(w, f) } else { [] }
     if old.stays.ground.len() == 0u64 { old.stays.ground = cloud_ground(l, ground, f) }
@@ -536,10 +661,23 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
     if old.stays.sky == 7u64 { std.mem.swap(mut was, mut old.sky) }
     let sky = was ?? clouds_over(l, old.stays.ground)
     old.stays.sky = 7u64
+    // The packed sprites are made anew only when a part of the standing picture was made anew with them.
+    let combo = stamp_of(777000u64)
+    for i in 0..w.towns.len() {
+        combo = realm.rules.mix(combo, b_stamps[i] ^ wallco_stamps[i] ^ drawn_stamps[i] ^ gloom_stamps[i], i + 1u64)
+    }
+    combo = realm.rules.mix(combo, hearths_s ^ dens_s ^ shrines_s ^ crossings_s ^ bear_s ^ solid_s, if show.watch is .Some(_) { 1u64 } else { 0u64 } + if show.look { 2u64 } else { 0u64 })
     let packed = std.mem.replace(mut old.packed, life.Packed {})
-    packed.stood(world, old.stays.grown)
+    if combo != keep.packed_stamp || keep.packed_stamp == 0u64 {
+        packed.stood(world, old.stays.grown)
+        keep.packed_stamp = combo
+    }
+    keep.solid = solid_clone(solid)
+    let roll_out = std.mem.replace(mut keep.roll, Roll {})
+    let ways_out = std.mem.replace(mut old.ways, Ways {})
     let stays = std.mem.replace(mut old.stays, Stays {})
-    Map { world, packed, sky, lights, bulks, solid, frame: f, seen: shown, fog, sight: sight_name, under, ground: 0u64, stands, walkers, roll, ways, files, at: show.clock, shots, stays }
+    stays.keep = keep
+    Map { world, packed, sky, lights, bulks, solid, frame: f, seen, fog, sight: sight_name, under, ground: 0u64, stands, walkers, roll: roll_out, ways: ways_out, files, at: show.clock, shots, stays }
 }
 
 /// What lies on the ground, the later over the earlier.

@@ -107,12 +107,13 @@ pub fn World.sides(w: World, k: u64) -> (Troops, Troops) {
     let id = w.battles[k].id
     let att = Troops {}
     let def = Troops {}
-    for g in w.towns[w.battles[k].attacker].groups { if g.battle == id { att = att.and(g.troops) } }
-    for g in w.towns[w.battles[k].defender].groups { if g.battle == id { def = def.and(g.troops) } }
+    for g in w.towns[w.battles[k].attacker].groups { if g.battle == id && !g.afield { att = att.and(g.troops) } }
+    for g in w.towns[w.battles[k].defender].groups { if g.battle == id && !g.afield { def = def.and(g.troops) } }
     (att, def)
 }
 
 priv fn World.enter(mut w: World, k: u64, town: u64, i: u64) {
+    if w.towns[town].groups[i].afield { return }
     let troops = w.towns[town].groups[i].troops
     w.towns[town].groups[i].battle = w.battles[k].id
     w.towns[town].groups[i].next = 0u64
@@ -127,13 +128,13 @@ priv fn World.enter(mut w: World, k: u64, town: u64, i: u64) {
 /// beside those fighting, and it is with them or out against the other side.
 priv fn World.joins(w: World, k: u64, town: u64, i: u64) -> bool {
     let (attacker, defender) = (w.battles[k].attacker, w.battles[k].defender)
-    if town != attacker && town != defender || w.towns[town].groups[i].fled == w.battles[k].id { return false }
+    if town != attacker && town != defender || w.towns[town].groups[i].fled == w.battles[k].id || w.towns[town].groups[i].afield { return false }
     let (tx, ty, goal) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, w.towns[town].groups[i].goal)
     // Whoever is within the wall that is being stormed stands to it.
     if w.battles[k].assault && town == defender && w.towns[town].steps(tx, ty) <= w.towns[town].ring() { return true }
     for t in [attacker, defender] {
         for g in w.towns[t].groups {
-            if g.battle != w.battles[k].id || steps_apart(tx, ty, g.tx, g.ty) > 1u64 { continue }
+            if g.battle != w.battles[k].id || g.afield || steps_apart(tx, ty, g.tx, g.ty) > 1u64 { continue }
             if town == defender || t == defender || goal == .Group(town, g.id) || goal.against() == .Some(defender) { return true }
         }
     }
@@ -146,7 +147,7 @@ priv const RALLIES: u64 = 3u64
 /// Starts or joins the fight that a group's being where it is brings about.
 fn World.meet(mut w: World, land: Land, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
-    if w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].beaten { return }
+    if w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].beaten || w.towns[town].groups[i].afield { return }
     let (tx, ty) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
     // A town come to: its wall, and all who are within it.
     if w.storms(w.towns[town].groups[i].goal, tx, ty) is .Some(t) { w.assault(town, id, t); return }
@@ -155,8 +156,8 @@ fn World.meet(mut w: World, land: Land, town: u64, id: u64) {
     }
     for other in 0..w.towns.len() {
         for j in 0..w.towns[other].groups.len() {
-            if w.towns[other].groups[j].battle != 0u64 || steps_apart(tx, ty, w.towns[other].groups[j].tx, w.towns[other].groups[j].ty) > 1u64 { continue }
-            if w.quarrel(town, i, other, j) { w.clash(land, town, i, other, j); return }
+            if w.towns[other].groups[j].battle != 0u64 || w.towns[other].groups[j].afield || steps_apart(tx, ty, w.towns[other].groups[j].tx, w.towns[other].groups[j].ty) > 1u64 { continue }
+            if w.quarrel(town, i, other, j) { w.clash(town, i, other, j); return }
         }
     }
 }
@@ -183,7 +184,7 @@ priv fn World.assault(mut w: World, town: u64, id: u64, at: u64) {
     w.enter(k, town, i)
     for j in 0..w.towns[at].groups.len() {
         let (tx, ty) = (w.towns[at].groups[j].tx, w.towns[at].groups[j].ty)
-        if w.towns[at].groups[j].battle == 0u64 && !w.towns[at].groups[j].beaten && w.towns[at].steps(tx, ty) <= w.towns[at].ring() { w.enter(k, at, j) }
+        if w.towns[at].groups[j].battle == 0u64 && !w.towns[at].groups[j].afield && !w.towns[at].groups[j].beaten && w.towns[at].steps(tx, ty) <= w.towns[at].ring() { w.enter(k, at, j) }
     }
 }
 
@@ -212,7 +213,7 @@ priv fn World.rally(mut w: World, k: u64) {
     for t in [b.attacker, b.defender] {
         for i in 0..w.towns[t].groups.len() {
             let g = w.towns[t].groups[i]
-            if g.battle != 0u64 || g.beaten || g.fled == b.id || g.next > 0u64 || g.is_up() || g.tears() { continue }
+            if g.battle != 0u64 || g.afield || g.beaten || g.fled == b.id || g.next > 0u64 || g.is_up() || g.tears() { continue }
             if steps_apart(g.tx, g.ty, b.tx, b.ty) <= RALLIES { w.enter(k, t, i) }
         }
     }
@@ -232,6 +233,7 @@ priv fn World.lose(mut w: World, town: u64, battle: u64, fallen: Troops) {
 /// A group called out of a fight takes one blow from the other side as it goes.
 fn World.withdraw(mut w: World, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[i].afield { w.towns[town].groups[i].battle = 0u64; return }
     let .Some(k) = w.battle_at(w.towns[town].groups[i].battle) else { w.towns[town].groups[i].battle = 0u64; return }
     let (att, def) = w.sides(k)
     let going = w.towns[town].groups[i].troops
@@ -354,7 +356,7 @@ priv fn World.finish(mut w: World, land: Land, k: u64) {
     let _ = (try w.battles.remove(k)).ok()
     let members: Vec<(u64, u64)> = []
     for t in [attacker, defender] {
-        for g in w.towns[t].groups { if g.battle == battle { members.push((t, g.id)) } }
+        for g in w.towns[t].groups { if g.battle == battle && !g.afield { members.push((t, g.id)) } }
     }
     let carried = false
     for (t, id) in members {

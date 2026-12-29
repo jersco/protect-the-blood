@@ -73,18 +73,18 @@ pub struct Group {
     pub held: bool = false
     /// When going for a foe by themselves begins, a second after the alarm; 0 when it has begun.
     pub goes_at: u64 = 0
-    /// When it last shot from hiding in woods, or 0: it stands in the open until `HIDE_AGAIN` after, see passage.blood.
-    pub shot_from_hide: u64 = 0
+    /// In the field, where the soldiers themselves decide the fight: the rules do not walk it, fight with it or send it.
+    pub afield: bool = false
 }
 
 /// Whether a group stands on this tile with this goal, in no fight.
 priv fn Group.stands(g: Group, tx: u64, ty: u64, goal: Goal) -> bool {
-    g.tx == tx && g.ty == ty && g.goal == goal && g.way.len() == 0u64 && g.battle == 0u64
+    g.tx == tx && g.ty == ty && g.goal == goal && g.way.len() == 0u64 && g.battle == 0u64 && !g.afield
 }
 
 /// Whether a group is at home: within the wall, bound for nowhere outside it and in no fight.
 pub fn Town.holds(t: Town, g: Group) -> bool {
-    g.battle == 0u64 && t.steps(g.tx, g.ty) <= t.ring() && match g.goal {
+    g.battle == 0u64 && !g.afield && t.steps(g.tx, g.ty) <= t.ring() && match g.goal {
         .Home => true
         .Tile(x, y) => t.steps(x, y) <= t.ring()
         .Wall(_, _) => true
@@ -206,7 +206,7 @@ fn World.prune(mut w: World, town: u64) {
     let i = 0u64
     while i < w.towns[town].groups.len() {
         // One emptied in a fight is left for the fight's end.
-        if w.towns[town].groups[i].troops.total() == 0u64 && w.towns[town].groups[i].battle == 0u64 { let _ = (try w.towns[town].groups.remove(i)).ok() }
+        if w.towns[town].groups[i].troops.total() == 0u64 && w.towns[town].groups[i].battle == 0u64 && !w.towns[town].groups[i].afield { let _ = (try w.towns[town].groups.remove(i)).ok() }
         else { i += 1u64 }
     }
 }
@@ -335,6 +335,17 @@ fn World.head(mut w: World, land: Land, town: u64, id: u64, goal: Goal) {
     w.towns[town].groups[i].beaten = false
     w.towns[town].groups[i].pace = 0u64
     w.towns[town].groups[i].face = 0u64
+    if w.towns[town].groups[i].afield {
+        w.towns[town].groups[i].way = []
+        w.towns[town].groups[i].next = 0u64
+        match goal {
+            .Town(t) => w.sighted(t, town)
+            .Raze(t, _, _) => w.sighted(t, town)
+            .Group(t, _) => if t != town { w.sighted(t, town) }
+            _ => {}
+        }
+        return
+    }
     match goal {
         .Town(t) => w.sighted(t, town)
         .Raze(t, _, _) => w.sighted(t, town)
@@ -463,6 +474,7 @@ pub fn World.due(w: World, land: Land, town: u64, i: u64) -> u64 {
 /// Sets a group on the way to its goal from the tile it is on. A step already under way in the same direction is kept.
 fn World.aim(mut w: World, land: Land, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[i].afield { w.towns[town].groups[i].way = []; w.towns[town].groups[i].next = 0u64; return }
     if w.towns[town].groups[i].goal is .Wall(_, _) || w.towns[town].groups[i].aloft() { w.aim_aloft(land, town, id); return }
     w.towns[town].groups[i].climb = .None
     let at = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
@@ -487,6 +499,7 @@ fn World.aim(mut w: World, land: Land, town: u64, id: u64) {
 /// A group reaches the next tile of its way.
 fn World.step(mut w: World, land: Land, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[i].afield { w.towns[town].groups[i].next = 0u64; return }
     let n = w.towns[town].groups[i].way.len()
     if n == 0u64 { w.towns[town].groups[i].next = 0u64; return }
     if !w.towns[town].groups[i].climbs() && w.pinned(town, i) { w.towns[town].groups[i].since = w.now; w.towns[town].groups[i].next = w.now + BOUT; return }
@@ -530,7 +543,7 @@ priv fn World.followed(mut w: World, land: Land, town: u64, id: u64) {
     let at = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
     for t in 0..w.towns.len() {
         for j in 0..w.towns[t].groups.len() {
-            if w.towns[t].groups[j].goal != .Group(town, id) || w.towns[t].groups[j].battle != 0u64 { continue }
+            if w.towns[t].groups[j].goal != .Group(town, id) || w.towns[t].groups[j].battle != 0u64 || w.towns[t].groups[j].afield || w.towns[town].groups[i].afield { continue }
             let end = if w.towns[t].groups[j].way.len() > 0u64 {
                 let tile = w.towns[t].groups[j].way[0u64]
                 (tile % land.size, tile / land.size)
@@ -544,7 +557,7 @@ priv fn World.followed(mut w: World, land: Land, town: u64, id: u64) {
 /// stand on the tile with the same goal.
 fn World.settle_in(mut w: World, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
-    if w.towns[town].groups[i].way.len() > 0u64 || w.towns[town].groups[i].battle != 0u64 { return }
+    if w.towns[town].groups[i].way.len() > 0u64 || w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].afield { return }
     let at = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
     match w.towns[town].groups[i].goal {
         .Home => {
@@ -588,9 +601,9 @@ fn World.settle_in(mut w: World, town: u64, id: u64) {
 priv fn World.join(mut w: World, town: u64, id: u64, told: bool = false) {
     let .Some(i) = w.group_at(town, id) else { return }
     let (tx, ty, goal) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, w.towns[town].groups[i].goal)
-    if !w.towns[town].groups[i].stands(tx, ty, goal) { return }
+    if w.towns[town].groups[i].afield || !w.towns[town].groups[i].stands(tx, ty, goal) { return }
     for j in 0..w.towns[town].groups.len() {
-        if j == i || !w.towns[town].groups[j].stands(tx, ty, goal) || w.towns[town].groups[j].beaten != w.towns[town].groups[i].beaten { continue }
+        if j == i || w.towns[town].groups[j].afield || !w.towns[town].groups[j].stands(tx, ty, goal) || w.towns[town].groups[j].beaten != w.towns[town].groups[i].beaten { continue }
         if !told && w.towns[town].groups[i].troops.heroes() + w.towns[town].groups[j].troops.heroes() > 0u64 { continue }
         // The older one keeps its number.
         w.one_of(town, if w.towns[town].groups[j].id < id { (j, i) } else { (i, j) })
@@ -624,10 +637,10 @@ const FALLS_IN: u64 = 4u64
 priv fn World.falls_in(mut w: World, town: u64, id: u64) -> bool {
     let .Some(i) = w.group_at(town, id) else { return false }
     let .Group(t, other) = w.towns[town].groups[i].goal else { return false }
-    if t != town || w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].way.len() > FALLS_IN + 1u64 { return false }
+    if t != town || w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].afield || w.towns[town].groups[i].way.len() > FALLS_IN + 1u64 { return false }
     let .Some(j) = w.group_at(town, other) else { return false }
     let at = (w.towns[town].groups[j].tx, w.towns[town].groups[j].ty)
-    if w.towns[town].groups[j].battle != 0u64 || w.towns[town].groups[j].beaten || steps_apart(w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, at.0, at.1) > FALLS_IN { return false }
+    if w.towns[town].groups[j].battle != 0u64 || w.towns[town].groups[j].afield || w.towns[town].groups[j].beaten || steps_apart(w.towns[town].groups[i].tx, w.towns[town].groups[i].ty, at.0, at.1) > FALLS_IN { return false }
     w.one_of(town, (j, i))
     true
 }
@@ -641,7 +654,7 @@ fn World.hold_shrines(mut w: World) {
             let there = false
             for g in w.towns[t].groups {
                 // Who held it holds it while they fight for it; who comes takes it once the fighting is done.
-                if g.goal == .Shrine(k) && g.way.len() == 0u64 && (g.battle == 0u64 || held is .Some(h) && h == t) { there = true }
+                if g.goal == .Shrine(k) && g.way.len() == 0u64 && !g.afield && (g.battle == 0u64 || held is .Some(h) && h == t) { there = true }
             }
             if there && (next is .None || held is .Some(h) && h == t) { next = .Some(t) }
         }

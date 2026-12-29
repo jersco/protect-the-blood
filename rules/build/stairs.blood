@@ -56,6 +56,36 @@ priv fn Town.walks(t: Town, land: Land) -> (Rampart, Vec<bool>) {
     }
     for p in t.pieces { if k.cell(p.tx, p.ty) is .Some(c) { on[c] = p.stands() && (!p.gate || p.stone && !p.old) } }
     for b in t.buildings { if b.kind == .Tower && k.cell(b.tx, b.ty) is .Some(c) { on[c] = b.ready == 0u64 } }
+    // No walk on a stub at the water: a run of fewer than three walk tiles with water beside it is left off, so
+    // that no flight is given to it and nobody goes up in the surf.
+    let seen: Vec<bool> = Vec.filled<bool>(side * side, false)
+    for s in 0..side * side {
+        if !on[s] || seen[s] { continue }
+        let comp: Vec<u64> = []
+        let stack: Vec<u64> = [s]
+        seen[s] = true
+        let shore = false
+        while stack.len() > 0u64 {
+            let cur = stack[stack.len() - 1u64]
+            stack.truncate(stack.len() - 1u64)
+            comp.push(cur)
+            let (cx, cy) = (k.left + cur % side, k.top + cur / side)
+            if cx >= land.size || cy >= land.size || land.at(cx, cy) == .Water { shore = true }
+            for (mx, my) in [(1i64, 0i64), (0i64 - 1i64, 0i64), (0i64, 1i64), (0i64, 0i64 - 1i64)] {
+                let (nx, ny) = (cx.to_i64() + mx, cy.to_i64() + my)
+                if nx >= 0i64 && ny >= 0i64 && nx < land.size.to_i64() && ny < land.size.to_i64() && land.at(nx.to_u64(), ny.to_u64()) == .Water { shore = true }
+                if nx < k.left.to_i64() || ny < k.top.to_i64() || nx >= k.left.to_i64() + side.to_i64() || ny >= k.top.to_i64() + side.to_i64() { continue }
+                let n = (ny.to_u64() - k.top) * side + nx.to_u64() - k.left
+                if on[n] && !seen[n] {
+                    seen[n] = true
+                    stack.push(n)
+                }
+            }
+        }
+        if comp.len() < 3u64 && shore {
+            for c in comp { on[c] = false }
+        }
+    }
     (k, on)
 }
 
@@ -129,10 +159,41 @@ pub fn Town.flights(t: Town) -> Vec<Stair> {
     out
 }
 
-/// The flights that can be gone up: nothing stands where they are.
+/// How long the walk runs through a tile, the longest way along either axis.
+priv fn Town.stair_run(t: Town, tx: u64, ty: u64) -> u64 {
+    let longest = 1u64
+    for (mx, my) in [(1i64, 0i64), (0i64, 1i64)] {
+        let n = 1u64
+        let (px, py) = (tx.to_i64(), ty.to_i64())
+        while px + mx >= 0i64 && py + my >= 0i64 && t.has_walk((px + mx).to_u64(), (py + my).to_u64()) {
+            px += mx
+            py += my
+            n += 1u64
+        }
+        let (px, py) = (tx.to_i64(), ty.to_i64())
+        while px - mx >= 0i64 && py - my >= 0i64 && t.has_walk((px - mx).to_u64(), (py - my).to_u64()) {
+            px -= mx
+            py -= my
+            n += 1u64
+        }
+        if n > longest { longest = n }
+    }
+    longest
+}
+
+/// Whether a flight stands on dry ground: its tile and both tiles under it walkable land, not water.
+priv fn Town.stair_dry(t: Town, land: Land, s: Stair) -> bool {
+    let (a, b) = t.under(s)
+    for (x, y) in [(s.tx, s.ty), a, b] {
+        if x >= land.size || y >= land.size || land.at(x, y) == .Water || !land.walkable(x, y) { return false }
+    }
+    true
+}
+
+/// The flights that can be gone up: nothing stands where they are, the ground is dry, and the run is no stub.
 pub fn World.stairs_of(w: World, land: Land, town: u64) -> Vec<Stair> {
     let t = w.towns[town]
-    [s for s in t.flights() if w.open_under(land, t, s)]
+    [s for s in t.flights() if w.open_under(land, t, s) && t.stair_run(s.tx, s.ty) >= 3u64 && t.stair_dry(land, s)]
 }
 
 priv fn World.open_under(w: World, land: Land, t: Town, s: Stair) -> bool {
@@ -184,7 +245,7 @@ pub fn World.stair_at(w: World, land: Land, town: u64, tx: u64, ty: u64) -> Opti
     let there = t.flights()
     for back in [false, true] {
         let s = Stair { tx, ty, back }
-        if !t.bears(s) || !w.open_under(land, t, s) { continue }
+        if !t.bears(s) || !w.open_under(land, t, s) || t.stair_run(tx, ty) < 3u64 || !t.stair_dry(land, s) { continue }
         let (a, b) = t.under(s)
         let free = true
         for o in there { let (c, d) = t.under(o); if a == c || a == d || b == c || b == d { free = false } }

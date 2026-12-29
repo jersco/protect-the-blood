@@ -511,6 +511,36 @@ pub fn World.line_of(w: World, land: Land, town: u64, asked: Fence) -> Drawn {
         many += 1u64
         laid.push(if f.what == .Gate { .Gate } else { .Piece })
     }
+    if f.what == .Wall || f.what == .Gate {
+        // A run of fewer than three new pieces cut off by water on the line stands nowhere: the wall ends at the
+        // water in its last piece on dry ground, and nothing stands alone in the surf beyond it.
+        let at = 0u64
+        while at < tiles.len() {
+            if laid[at] != .Piece && laid[at] != .Gate { at += 1u64; continue }
+            let end = at
+            while end + 1u64 < tiles.len() && (laid[end + 1u64] == .Piece || laid[end + 1u64] == .Gate) { end += 1u64 }
+            if end - at < 2u64 {
+                let before_wet = at > 0u64 && laid[at - 1u64] == .Skip && !land.walkable(tiles[at - 1u64].0, tiles[at - 1u64].1)
+                let after_wet = end + 1u64 < tiles.len() && laid[end + 1u64] == .Skip && !land.walkable(tiles[end + 1u64].0, tiles[end + 1u64].1)
+                let joined = false
+                if at > 0u64 && (t.tower_at(tiles[at - 1u64].0, tiles[at - 1u64].1) || t.piece_at(tiles[at - 1u64].0, tiles[at - 1u64].1) is .Some(_)) { joined = true }
+                if end + 1u64 < tiles.len() && (t.tower_at(tiles[end + 1u64].0, tiles[end + 1u64].1) || t.piece_at(tiles[end + 1u64].0, tiles[end + 1u64].1) is .Some(_)) { joined = true }
+                for i in at..=end {
+                    for (mx, my) in [(1i64, 0i64), (0i64 - 1i64, 0i64), (0i64, 1i64), (0i64, 0i64 - 1i64)] {
+                        let (nx, ny) = (tiles[i].0.to_i64() + mx, tiles[i].1.to_i64() + my)
+                        if nx < 0i64 || ny < 0i64 { continue }
+                        let (ux, uy) = (nx.to_u64(), ny.to_u64())
+                        if i > at && (ux, uy) == tiles[i - 1u64] || i < end && (ux, uy) == tiles[i + 1u64] { continue }
+                        if t.joins(ux, uy) { joined = true }
+                    }
+                }
+                if (before_wet || after_wet) && !joined {
+                    for i in at..=end { laid[i] = .Skip }
+                }
+            }
+            at = end + 1u64
+        }
+    }
     if f.what == .Wall {
         // A run laid directly beside a standing wall joins that wall instead of building a second one beside it.
         let at = 0u64
@@ -581,6 +611,13 @@ pub fn World.line_of(w: World, land: Land, town: u64, asked: Fence) -> Drawn {
             wood += one.wood; stone += one.stone
             continue
         }
+        // Put back within PUT_BACK seconds of being taken down: only what was given back for it, and no time.
+        if f.what == .Wall || f.what == .Gate {
+            match w.fresh_bit(town, tiles[i].0, tiles[i].1, laid[i] == .Gate, f.stone) {
+                .Some(b) => { price = price.with_piece(b.back.price()); continue }
+                .None => {}
+            }
+        }
         let p = mason_price(if laid[i] == .Gate { .Gate } else { f.what }, f.stone)
         price = price.with_piece(p)
     }
@@ -641,7 +678,9 @@ fn World.fence(mut w: World, land: Land, town: u64, f: Fence) {
         for k in 0..line.tiles.len() {
             if line.laid[k] != .Piece { continue }
             let .Some(i) = w.towns[town].piece_at(line.tiles[k].0, line.tiles[k].1) else { continue }
-            let back = w.gives_back(town, w.towns[town].pieces[i])
+            let p = w.towns[town].pieces[i]
+            let back = w.gives_back(town, p)
+            w.note_bit(town, p, Goods { wood: back.wood / 100u64, stone: back.stone / 100u64 })
             w.towns[town].stock[Res.Wood.index()] += back.wood * PART / 100u64
             w.towns[town].stock[Res.Stone.index()] += back.stone * PART / 100u64
             let _ = (try w.towns[town].pieces.remove(i)).ok()
@@ -660,10 +699,19 @@ fn World.fence(mut w: World, land: Land, town: u64, f: Fence) {
         let (tx, ty) = line.tiles[i]
         let gate = line.laid[i] == .Gate
         let stone = f.stone
-        // Stumps and dead things are taken away for it; living trees are not felled for a wall.
-        if !w.wooded(land, tx, ty) { w.clear(land, town, Lot { x0: tx, y0: ty, x1: tx, y1: ty }) }
-        at += mason_price(if gate { .Gate } else { f.what }, stone).secs * 100u64 / fast
-        let one = Piece { tx, ty, gate, stone, done: at, asked: now }
+        // Put back as it was within PUT_BACK seconds: no gang time, no clearing, its health kept.
+        let one: Piece = match w.fresh_bit(town, tx, ty, gate, stone) {
+            .Some(b) => {
+                w.forget_bit(town, tx, ty)
+                Piece { done: if b.piece.up { now } else { std.num.max<u64>(b.piece.done, now) }, moves: 0u64, leaves: false, ..b.piece }
+            }
+            .None => {
+                // Stumps and dead things are taken away for it; living trees are not felled for a wall.
+                if !w.wooded(land, tx, ty) { w.clear(land, town, Lot { x0: tx, y0: ty, x1: tx, y1: ty }) }
+                at += mason_price(if gate { .Gate } else { f.what }, stone).secs * 100u64 / fast
+                Piece { tx, ty, gate, stone, done: at, asked: now }
+            }
+        }
         if w.towns[town].piece_at(tx, ty) is .Some(k) {
             one.old = w.towns[town].pieces[k].stands() && !w.towns[town].pieces[k].down
             w.towns[town].pieces[k] = one

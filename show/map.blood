@@ -623,32 +623,44 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
     // How much of each struck wall tile is gone, and when the last blow fell: kept between drawings, so a piece
     // crumbles from where it was to where the blow took it, stones fall from the place struck, and a fallen
     // piece comes down course by course instead of vanishing. `changed` are the tiles struck since the last drawing.
-    let hurt_now: Vec<(u64, f32, bool)> = []
+    let hurt_now: Vec<(u64, f32, bool, u64)> = []
     for i in 0..w.towns.len() {
         for p in w.towns[i].pieces {
-            if p.hurt > 0u64 || p.down { hurt_now.push((p.ty * l.size + p.tx, p.hurt.to_f32() / std.num.max<u64>(p.whole(), 1u64).to_f32(), p.down)) }
+            if p.hurt > 0u64 || p.down { hurt_now.push((p.ty * l.size + p.tx, p.hurt.to_f32() / std.num.max<u64>(p.whole(), 1u64).to_f32(), p.down, p.mending)) }
         }
         for h in w.towns[i].wall_hurts {
             let health = w.wall_health_at(i, h.tx, h.ty) ?? 100u64
-            hurt_now.push((h.ty * l.size + h.tx, (100u64 - health).to_f32() / 100.0, h.down))
+            hurt_now.push((h.ty * l.size + h.tx, if h.down { 1.0 } else { (100u64 - health).to_f32() / 100.0 }, h.down, h.mending))
         }
     }
     let hurt_changed: Vec<u64> = []
-    let hurt_kept: Vec<(u64, f32, f32, f32, bool)> = []
+    let hurt_kept: Vec<(u64, f32, f32, f32, bool, f32)> = []
     for e in keep.hurts.clone() {
-        let (frac, down) = (0.0f32, false)
+        let (frac, down, mend_at) = (0.0f32, false, 0u64)
         let still = false
-        for (tile, f2, d2) in hurt_now.clone() { if tile == e.0 { still = true; frac = f2; down = d2 } }
+        for (tile, f2, d2, m2) in hurt_now.clone() { if tile == e.0 { still = true; frac = f2; down = d2; mend_at = m2 } }
         if !still && e.2 == 0.0 && show.clock.to_f32() - e.3 > 1.5 { continue }
-        if std.f32.abs(e.2 - frac) > 0.004 || e.4 != down {
-            hurt_kept.push((e.0, e.2, frac, show.clock.to_f32(), down))
+        if mend_at > 0u64 && e.2 > 0.004 {
+            // Under the gang: it grows back course by course over the mend's remaining seconds.
+            let spread = std.num.max<f32>(mend_at.saturating_sub(w.now).to_f32() / std.num.max<u64>(show.speed, 1u64).to_f32(), 0.5)
+            hurt_kept.push((e.0, e.2, 0.0, show.clock.to_f32(), false, spread))
+        } else if std.f32.abs(e.2 - frac) > 0.004 || e.4 != down {
+            hurt_kept.push((e.0, e.2, frac, show.clock.to_f32(), down, if down { 3.0 } else { 1.2 }))
             if frac > e.2 || down && !e.4 { hurt_changed.push(e.0) }
         } else { hurt_kept.push(e) }
     }
-    for (tile, frac, down) in hurt_now.clone() {
+    for (tile, frac, down, mend_at) in hurt_now.clone() {
         let found = false
         for e in hurt_kept.clone() { if e.0 == tile { found = true } }
-        if !found { hurt_kept.push((tile, 0.0, frac, show.clock.to_f32(), down)); if frac > 0.004 || down { hurt_changed.push(tile) } }
+        if !found {
+            if mend_at > 0u64 && frac > 0.004 {
+                let spread = std.num.max<f32>(mend_at.saturating_sub(w.now).to_f32() / std.num.max<u64>(show.speed, 1u64).to_f32(), 0.5)
+                hurt_kept.push((tile, frac, 0.0, show.clock.to_f32(), false, spread))
+            } else {
+                hurt_kept.push((tile, 0.0, frac, show.clock.to_f32(), down, if down { 3.0 } else { 1.2 }))
+                if frac > 0.004 || down { hurt_changed.push(tile) }
+            }
+        }
     }
     keep.hurts = hurt_kept
     // The great gates' doors and portcullises, as walks of their own, made with the map every time (not with a
@@ -676,8 +688,8 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
             let progress: f32 = if w.shut_gates(i) || head >= 99u64 { 0.0 } else { std.num.clamp<f32>(1.0 - eff.to_f32() / 6.0, 0.0, 1.0) }
             let opening = (coming && head <= 6u64) || head <= 2u64
             let tile = gy * l.size + gx
-            let (hwas, hfrac, hbegun, hdown) = (0.0f32, 0.0f32, show.clock.to_f32(), false)
-            for e in keep.hurts.clone() { if e.0 == tile { hwas = e.1; hfrac = e.2; hbegun = e.3; hdown = e.4 } }
+            let (hwas, hfrac, hbegun, hdown, hspread) = (0.0f32, 0.0f32, show.clock.to_f32(), false, 1.2f32)
+            for e in keep.hurts.clone() { if e.0 == tile { hwas = e.1; hfrac = e.2; hbegun = e.3; hdown = e.4; hspread = e.5 } }
             if hdown {
                 // Struck down: the leaves burst inward and lie splintered in the passage, the grid crumbles down.
                 let tint = dim(seen[tile].to_u64())
@@ -715,7 +727,7 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
                 let (hx, hy) = if horiz { (gx.to_f32() + off, gy.to_f32() + inward.1.to_f32() * 0.30) } else { (gx.to_f32() + inward.0.to_f32() * 0.30, gy.to_f32() + off) }
                 let (x, y) = f.place(hx, hy)
                 let (turn0, topple, done_share, secs): (f32, f32, f32, f32) = if opening { (base, swing, std.f64.clamp((show.clock - swing_at) / 1.4, 0.0, 1.0).to_f32(), 1.4) } else { (base + swing, 0.0 - swing, if progress > 0.5 { std.f64.clamp((show.clock - swing_at) / 1.1, 0.0, 1.0).to_f32() } else { 1.0 }, 1.1) }
-                world.walks.push(life.Walk { sprite: if hfrac > 0.004 { life.Sprite { answers: .Breaks(hwas, hfrac, 1.7), begun: hbegun, spread: 1.2, ..life.Sprite { cut: gate_leaf_cut(), x, y, turn: turn0, tint } } } else { life.Sprite { cut: gate_leaf_cut(), x, y, turn: turn0, tint } }, to_x: x, to_y: y, to_lift: 0.0, secs, done: done_share, first: 0, steps: 0, topple })
+                world.walks.push(life.Walk { sprite: if hfrac > 0.004 || hwas > 0.004 { life.Sprite { answers: .Breaks(hwas, hfrac, 1.7), begun: hbegun, spread: hspread, ..life.Sprite { cut: gate_leaf_cut(), x, y, turn: turn0, tint } } } else { life.Sprite { cut: gate_leaf_cut(), x, y, turn: turn0, tint } }, to_x: x, to_y: y, to_lift: 0.0, secs, done: done_share, first: 0, steps: 0, topple })
                 walkers.push(.Other)
             }
             if stone {
@@ -727,7 +739,7 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
                     let (bx, by) = f.place(px + (0i64 - inward.0).to_f32() * 0.2 * share, py + (0i64 - inward.1).to_f32() * 0.2 * share)
                     world.bends.push(life.Bend { x: bx, y: by, lift, first: 0, at: share })
                 }
-                world.walks.push(life.Walk { sprite: if hfrac > 0.004 { life.Sprite { answers: .Breaks(hwas, hfrac, 1.5), begun: hbegun, spread: 1.2, ..life.Sprite { cut: portcullis_cut(), x, y, lift: if opening { 0.0 } else { 30.0 }, tint } } } else { life.Sprite { cut: portcullis_cut(), x, y, lift: if opening { 0.0 } else { 30.0 }, tint } }, to_x: x, to_y: y, to_lift: if opening { 30.0 } else { 0.0 }, secs: if opening { 1.8 } else { 0.5 }, done: if opening { std.f64.clamp((show.clock - swing_at) / 1.8, 0.0, 1.0).to_f32() } else if progress > 0.5 { std.f64.clamp((show.clock - swing_at) / 0.5, 0.0, 1.0).to_f32() } else { 1.0 }, first: 0, steps: 0, bend: bend_at.to_u32(), bends: steps.len().to_u32() })
+                world.walks.push(life.Walk { sprite: if hfrac > 0.004 || hwas > 0.004 { life.Sprite { answers: .Breaks(hwas, hfrac, 1.5), begun: hbegun, spread: hspread, ..life.Sprite { cut: portcullis_cut(), x, y, lift: if opening { 0.0 } else { 30.0 }, tint } } } else { life.Sprite { cut: portcullis_cut(), x, y, lift: if opening { 0.0 } else { 30.0 }, tint } }, to_x: x, to_y: y, to_lift: if opening { 30.0 } else { 0.0 }, secs: if opening { 1.8 } else { 0.5 }, done: if opening { std.f64.clamp((show.clock - swing_at) / 1.8, 0.0, 1.0).to_f32() } else if progress > 0.5 { std.f64.clamp((show.clock - swing_at) / 0.5, 0.0, 1.0).to_f32() } else { 1.0 }, first: 0, steps: 0, bend: bend_at.to_u32(), bends: steps.len().to_u32() })
                 walkers.push(.Other)
             }
         }
@@ -769,6 +781,12 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
             let bend_at = world.bends.len()
             world.bends.push(life.Bend { x: sx, y: sy, lift: 0.0, first: 0, at: 0.5 })
             world.walks.push(life.Walk { sprite: life.Sprite { cut: rubble_cut(2u64), x: sx, y: sy, lift: 7.0, tint, size: 1.1 }, to_x: sx, to_y: sy, to_lift: 0.0 - 14.0, secs: 5.0, done: std.f64.clamp(age / 5.0, 0.0, 1.0).to_f32(), first: 0, steps: 0, bend: bend_at.to_u32(), bends: 1 })
+            walkers.push(.Other)
+        }
+        if e.2 == 0.0 && e.1 > 0.004 && age < e.5.to_f64() {
+            // Growing back under the gang: scaffolding on the town side of the tile while it mends.
+            let (sx, sy) = f.place(tx.to_f32() - outx * 0.3, ty.to_f32() - outy * 0.3)
+            world.walks.push(life.Walk { sprite: life.Sprite { cut: site_look_cut(2u64), x: sx, y: sy, tint: dim(seen[e.0].to_u64()), size: 0.45 }, to_x: sx, to_y: sy, secs: 1.0, done: 1.0, first: 0, steps: 0 })
             walkers.push(.Other)
         }
     }
@@ -898,7 +916,7 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
                         let high = wall_high(sp.cut)
                         sp.answers = if e.4 { .Breaks(std.num.min<f32>(e.1, 1.0), 2.0, high) } else { .Breaks(e.1, e.2, high) }
                         sp.begun = e.3
-                        sp.spread = if e.4 { 3.0 } else { 1.2 }
+                        sp.spread = e.5
                     }
                 }
             }

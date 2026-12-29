@@ -753,3 +753,10 @@ THINGS = (oak_gibbet, stocks, shrine, charnel, cairn, lantern, graves, charm, pl
 def gloom(n):
     """The `n`th of the twelve."""
     return THINGS[int(n) % MANY]()
+
+
+def bloodpool():
+    """The blood in the basin as a shape of its own: a flat disc, raised and lowered in the basin as it fills or is spent."""
+    m = Model()
+    m.cylinder('blood', v(0, 0, 0), 0.52, 0.035, sides=20, taper=0.96)
+    return m

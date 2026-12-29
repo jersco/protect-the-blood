@@ -66,6 +66,13 @@ def model(name, first, turn=0.0, size=1.0, level=0):
     a = np.radians(turn)
     way = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
     for number, pos, nrm, tri in read(os.path.join(HERE, 'sculpts', '%s.%d.glb' % (name, level))):
+        if name == 'basin' and STUFF.get(number, first) == 'blood':
+            # The pool in the basin is the game's own shape (`bloodpool`), raised and sunk as it fills: the runs stay.
+            sunk = np.max(pos[tri][:, :, 1], axis=1) < 0.26
+            round_ = np.max(np.hypot(pos[tri][:, :, 0], pos[tri][:, :, 2]), axis=1) < 0.58
+            tri = tri[~(sunk & round_)]
+            if not len(tri):
+                continue
         add(out, STUFF.get(number, first), pos @ way.T * size, nrm @ way.T, tri)
     return out
 

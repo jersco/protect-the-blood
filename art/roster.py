@@ -206,7 +206,8 @@ def gloom():
     return [Thing('gloom.%d' % n, lambda n=n: gloom_art.gloom(n), (1.0, 1.5, 1.4, 0.7), baked=True)
             for n in range(gloom_art.MANY)] + [
                 Thing('gloom.%d' % (gloom_art.MANY + n), lambda level=0, n=n: sculpt.standing(n, level), (2.0, 4.2, 2.0, 1.6), baked=True)
-                for n in range(len(sculpt.STANDING))]
+                for n in range(len(sculpt.STANDING))] + [
+                Thing('bloodpool', gloom_art.bloodpool, (0.6, 0.3, 0.6, 0.3), baked=True)]
 
 
 def clutter():

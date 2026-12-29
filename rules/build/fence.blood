@@ -30,13 +30,27 @@ pub struct Piece {
     pub ring: u64 = 0
 }
 
-/// A line that is asked for, in wood or in stone: along the longer way first, then round the corner.
+/// A line that is asked for, in wood or in stone. `straight` snaps it to the nearer axis; `bend` and the `bx`/`by`
+/// fields carry the corner points of the way that was chosen when the line was drawn, so that the order is carried
+/// out just as it was shown. With no bends and not straight, the way is found afresh: the longer way first, then
+/// round the corner. `first` says which way round a drawn line went first: 1 across, 2 down, 0 neither.
 @derive(Copy, Eq, std.Json)
-pub struct Fence { pub what: Mason, pub stone: bool, pub x0: u64, pub y0: u64, pub x1: u64, pub y1: u64 }
+pub struct Fence {
+    pub what: Mason, pub stone: bool, pub x0: u64, pub y0: u64, pub x1: u64, pub y1: u64,
+    pub straight: bool = false,
+    pub bend: u64 = 0,
+    pub bx0: u64 = 0, pub by0: u64 = 0,
+    pub bx1: u64 = 0, pub by1: u64 = 0,
+    pub bx2: u64 = 0, pub by2: u64 = 0,
+    pub bx3: u64 = 0, pub by3: u64 = 0,
+    pub bx4: u64 = 0, pub by4: u64 = 0,
+    pub bx5: u64 = 0, pub by5: u64 = 0,
+    pub first: u64 = 0,
+}
 
-/// What a tile of a line comes to: a piece, a gate, nothing to do there, or no.
+/// What a tile of a line comes to: a piece, a gate, nothing to do there, trees in the way, or no.
 @derive(Copy, Eq)
-pub enum Laid { Piece, Gate, Skip, No }
+pub enum Laid { Piece, Gate, Skip, No, Trees }
 
 /// `back` is what comes back for what is taken down.
 pub struct Drawn { pub tiles: Vec<(u64, u64)>, pub laid: Vec<Laid>, pub price: Price, pub back: Price = Price { secs: 0u64 } }
@@ -111,8 +125,65 @@ pub fn Town.guarded(t: Town) -> u64 { std.num.max<u64>(t.wall, t.closed) }
 /// Whether a wall can be drawn on a tile, as far as its distance goes.
 pub fn Town.in_reach(t: Town, tx: u64, ty: u64) -> bool { t.steps(tx, ty) <= t.reach() }
 
-/// The tiles of the line, from its beginning.
+/// How many corner points a line may carry.
+const MAX_BEND: u64 = 6u64
+
+priv fn Fence.bend_at(f: Fence, i: u64) -> (u64, u64) {
+    match i {
+        0u64 => (f.bx0, f.by0),
+        1u64 => (f.bx1, f.by1),
+        2u64 => (f.bx2, f.by2),
+        3u64 => (f.bx3, f.by3),
+        4u64 => (f.bx4, f.by4),
+        _ => (f.bx5, f.by5),
+    }
+}
+
+priv fn Fence.with_bends(f: Fence, bends: Vec<(u64, u64)>) -> Fence {
+    let out = f
+    out.bend = std.num.min<u64>(bends.len(), MAX_BEND)
+    out.straight = false
+    for i in 0..out.bend {
+        let (x, y) = bends[i]
+        match i {
+            0u64 => { out.bx0 = x; out.by0 = y }
+            1u64 => { out.bx1 = x; out.by1 = y }
+            2u64 => { out.bx2 = x; out.by2 = y }
+            3u64 => { out.bx3 = x; out.by3 = y }
+            4u64 => { out.bx4 = x; out.by4 = y }
+            _ => { out.bx5 = x; out.by5 = y }
+        }
+    }
+    out
+}
+
+/// The points the line goes through: its ends and the corners between.
+pub fn Fence.points(f: Fence) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = [(f.x0, f.y0)]
+    for i in 0..f.bend { out.push(f.bend_at(i)) }
+    out.push((f.x1, f.y1))
+    out
+}
+
+/// Every tile of the way through its corner points, from its beginning: each leg runs straight, across first if a
+/// leg of a stored line were ever drawn crooked.
+priv fn Fence.path(f: Fence) -> Vec<(u64, u64)> {
+    let pts = f.points()
+    let out: Vec<(u64, u64)> = [pts[0u64]]
+    for k in 1..pts.len() {
+        let (x, y) = (out[out.len() - 1u64].0, out[out.len() - 1u64].1)
+        let (tx, ty) = pts[k]
+        let (cx, cy) = (x, y)
+        while cx != tx { if cx < tx { cx += 1u64 } else { cx -= 1u64 }; out.push((cx, cy)) }
+        while cy != ty { if cy < ty { cy += 1u64 } else { cy -= 1u64 }; out.push((cx, cy)) }
+    }
+    out
+}
+
+/// The tiles of the line, from its beginning: the stored way if one was chosen, else along the longer way first, then
+/// round the corner.
 pub fn Fence.tiles(f: Fence) -> Vec<(u64, u64)> {
+    if f.bend > 0u64 || f.straight { return f.path() }
     let out: Vec<(u64, u64)> = [(f.x0, f.y0)]
     let (x, y) = (f.x0, f.y0)
     let across_first = apart(f.x0, f.x1) >= apart(f.y0, f.y1)
@@ -207,9 +278,172 @@ fn Town.left_open(t: Town, land: Land, tiles: Vec<(u64, u64)>, laid: Vec<Laid>) 
     t.reached(land, shut).1
 }
 
+/// Whether a vein of gold or stone still stands unworked on a tile.
+pub fn World.live_vein(w: World, land: Land, tx: u64, ty: u64) -> bool {
+    if tx >= land.size || ty >= land.size { return false }
+    match w.thing(land, tx, ty) {
+        .Some(p) => (p.what == .Gold || p.what == .Stone) && p.stage == .Stands,
+        .None => false,
+    }
+}
+
+/// What stops a wall on a tile: 0 when it may stand there or the place is as good as a wall already (water, rock, an
+/// own tower or piece), 1 when trees are in the way, 2 when nothing may stand there.
+priv fn World.wall_block(w: World, land: Land, t: Town, tx: u64, ty: u64) -> u64 {
+    if !t.in_reach(tx, ty) { return 2u64 }
+    if !land.walkable(tx, ty) || t.tower_at(tx, ty) { return 0u64 }
+    if t.piece_at(tx, ty) is .Some(i) && t.pieces[i].moves == 0u64 && !t.pieces[i].down { return 0u64 }
+    if t.piece_at(tx, ty) is .Some(i) && t.pieces[i].moves > 0u64 { return 0u64 }
+    if w.wooded(land, tx, ty) { return 1u64 }
+    if w.live_vein(land, tx, ty) { return 2u64 }
+    if w.held_tile(tx, ty) { return 2u64 }
+    0u64
+}
+
+/// Tiles of a way that cannot be built on.
+priv fn World.way_blocked(w: World, land: Land, t: Town, f: Fence) -> u64 {
+    let bad = 0u64
+    for (x, y) in f.tiles() { if w.wall_block(land, t, x, y) > 0u64 { bad += 1u64 } }
+    bad
+}
+
+/// A way round what is in the way of both square ways: the cheapest way within six tiles of the square between the
+/// ends, where turning costs far more than a tile, as corner points; none when there is no way there.
+priv fn World.wall_detour(w: World, land: Land, t: Town, f: Fence) -> Option<Vec<(u64, u64)>> {
+    let lo_x = std.num.max<u64>(t.tx.saturating_sub(t.reach()), std.num.min<u64>(f.x0, f.x1).saturating_sub(6u64))
+    let hi_x = std.num.min<u64>(std.num.min<u64>(t.tx + t.reach(), land.size - 1u64), std.num.max<u64>(f.x0, f.x1) + 6u64)
+    let lo_y = std.num.max<u64>(t.ty.saturating_sub(t.reach()), std.num.min<u64>(f.y0, f.y1).saturating_sub(6u64))
+    let hi_y = std.num.min<u64>(std.num.min<u64>(t.ty + t.reach(), land.size - 1u64), std.num.max<u64>(f.y0, f.y1) + 6u64)
+    let (bw, bh) = (hi_x - lo_x + 1u64, hi_y - lo_y + 1u64)
+    let cells = bw * bh
+    if cells == 0u64 || cells > 20000u64 { return .None }
+    let blocked: Vec<bool> = Vec.filled<bool>(cells, false)
+    let good: Vec<bool> = Vec.filled<bool>(cells, false)
+    for yy in lo_y..=hi_y {
+        for xx in lo_x..=hi_x {
+            let at = (yy - lo_y) * bw + xx - lo_x
+            blocked[at] = w.wall_block(land, t, xx, yy) > 0u64
+            good[at] = !land.walkable(xx, yy) || t.tower_at(xx, yy) || t.piece_at(xx, yy) is .Some(_)
+        }
+    }
+    let start = (f.y0 - lo_y) * bw + f.x0 - lo_x
+    let goal = (f.y1 - lo_y) * bw + f.x1 - lo_x
+    blocked[start] = false
+    blocked[goal] = false
+    let inf: u64 = 0xFFFFFFFFu64
+    let dist: Vec<u64> = Vec.filled<u64>(cells * 3u64, inf)
+    let prev: Vec<i64> = Vec.filled<i64>(cells * 3u64, -1i64)
+    let done: Vec<bool> = Vec.filled<bool>(cells * 3u64, false)
+    dist[start * 3u64] = 0u64
+    let frontier: Vec<u64> = [start * 3u64]
+    let goal_state: Option<u64> = .None
+    let expansions = 0u64
+    while frontier.len() > 0u64 && expansions < 20000u64 {
+        let (best_i, best_score) = (0u64, inf)
+        for i in 0..frontier.len() {
+            let st = frontier[i]
+            if done[st] { continue }
+            let tile = st / 3u64
+            let score = dist[st] + (apart(lo_x + tile % bw, f.x1) + apart(lo_y + tile / bw, f.y1)) * 10u64
+            if score < best_score { best_i = i; best_score = score }
+        }
+        if best_score == inf { break }
+        let st = frontier[best_i]
+        let _ = (try frontier.remove(best_i)).ok()
+        if done[st] { continue }
+        done[st] = true
+        expansions += 1u64
+        let tile = st / 3u64
+        if tile == goal { goal_state = .Some(st); break }
+        let (cx, cy) = ((lo_x + tile % bw).to_i64(), (lo_y + tile / bw).to_i64())
+        let heading = st % 3u64
+        for d in 0..4u64 {
+            let (mx, my) = match d { 0u64 => (1i64, 0i64), 1u64 => (0i64 - 1i64, 0i64), 2u64 => (0i64, 1i64), _ => (0i64, 0i64 - 1i64) }
+            let nhead = if d < 2u64 { 1u64 } else { 2u64 }
+            let (nx, ny) = (cx + mx, cy + my)
+            if nx < lo_x.to_i64() || ny < lo_y.to_i64() || nx > hi_x.to_i64() || ny > hi_y.to_i64() { continue }
+            let nat = (ny.to_u64() - lo_y) * bw + nx.to_u64() - lo_x
+            if blocked[nat] { continue }
+            let cost = dist[st] + 10u64 + (if heading != 0u64 && heading != nhead { 60u64 } else { 0u64 }) + (if good[nat] { 20u64 } else { 0u64 })
+            let nstate = nat * 3u64 + nhead
+            if cost < dist[nstate] {
+                dist[nstate] = cost
+                prev[nstate] = st.to_i64()
+                frontier.push(nstate)
+            }
+        }
+    }
+    let .Some(found) = goal_state else { return .None }
+    let rev: Vec<u64> = []
+    let cur = found
+    while true {
+        rev.push(cur / 3u64)
+        let back = prev[cur]
+        if back < 0i64 { break }
+        cur = back.to_u64()
+    }
+    let tiles: Vec<(u64, u64)> = []
+    for i in 0..rev.len() {
+        let tile = rev[rev.len() - 1u64 - i]
+        tiles.push((lo_x + tile % bw, lo_y + tile / bw))
+    }
+    let bends: Vec<(u64, u64)> = []
+    for i in 1..tiles.len() - 1u64 {
+        let (ax, ay) = tiles[i - 1u64]
+        let (bx, by) = tiles[i]
+        let (cx, cy) = tiles[i + 1u64]
+        if (bx > ax) != (cx > bx) || (by > ay) != (cy > by) || (bx < ax) != (cx < bx) || (by < ay) != (cy < by) { bends.push((bx, by)) }
+    }
+    if bends.len() == 0u64 || bends.len() > MAX_BEND { return .None }
+    .Some(bends)
+}
+
+/// The way a drawn wall goes from its first peg to its last: straight when the end is nearly on the axis, else one
+/// corner, the free one when one is free, the way the finger went first when both are, and round what is in the way
+/// when neither is. A stored way is kept as it stands.
+pub fn World.wall_way(w: World, land: Land, town: u64, f: Fence) -> Fence {
+    if f.what != .Wall || f.bend > 0u64 || f.straight { return f }
+    let t = w.towns[town].drawn(land)
+    let (dx, dy) = (apart(f.x0, f.x1), apart(f.y0, f.y1))
+    if dx == 0u64 || dy == 0u64 { return Fence { straight: true, ..f } }
+    let (major, minor) = if dx >= dy { (dx, dy) } else { (dy, dx) }
+    if minor <= 1u64 || minor * 6u64 <= major {
+        let (ex, ey) = if dx >= dy { (f.x1, f.y0) } else { (f.x0, f.y1) }
+        if t.in_reach(ex, ey) { return Fence { straight: true, x1: ex, y1: ey, ..f } }
+    }
+    let a = Fence { bend: 1u64, bx0: f.x1, by0: f.y0, ..f }
+    let b = Fence { bend: 1u64, bx0: f.x0, by0: f.y1, ..f }
+    let (sa, sb) = (w.way_blocked(land, t, a), w.way_blocked(land, t, b))
+    if sa == 0u64 && sb > 0u64 { return a }
+    if sb == 0u64 && sa > 0u64 { return b }
+    if sa == 0u64 && sb == 0u64 {
+        if f.first == 1u64 { return a }
+        if f.first == 2u64 { return b }
+        return if dx >= dy { a } else { b }
+    }
+    match w.wall_detour(land, t, f) {
+        .Some(bends) => f.with_bends(bends),
+        .None => {
+            if sa < sb { a } else if sb < sa { b } else if f.first == 2u64 { b } else if f.first == 1u64 { a } else if dx >= dy { a } else { b }
+        }
+    }
+}
+
+/// Whether a gate may sit on a tile: nowhere at a corner or an end, and never next to another gate.
+priv fn Town.gate_ok(t: Town, x: u64, y: u64) -> bool {
+    for (nx, ny) in [(x + 1u64, y), (x.saturating_sub(1u64), y), (x, y + 1u64), (x, y.saturating_sub(1u64))] {
+        if t.piece_at(nx, ny) is .Some(i) && t.pieces[i].gate && !t.pieces[i].down { return false }
+    }
+    let horiz = (if t.joins(x + 1u64, y) { 1u64 } else { 0u64 }) + (if t.joins(x.saturating_sub(1u64), y) { 1u64 } else { 0u64 })
+    let vert = (if t.joins(x, y + 1u64) { 1u64 } else { 0u64 }) + (if t.joins(x, y.saturating_sub(1u64)) { 1u64 } else { 0u64 })
+    horiz + vert == 0u64 || horiz == 2u64 && vert == 0u64 || vert == 2u64 && horiz == 0u64
+}
+
 /// What a line would come to for a town: each tile of it, and the price of the whole. A line that would shut the town in
 /// gets a gate, as near to its middle as one leads out.
-pub fn World.line_of(w: World, land: Land, town: u64, f: Fence) -> Drawn {
+pub fn World.line_of(w: World, land: Land, town: u64, asked: Fence) -> Drawn {
+    // A wall line goes the way wall_way finds it, unless the way was stored in the order when it was drawn.
+    let f = w.wall_way(land, town, asked)
     // The ring that was bought is altered like any other wall.
     let t = w.towns[town].drawn(land)
     let price = Price { secs: 0u64 }
@@ -227,30 +461,83 @@ pub fn World.line_of(w: World, land: Land, town: u64, f: Fence) -> Drawn {
         let was: Option<Piece> = if there is .Some(p) && !p.down { .Some(p) } else { .None }
         // Water and rock are as good as a wall, and so is a tower of the town's own.
         if !land.walkable(x, y) || t.tower_at(x, y) { laid.push(.Skip); continue }
+        if f.what == .Gate && !t.gate_ok(x, y) { laid.push(.No); continue }
         if was is .Some(p) {
             // A gate stays one when a wall is drawn through it, and stone is not made wood again but for a gate.
             let same = if f.what == .Gate { p.gate && p.stone == f.stone } else { p.stone || !f.stone }
             laid.push(if same { .Skip } else if f.what == .Gate || p.gate { .Gate } else { .Piece })
             continue
         }
-        if w.held_tile(x, y) || many >= PIECES { laid.push(.No); continue }
+        // Trees are not felled for a wall: they stop it, and are cleared by a clear order of the player's own.
+        if w.wooded(land, x, y) { laid.push(.Trees); continue }
+        if w.live_vein(land, x, y) || w.held_tile(x, y) || many >= PIECES { laid.push(.No); continue }
         many += 1u64
         laid.push(if f.what == .Gate { .Gate } else { .Piece })
     }
+    if f.what == .Wall {
+        // A run laid directly beside a standing wall joins that wall instead of building a second one beside it.
+        let at = 0u64
+        while at + 1u64 < tiles.len() {
+            let (ax, ay) = tiles[at]
+            let (bx, by) = tiles[at + 1u64]
+            let (sx, sy) = (bx.to_i64() - ax.to_i64(), by.to_i64() - ay.to_i64())
+            if sx == 0i64 && sy == 0i64 { break }
+            let end = at + 1u64
+            while end + 1u64 < tiles.len() && tiles[end + 1u64].0.to_i64() - tiles[end].0.to_i64() == sx && tiles[end + 1u64].1.to_i64() - tiles[end].1.to_i64() == sy { end += 1u64 }
+            if end > at {
+                for side in [1i64, 0i64 - 1i64] {
+                    let (px, py) = if sy == 0i64 { (0i64, side) } else { (side, 0i64) }
+                    let joined = true
+                    for i in at..=end {
+                        let (nx, ny) = (tiles[i].0.to_i64() + px, tiles[i].1.to_i64() + py)
+                        if nx < 0i64 || ny < 0i64 || joined && (nx.to_u64(), ny.to_u64()) == tiles[i] { joined = false }
+                        else if joined && among(tiles, (nx.to_u64(), ny.to_u64())) { joined = false }
+                        else if joined {
+                            match t.piece_at(nx.to_u64(), ny.to_u64()) {
+                                .Some(k) => { if !t.pieces[k].stands() { joined = false } }
+                                .None => { joined = false }
+                            }
+                        }
+                    }
+                    if joined {
+                        for i in at..=end { if laid[i] == .Piece { laid[i] = .Skip } }
+                        break
+                    }
+                }
+            }
+            at = end
+        }
+    }
     if f.what == .Wall && !t.left_open(land, tiles, laid) {
-        let middle = tiles.len() / 2u64
+        // The gate goes in the middle of the longest straight run, never at a corner or an end or beside a gate.
+        let (best_mid, best_len) = (tiles.len() / 2u64, 0u64)
+        let pts = f.points()
+        let seg_at = 0u64
+        for k in 1..pts.len() {
+            let len = apart(pts[k - 1u64].0, pts[k].0) + apart(pts[k - 1u64].1, pts[k].1)
+            if len > best_len { best_len = len; best_mid = seg_at + len / 2u64 }
+            seg_at += len
+        }
         let found = false
-        for off in 0..tiles.len() {
-            for k in [middle + off, middle - std.num.min<u64>(off, middle)] {
-                if found || k >= tiles.len() || laid[k] != .Piece { continue }
-                laid[k] = .Gate
-                if t.left_open(land, tiles, laid) { found = true } else { laid[k] = .Piece }
+        for phase in 0..2u64 {
+            let centre = if phase == 0u64 { best_mid } else { tiles.len() / 2u64 }
+            for off in 0..tiles.len() {
+                for k in [centre + off, centre.saturating_sub(off)] {
+                    if found || k < 2u64 || k + 2u64 >= tiles.len() || laid[k] != .Piece { continue }
+                    let (px, py) = tiles[k - 1u64]
+                    let (cx, cy) = tiles[k]
+                    let (nx, ny) = tiles[k + 1u64]
+                    if cx.to_i64() - px.to_i64() != nx.to_i64() - cx.to_i64() || cy.to_i64() - py.to_i64() != ny.to_i64() - cy.to_i64() { continue }
+                    if !t.gate_ok(cx, cy) { continue }
+                    laid[k] = .Gate
+                    if t.left_open(land, tiles, laid) { found = true } else { laid[k] = .Piece }
+                }
             }
         }
     }
     let (wood, stone) = (0u64, 0u64)
     for i in 0..tiles.len() {
-        if laid[i] == .Skip || laid[i] == .No { continue }
+        if laid[i] == .Skip || laid[i] == .No || laid[i] == .Trees { continue }
         if (f.what == .Nothing || f.what == .Mend) && t.piece_at(tiles[i].0, tiles[i].1) is .Some(k) {
             if f.what == .Mend { price = price.with_piece(t.pieces[k].mending()); continue }
             let one = w.gives_back(town, t.pieces[k])
@@ -268,6 +555,16 @@ fn World.fence_refusal(w: World, land: Land, town: u64, f: Fence) -> Option<Refu
     let some = false
     for l in line.laid { if l == .Piece || l == .Gate { some = true } }
     if !some { return .Some(.NoPlot) }
+    // A line is built whole or not at all: nothing is left out in silence.
+    if f.what == .Wall || f.what == .Gate {
+        let (trees, blocked) = (false, false)
+        for l in line.laid {
+            if l == .Trees { trees = true }
+            if l == .No { blocked = true }
+        }
+        if trees { return .Some(.Trees) }
+        if blocked { return .Some(.NoPlot) }
+    }
     if w.towns[town].wall_busy() && f.what != .Mend && w.towns[town].meets_ring(line) { return .Some(.Making) }
     if f.what != .Nothing {
         if w.towns[town].lacks(line.price, w.now) is .Some(no) { return .Some(no) }
@@ -278,7 +575,7 @@ fn World.fence_refusal(w: World, land: Land, town: u64, f: Fence) -> Option<Refu
 
 /// Whether a line alters the ring that was bought.
 priv fn Town.meets_ring(t: Town, line: Drawn) -> bool {
-    for i in 0..line.tiles.len() { if line.laid[i] != .Skip && line.laid[i] != .No && t.on_ring(line.tiles[i].0, line.tiles[i].1) { return true } }
+    for i in 0..line.tiles.len() { if line.laid[i] != .Skip && line.laid[i] != .No && line.laid[i] != .Trees && t.on_ring(line.tiles[i].0, line.tiles[i].1) { return true } }
     false
 }
 
@@ -322,18 +619,38 @@ fn World.fence(mut w: World, land: Land, town: u64, f: Fence) {
     // After what the gang has already been given.
     let (at, fast) = w.masons_called(land, town)
     for i in 0..line.tiles.len() {
-        if line.laid[i] == .Skip || line.laid[i] == .No { continue }
+        if line.laid[i] == .Skip || line.laid[i] == .No || line.laid[i] == .Trees { continue }
         let (tx, ty) = line.tiles[i]
         let gate = line.laid[i] == .Gate
         let stone = f.stone
-        // What grows there is felled for it.
-        w.clear(land, town, Lot { x0: tx, y0: ty, x1: tx, y1: ty })
+        // Stumps and dead things are taken away for it; living trees are not felled for a wall.
+        if !w.wooded(land, tx, ty) { w.clear(land, town, Lot { x0: tx, y0: ty, x1: tx, y1: ty }) }
         at += mason_price(if gate { .Gate } else { f.what }, stone).secs * 100u64 / fast
         let one = Piece { tx, ty, gate, stone, done: at, asked: now }
         if w.towns[town].piece_at(tx, ty) is .Some(k) {
             one.old = w.towns[town].pieces[k].stands() && !w.towns[town].pieces[k].down
             w.towns[town].pieces[k] = one
         } else { w.towns[town].pieces.push(one) }
+    }
+}
+
+/// Trees on the line of a wall that was bought whole are cleared by the town's own hands, one side at a time, so
+/// that the wall stands clear of them and the town keeps its closed ring.
+fn World.clear_ring(mut w: World, land: Land, town: u64) {
+    let t = w.towns[town]
+    let ring = t.ring()
+    if ring == 0u64 { return }
+    let sides: Vec<(u64, u64, u64, u64)> = [
+        (t.tx - ring, t.ty - ring, t.tx + ring, t.ty - ring),
+        (t.tx - ring, t.ty + ring, t.tx + ring, t.ty + ring),
+        (t.tx - ring, t.ty - ring + 1u64, t.tx - ring, t.ty + ring - 1u64),
+        (t.tx + ring, t.ty - ring + 1u64, t.tx + ring, t.ty + ring - 1u64),
+    ]
+    for (ax, ay, bx, by) in sides {
+        if ay > by || ax > bx { continue }
+        let any = false
+        for y in ay..=by { for x in ax..=bx { if w.wooded(land, x, y) { any = true } } }
+        if any && w.clear_refusal(land, town, ax, ay, bx, by) is .None { w.start_clear(land, town, ax, ay, bx, by) }
     }
 }
 

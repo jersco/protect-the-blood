@@ -90,9 +90,7 @@ fn App.work_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, kind: rule
         let moving = s.moving_of(p)
         let beds = town.idle() == 0u64 && town.places_free(first) > 0u64 && town.keeps_away() == .Some(.NoBeds)
         let torn = chosen_site(s, p)
-        let keys: Vec<Key> = []
-        if moving is .Some(k) { keys.push(Key { key: "move", words: "Move", said: "Move", tap: .Board(.Moving(k)) }) }
-        if p.house is .Some((t, x, y)) && s.known_inside(t, x, y) { keys.push(Key { key: "inside", words: "Look inside", said: "Look inside", tap: .Inside(.Look(t, x, y)) }) }
+        let keys = s.house_keys(p, moving)
         if torn is .Some((tx, ty)) { keys.push(tear_key(tx, ty)) }
         if beds { keys.push(Key { key: "room", words: "Build a house", said: "Build a house", tap: .Board(.Take(.House)), strong: true }) }
         let no = s.world().refusal(s.play.land, s.world().me, .Nod(tx, ty))
@@ -101,19 +99,24 @@ fn App.work_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, kind: rule
     }
 }
 
+/// What is built to have places for a good.
+priv fn place_for(r: rules.Res) -> str { match r { .Wood => "a lumber camp", .Stone | .Gold => "a quarry", .Iron => "a smelter", .Food => "a farm" } }
+
 /// Where one more for a good would come from, or why there is no room for one.
 fn App.more_words(s: App, r: rules.Res) -> str {
     let town = s.town()
     let idle = town.idle()
     let set = if town.has_say(r) { "You chose this. " } else { "" }
-    if town.places_free(r) == 0u64 { "${set}Every place is taken." }
+    if town.places(r) == 0u64 { "No place to work yet. Build ${place_for(r)}." }
+    else if town.places_free(r) == 0u64 { "${set}Every place is taken." }
     else if idle > 0u64 { if idle == 1u64 { "${set}1 villager is free to help." } else { "$set$idle villagers are free to help." } }
     else if town.giver(r) is .Some(other) { "${set}Nobody is free, so + takes one from ${res_name(other)}." }
     else { "${set}Nobody is free to help." }
 }
 
-/// How many are at one resource: one fewer and one more by a press.
-fn App.hand_row(s: App, mut v: ui.View<Msg>, e: vein.Env, r: rules.Res, title: str = "") {
+/// How many are at one resource: one fewer and one more by a press. A `brief` one, in a list whose head says who is free, tells
+/// only what is its own.
+fn App.hand_row(s: App, mut v: ui.View<Msg>, e: vein.Env, r: rules.Res, title: str = "", brief: bool = false) {
     let town = s.town()
     let n = town.working(r)
     let per_hour = town.earns(r)
@@ -121,7 +124,7 @@ fn App.hand_row(s: App, mut v: ui.View<Msg>, e: vein.Env, r: rules.Res, title: s
     stepper(mut v, e, Stepper {
         key: "hands${r.index()}", picture: if title == "" { res_name(r) } else { "villager" }, title: if title == "" { res_title(r) } else { title.clone() }
         aside: if n > 0u64 && title == "" { rate_words(per_hour, s.play.speed()) } else { "" }, aside_bad: per_hour < 0i64
-        detail: if lack != "" { "$lack." } else { s.more_words(r) }, bad: lack != ""
+        detail: if lack != "" { "$lack." } else if brief && town.places_free(r) > 0u64 && !town.has_say(r) { "" } else { s.more_words(r) }, bad: lack != ""
         n, most: n + town.places_free(r), less: .Town(.Work(r, n.to_i64() - 1i64)), more: .Town(.More(r))
         less_said: "One less at ${res_name(r)}", more_said: "One more at ${res_name(r)}", less_off: n == 0u64, more_off: s.nobody_more(r)
     })
@@ -144,25 +147,24 @@ fn App.camp_stock(s: App, mut v: ui.View<Msg>, e: vein.Env, kind: rules.Kind) {
         let tiles = town.reach_tiles(r)
         let far = town.reach_far(r)
         let taken = town.taken(r)
-        let per_hour = taken * rules.HOUR / rules.PART
+        let base = match r { .Wood => rules.WOOD_AN_HOUR, .Stone => rules.STONE_AN_HOUR, _ => rules.GOLD_AN_HOUR }
+        // Where nobody works yet, a crew of six is taken.
+        let rate = if taken > 0u64 { taken } else { 6u64 * base * rules.PART / rules.HOUR }
         let left = if tiles == 0u64 { "Nothing stands within easy reach of your camps. Your people walk farther for every load." }
         else {
-            let base = match r { .Wood => rules.WOOD_AN_HOUR, .Stone => rules.STONE_AN_HOUR, _ => rules.GOLD_AN_HOUR }
-            let crew = 6u64 * base * rules.PART / rules.HOUR
-            let rate = if taken > 0u64 { taken } else { crew }
             let lasts = wait_words(parts / rate / speed)
             let pace = if far <= rules.NEAR { 100u64 } else { std.num.max<u64>(100u64.saturating_sub((far - rules.NEAR) * rules.FARTHER), rules.LEAST) }
-            let walk = if pace >= 100u64 { "at full pace" } else { "each hand brings ${100u64 - pace}% less" }
             let what = match r { .Wood => "trees", .Stone => "rocks", _ => "gold veins" }
-            let away = if far == 1u64 { "1 tile away" } else { "$far tiles away" }
-            "${parts / rules.PART} ${res_name(r)} stands within easy reach, enough for about $lasts with these hands. The $what are $away: $walk."
+            let walk = if pace >= 100u64 { "" } else { " The $what are $far tiles away, so everybody brings ${100u64 - pace}% less." }
+            let hands = if taken > 0u64 { "with these hands" } else { "with six people" }
+            "There is ${parts / rules.PART} ${res_name(r)} within easy reach, enough for about $lasts $hands.$walk"
         }
-        v.row("stock${r.index()}", ui.Box { w: .Fill, align: .Center }) { mut v => vein.text(mut v, e, "words", "${res_title(r)} now: $per_hour an hour. $left", SMALL, .Secondary) }
+        v.row("stock${r.index()}", ui.Box { w: .Fill, align: .Center }) { mut v => vein.text(mut v, e, "words", left, SMALL, .Secondary) }
         // Poor: one key to build by the next wood or rock.
-        let poor = tiles == 0u64 || taken == 0u64 || parts / taken <= 5u64 * rules.HOUR
+        let poor = tiles == 0u64 || parts / rate <= 5u64 * rules.HOUR
         if poor {
             if w.next_beyond(s.play.land, w.me, r) is .Some((nx, ny)) {
-                let words = if kind == .LumberCamp { "Build a new camp by the next wood" } else { "Build a new quarry by the next rock" }
+                let words = if kind == .LumberCamp { "Build a camp by the next wood" } else { if r == .Gold { "Build a quarry by the next gold" } else { "Build a quarry by the next rock" } }
                 key_row(mut v, e, "newcamp${r.index()}", [Key { key: "new", words: words.clone(), said: words, tap: .Board(.TakeAt(kind, nx, ny)), strong: true }])
             }
         }

@@ -85,8 +85,9 @@ fn App.yard_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, tx: u64, t
         // Three in a row at most, all as wide and as high as each other: a barracks trains five kinds.
         let most = if units.len() == 4u64 { 2u64 } else { std.num.min<u64>(units.len(), 3u64) }
         let each = (panel_width(mut v, e) - 2.0 * EDGE - (most - 1u64).to_f32() * GAP) / most.to_f32()
+        let slots = slots_of(town, units)
         for line in 0..(units.len() + most - 1u64) / most {
-            v.row("units$line", ui.Box { w: .Fill, gap: GAP }) { mut v => for k in line * most..std.num.min<u64>(line * most + most, units.len()) { s.unit_key(mut v, e, units[k], each) } }
+            v.row("units$line", ui.Box { w: .Fill, gap: GAP }) { mut v => for k in line * most..std.num.min<u64>(line * most + most, units.len()) { s.unit_key(mut v, e, units[k], each, slots) } }
         }
         if line.len() > 0u64 {
             let waiting_first = town.waited_arm(line[0u64])
@@ -134,9 +135,7 @@ fn App.yard_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, tx: u64, t
         let can_wallout = kind == .Hall && town.moving_wall == 0u64 && town.walling == 0u64 && town.wall > 0u64 && town.wall_out < town.land
         let rides = kind == .Hall && (town.scouts > 0u64 || town.explores)
         if p.house is .Some((t, x, y)) && s.known_inside(t, x, y) || moving is .Some(_) || raises || kind != .Hall || can_land || can_wallout || rides {
-            let keys: Vec<Key> = []
-            if moving is .Some(k) { keys.push(Key { key: "move", words: "Move", said: "Move", tap: .Board(.Moving(k)) }) }
-            if p.house is .Some((t, x, y)) && s.known_inside(t, x, y) { keys.push(Key { key: "inside", words: "Look inside", said: "Look inside", tap: .Inside(.Look(t, x, y)) }) }
+            let keys = s.house_keys(p, moving)
             if kind != .Hall { keys.push(tear_key(tx, ty)) }
             if raises { keys.push(Key { key: "up", words: "Raise the hall", said: "Raise the hall", tap: .Decide(.Upgrade), strong: w.refusal(s.play.land, w.me, .Upgrade) is .None, refused: w.refusal(s.play.land, w.me, .Upgrade) is .Some(_) }) }
             if rides {
@@ -236,9 +235,7 @@ priv fn App.smithy_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked, tx:
         if town.making is .Some(m) { s.making_bar(mut v, e, m) }
         let moving = s.moving_at(tx, ty)
         if p.house is .Some((t, x, y)) && s.known_inside(t, x, y) || moving is .Some(_) {
-            let keys: Vec<Key> = []
-            if moving is .Some(k) { keys.push(Key { key: "move", words: "Move", said: "Move", tap: .Board(.Moving(k)) }) }
-            if p.house is .Some((t, x, y)) && s.known_inside(t, x, y) { keys.push(Key { key: "inside", words: "Look inside", said: "Look inside", tap: .Inside(.Look(t, x, y)) }) }
+            let keys = s.house_keys(p, moving)
             keys.push(tear_key(tx, ty))
             key_row(mut v, e, "end", keys)
         }
@@ -309,8 +306,37 @@ priv fn App.land_lines(s: App, mut v: ui.View<Msg>, e: vein.Env, town: rules.Tow
     }
 }
 
+/// What every house of yours answers to, in the same order on each card: a look inside and a move. What only this one
+/// can do comes after, and last of all taking it down.
+fn App.house_keys(s: App, p: Picked, moving: Option<u64>) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    if p.house is .Some((t, x, y)) && s.known_inside(t, x, y) { keys.push(Key { key: "inside", words: "Look inside", said: "Look inside", tap: .Inside(.Look(t, x, y)) }) }
+    if moving is .Some(k) { keys.push(Key { key: "move", words: "Move", said: "Move", tap: .Board(.Moving(k)) }) }
+    keys
+}
+
+/// What the tiles of one card have room for: every tile is as tall as the others, whatever its price, arms or note, and no
+/// taller than the fullest of them needs.
+struct Slots { prices: u64 = 1, arms: bool = false, keys: bool = false }
+
+/// The line at the foot of a tile: what is missing, for how many there is enough, or how long one takes.
+const NOTE_H: f32 = 22.0
+
+priv fn slots_of(town: rules.Town, units: Vec<rules.Unit>) -> Slots {
+    let s = Slots {}
+    for u in units {
+        let price = town.train_price(u)
+        let goods = 0u64
+        for r in rules.resources() { if price.of(r) > 0u64 { goods += 1u64 } }
+        if goods > 2u64 { s.prices = 2u64 }
+        if u.wants_arms() || town.arms_at_hand(u) || u.sorcerer() { s.arms = true }
+        if !u.built() { s.keys = true }
+    }
+    s
+}
+
 /// One kind of people: its picture and how many you have, what one more costs, and at the foot the keys for five more and for all who wait at the fire.
-priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wide: f32) {
+priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wide: f32, slots: Slots) {
     let town = s.town()
     let price = town.train_price(u)
     let no = s.world().refusal(s.play.land, s.world().me, .Train(u))
@@ -325,24 +351,23 @@ priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wi
     let now_n = town.trainable(s.world().now, u, 1000000u64)
     let idle_n = town.idle()
     let missing = match no {
-        .Some(.NoHands) => "Nobody free by the fire",
-        .Some(.Unarmed(a)) => if a == .Armour { "No armour in the armoury" } else { "No ${arm_one(a)}s in the armoury" },
+        .Some(.NoHands) => "Nobody is free",
+        .Some(.Unarmed(a)) => if a == .Armour { "No armour" } else { "No ${arm_one(a)}s" },
         .Some(.Short(r)) => "Not enough ${res_name(r)}",
-        .Some(.Armed) => "Your army is as large as it can be",
+        .Some(.Armed) => "The army is full",
         .Some(.Circle) => "The circle is full",
         .Some(.Needs(k)) => "Needs a ${kind_low(k)}",
-        _ => "Nobody free by the fire",
+        _ => "Nobody is free",
     }
     // The arms they take from the racks, or still lack, under the price.
     let arms = u.wants_arms() || town.arms_at_hand(u)
     // The price stands two goods to a row, however wide the tile: a price is never cut off, even at four figures.
     let goods: Vec<rules.Res> = []
     for r in rules.resources() { if price.of(r) > 0u64 { goods.push(r) } }
-    let prows = std.num.min<u64>(std.num.max<u64>((goods.len() + 1u64) / 2u64, 1u64), 2u64)
-    // Fixed slots, so every tile of a row is equally tall whatever its price, arms or note.
-    let cost_h = 38.0 + 19.0 + (if u.built() { 19.0 } else { 38.0 })
+    let prows = slots.prices
+    let cost_h = 19.0 * (prows + if slots.arms { 1u64 } else { 0u64 }).to_f32() + NOTE_H
     v.col("column${unit_picture(u)}", ui.Box { w: .Fixed(wide), gap: TIGHT }) { mut v =>
-        v.stack("both", ui.Box { w: .Fill, h: .Fixed(TOUCH + 22.0 + cost_h + GAP + if foot { TOUCH + GAP } else { 0.0 }) }) { mut v =>
+        v.stack("both", ui.Box { w: .Fill, h: .Fixed(TOUCH + 22.0 + cost_h + GAP + if slots.keys { TOUCH + GAP } else { 0.0 }) }) { mut v =>
             // Click one, Shift five, Ctrl or Cmd all who wait at the fire; the foot keys do five and all on a phone.
             let mods = e.keys.mods
             let tap: Msg = if mods.ctrl || mods.cmd { .Order(.Levy(u, 0u64)) } else if mods.shift { .Order(.Levy(u, 5u64)) } else { .Order(.Train(u)) }
@@ -354,20 +379,17 @@ priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wi
                         figure(mut v, e, "have", "$have", .Headline, .Primary)
                     }
                     v.row("called", ui.Box { w: .Fill, h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "name", unit_name(u), WORDS, .Primary, 0.75) }
-                    v.row("cost", ui.Box { w: .Fill, h: .Fixed(cost_h - (if u.built() { 0.0 } else { 38.0 })), align: .Center, justify: .Center }) { mut v =>
+                    v.row("cost", ui.Box { w: .Fill, h: .Fixed(cost_h - NOTE_H), align: .Start, justify: .Center }) { mut v =>
                         v.col("takes", ui.Box { w: .Hug, align: .Center, gap: 1.0 }) { mut v =>
-                            for half in 0..2u64 {
-                                if half < prows {
+                            for half in 0..prows {
+                                if half * 2u64 < goods.len() {
                                     v.row("prow$half", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: GAP }) { mut v =>
                                         for gi in (half * 2u64)..std.num.min<u64>((half + 1u64) * 2u64, goods.len()) {
                                             let r = goods[gi]
                                             good_figure(mut v, e, r, "${price.of(r)}", if town.has(r, s.world().now) < price.of(r) { .Red } else { .Secondary }, 14.0)
                                         }
                                     }
-                                } else { v.row("prow$half", ui.Box { w: .Hug, h: .Fixed(18.0) }) { mut v => () } }
-                            }
-                            if u.built() {
-                                v.row("wait", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "words", wait.clone(), SMALL, .Tertiary) }
+                                }
                             }
                             if arms {
                                 v.row("arms", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, gap: TIGHT }) { mut v =>
@@ -378,15 +400,13 @@ priv fn App.unit_key(s: App, mut v: ui.View<Msg>, e: vein.Env, u: rules.Unit, wi
                                         }
                                     }
                                 }
-                            } else { v.row("arms", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center }) { mut v => if foot && does != "" { vein.span(mut v, e, "words", does.clone(), SMALL, .Tint, 0.75) } } }
+                            } else if slots.arms { v.row("arms", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center }) { mut v => if foot && does != "" { vein.span(mut v, e, "words", does.clone(), SMALL, .Tint, 0.75) } } }
                         }
                     }
-                    if !u.built() {
-                        v.row("now", ui.Box { w: .Fill, h: .Fixed(38.0), align: .Center, justify: .Center }) { mut v =>
-                            if now_n == 0u64 { vein.text(mut v, e, "words", missing.clone(), SMALL, .Red) }
-                            else if idle_n == 1u64 { vein.span(mut v, e, "words", "1 waits at the fire", SMALL, .Tint) }
-                            else if idle_n > 1u64 { vein.span(mut v, e, "words", "$idle_n wait at the fire", SMALL, .Tint) }
-                        }
+                    v.row("now", ui.Box { w: .Fill, h: .Fixed(NOTE_H), align: .Center, justify: .Center }) { mut v =>
+                        if u.built() { vein.span(mut v, e, "words", wait.clone(), SMALL, .Tertiary) }
+                        else if now_n == 0u64 { vein.span(mut v, e, "words", missing.clone(), SMALL, .Red, 0.75) }
+                        else if idle_n > 0u64 { vein.span(mut v, e, "words", "Enough for $now_n", SMALL, .Tint) }
                     }
                 }
             }

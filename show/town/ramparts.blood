@@ -40,8 +40,13 @@ priv fn arm_len(on: Vec<(u64, u64)>, grid: Vec<i64>, wide: u64, minx: u64, miny:
     steps
 }
 
-/// The picture number of a shape of `wall_shapes`, in stone if that is asked: an elbow is 10 in wood, 11 in stone.
-pub fn wall_number(base: u64, stone: bool) -> u64 { if stone { if base == 10u64 { 11u64 } else { base + 5u64 } } else { base } }
+/// The picture number of a shape of `wall_shapes`, in stone if that is asked: an elbow is 10 in wood, 11 in stone,
+/// and a great gate 12 and 13 in wood, 14 and 15 in stone.
+pub fn wall_number(base: u64, stone: bool) -> u64 {
+    if base >= 12u64 { if stone { base + 2u64 } else { base } }
+    else if stone { if base == 10u64 { 11u64 } else { base + 5u64 } }
+    else { base }
+}
 
 /// The shape of every tile of a town's walls together, by which neighbours the wall goes on to from each: 0 and 1 for
 /// the straights, 2 for a corner tower, 3 and 4 for the gates, 10 for a plain elbow as high as the wall. A tower
@@ -135,7 +140,10 @@ pub fn wall_shapes(on: Vec<(u64, u64)>, gates: Vec<(u64, u64)>, towers: Vec<(u64
             let along_y = (if m & 4u64 > 0u64 { 1u64 } else { 0u64 }) + (if m & 8u64 > 0u64 { 1u64 } else { 0u64 })
             // A gate that stands alone looks away from the hall.
             let across = realm.rules.apart(on[i].0, hall.0) > realm.rules.apart(on[i].1, hall.1)
-            out.push(if along_y > along_x || along_y == along_x && across { 4u64 } else { 3u64 })
+            // Straight for a tile on each side it is the great gatehouse, three tiles wide; else the old gate.
+            if along_x == 2u64 && along_y == 0u64 { out.push(12u64) }
+            else if along_y == 2u64 && along_x == 0u64 { out.push(13u64) }
+            else { out.push(if along_y > along_x || along_y == along_x && across { 4u64 } else { 3u64 }) }
         } else if is_tower[i] { out.push(2u64) }
         else if m == 3u64 { out.push(0u64) }
         else if m == 12u64 { out.push(1u64) }
@@ -282,8 +290,28 @@ fn corners_filled(mut all: Vec<Standing>, l: realm.rules.Land, t: realm.rules.To
 /// How large the first stakes of a wall are that is not up yet.
 const BEGUN_WALL: f32 = 0.58
 
+/// The doors and portcullis of a great gate, hung at the arch: shut they meet in the middle and the grid is down,
+/// open the leaves swing in to the town and the grid rises into its groove. Turn is a share of a whole turn about
+/// the hinge foot.
+fn gate_doors(mut all: Vec<Standing>, t: realm.rules.Town, i: u64, cx: u64, cy: u64, horiz: bool, stone: bool, shut: bool, tint: ui.Color, f: Frame) {
+    let inward: (i64, i64) = if horiz { (0i64, if cy > t.ty { 0i64 - 1i64 } else { 1i64 }) } else { (if cx > t.tx { 0i64 - 1i64 } else { 1i64 }, 0i64) }
+    let swing: f32 = if horiz { if inward.1 > 0i64 { -0.278 } else { 0.278 } } else { if inward.0 > 0i64 { 0.278 } else { -0.278 } }
+    let (base_a, base_b): (f32, f32) = if horiz { (0.0, 0.5) } else { (0.75, 0.25) }
+    for (off, base) in [(0f32 - 0.78, base_a), (0.78, base_b)] {
+        let (hx, hy) = if horiz { (cx.to_f32() + off, cy.to_f32() + inward.1.to_f32() * 0.30) } else { (cx.to_f32() + inward.0.to_f32() * 0.30, cy.to_f32() + off) }
+        let (x, y) = f.place(hx, hy)
+        let turn = if shut { base } else { base + swing }
+        put(mut all, .Wall(i), life.Sprite { cut: gate_leaf_cut(), x, y, turn, tint })
+    }
+    if stone {
+        let (px, py) = if horiz { (cx.to_f32(), cy.to_f32() - inward.1.to_f32() * 0.38) } else { (cx.to_f32() - inward.0.to_f32() * 0.38, cy.to_f32()) }
+        let (x, y) = f.place(px, py)
+        put(mut all, .Wall(i), life.Sprite { cut: portcullis_cut(), x, y, lift: if shut { 0.0 } else { 30.0 }, tint })
+    }
+}
+
 /// What a town has drawn, as it stands; what is still to be set is seen through.
-fn drawn_walls(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: realm.rules.Land, t: realm.rules.Town, i: u64, stairs: Vec<realm.rules.Stair>, seen: Vec<u8>, f: Frame) {
+fn drawn_walls(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: realm.rules.Land, t: realm.rules.Town, i: u64, stairs: Vec<realm.rules.Stair>, seen: Vec<u8>, f: Frame, shut: bool) {
     if t.pieces.len() == 0u64 { return }
     let tiles0 = wall_tiles(t)
     let keep0 = dry_enough(l, tiles0.clone())
@@ -294,8 +322,18 @@ fn drawn_walls(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: realm.r
     let towers: Vec<(u64, u64)> = [(b.tx, b.ty) for b in t.buildings if b.kind == .Tower]
     let shapes = wall_shapes(on.clone(), gates, towers, (t.tx, t.ty))
     corners_filled(mut all, l, t.clone(), i, on, seen.clone(), f)
+    // The tiles a great gatehouse stands over are its sides: they are not drawn again.
+    let covered: Vec<(u64, u64)> = []
+    for p in t.pieces {
+        if !p.gate || p.down { continue }
+        let horiz = at_of(on, p.tx + 1u64, p.ty) is .Some(_) && at_of(on, p.tx.saturating_sub(1u64), p.ty) is .Some(_)
+        let vert = at_of(on, p.tx, p.ty + 1u64) is .Some(_) && at_of(on, p.tx, p.ty.saturating_sub(1u64)) is .Some(_)
+        if horiz && !vert { covered.push((p.tx + 1u64, p.ty)); covered.push((p.tx.saturating_sub(1u64), p.ty)) }
+        if vert && !horiz { covered.push((p.tx, p.ty + 1u64)); covered.push((p.tx, p.ty.saturating_sub(1u64))) }
+    }
     for p in t.pieces {
         if p.down || seen[p.ty * l.size + p.tx] == 0u8 { continue }
+        if realm.rules.among(covered, (p.tx, p.ty)) { continue }
         match at_of(tiles0, p.tx, p.ty) {
             .Some(k) => { if !keep0[k] { continue } }
             .None => {}
@@ -313,6 +351,7 @@ fn drawn_walls(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: realm.r
         let (cut, turn) = piece_of_wall(t, stairs, n, p.tx, p.ty)
         put(mut all, .Wall(i), life.Sprite { cut, x, y, turn, tint, size })
         if p.stands() && wall_own_cut(n) is .Some(own) { put(mut all, .Wall(i), life.Sprite { cut: own, x, y, ahead: onto(wall_cut(n)), tint: ui.Color { a: tint.a, ..colour(i) } }) }
+        if n >= 12u64 && n <= 15u64 { gate_doors(mut all, t.clone(), i, p.tx, p.ty, n == 12u64 || n == 14u64, p.stone && !p.old, shut, tint, f) }
     }
 }
 

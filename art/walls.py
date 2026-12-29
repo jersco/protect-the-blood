@@ -11,8 +11,9 @@ from mesh import Model, rng, v
 
 PI = np.pi
 # How the pieces are numbered, as the game chooses them. The elbow stands after the others in the game, whatever
-# its place here: wood 10, stone 11, so that the stones above keep their numbers.
-KINDS = ['straight_x', 'straight_z', 'corner', 'gate_x', 'gate_z', 'elbow']
+# its place here: wood 10, stone 11, so that the stones above keep their numbers. The great gates follow: wood 12
+# and 13, stone 14 and 15, three tiles wide with a tower at each side.
+KINDS = ['straight_x', 'straight_z', 'corner', 'gate_x', 'gate_z', 'elbow', 'gatehouse_x', 'gatehouse_z']
 
 # The height of the walk a soldier stands on, in tiles: 36 points of the map's for stone, 15 behind a palisade, and
 # 29.394 points to a tile. `parapet.blood` has the same numbers.
@@ -370,6 +371,120 @@ def _gate(age, seed):
     return m
 
 
+def _gate_arch(m, s):
+    """A shallow pointed arch ring on one face of the gate passage, springing at 0.95 tiles to a crown at 1.30."""
+    z = s * 0.48
+    pts = []
+    for i in range(9):
+        a = PI - i * PI / 8
+        pts.append(v(0.78 * np.cos(a), 0.95 + 0.35 * np.sin(a), z))
+    for a, b in zip(pts, pts[1:]):
+        m.beam('ashlar', a, b, 0.10, 0.07, up=(0, 0, s))
+
+
+def gatehouse(age, seed=31):
+    """The great gate along x, the way through along z: two towers three tiles apart in all, an arch 1.56 tiles
+    wide with 1.30 tiles (38 points) clear under its crown, and a battlemented walk over it between the towers.
+    In wood, log towers with a roofed plank bridge over the passage. The doors and portcullis are separate
+    shapes (`gate_leaf`, `portcullis`), hung by the game."""
+    m = Model()
+    if age == 1:
+        for s in (-1, 1):
+            _wood_tower(m, (s * 1.14, 0, 0), 0.84, 1.62, seed + s)
+        # the roofed bridge: a plank floor at 1.42 tiles on posts at the passage sides, rails, and a thatch roof
+        for sx in (-1, 1):
+            for sz in (-1, 1):
+                m.beam('logs', v(sx * 0.68, 0, sz * 0.36), v(sx * 0.68, 1.42, sz * 0.36), 0.09)
+        m.box('planks', v(0, 1.42, 0), (1.72, 0.05, 0.88), offset=(0.3, 0.1))
+        for s in (-1, 1):
+            m.box('timber_dark', v(0, 1.36, s * 0.40), (1.72, 0.07, 0.06))
+            m.box('planks', v(0, 1.66, s * 0.42), (1.72, 0.34, 0.035), turn=True)
+            for u in (-0.72, -0.24, 0.24, 0.72):
+                m.beam('timber_dark', v(u, 1.42, s * 0.40), v(u, 1.84, s * 0.40), 0.05)
+        P.gable_roof(m, 0, 0, 2.62, 1.0, 1.88, 0.44, 'thatch', 'x', 0.08, 0.06, seed, gable='planks', thatch=True)
+        return m
+    tw, tx, deep, top = 0.80, 1.18, 0.92, 2.08
+    for s in (-1, 1):
+        cx = s * tx
+        _waist(m, 'fieldstone_dark', 0.0, 0.24, (cx - 0.44, cx + 0.44, -0.47, 0.47),
+               (cx - tw / 2, cx + tw / 2, -deep / 2, deep / 2), skip=('-y',))
+        m.box('fieldstone', v(cx, (0.22 + top) / 2, 0), (tw, top - 0.22, deep), skip=('-y',), offset=(s * 0.4, 0.2))
+        P.quoins(m, cx, 0, tw, deep, 0.26, top - 0.03, 'ashlar', seed + s)
+        for y in (0.90, 1.52):
+            m.box('rock_pale', v(cx, y, 0), (tw + 0.05, 0.045, deep + 0.05))
+        # corbels, a projecting gallery with merlons, and a slate hip roof over it
+        for f in P.faces(cx, 0, tw, deep):
+            for u in (-0.27, 0.0, 0.27):
+                m.box('ashlar', f.p(u, top - 0.05, 0.035), (0.075, 0.10, 0.075), yaw=f.yaw, jitter=0.004, seed=int(u * 53) + 90)
+        g = tw + 0.10
+        m.box('rock_pale', v(cx, top + 0.02, 0), (g + 0.02, 0.045, deep + 0.10))
+        m.box('ashlar', v(cx, top + 0.135, 0), (g, 0.18, deep + 0.10), skip=('-y',), offset=(0.4, 0.1))
+        for f in P.faces(cx, 0, g, deep + 0.10):
+            us = (-0.27, 0.0, 0.27) if f.wide > 0.6 else (-0.18, 0.18)
+            for u in us:
+                m.box('ashlar', f.p(u, top + 0.225 + 0.07, -0.06), (0.16, 0.14, 0.11), yaw=f.yaw, jitter=0.004, seed=int(u * 71) + 91)
+                m.box('rock_pale', f.p(u, top + 0.225 + 0.14 + 0.011, -0.06), (0.178, 0.022, 0.13), yaw=f.yaw)
+        P.hip_roof(m, cx, 0, tw, deep, top + 0.30, 0.60, 'slate', 0.05, seed + s + 3, ridge='lead', finial='iron')
+        front = P.Face('+z', cx, 0, tw, deep)
+        G.lancet(m, front, 0.0, 1.05, 0.085, 0.24, 'rock_pale')
+        m.box('void', front.p(0, 0.48, 0.008), (0.035, 0.15, 0.012), yaw=front.yaw)
+        P.banner(m, front, 0.0, 1.95, 0.18, 0.5)
+        if s > 0:
+            G.lancet(m, P.Face('+x', cx, 0, tw, deep), 0.0, 1.1, 0.075, 0.22, 'rock_pale')
+    # the bridge over the arch: its walk at 1.77 tiles (52 points), battlements on both faces
+    bw, walk, y0 = 2 * tx, 1.77, 1.30
+    m.box('fieldstone', v(0, (y0 + walk) / 2, 0), (bw, walk - y0, deep), skip=('-y',), offset=(0.5, 0.25))
+    m.box('rock_pale', v(0, walk - 0.04, 0), (bw + 0.04, 0.036, deep + 0.10), skip=('-y',))
+    m.box('cobble', v(0, walk - 0.018, 0), (bw - 0.7, 0.012, 0.64), skip=('-y',))
+    for i, x in enumerate((-0.42, 0.42)):
+        for j, z in enumerate((-0.16, 0.16)):
+            m.box('rock_pale' if (i + j) % 2 else 'rock', v(x, walk - 0.008, z), (0.8, 0.016, 0.296),
+                  jitter=0.002, seed=seed * 31 + i * 2 + j, skip=('-y',))
+    sill = walk + 0.10
+    for s in (-1, 1):
+        z = s * 0.385
+        m.box('ashlar', v(0, (walk - 0.03 + sill) / 2, z), (bw - 0.6, sill - walk + 0.03, 0.13), skip=('-y',), offset=(0.2, 0.2))
+        m.box('rock_pale', v(0, sill + 0.013, z), (bw - 0.58, 0.026, 0.15))
+        for u in (-0.62, -0.21, 0.21, 0.62):
+            m.box('ashlar', v(u, sill + 0.026 + 0.07, z), (0.14, 0.14, 0.13), jitter=0.004, seed=seed * 9 + int(u * 100), skip=('-y',))
+            m.box('rock_pale', v(u, sill + 0.026 + 0.14 + 0.011, z), (0.156, 0.022, 0.15))
+    # arch rings on both faces, and the dark groove the portcullis rises into
+    for s in (-1, 1):
+        _gate_arch(m, s)
+        m.box('void', v(0, 1.16, s * (deep / 2 + 0.004)), (1.52, 0.30, 0.02))
+    return m
+
+
+def gate_leaf():
+    """One leaf of the great doors: five planks with beams and iron bands, hinged at its left edge (x=0) and
+    0.78 tiles wide, so that two hung a tile apart meet in the middle of the arch."""
+    m = Model()
+    for i in range(5):
+        m.box('planks', v(0.078 + i * 0.156, 0.59, 0), (0.148, 1.18, 0.05), turn=True, offset=(i * 0.13, 0.05))
+    for y in (0.22, 0.59, 0.96):
+        m.box('timber_dark', v(0.39, y, 0.038), (0.78, 0.09, 0.035))
+    for y in (0.30, 0.88):
+        m.box('iron', v(0.39, y, 0.058), (0.78, 0.04, 0.014))
+    for y in (0.30, 0.59, 0.88):
+        for x in (0.12, 0.39, 0.66):
+            m.box('iron', v(x, y, 0.062), (0.035, 0.035, 0.016))
+    m.box('iron', v(0.70, 0.59, 0.07), (0.05, 0.16, 0.03))
+    return m
+
+
+def portcullis():
+    """The iron-toothed grid that drops in the arch: 1.5 tiles wide, hung from its top beam, foot at its teeth."""
+    m = Model()
+    for i in range(9):
+        x = -0.72 + i * 0.18
+        m.box('iron', v(x, 0.72, 0), (0.045, 1.32, 0.045))
+        m.box('iron', v(x, 0.03, 0), (0.05, 0.10, 0.05))
+    for y in (0.30, 0.68, 1.06):
+        m.box('iron', v(0, y, 0.02), (1.5, 0.055, 0.04))
+    m.box('timber_dark', v(0, 1.40, 0), (1.58, 0.09, 0.07))
+    return m
+
+
 def piece(age, n):
     """Piece `n` of `KINDS`."""
     kind = KINDS[n]
@@ -383,4 +498,8 @@ def piece(age, n):
         return gate(age)
     if kind == 'gate_z':
         return _turned(gate(age, 17))
+    if kind == 'gatehouse_x':
+        return gatehouse(age)
+    if kind == 'gatehouse_z':
+        return _turned(gatehouse(age, 41))
     return elbow(age)

@@ -147,11 +147,14 @@ def buildings(solid=False):
         add('rubble.%d' % cells, lambda cells=cells: sites.rubble(cells), cells, 0.3, baked=True)
     for age in (1, 2):
         for n, kind in enumerate(walls.KINDS):
-            # The elbow is 10 in wood and 11 in stone, after the stones: the others keep their numbers.
-            number = (age - 1) * 5 + n if n < 5 else 10 + age - 1
+            # The elbow is 10 in wood and 11 in stone, after the stones: the others keep their numbers. The
+            # great gates are 12 and 13 in wood, 14 and 15 in stone.
+            number = (age - 1) * 5 + n if n < 5 else 10 + age - 1 if n == 5 else 12 + (age - 1) + (n - 6) * 2
             out.append(Thing('wall.%d' % number, lambda age=age, n=n: walls.piece(age, n),
-                             _reach(1, 3.35 if 2 <= n < 5 else 1.65), own=2 <= n < 5))
+                             _reach(1, 3.35 if 2 <= n < 5 or n >= 6 else 1.65), own=2 <= n < 5 or n >= 6))
     if solid:
+        out.append(Thing('gateleaf', lambda: walls.gate_leaf(), _reach(1, 1.4)))
+        out.append(Thing('portcullis', lambda: walls.portcullis(), _reach(2, 1.6)))
         for n in range(len(spans.KINDS)):
             out.append(Thing('span.%d' % n, lambda n=n: spans.piece(n), _reach(1, 1.0)))
         for n in range(len(stairs.KINDS)):

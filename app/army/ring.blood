@@ -1,0 +1,116 @@
+/// Choosing by holding still: a ring grows from the finger over the ground, every company it reaches lights up with a
+/// tick, and letting go chooses them all. How the hand's ways are told apart, here where the ring is begun:
+///
+/// - Finger, tap: on a company of yours it joins those chosen, or leaves them if it was among them; on open ground, a
+///   foe or a wall it sends those chosen there. Tap again quickly: all of its kind in view. A third time: all in view.
+/// - Finger, hold still: on a soldier, or on open ground with nobody chosen, the ring grows and let go chooses all it
+///   reached. Hold and pull: open ground with nobody chosen draws a frame; open ground with some chosen says which way
+///   they face. Pull at once: from a chosen soldier the reins; from open ground the land moves.
+/// - Mouse, click: on a company of yours it alone is chosen, with Shift it joins those chosen or leaves them; on open
+///   ground, a foe or a wall it sends those chosen there, click twice/thrice for its kind/all in view, or Shift+drag
+///   and plain drag (by setting) draw a frame, and a right click sends those chosen there.
+namespace realm
+
+/// Seconds a ring takes, once the hold has begun, to grow to its widest: about half the screen across.
+priv const RING_GROW: f32 = 1.1
+/// How far the finger may wander, in points of the screen, while it still counts as holding still.
+const RING_STILL: f32 = 26.0
+/// Dots the ring is drawn with.
+priv const RING_DOTS: u64 = 56u64
+/// Slots of the kept numbers: mode (0 none, 1 ring, 2 given up), the centre on the map, where the finger came down on
+/// the screen, when it began, how many companies have ticked, and whether it began on a soldier.
+priv const RING_KEPT: u64 = 10u64
+
+/// The ring's kept numbers, as `ring_begin` left them.
+fn ring_kept(mut v: ui.View<Msg>) -> Vec<f32> { v.kept("ring", RING_KEPT) }
+
+/// Begins the ring where a held finger came down, `ev` being that hold's first event.
+fn App.ring_begin(s: App, mut v: ui.View<Msg>, camera: ui.Zoom, ev: ui.PanEvent) {
+    let (x, y) = life.point(camera, ev.rect, ev.x - ev.dx, ev.y - ev.dy)
+    let soldier = if s.group_hit(s.at(s.under_at(x, y, camera.turn.x, camera.scale.x)), true) is .Some(_) { 1.0f32 } else { 0.0f32 }
+    let now = (v.now() % 3600.0).to_f32()
+    let kept: Vec<f32> = [1.0, x, y, ev.x - ev.dx, ev.y - ev.dy, now, 0.0, 0.0, soldier, 0.0]
+    v.keep("ring", kept)
+    v.feel(.Tick)
+    v.keep_drawing()
+}
+
+/// How far the finger in `ev` is, in points of the screen, from where the ring began.
+fn ring_off(kept: Vec<f32>, ev: ui.PanEvent) -> f32 {
+    let dx = ev.x - kept[3u64]
+    let dy = ev.y - kept[4u64]
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+/// The ring's radius now, in points of the map: quickly wider, to about half the screen across.
+priv fn ring_radius(kept: Vec<f32>, now: f32, camera: ui.Zoom, wide: f32) -> f32 {
+    let age = if now >= kept[5u64] { now - kept[5u64] } else { now + 3600.0 - kept[5u64] }
+    let t = std.num.clamp<f32>(age / RING_GROW, 0.0, 1.0)
+    let eased = 1.0 - (1.0 - t) * (1.0 - t)
+    0.52 * wide * eased / std.num.max<f32>(camera.scale.x, 0.01)
+}
+
+/// The companies of yours a ring centred at (`x`, `y`) with radius `r`, in the map's points, has reached: each with
+/// the place of its nearest soldier.
+fn App.ring_reached(s: App, x: f32, y: f32, r: f32) -> Vec<(u64, f32, f32)> {
+    let found: Vec<(u64, f32, f32, f32)> = []
+    let me = s.world().me
+    for m in s.files_now(s.beat).men {
+        if m.town != me || m.bx == 0.0 && m.by == 0.0 { continue }
+        let dx = m.x - x
+        let dy = m.y - y
+        let d2 = dx * dx + dy * dy
+        if d2 > r * r { continue }
+        let at = (for k in 0..found.len() { if found[k].0 == m.group { break k } } else { found.len() })
+        if at < found.len() { if d2 < found[at].1 { found[at] = (m.group, d2, m.x, m.y) } }
+        else { found.push((m.group, d2, m.x, m.y)) }
+    }
+    let out: Vec<(u64, f32, f32)> = []
+    for (id, _, nx, ny) in found { out.push((id, nx, ny)) }
+    out
+}
+
+/// Sends the ring let go: every company it reached is chosen (`.Ringed` says how), and clears it.
+fn App.ring_send(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
+    let kept = ring_kept(mut v)
+    let (x, y) = (kept[1u64], kept[2u64])
+    let r = ring_radius(kept, (v.now() % 3600.0).to_f32(), camera, v.width())
+    kept[0u64] = 0.0
+    v.keep("ring", move kept)
+    v.answer(.Troops(.Ringed(x, y, r)))
+}
+
+/// Clears the ring without choosing anything.
+fn ring_clear(mut v: ui.View<Msg>) {
+    let kept = ring_kept(mut v)
+    kept[0u64] = 0.0
+    v.keep("ring", move kept)
+}
+
+/// The growing ring, and a light on every company it has reached, ticking as each one lights. In the box that
+/// `camera` moves.
+fn App.ring_marks(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
+    let kept = ring_kept(mut v)
+    if kept[0u64] != 1.0 { return }
+    let (cx, cy) = (kept[1u64], kept[2u64])
+    let r = ring_radius(kept, (v.now() % 3600.0).to_f32(), camera, v.width())
+    let reached = s.ring_reached(cx, cy, r)
+    if reached.len().to_f32() > kept[6u64] {
+        if kept[6u64] > 0.0 { v.feel(.Tick) }
+        kept[6u64] = reached.len().to_f32()
+    }
+    v.keep("ring", move kept)
+    v.keep_drawing()
+    let side = std.num.clamp<f32>(11.0 * camera.scale.x, 7.0, 15.0)
+    let light = OWN_MARK
+    v.stack("ring", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        for k in 0..RING_DOTS {
+            let a = k.to_f32() * 6.2831853 / RING_DOTS.to_f32()
+            s.ground_dot(mut v, camera, "r$k", (cx + std.f32.cos(a) * r, cy + std.f32.sin(a) * r), side, light)
+        }
+        s.ground_dot(mut v, camera, "mid", (cx, cy), side * 1.4, light)
+        for i in 0..reached.len() {
+            s.ground_dot(mut v, camera, "c$i", (reached[i].1, reached[i].2), std.num.clamp<f32>(27.0 * camera.scale.x, 17.0, 34.0), ui.Color { a: 0.9, ..OWN_MARK })
+        }
+    }
+}

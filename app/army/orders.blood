@@ -24,6 +24,13 @@ pub enum TroopsMsg {
     Hold(Option<u64>)
     /// They are sent to a point of the map, turned so far, to stand looking along this one of the ways of `rules.step_of`.
     Face(f32, f32, f32, u64)
+    /// A held ring over the map, centred there with this radius in the map's points, let go: every company it reached is chosen.
+    Ringed(f32, f32, f32)
+    /// The shield key (all soldiers), with what is in view: each press steps on from all, to those in view, to those standing
+    /// idle, and then lets go.
+    Army(life.MeshView)
+    /// The chosen strip's further keys are unfolded, or folded away.
+    More
     /// Of those chosen only one kind is told where to go, or all of them.
     Only(Option<rules.Unit>)
     /// Where all of them are, to stand there; home; and let be.
@@ -105,6 +112,21 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
         .Face(x, y, turn, face) => {
             if s.goal_at(s.at(s.under(x, y, turn))) is .Some(goal) { s.head(goal, face) }
         }
+        .Ringed(x, y, r) => {
+            // Those the ring reached join those chosen, as a frame with `more` would; nobody reached leaves them as they are.
+            let reached: Vec<u64> = []
+            for (id, _, _) in s.ring_reached(x, y, r) { if !reached.contains(id) { reached.push(id) } }
+            if reached.len() > 0u64 {
+                for id in reached { if !s.hand.chosen.contains(id) { s.hand.chosen.push(id) } }
+                s.hand.only = .None
+                s.hand.few = .None
+                s.hand.picked = .None
+                s.hand.refusal = ""
+                s.builds.stamped = []
+            }
+        }
+        .Army(view) => s.army_step(view)
+        .More => { s.hand.more = !s.hand.more }
         .Only(kind) => { s.hand.only = kind; s.hand.few = .None; s.hand.refusal = "" }
         .Half => { s.halve(false); s.hand.refusal = "" }
         .One => { s.halve(true); s.hand.refusal = "" }
@@ -126,6 +148,40 @@ fn App.on_troops(mut s: App, msg: TroopsMsg) {
         }
         .LetGo => { s.hand.chosen.clear(); s.hand.few = .None; s.hand.only = .None; s.hand.refusal = ""; s.hand.foe = .None }
     }
+}
+
+/// Whether two lists of company numbers hold the same companies, in any order.
+priv fn same_set(a: Vec<u64>, b: Vec<u64>) -> bool {
+    a.len() == b.len() && (for id in a { if !b.contains(id) { break false } } else { true })
+}
+
+/// The shield key stepped on: from all soldiers, to those in view, to those standing idle, and then let go.
+fn App.army_step(mut s: App, view: life.MeshView) {
+    let me = s.play.room.world.me
+    let all: Vec<u64> = [g.id for g in s.play.room.world.towns[me].groups if g.troops.total() > 0u64]
+    if all.len() == 0u64 { return }
+    let seen = s.companies_in(view)
+    let inview: Vec<u64> = [id for id in all if seen.contains(id)]
+    let idle: Vec<u64> = [g.id for g in s.play.room.world.towns[me].groups if g.troops.total() > 0u64 && g.next == 0u64 && g.battle == 0u64]
+    let steps: Vec<Vec<u64>> = [all.clone()]
+    if !same_set(inview, all) { steps.push(inview.clone()) }
+    if !same_set(idle, all) && !same_set(idle, inview) { steps.push(idle) }
+    steps.push([])
+    let found: Option<u64> = for i in 0..steps.len() { if same_set(s.hand.chosen, steps[i]) { break .Some(i) } } else { .None }
+    let next = match found { .Some(i) => (i + 1u64) % steps.len(), .None => 0u64 }
+    s.hand.chosen = steps[next].clone()
+    s.hand.only = .None
+    s.hand.few = .None
+    s.hand.picked = .None
+    s.hand.store = .None
+    s.hand.refusal = ""
+    s.builds.stamped = []
+}
+
+/// Whether those chosen are every soldier there is, for the eye to step through them at the shield key.
+fn App.army_all(s: App) -> bool {
+    let all: Vec<u64> = [g.id for g in s.play.room.world.towns[s.play.room.world.me].groups if g.troops.total() > 0u64]
+    same_set(s.hand.chosen, all)
 }
 
 /// Sends everybody chosen, or those of one kind among them, who then are the ones chosen. Several go as one body, each to a
@@ -156,6 +212,7 @@ fn App.head(mut s: App, goal: rules.Goal, face: u64 = 0) {
     }
     s.hand.refusal = no
     if told.len() == 0u64 { return }
+    s.hand.sent_n += 1u64
     s.hand.chosen = told
     s.hand.only = .None
     s.pulse_target(goal)

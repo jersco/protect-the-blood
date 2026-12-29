@@ -1,0 +1,178 @@
+/// Engines on the map go in single file: spaced a ram's length apart, rolling at their own pace, wheeled
+/// round corners by the ground they cover — setting out, halting, turning back and arriving, and out of a
+/// siege into the way home.
+namespace realm.show.march_tests
+
+priv fn engine_group(mut w: realm.rules.World, town: u64, tx: u64, ty: u64) -> u64 {
+    w.groups_made += 1u64
+    let id = w.groups_made
+    w.towns[town].groups.push(realm.rules.Group { id, troops: realm.rules.Troops { spearmen: 12u64, rams: 8u64 }, tx, ty, goal: .Home })
+    id
+}
+
+priv fn ground_pts(a: (f32, f32), b: (f32, f32)) -> f32 { std.f32.sqrt((b.0 - a.0) * (b.0 - a.0) + 4.0 * (b.1 - a.1) * (b.1 - a.1)) }
+
+priv fn walk_len(walk: life.Walk, bends: Vec<life.Bend>) -> f32 {
+    let total = 0.0f32
+    let (px, py) = (walk.sprite.x, walk.sprite.y)
+    for bi in 0..walk.bends {
+        let at = walk.bend.to_u64() + bi.to_u64()
+        if at >= bends.len() { break }
+        let b = bends[at]
+        total += ground_pts((px, py), (b.x, b.y))
+        px = b.x; py = b.y
+    }
+    total + ground_pts((px, py), (walk.to_x, walk.to_y))
+}
+
+/// Where each engine of the company is at `clock`, and the least distance between their centres (in tiles).
+priv fn measure(m: realm.show.Map, clock: f64, town: u64, group: u64) -> (Vec<(u64, f32, f32, f32, f32)>, f32) {
+    let least = 999.0f32
+    let now_pts: Vec<(u64, f32, f32, f32, f32)> = []
+    for man in m.files.men.clone() {
+        if !man.unit.engine() || man.town != town || man.group != group { continue }
+        let .Some(k) = man.walk else { continue }
+        if k >= m.world.walks.len() { continue }
+        let walk = m.world.walks[k]
+        let at = life.walker(walk, m.world, 0.0, clock)
+        let pace = walk_len(walk, m.world.bends) / std.num.max<f32>(walk.secs, 0.01)
+        now_pts.push((man.who, at.x, at.y, at.cut.x.to_f32() / 65535.0, pace))
+        for (who2, x2, y2, _, _) in now_pts.clone() {
+            if who2 == man.who { continue }
+            let d = ground_pts((at.x, at.y), (x2, y2)) / 33.94
+            if d < least { least = d }
+        }
+    }
+    (now_pts, least)
+}
+
+/// Speed and turning over the last second of samples, against each engine's own rolling pace.
+/// Ground covered is the sum of the quarter-second steps, not the net from end to end: a company
+/// turning back covers ground both ways. Pace is the fastest rolling pace in the window.
+priv fn pace_stats(clock: f64, now_pts: Vec<(u64, f32, f32, f32, f32)>, past: Vec<(f64, Vec<(u64, f32, f32, f32, f32)>)>, stats: Vec<f32>) -> Vec<f32> {
+    let fastest = stats[1u64]
+    let sharpest = stats[2u64]
+    let window: Vec<(f64, Vec<(u64, f32, f32, f32, f32)>)> = []
+    for (at, pts) in past.clone() { if clock - at <= 1.26 { window.push((at, pts.clone())) } }
+    window.push((clock, now_pts.clone()))
+    if window.len() >= 2u64 {
+        let span = window[window.len() - 1u64].0 - window[0u64].0
+        if span > 0.5 {
+            for (who, x, y, h, _) in now_pts.clone() {
+                let travelled = 0.0f32
+                let pace_max = 0.0f32
+                let first_h = -1.0f32
+                let last_h = h
+                let seen = false
+                for wi in 0..window.len() {
+                    for (w2, x2, y2, h2, p2) in window[wi].1.clone() {
+                        if w2 != who { continue }
+                        if p2 > pace_max { pace_max = p2 }
+                        if !seen { first_h = h2; seen = true }
+                        if wi + 1u64 < window.len() {
+                            for (w3, x3, y3, _, _) in window[wi + 1u64].1.clone() {
+                                if w3 == who { travelled += ground_pts((x2, y2), (x3, y3)) }
+                            }
+                        }
+                    }
+                }
+                if travelled < 0.5 || pace_max <= 0.01 || !seen { continue }
+                let ratio = (travelled / span.to_f32()) / pace_max
+                if ratio > fastest { fastest = ratio }
+                let dh0 = std.f32.abs(last_h - first_h)
+                let dh = std.f32.abs(dh0 - std.f32.floor(dh0 + 0.5))
+                let rate = dh * 6.28318548 / std.num.max<f32>(travelled / 33.94, 0.001)
+                if rate > sharpest { sharpest = rate }
+            }
+        }
+    }
+    [stats[0u64], fastest, sharpest]
+}
+
+test "engines of a company go in single file out, halt, back and home" { provide { std.sys.Host } {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    let me = w.me
+    w.towns[me].wall = 2u64
+    let (tx, ty) = (w.towns[me].tx, w.towns[me].ty)
+    let ring = w.towns[me].ring()
+    let gid = engine_group(mut w, me, tx, ty)
+    let outside = (tx + ring + 3u64, ty)
+    let sent = w.order(l, me, .Send(.Group(gid), realm.rules.Troops { spearmen: 12u64, rams: 8u64 }, .Tile(outside.0, outside.1)))
+    assert sent is .None
+    let clock = 1000.0
+    let map = realm.show.draw_map(l, realm.show.Ground.new(l), w, realm.show.Show { speed: 60u64, clock })
+    let (prev, least0) = measure(map, clock, me, gid)
+    let stats: Vec<f32> = [least0, 0.0f32, 0.0f32]
+    let history: Vec<(f64, Vec<(u64, f32, f32, f32, f32)>)> = [(clock, prev.clone())]
+    let turned = false
+    for step in 0..240u64 {
+        w.advance(l, w.now + 15u64)
+        let clock = 1000.0 + (step.to_f64() + 1.0) * 0.25
+        let rounds = 0u64
+        loop {
+            let (was, files, roll) = (map.whereabouts(clock), map.files_at(clock), map.roll.again())
+            let under = std.mem.replace(mut map.under, realm.show.Ground {})
+            let old = map.hand_over()
+            map = realm.show.redraw(l, move under, w, realm.show.Show { speed: 60u64, clock, roll, was, files }, move old, 120u64)
+            rounds += 1u64
+            if !map.pending() || rounds >= 600u64 { break }
+        }
+        let (next, least1) = measure(map, clock, me, gid)
+        if least1 < stats[0u64] { stats = [least1, stats[1u64], stats[2u64]] }
+        stats = pace_stats(clock, next.clone(), history.clone(), stats)
+        history.push((clock, next.clone()))
+        if history.len() > 8u64 { let _ = (try history.remove(0u64)).ok() }
+        prev = next
+        if step == 80u64 {
+            let back = w.order(l, me, .Send(.Group(gid), realm.rules.Troops { spearmen: 12u64, rams: 8u64 }, .Home))
+            assert back is .None
+            turned = true
+        }
+        if turned && step > 120u64 {
+            if w.group_at(me, gid) is .Some(i) && w.towns[me].groups[i].way.len() == 0u64 && w.towns[me].steps(w.towns[me].groups[i].tx, w.towns[me].groups[i].ty) <= 2u64 { break }
+        }
+    }
+    assert stats[0u64] >= 1.1 && stats[1u64] <= 1.6 && stats[2u64] <= 1.2
+} }
+
+test "engines out of a fallen gate go home in single file" { provide { std.sys.Host } {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    let me = w.me
+    w.towns[me].wall = 2u64
+    let (tx, ty) = (w.towns[me].tx, w.towns[me].ty)
+    let ring = w.towns[me].ring()
+    let gid = engine_group(mut w, me, tx, ty)
+    let fell = w.batter_wall(l, me, tx + ring, ty, 100000u64)
+    assert fell
+    let sent = w.order(l, me, .Send(.Group(gid), realm.rules.Troops { spearmen: 12u64, rams: 8u64 }, .Tile(tx + ring + 3u64, ty)))
+    assert sent is .None
+    let clock = 1000.0
+    let map = realm.show.draw_map(l, realm.show.Ground.new(l), w, realm.show.Show { speed: 60u64, clock })
+    let (prev, least0) = measure(map, clock, me, gid)
+    let stats: Vec<f32> = [least0, 0.0f32, 0.0f32]
+    let history: Vec<(f64, Vec<(u64, f32, f32, f32, f32)>)> = [(clock, prev.clone())]
+    for step in 0..240u64 {
+        w.advance(l, w.now + 15u64)
+        let clock = 1000.0 + (step.to_f64() + 1.0) * 0.25
+        let rounds = 0u64
+        loop {
+            let (was, files, roll) = (map.whereabouts(clock), map.files_at(clock), map.roll.again())
+            let under = std.mem.replace(mut map.under, realm.show.Ground {})
+            let old = map.hand_over()
+            map = realm.show.redraw(l, move under, w, realm.show.Show { speed: 60u64, clock, roll, was, files }, move old, 120u64)
+            rounds += 1u64
+            if !map.pending() || rounds >= 600u64 { break }
+        }
+        let (next, least1) = measure(map, clock, me, gid)
+        if least1 < stats[0u64] { stats = [least1, stats[1u64], stats[2u64]] }
+        stats = pace_stats(clock, next.clone(), history.clone(), stats)
+        history.push((clock, next.clone()))
+        if history.len() > 8u64 { let _ = (try history.remove(0u64)).ok() }
+        prev = next
+        if step == 100u64 { let back = w.order(l, me, .Send(.Group(gid), realm.rules.Troops { spearmen: 12u64, rams: 8u64 }, .Home)); assert back is .None }
+        if step > 120u64 && w.group_at(me, gid) is .Some(i) && w.towns[me].groups[i].way.len() == 0u64 && w.towns[me].steps(w.towns[me].groups[i].tx, w.towns[me].groups[i].ty) <= 2u64 { break }
+    }
+    assert stats[0u64] >= 1.1 && stats[1u64] <= 1.6 && stats[2u64] <= 1.2
+} }

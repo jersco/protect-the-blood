@@ -1,17 +1,23 @@
-/// Whether soldiers sent somewhere would win there, as their captain tells it: the fight as it would go with the luck
-/// against them and with them. It looks at who stands there now and decides nothing.
+/// What soldiers sent somewhere will do there, as their captain tells it: whether they win, and how many of them come
+/// back. It looks at who stands there now and decides nothing.
 namespace realm.rules
 
-/// Wins even unlucky; wins only with luck; loses even lucky.
+/// What the captain can say: they win, or they lose. `Even` is kept so that old words still compile and is never said.
 @derive(Copy, Eq)
 pub enum Chance { Wins, Even, Loses }
 
-/// What both sides' luck is, in hundredths, when it runs against those sent and when it runs for them.
-priv const AGAINST: (u64, u64) = (85u64, 115u64)
-priv const FOR_THEM: (u64, u64) = (115u64, 85u64)
+/// Whether they win and how many of those sent come back.
+@derive(Copy, Eq)
+pub struct Forecast { pub wins: bool, pub back: u64 }
 
 /// How `send` of `town` would fare at `goal`; none where nobody stands against them.
 pub fn World.would_fare(w: World, town: u64, send: Troops, goal: Goal) -> Option<Chance> {
+    let .Some(f) = w.forecast(town, send, goal) else { return .None }
+    .Some(if f.wins { .Wins } else { .Loses })
+}
+
+/// The same said plainly: whether they win, and how many of those sent come back.
+pub fn World.forecast(w: World, town: u64, send: Troops, goal: Goal) -> Option<Forecast> {
     if send.total() == 0u64 { return .None }
     match goal {
         .Town(t) => {
@@ -47,40 +53,44 @@ pub fn World.would_fare(w: World, town: u64, send: Troops, goal: Goal) -> Option
     }
 }
 
-priv fn World.against_soldiers(w: World, town: u64, send: Troops, def: Troops, wall: u64, bows: u64, theirs: Arms) -> Chance {
+priv fn World.against_soldiers(w: World, town: u64, send: Troops, def: Troops, wall: u64, bows: u64, theirs: Arms) -> Forecast {
     let ours = w.arms(town)
-    if storms_it(send, def, wall, bows, ours, theirs, AGAINST) { .Wins } else if storms_it(send, def, wall, bows, ours, theirs, FOR_THEM) { .Even } else { .Loses }
+    storms_it(send, def, wall, bows, ours, theirs)
 }
 
-/// Whether the place is taken with each side's luck as given in every round.
-priv fn storms_it(send: Troops, def: Troops, wall: u64, bows: u64, ours: Arms, theirs: Arms, luck: (u64, u64)) -> bool {
+/// What the fight comes to: whether the place is taken, and how many of those sent are left.
+priv fn storms_it(send: Troops, def: Troops, wall: u64, bows: u64, ours: Arms, theirs: Arms) -> Forecast {
     let ex = Exchange { att: send, def, wall, att_sore: unhurt(), def_sore: unhurt(), bows, ours, theirs }
     let rounds: Vec<Round> = []
-    let (mine, other) = luck
-    fought(mut ex, send, false, mut rounds, { => (mine, other) }) == .Took
+    let stop = fought(mut ex, send, false, mut rounds, { => (100u64, 100u64) })
+    Forecast { wins: stop == .Took, back: ex.att.total() }
 }
 
-priv fn World.against_beasts(w: World, town: u64, send: Troops, beast: Beast, many: u64, life: u64, deals: u64) -> Chance {
+priv fn World.against_beasts(w: World, town: u64, send: Troops, beast: Beast, many: u64, life: u64, deals: u64) -> Forecast {
     let arms = w.arms(town)
-    if send.clears(beast, many, life, deals, arms, AGAINST) { .Wins } else if send.clears(beast, many, life, deals, arms, FOR_THEM) { .Even } else { .Loses }
+    send.clears(beast, many, life, deals, arms)
 }
 
-/// Whether these fell all of so many beasts, as the rounds of that fight go (horde.blood), with the soldiers' lives
-/// taken together: the fewer of them stand, the less they deal.
-priv fn Troops.clears(t: Troops, beast: Beast, many: u64, life: u64, deals: u64, arms: Arms, luck: (u64, u64)) -> bool {
+/// Whether these fell all of so many beasts, and how many of them are left, as the rounds of that fight go (horde.blood),
+/// with the soldiers' lives taken together: the fewer of them stand, the less they deal.
+priv fn Troops.clears(t: Troops, beast: Beast, many: u64, life: u64, deals: u64, arms: Arms) -> Forecast {
     let whole = 0u64
     for u in soldiery() { whole += t.of(u) * takes(u) * 100u64 }
-    if whole == 0u64 || many == 0u64 { return many == 0u64 }
+    if whole == 0u64 || many == 0u64 { return Forecast { wins: many == 0u64, back: t.total() } }
     let blows = t.hands_on(beast, arms, 0u64) + t.shots_on(beast, arms, false, 0u64)
     let left = whole
+    let men = t.total()
     let dealt = 0u64
     for _ in 0..BOUTS {
-        dealt += blows * luck.0 / BLOWS * (left * 100u64 / whole) / 100u64
+        dealt += blows * (left * 100u64 / whole) / 100u64
         let alive = many - std.num.min<u64>(dealt / (life * 100u64), many)
-        if alive == 0u64 { return true }
-        let blow = alive * deals * luck.1 * 10u64 * reach(alive) / 100u64 * beast.bites() / 100u64 / BITES * t.numbs_of(alive) / 100u64 * arms.hurt / 100u64 * t.sheltered() / 100u64
-        left = left.saturating_sub(std.num.max<u64>(blow, 1u64))
-        if left == 0u64 { return false }
+        if alive == 0u64 { return Forecast { wins: true, back: men } }
+        let blow = alive * deals * 10u64 * reach(alive) / 100u64 * beast.bites() / 100u64 / BITES * t.numbs_of(alive) / 100u64 * arms.hurt / 100u64 * t.sheltered() / 100u64
+        let hurt = std.num.max<u64>(blow, 1u64)
+        let before = left
+        left = left.saturating_sub(hurt)
+        if before > 0u64 { men = men * left / before }
+        if left == 0u64 { return Forecast { wins: false, back: 0u64 } }
     }
-    false
+    Forecast { wins: false, back: men }
 }

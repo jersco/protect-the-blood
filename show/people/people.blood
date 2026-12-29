@@ -76,10 +76,21 @@ priv struct Errand { from: (u64, u64), to: (u64, u64), out: Pose, home: Pose, st
     /// The houses they go into at either end, and stay in there for a while; and how tall they are.
     into: Option<realm.rules.Lot> = .None, out_of: Option<realm.rules.Lot> = .None, size: f32 = 1.0 }
 
-struct Around { walls: Vec<(u64, u64)>, seen: Vec<u8>, frame: Frame, solid: Solid }
+struct Around { walls: Vec<(u64, u64)>, walled: Vec<u8>, seen: Vec<u8>, frame: Frame, solid: Solid }
+
+/// Whether a tile is walled, by the grid made for this drawing: `among` over every wall would scan them all.
+fn Around.wall_at(t: Around, at: (u64, u64)) -> bool {
+    t.walled.len() > 0u64 && at.0 < t.frame.size && at.1 < t.frame.size && t.walled[at.1 * t.frame.size + at.0] != 0u8
+}
+
+fn around_new(walls: Vec<(u64, u64)>, seen: Vec<u8>, f: Frame, solid: Solid) -> Around {
+    let walled: Vec<u8> = [0u8 for _ in 0..f.size * f.size]
+    for (tx, ty) in walls { if tx < f.size && ty < f.size { walled[ty * f.size + tx] = 1u8 } }
+    Around { walls: walls.clone(), walled, seen: seen.clone(), frame: f, solid: solid.clone() }
+}
 
 /// The ways looked up for villagers, kept from one redraw to the next while the walls stand as they were.
-pub struct Ways { pub walls: Vec<(u64, u64)> = [], pub land: u64 = 0, pub paths: Vec<PathWay> = [], pub streets: Vec<Streets> = [], pub ground: Vec<u8> = [] }
+pub struct Ways { pub walls: Vec<(u64, u64)> = [], pub land: u64 = 0, pub paths: Vec<PathWay> = [], pub streets: Vec<Streets> = [], pub ground: Vec<u8> = [], doors: Vec<((u64, u64, u64, u64, u64), (u64, u64))> = [] }
 struct PathWay { from: (u64, u64), to: (u64, u64), way: Vec<(u64, u64)> }
 
 fn Ways.ready(mut s: Ways, l: realm.rules.Land, w: realm.rules.World, walls: Vec<(u64, u64)>, seen: Vec<u8>) {
@@ -92,11 +103,22 @@ fn Ways.ready(mut s: Ways, l: realm.rules.Land, w: realm.rules.World, walls: Vec
     if s.land == land && walls.len() < s.walls.len() && !laid {
         let at = 0u64
         let less = for tile in walls { while at < s.walls.len() && s.walls[at] != tile { at += 1u64 }; if at >= s.walls.len() { break false }; at += 1u64 } else { true }
-        if less { s.walls = walls.clone(); return }
+        if less { s.walls = walls.clone(); s.doors = []; return }
     }
     s.land = land
     s.walls = walls.clone()
     s.paths = []
+    s.doors = []
+}
+
+/// Where one stands to go into what is on `lot`, looked up once while the walls stand: `door` scans
+/// every wall for every candidate tile, and a town's doors are asked for by every villager they serve.
+pub fn Ways.door(mut s: Ways, l: realm.rules.Land, lot: realm.rules.Lot) -> (u64, u64) {
+    let key = (lot.x0, lot.y0, lot.x1, lot.y1, lot.front)
+    for (k, at) in s.doors { if k.0 == key.0 && k.1 == key.1 && k.2 == key.2 && k.3 == key.3 && k.4 == key.4 { return at } }
+    let at = realm.rules.door(l, s.walls.clone(), lot)
+    s.doors.push((key, at))
+    at
 }
 
 pub fn Ways.way(mut s: Ways, l: realm.rules.Land, from: (u64, u64), to: (u64, u64)) -> Vec<(u64, u64)> {
@@ -113,13 +135,13 @@ priv fn Around.seen_at(t: Around, at: (u64, u64)) -> bool { t.seen[at.1 * t.fram
 fn Around.stands_at(t: Around, x: f32, y: f32) -> (f32, f32) {
     let (ax, ay) = t.frame.at(x, y)
     let (cx, cy) = (std.f32.floor(ax + 0.5), std.f32.floor(ay + 0.5))
-    if cx < 1.0 || cy < 1.0 || !realm.rules.among(t.walls, (cx.to_u64(), cy.to_u64())) { return t.solid.beside_it(t.frame, x, y) }
+    if cx < 1.0 || cy < 1.0 || !t.wall_at((cx.to_u64(), cy.to_u64())) { return t.solid.beside_it(t.frame, x, y) }
     // Over the nearest side of the tile that is open.
     let best = 9.0f32
     let (bx, by) = (ax, ay)
     for (dx, dy) in [(1.0f32, 0.0f32), (0.0f32, 1.0f32), (-1.0f32, 0.0f32), (0.0f32, -1.0f32)] {
         let far = 0.5 - ((ax - cx) * dx + (ay - cy) * dy)
-        if far >= best || realm.rules.among(t.walls, ((cx + dx).to_u64(), (cy + dy).to_u64())) { continue }
+        if far >= best || t.wall_at(((cx + dx).to_u64(), (cy + dy).to_u64())) { continue }
         best = far
         bx = if dx == 0.0 { ax } else { cx + dx * 0.56 }
         by = if dy == 0.0 { ay } else { cy + dy * 0.56 }
@@ -165,7 +187,7 @@ pub fn beside(t: Around, at: (u64, u64), lane: (f32, f32), n: u64) -> Option<(f3
     let first: f32 = if (n >> 4u64) % 2u64 == 0u64 { -1.0 } else { 1.0 }
     for side in [first, 0.0 - first] {
         let (bx, by) = t.stands_at(x + side * 10.0, y + 5.0)
-        if t.frame.tile(bx, by) is .Some(tile) && !realm.rules.among(t.walls, tile) { return .Some((bx, by, side)) }
+        if t.frame.tile(bx, by) is .Some(tile) && !t.wall_at(tile) { return .Some((bx, by, side)) }
     }
     .None
 }
@@ -445,15 +467,15 @@ priv fn about_dig(l: realm.rules.Land, w: realm.rules.World, at: (u64, u64), res
 }
 
 /// What the `j`th villager at a resource does: some are at it, the others on their way there or home with it.
-pub fn errand(l: realm.rules.Land, walls: Vec<(u64, u64)>, t: realm.rules.Town, res: realm.rules.Res, j: u64, place: Option<(u64, u64)>, spots: Vec<(u64, u64)>, food: FoodHands, n: u64) -> Errand {
+pub fn errand(l: realm.rules.Land, walls: Vec<(u64, u64)>, mut ways: Ways, t: realm.rules.Town, res: realm.rules.Res, j: u64, place: Option<(u64, u64)>, spots: Vec<(u64, u64)>, food: FoodHands, n: u64) -> Errand {
     let hall = (t.tx, t.ty)
-    let home_door = realm.rules.door(l, walls, t.hall())
+    let home_door = ways.door(l, t.hall())
     if res == .Iron {
         // Smelter hands go from the storehouse or hall to the smelter's door and carry the iron back.
         let smelter = store_of(t, .Smelter, hall)
-        let to = realm.rules.door(l, walls, smelter)
+        let to = ways.door(l, smelter)
         let store = store_of(t, .Storehouse, to)
-        return Errand { from: realm.rules.door(l, walls, store), to, out: SACK, home: SACK, stays: false, work: HAMMER, into: if j % 3u64 == 0u64 { .None } else { .Some(smelter) }, out_of: .Some(store) }
+        return Errand { from: ways.door(l, store), to, out: SACK, home: SACK, stays: false, work: HAMMER, into: if j % 3u64 == 0u64 { .None } else { .Some(smelter) }, out_of: .Some(store) }
     }
     if res == .Food {
         if place is .Some((k, slot)) {
@@ -467,21 +489,21 @@ pub fn errand(l: realm.rules.Land, walls: Vec<(u64, u64)>, t: realm.rules.Town, 
                     let stays = slot % 3u64 != 0u64
                     if stays { return Errand { from: home_door, to, out: HOE, home: SACK, stays: true, work: HOE } }
                     let store = if bakery_of(t, food.bakeries, (mx, my)) is .Some(bakery) { bakery } else { granary_or_hall(t, (mx, my)) }
-                    return Errand { from: realm.rules.door(l, walls, store), to, out: WALK, home: SACK, stays: false, work: if slot % 2u64 == 0u64 { HOE } else { GATHER }, out_of: .Some(store) }
+                    return Errand { from: ways.door(l, store), to, out: WALK, home: SACK, stays: false, work: if slot % 2u64 == 0u64 { HOE } else { GATHER }, out_of: .Some(store) }
                 }
                 .Orchard => {
                     let store = granary_or_hall(t, (mx, my))
-                    return Errand { from: realm.rules.door(l, walls, store), to: tree_spot(lot, slot), out: WALK, home: SACK, stays: false, work: GATHER, out_of: .Some(store) }
+                    return Errand { from: ways.door(l, store), to: tree_spot(lot, slot), out: WALK, home: SACK, stays: false, work: GATHER, out_of: .Some(store) }
                 }
                 .Piggery => {
                     let store = granary_or_hall(t, (mx, my))
                     let ring = fence_spots(l, walls, lot)
-                    let to = if ring.len() == 0u64 { realm.rules.door(l, walls, lot) } else { ring[slot % ring.len()] }
-                    return Errand { from: realm.rules.door(l, walls, store), to, out: SACK, home: WALK, stays: false, work: GATHER, out_of: .Some(store) }
+                    let to = if ring.len() == 0u64 { ways.door(l, lot) } else { ring[slot % ring.len()] }
+                    return Errand { from: ways.door(l, store), to, out: SACK, home: WALK, stays: false, work: GATHER, out_of: .Some(store) }
                 }
                 .Bakery => {
                     let store = granary_or_hall(t, (mx, my))
-                    return Errand { from: realm.rules.door(l, walls, store), to: realm.rules.door(l, walls, lot), out: SACK, home: TRAY, stays: false, into: .Some(lot), out_of: .Some(store) }
+                    return Errand { from: ways.door(l, store), to: ways.door(l, lot), out: SACK, home: TRAY, stays: false, into: .Some(lot), out_of: .Some(store) }
                 }
                 _ => {}
             }
@@ -489,12 +511,12 @@ pub fn errand(l: realm.rules.Land, walls: Vec<(u64, u64)>, t: realm.rules.Town, 
         // Gathering what grows wild.
         let patch = if spots.len() == 0u64 { nearby(l, walls, hall, 7u64, j / 2u64 + 100u64) } else { spots[0u64] }
         let store = granary_or_hall(t, patch)
-        return Errand { from: realm.rules.door(l, walls, store), to: patch, out: WALK, home: SACK, stays: false, work: GATHER, out_of: .Some(store) }
+        return Errand { from: ways.door(l, store), to: patch, out: WALK, home: SACK, stays: false, work: GATHER, out_of: .Some(store) }
     }
     let home = if res == .Wood { LOGS } else { SACK }
     let to = if spots.len() == 0u64 { nearby(l, walls, hall, 8u64, n) } else { of_theirs(spots, n) }
     let drop = store_of(t, if res == .Wood { .LumberCamp } else { .Quarry }, to)
-    Errand { from: realm.rules.door(l, walls, drop), to, out: WALK, home, stays: false, work: if res == .Wood { CHOP } else { PICK }, out_of: if res == .Gold { .Some(drop) } else { .None } }
+    Errand { from: ways.door(l, drop), to, out: WALK, home, stays: false, work: if res == .Wood { CHOP } else { PICK }, out_of: if res == .Gold { .Some(drop) } else { .None } }
 }
 
 /// The one of `spots` somebody goes to: the same as long as it is there, whatever becomes of the others.
@@ -616,8 +638,8 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
             let n = realm.rules.mix(who - 1u64, i, l.seed + 5u64)
             let look = looks(i, n >> 3u64)
             let called: Option<(f32, f32, u64, u64)> = if fights.len() == 0u64 { .None } else { joins_in(mut fights, w.towns[i], f, staff, hand - 1u64) }
-            let e = if called is .Some((x, y, to, _)) { Errand { from: fire, to: fire, out: arms_of(n), home: IDLE, stays: true, seat: .Some((x, y, to)) } } else if res is .Some(r) { errand(l, walls, w.towns[i], r, j, place, spots, food, n) }
-                else if own && spends && !sits(j, who) && n % 3u64 == 2u64 && doors.len() > 0u64 && f.tile(by_fire(f, fire, j, who).0, by_fire(f, fire, j, who).1) is .Some(here) && !realm.rules.among(walls, here) { pastime(l, walls, w.towns[i], here, doors, n) }
+            let e = if called is .Some((x, y, to, _)) { Errand { from: fire, to: fire, out: arms_of(n), home: IDLE, stays: true, seat: .Some((x, y, to)) } } else if res is .Some(r) { errand(l, walls, mut ways, w.towns[i], r, j, place, spots, food, n) }
+                else if own && spends && !sits(j, who) && n % 3u64 == 2u64 && doors.len() > 0u64 && f.tile(by_fire(f, fire, j, who).0, by_fire(f, fire, j, who).1) is .Some(here) && !around.wall_at(here) { pastime(l, walls, w.towns[i], here, doors, n) }
                 else { Errand { from: fire, to: fire, out: if sits(j, who) { SIT } else { at_leisure(j, n, hour, w.towns[i].mood) }, home: IDLE, stays: true, seat: .Some(by_fire(f, fire, j, who)) } }
             let one = Person { town: i, job: if res is .Some(r) { .Gathering(r) } else { .Resting }, who: if own { who } else { 0u64 }, foe: if called is .Some((_, _, _, k)) { .Some((w.hordes[k].id, if arms_of(n) == HOE { 4u32 } else { 3u32 })) } else { .None } }
             let there = 0.0f64
@@ -705,7 +727,7 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
 
 fn add_people(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.Land, w: realm.rules.World, move seen: Vec<u8>, f: Frame, speed: u64, move roll: Roll, move was: Vec<(u64, f32, f32)>, clock: f64, move ways: Ways, walls: Vec<(u64, u64)>, move solid: Solid) -> (Roll, Ways, Solid) {
     ways.ready(l, w, walls, seen)
-    let around = Around { walls: walls.clone(), seen, frame: f, solid }
+    let around = around_new(walls.clone(), seen, f, solid)
     let mine = folk_mine(l, w, f, walls.clone(), move roll, move was, clock)
     let mine: Option<Watchers> = .Some(mine)
     let around = around
@@ -724,7 +746,7 @@ fn add_people(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.Lan
 /// One town's people made anew on their own: their walkers, walks and bends, the roll brought up to date (for
 /// your own town, whose people walk on from where they were), the ways learnt on the way, and the solid ground.
 pub fn folk_make(l: realm.rules.Land, w: realm.rules.World, f: Frame, speed: u64, clock: f64, move after: Vec<u8>, mut ways: Ways, walls: Vec<(u64, u64)>, move solid: Solid, move roll: Roll, move was: Vec<(u64, f32, f32)>, i: u64) -> (Vec<Walker>, Vec<life.Walk>, Vec<life.Bend>, Roll, Solid) {
-    let around = Around { walls: walls.clone(), seen: after, frame: f, solid }
+    let around = around_new(walls.clone(), after, f, solid)
     let world = life.World { wide: f.wide, high: f.high, cuts: [] }
     folk_cuts(mut world.cuts)
     let people: Vec<Walker> = []

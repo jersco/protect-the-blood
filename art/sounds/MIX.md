@@ -30,7 +30,8 @@ noises: the 6 LU are our own.
 | | Where |
 |---|---|
 | Two at work are heard in Calm, nearest the middle first, each blow as it is seen; nothing of it from far off | `app/sound/work.blood` |
-| Of a place close by one thing at a time: the saw, the millstone, the market, a felled tree; pigs and talk once the pack has them | `app/sound/about.blood` |
+| Of a place close by one thing at a time: the saw, the millstone, the market, a felled tree, pigs in the sty and talk by the fire; each piggery and each fire at most once in 15 to 30 seconds | `app/sound/about.blood` |
+| Zoomed out to the whole land nothing of the work or of the place is heard; only warnings, the player's acts, a fight and music remain | `work_heard` in `app/sound/work.blood` |
 | Acts are short and dry, and no limit holds them back | `app/sound/acts.blood` |
 | Music when the day turns, in the hall, before a foe, at an end; else silence with the place in it | `app/sound/music.blood` |
 | Music gives way to a fight and to those at work | `App.music_beside` in `app/sound/noises.blood` |

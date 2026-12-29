@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// The noise of the game's world out of the Sinew pack:  node sounds.mjs PACK[,PACK…] [NAME …]
-// PACK is a folder with a pack's `manifest.json` and its sounds: Sinew's, and that of bodies/. What the first has is taken
-// from there. Each line of `list.txt` is trimmed, made mono, brought to one loudness and written as AAC into ../../assets/sounds; what was made and how long it is goes into
+// The noise of the game's world out of its packs:  node sounds.mjs PACK[,PACK…] [NAME …]
+// PACK is a folder with a pack's `manifest.json` and its sounds: Sinew's, that of bodies/, and the cut sounds of life. The last
+// pack that has a name gives it. Each line of `list.txt` is trimmed, made mono, brought to one loudness (or, made level and
+// faded already, only brought up by the pack's one gain) and written as AAC into ../../assets/sounds; what was made and how long it is goes into
 // ../../app/sound/noises.gen.blood, so that the game never asks for a file that is not there. Needs ffmpeg.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, statSync } from 'node:fs'
@@ -13,8 +14,8 @@ const [given, ...names] = process.argv.slice(2), packs = (given ?? '').split(','
 if (!packs.every((p) => existsSync(join(p, 'manifest.json')))) { console.error('node sounds.mjs PACK[,PACK…] [NAME …]   PACK holds manifest.json'); process.exit(2) }
 const RATE = 44100
 /** How loud the loudest tenth of a second is, how loud a bed is all through, how high a peak may go before it is coded
- *  and after: in dB. */
-const LOUD = -14, BED = -24, PEAK = -1.5, TOP = -0.5
+ *  and after: in dB. `KEEP` is the one gain added to the sounds that come cut and levelled by their own maker. */
+const LOUD = -14, BED = -24, PEAK = -1.5, TOP = -0.5, KEEP = 11
 /** Seconds over which the next piece begins before the last one ends. `BED_OVER` and `FLOW_OVER` in noises.blood are the same. */
 const OVER = { flow: 0.4, bed: 2.0 }
 const db = (x) => 20 * Math.log10(Math.max(x, 1e-9)), amp = (x) => 10 ** (x / 20)
@@ -87,9 +88,12 @@ async function make(l) {
   const peaks = [], louds = []
   for (const [k, file] of files.entries()) {
     const full = filter(await read(wav(file)), highpass(38)), raw = l.dull ? filter(filter(full, lowpass(l.dull)), lowpass(l.dull)) : full
-    const cut = l.way === 'hit' ? trimmed(raw, l.secs) : l.way === 'blow' ? trimmed(raw, l.secs, -9) : piece(l.way === 'flow' ? trimmed(raw, l.secs + 1) : raw, l.secs, OVER[l.way])
+    const own = l.way === 'keep' || l.way === 'loop'
+    const fixed = l.way === 'loop' ? Math.round(l.secs * RATE) : 0
+    let cut = l.way === 'hit' ? trimmed(raw, l.secs) : l.way === 'blow' ? trimmed(raw, l.secs, -9) : l.way === 'flow' || l.way === 'bed' ? piece(l.way === 'flow' ? trimmed(raw, l.secs + 1) : raw, l.secs, OVER[l.way]) : raw
+    if (fixed) { const y = new Float32Array(fixed); y.set(cut.subarray(0, fixed)); cut = y }
     const now = l.way === 'bed' ? strength(weighed(cut), 0, cut.length) : loudest(weighed(cut), 0.1)
-    const gain = amp((l.way === 'bed' ? BED : LOUD) + l.loud) / Math.max(now, 1e-6), to = join(out, `${l.name}-${k + 1}.m4a`)
+    const gain = own ? amp(KEEP + l.loud) : amp((l.way === 'bed' ? BED : LOUD) + l.loud) / Math.max(now, 1e-6), to = join(out, `${l.name}-${k + 1}.m4a`)
     // What comes out of the coder is not quite what went in: where it goes over the top it is made again under a lower ceiling.
     let y, peak = 0
     for (let ceiling = PEAK, tries = 0; tries < 4; tries++, ceiling -= peak - TOP + 0.5) {

@@ -49,10 +49,16 @@ struct Keeping {
     packed_stamp: u64 = 0
     /// The stamps of the walks as they stand: the notes of who walks where are remade when this moves.
     walks_stamp: u64 = 0
+    /// The packed picture was made anew at the last drawing: its squares are packed whole at the next look, so
+    /// that nothing stands missing for a frame where a piece was struck or built.
+    fresh: bool = false
     /// The tiles nobody walks on, kept while what stands where has not changed: making the list scans every lot and ring.
     walls: Vec<(u64, u64)> = []
     walls_stamp: u64 = 0
     roll: Roll = Roll {}
+    /// When each great gate's doors last began to swing, on the engine's clock, and which way: by gate tile.
+    /// A swing made anew goes on from where it had got to, not from the start.
+    swings: Vec<(u64, f64, bool)> = []
     todo: Vec<u64> = []
     at: f64 = 0.0
     /// The land these parts were made for: another land keeps nothing.
@@ -140,13 +146,10 @@ fn walls_stamp_of(w: realm.rules.World, seed: u64) -> u64 {
 fn town_companies_stamp(w: realm.rules.World, l: realm.rules.Land, i: u64, files: Files) -> u64 {
     let t = w.towns[i]
     let n = stamp_of(3000u64 + i)
-    // The great gates' doors depend on the shut decree and on who has a gate on the way still ahead of them.
-    n = realm.rules.mix(n, if w.shut_gates(i) { 1u64 } else { 0u64 }, 7u64)
     for g in t.groups {
         let troops = 0u64
         for u in realm.rules.units() { troops = realm.rules.mix(troops, g.troops.of(u), u.index() + 1u64) }
         n = realm.rules.mix(n, g.id * 1000003u64 + troops, g.tx * 65536u64 + g.ty + g.battle * 131u64 + (if g.next == 0u64 { 0u64 } else { 7u64 }) + (if g.is_up() { 11u64 } else { 0u64 }) + (if g.climbs() { 13u64 } else { 0u64 }) + (if g.tears() { 17u64 } else { 0u64 }) + (if i == w.me && w.group_hidden(l, g) { 1u64 } else { 0u64 }))
-        for tile in g.way { n = realm.rules.mix(n, tile + 1u64, g.id * 3u64 + 1u64) }
     }
     // Where the files' men stand in their list decides who is posted where; their aims decide where ranks aim.
     let before = 0u64
@@ -165,7 +168,7 @@ fn town_companies_stamp(w: realm.rules.World, l: realm.rules.Land, i: u64, files
 
 /// What of a town is on the march and in a fight, for its people's walks: who stands up to what came by night
 /// walks to it, and who is scared runs home. Everything else about the walks is in `town_folk_stamp`.
-fn town_folk_stamp(w: realm.rules.World, i: u64, walls_stamp: u64, patches_stamp: u64, carved_by: u64, fog_stamp: u64, speed: u64, solid_stamp: u64) -> u64 {
+fn town_folk_stamp(w: realm.rules.World, i: u64, walls_stamp: u64, patches_stamp: u64, carved_by: u64, fog_stamp: u64, speed: u64, solid_stamp: u64, size: u64) -> u64 {
     let t = w.towns[i]
     let n = stamp_of(4000u64 + i)
     n = realm.rules.mix(n, t.villagers * 131u64 + t.mood * 17u64 + t.level * 7u64 + realm.rules.hour_of(w.now) * 3u64 + (if t.roused { 1000u64 } else { 0u64 }), t.work.len())
@@ -181,6 +184,22 @@ fn town_folk_stamp(w: realm.rules.World, i: u64, walls_stamp: u64, patches_stamp
         if h.town != i { continue }
         let mood: u64 = match h.mood { .Comes => 1u64, .Stalks => 2u64, _ => 0u64 }
         n = realm.rules.mix(n, h.id * 1000003u64 + h.tx * 65536u64 + h.ty, h.many * 7u64 + mood * 131u64 + (if h.fighting > 0u64 { 1000u64 } else { 0u64 }) + (if h.wall { 17u64 } else { 0u64 }))
+    }
+    // The great gates' doors: shut by decree, or a company coming through. The stamp follows the doors' own
+    // state (as in folk_make): a company coming with its head within six tiles of the gate, or standing at the
+    // gate itself, holds them open; coming from farther off or stood clear has them shut. So the walks are made
+    // anew once as one comes within six, and once as it has passed and stands off, and the doors swing shut
+    // behind it instead of standing open under a stamp that never changes.
+    n = realm.rules.mix(n, if w.shut_gates(i) { 1u64 } else { 0u64 }, 11u64)
+    for (gx, gy, _, _) in gate_tiles_of(t) {
+        let (head, coming) = (99u64, false)
+        for g in t.groups {
+            let d = realm.rules.steps_apart(g.tx, g.ty, gx, gy)
+            if d < head { head = d }
+            for tile in g.way { if tile == gy * size + gx { coming = true } }
+        }
+        let door: u64 = if coming { if head <= 6u64 { 0u64 } else { 6u64 } } else if head <= 2u64 { 0u64 } else { 7u64 }
+        n = realm.rules.mix(n, gx * 65536u64 + gy, door)
     }
     n = realm.rules.mix(n, walls_stamp, patches_stamp ^ carved_by ^ fog_stamp ^ speed ^ solid_stamp)
     n
@@ -221,16 +240,10 @@ fn town_wallco_stamp(w: realm.rules.World, l: realm.rules.Land, i: u64, files: F
     n
 }
 
-/// A town's drawn wall pieces, with what its great gates' doors depend on.
+/// A town's drawn wall pieces.
 fn town_drawn_stamp(w: realm.rules.World, i: u64, buildings: u64, wall: u64, fog_stamp: u64) -> u64 {
     let n = stamp_of(8000u64 + i)
-    let n = realm.rules.mix(n, wall ^ buildings, fog_stamp)
-    let n = realm.rules.mix(n, if w.shut_gates(i) { 1u64 } else { 0u64 }, 7u64)
-    let n = realm.rules.mix(n, w.towns[i].groups.len(), 3u64)
-    for g in w.towns[i].groups {
-        for tile in g.way { n = realm.rules.mix(n, tile + 1u64, g.id * 3u64 + 1u64) }
-    }
-    n
+    realm.rules.mix(n, wall ^ buildings, fog_stamp)
 }
 
 /// A town's gloom things: where they stand was found by `grounds_by`, and how well each is seen by the fog.
@@ -294,13 +307,13 @@ fn make_buildings(w: realm.rules.World, i: u64, seen: Vec<u8>, f: Frame, piece: 
 }
 
 /// One town's flights, wall and standing companies made anew, with where every man was posted.
-fn make_wallco(l: realm.rules.Land, w: realm.rules.World, i: u64, grown: Vec<u8>, seen: Vec<u8>, f: Frame, files: Files, rings: Vec<(u64, u64, u64)>, walls_off: Vec<(u64, u64)>, drill: Vec<(u64, u64)>, stairs: Vec<realm.rules.Stair>) -> (KeptPart, Vec<Posted>) {
+fn make_wallco(l: realm.rules.Land, w: realm.rules.World, i: u64, grown: Vec<u8>, seen: Vec<u8>, f: Frame, files: Files, rings: Vec<(u64, u64, u64)>, walls_off: Vec<(u64, u64)>, drill: Vec<(u64, u64)>, kinds: Vec<(u64, (u64, u64))>, stairs: Vec<realm.rules.Stair>) -> (KeptPart, Vec<Posted>) {
     let standing: Vec<Standing> = []
     let shadows: Vec<life.Sprite> = []
     let posted: Vec<Posted> = []
     flights(mut standing, w.towns[i], i, stairs.clone(), grown.clone(), f)
-    wall(mut standing, mut shadows, l, w.towns[i], i, stairs.clone(), w.towns[i].wall, .None, grown.clone(), f, w.shut_gates(i))
-    companies(mut standing, mut posted, files, l, w, i, w.towns[i], rings, walls_off, drill, seen, f)
+    wall(mut standing, mut shadows, l, w.towns[i], i, stairs.clone(), w.towns[i].wall, .None, grown.clone(), f)
+    companies(mut standing, mut posted, files, l, w, i, w.towns[i], rings, walls_off, drill, kinds, seen, f)
     (KeptPart { standing, shadows, ..KeptPart {} }, posted)
 }
 
@@ -308,7 +321,7 @@ fn make_wallco(l: realm.rules.Land, w: realm.rules.World, i: u64, grown: Vec<u8>
 fn make_drawn(l: realm.rules.Land, w: realm.rules.World, i: u64, seen: Vec<u8>, f: Frame, stairs: Vec<realm.rules.Stair>) -> KeptPart {
     let standing: Vec<Standing> = []
     let shadows: Vec<life.Sprite> = []
-    drawn_walls(mut standing, mut shadows, l, w.towns[i], i, stairs, seen, f, w.shut_gates(i))
+    drawn_walls(mut standing, mut shadows, l, w.towns[i], i, stairs, seen, f)
     KeptPart { standing, shadows, ..KeptPart {} }
 }
 
@@ -355,7 +368,13 @@ fn solid_clone(s: Solid) -> Solid {
 /// Carries a kept part of the walks on by `dt` seconds of the engine's clock, as `Map.held` carries a whole map:
 /// where each walk stands is reckoned from the last drawing's clock, so what is kept must be told the time has gone by.
 fn carry_folk(mut folk: KeptFolk, dt: f64) {
-    for k in 0..folk.walks.len() { folk.walks[k].off_since += dt; folk.walks[k].faced_at += dt }
+    for k in 0..folk.walks.len() {
+        folk.walks[k].off_since += dt
+        folk.walks[k].faced_at += dt
+        // A walk that goes only one way goes on from where the time gone took it, or the new drawing (whose
+        // since is nothing) would start it over: the great gates' swings rely on this.
+        if folk.walks[k].back is .None && folk.walks[k].secs > 0.0 { folk.walks[k].done = std.num.clamp<f32>(folk.walks[k].done + (dt / folk.walks[k].secs.to_f64()).to_f32(), 0.0, 1.0) }
+    }
     for k in 0..folk.walkers.len() {
         match folk.walkers[k] {
             .Villager(p) => folk.walkers[k] = .Villager(Person { left: p.left + dt, ..p })

@@ -145,6 +145,8 @@ pub struct App {
     shown: u64 = 0
     /// The fog's stamp as the map's seen was last put to rights.
     fog_seen: u64 = 0
+    /// The view last drawn: a map made anew is packed whole for it before it is shown, so nothing stands missing.
+    view: life.MeshView = life.MeshView { x: 0.0, y: 0.0, wide: 0.0, high: 0.0, scale: 0.0 }
     shapes: Vec<life.Model> = scene.models()
     /// Something that is saved has changed.
     pub dirty: bool = false
@@ -217,6 +219,10 @@ pub struct App {
     redraw_at: f64 = 0.0
     /// How many orders had been given then: what the player orders is seen at once.
     redraw_given: u64 = 0u64
+    /// How many orders had been given at the last whole drawing, and whether the order being carried out over
+    /// several messages has had its whole drawing already: an order is drawn whole once, not once a slice.
+    whole_given: u64 = 0u64
+    hand_whole: bool = false
     /// One heavy job a step (app/heavy.blood).
     heavy: Heavy = Heavy {}
     pub shelf: Shelf = Shelf {}
@@ -424,9 +430,11 @@ priv fn App.refresh(mut s: App, wall: f64) {
     if left.len() != s.hand.chosen.len() { s.hand.chosen = left }
     let roam: Option<(u64, u64)> = if s.played.roam is .Some(r) { .Some(r.told) } else { .None }
     let piece: Option<(u64, u64)> = if s.played.roam is .Some(r) && r.walk.who == .Assassin { .Some((r.walk.x0, r.walk.y0)) } else { .None }
+    // Whoever has won goes home from where the fight left them.
+    let freed = s.field.ends(s.beat)
     // A new drawing of the whole map is the dearest thing a frame does: at most one a second, however often
-    // what is drawn changes in between. What the player has just ordered, a fountain that stirs and another land
-    // are drawn at once. A fight beginning or ending draws nothing anew.
+    // what is drawn changes in between. What the player has just ordered, a fight that ended, a fountain that stirs
+    // and another land are drawn at once.
     let same_land = s.map.under.seed == s.play.land.seed
     let stamp = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat)
     let ordered = s.play.given != s.redraw_given || s.map.stays.stirred.len() > 0u64
@@ -434,8 +442,27 @@ priv fn App.refresh(mut s: App, wall: f64) {
     // first: each drawing spends a few hundred work, except what the player has just ordered, a fight that
     // ended and another land, which are drawn at once as before.
     let pending = s.map.pending()
-    if !same_land || pending || (stamp != s.shown && (ordered || wall >= s.redraw_at + 1.0)) {
-        let budget = if ordered || !same_land { show.BUDGET_ALL } else { show.ROUND_UNITS }
+    // One heavy job a step: a round of making belongs to a step that did not also play the world on, unless it
+    // is the player's own order, a fight that ended or another land, which are drawn at once regardless.
+    // Whoever comes out of the barracks now is seen at the door now, not a few steps on.
+    let lets_out = s.map.lets_out(s.beat)
+    let due = freed || !same_land || pending || lets_out || (stamp != s.shown && (ordered || wall >= s.redraw_at + 1.0))
+    s.heavy.map_due = due
+    let first = ordered || freed || !same_land || lets_out
+    if due && (first || !s.heavy.ticked) {
+        s.heavy.mapped = true
+        s.heavy.last = 2u64
+        // What the player has just ordered and another land are drawn whole at once. An order carried out over
+        // several messages, sixteen milliseconds apart, is drawn whole once, at its first slice: its later
+        // slices follow in rounds, a few hundred work at a time. A fight that ended and a fountain stirring
+        // likewise draw in a round.
+        let burst = s.hand.pending is .Some(_)
+        let ending = s.heavy.was_pending && !burst
+        let want_whole = s.play.given != s.whole_given
+        let budget = if !same_land || (want_whole && !(s.hand_whole && (burst || ending))) { show.BUDGET_ALL } else { show.ROUND_UNITS }
+        if budget == show.BUDGET_ALL && want_whole { s.whole_given = s.play.given }
+        s.hand_whole = if ending { false } else if burst && budget == show.BUDGET_ALL { true } else { s.hand_whole }
+        let walks_before = s.map.stays.keep.walks_stamp
         s.redraw_at = wall
         s.redraw_given = s.play.given
         // Another land has other people.
@@ -444,15 +471,21 @@ priv fn App.refresh(mut s: App, wall: f64) {
         let was: Vec<(u64, f32, f32)> = if same { s.folk_now(s.beat) } else { [] }
         let files = if same { s.files_now(s.beat) } else { show.Files {} }
         let faces: Vec<(u64, f32)> = if same { s.map.faces(s.beat) } else { [] }
-        if !same { s.field = show.Field {}; s.field_companies = []; s.field_seen_c = []; s.field_sides = []; s.field_hordes = [] }
+        if !same { s.field = show.Field {}; s.field_companies = []; s.field_seen_c = []; s.field_sides = []; s.field_hordes = [] } else if freed { s.field.let_go(s.beat) }
         let under = std.mem.replace(mut s.map.under, show.Ground {})
         let under = if under.seed == s.play.land.seed { under } else { show.Ground.new(s.play.land) }
         let old = if same { s.map.hand_over() } else { show.Before {} }
-        s.map = show.redraw(s.play.land, move under, s.play.room.world, show.Show { all: s.all, faces, speed: s.play.speed(), watch: s.played.watching, roam, piece, year: s.dev.year, look: s.dev.look, roll, was, clock: s.beat, files }, move old, budget)
+        s.map = show.redraw(s.play.land, move under, s.play.room.world, show.Show { all: s.all, faces, speed: s.play.speed(), watch: s.played.watching, roam, piece, year: s.dev.year, look: s.dev.look, roll, was, clock: s.beat, files, rally: s.rally_flags() }, move old, budget)
+        // Packed whole for the view before it is shown: piecemeal packing would leave a square standing empty
+        // for a frame where a piece was struck or built.
+        if s.map.fresh() && s.view.wide > 0.0 { s.map.look(s.view) }
         // By what is seen on the new map, which may be more than on the last.
         s.shown = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, roam, s.beat)
         s.fog_seen = s.map.fog.stamp
         s.roaming.meet(show.grazers(s.play.land, s.play.room.world, s.map.seen), s.map.solid)
+        // The notes of who walks where are made only when the walks changed: a round that made no people's
+        // walks and no companies leaves them as they were said.
+        if s.map.stays.keep.walks_stamp != walks_before || s.played.watching is .Some(_) || s.dev.look { s.map.packed.says(s.map.world, show.sheet()) }
         // Whoever the field has in hand stays hidden where the map would draw him, though the map is new.
         s.field_freeze()
     }
@@ -686,7 +719,7 @@ priv fn Msg.turns_a_page(m: Msg) -> bool {
 
 pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     // The hand moved the eye on, many times a second: only what now comes into view is made, and nothing else has changed.
-    if msg is .Viewed(view) { s.map.look(view); return }
+    if msg is .Viewed(view) { s.view = view; s.map.look(view); return }
     // Many times a second too, and nothing that is drawn hangs on it.
     if msg is .Noise(what) { s.on_noise(what, mut cmds); cmds.unseen(); return }
     let wall = cmds.now()
@@ -699,7 +732,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     // An order being carried out over several messages (army/orders.blood): whether one was already under way.
     let was_pending = s.hand.pending is .Some(_)
     let going_on = stepped || msg is .Troops(.Go)
-    s.heavy.begin(stepped, wall)
+    s.heavy.begin(stepped, wall, was_pending)
     // A sheet or a card that only opens, turns or closes waits for nothing: the world goes on at the next step, as it would have.
     let turns_a_page = msg.turns_a_page()
     if !turns_a_page { s.catch_up(wall) }

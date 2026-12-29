@@ -77,6 +77,12 @@ pub struct Group {
     pub shot_from_hide: u64 = 0
     /// In the field, where the soldiers themselves decide the fight: the rules do not walk it, fight with it or send it.
     pub afield: bool = false
+    /// Told to wait hidden in woods and never attack by themselves, until told to go or found: see passage.blood.
+    pub wait_hidden: bool = false
+    /// Where a company springing out of hiding goes after the open ground at the wood's edge: the foe it runs out at.
+    pub ambush_go: Option<Goal> = .None
+    /// Whether it sprang out of hiding and has not yet struck: its first blows in the fight it opens are `Feat.Ambush`.
+    pub sprang: bool = false
 }
 
 /// Whether a group stands on this tile with this goal, in no fight.
@@ -123,6 +129,10 @@ pub fn World.guard(w: World, k: u64) -> Troops {
 
 // Who is at home, drafted into the king's house, and handed to another.
 
+/// Whether a unit is built, with time and a place in the line, rather than made of a person at once: a ram, a siege
+/// tower or a cart.
+pub fn Unit.built(u: Unit) -> bool { u.engine() || u == .Cart }
+
 /// New soldiers, to those standing by the hall.
 fn World.enlist(mut w: World, town: u64, troops: Troops) {
     if troops.total() == 0u64 { return }
@@ -141,6 +151,27 @@ fn World.enlist(mut w: World, town: u64, troops: Troops) {
 /// Soldiers for the player's town out of nowhere, while the game is made.
 pub fn World.levy(mut w: World, troops: Troops) { w.enlist(w.me, troops) }
 
+/// One soldier of a kind, to the company of their own kind alone that stands or walks to `goal`, or a new company
+/// of their own from the hall: whoever comes later joins those standing there and makes no new company. When a town
+/// already has as many companies as it may, they go to those at home as before.
+fn World.enlist_kind(mut w: World, land: Land, town: u64, unit: Unit, goal: Goal) {
+    w.towns[town].settle(w.now)
+    let (hx, hy) = (w.towns[town].tx, w.towns[town].ty)
+    for i in 0..w.towns[town].groups.len() {
+        let g = w.towns[town].groups[i]
+        if g.goal != goal || g.battle != 0u64 || g.beaten || g.troops.total() == 0u64 || g.troops.of(unit) != g.troops.total() { continue }
+        // At home a company stands by its hall; bound for a tile or a wall it may still be on its way there.
+        if goal == .Home && ((g.tx, g.ty) != (hx, hy) || g.way.len() > 0u64) { continue }
+        w.towns[town].groups[i].troops = g.troops.and(Troops {}.with(unit, 1u64))
+        return
+    }
+    if w.towns[town].groups.len() >= GROUPS { w.enlist(town, Troops {}.with(unit, 1u64)); return }
+    w.groups_made += 1u64
+    let id = w.groups_made
+    w.towns[town].groups.push(Group { id, troops: Troops {}.with(unit, 1u64), tx: hx, ty: hy, goal: .Home })
+    if goal != .Home { w.head(land, town, id, goal) }
+}
+
 /// Takes soldiers at home into the king's house, where they still eat and take room. Says whether they were there.
 fn World.draft(mut w: World, town: u64, troops: Troops) -> bool {
     if !w.towns[town].garrison().has(troops) { return false }
@@ -148,6 +179,51 @@ fn World.draft(mut w: World, town: u64, troops: Troops) -> bool {
     w.take_home(town, troops)
     w.towns[town].drafted += troops.total()
     true
+}
+
+/// What waited in line in a world saved before soldiers were made at once is finished now, at the next advance:
+/// nobody in it is lost. What is built stays in the line until its time.
+fn World.finish_old_queue(mut w: World, land: Land) {
+    for town in 0..w.towns.len() {
+        if w.towns[town].queue.len() == 0u64 { continue }
+        // Arms that hang complete those who waited for them, in the order they were ordered.
+        w.release_waiting(town)
+        let waiting = w.towns[town].queue.clone()
+        let keep: Vec<Queued> = []
+        let told: Vec<(Unit, u64)> = []
+        let goals: Vec<(Unit, Goal)> = []
+        let lost_units: Vec<Unit> = []
+        let made = false
+        for q in waiting {
+            if q.unit.built() { keep.push(q); continue }
+            match q.unit {
+                .Villager => { w.towns[town].villagers += 1u64; w.man_waiting(town) }
+                .Scout => {
+                    w.towns[town].scouts += 1u64;
+                    if w.towns[town].explores { w.scouts_out(land, town) }
+                }
+                .Cart => w.towns[town].carts += 1u64
+                _ => {
+                    let goal = for r in goals {
+                        if r.0 == q.unit { break r.1 }
+                    } else {
+                        let (g, lost) = w.rally_goal(land, town, q.unit)
+                        goals.push((q.unit, g))
+                        if lost && !lost_units.contains(q.unit) { lost_units.push(q.unit) }
+                        g
+                    }
+                    w.enlist_kind(land, town, q.unit, goal);
+                    made = true
+                }
+            }
+            let at = for k in 0..told.len() { if told[k].0 == q.unit { break k } } else { told.len() }
+            if at < told.len() { told[at] = (q.unit, told[at].1 + 1u64) } else { told.push((q.unit, 1u64)) }
+        }
+        w.towns[town].queue = keep
+        if made { w.guard_town(land, town) }
+        for u in lost_units { w.tell(town, .FlagLost(u)) }
+        for (unit, many) in told { w.tell(town, .Trained(unit, many)) }
+    }
 }
 
 /// Soldiers at home who have fallen in the street.
@@ -314,6 +390,7 @@ fn World.send(mut w: World, land: Land, town: u64, from: Source, troops: Troops,
         w.towns[town].groups.push(Group { id: w.groups_made, troops, tx, ty, goal: .Home, been_out, battle, ..up })
         w.groups_made
     }
+    if w.group_at(town, id) is .Some(i) { w.towns[town].groups[i].sprang = false }
     w.head(land, town, id, goal)
     id
 }
@@ -330,6 +407,9 @@ fn World.head(mut w: World, land: Land, town: u64, id: u64, goal: Goal) {
     }
     w.towns[town].groups[i].goal = goal
     w.towns[town].groups[i].post = .None
+    // Told to go, a company no longer waits hidden, and any springing-out it was in is forgotten.
+    w.towns[town].groups[i].wait_hidden = false
+    w.towns[town].groups[i].ambush_go = .None
     w.towns[town].groups[i].auto = false
     w.towns[town].groups[i].goes_at = 0u64
     w.towns[town].groups[i].hacks = 0u64
@@ -532,6 +612,16 @@ fn World.step(mut w: World, land: Land, town: u64, id: u64) {
     w.rouse(town, id)
     w.waylay(land, town, id)
     w.meet(land, town, id)
+    // Come out of hiding to the open ground: now run at the foe there.
+    if w.towns[town].groups[i].battle == 0u64 && w.towns[town].groups[i].way.len() == 0u64 && w.towns[town].groups[i].ambush_go is .Some(go) {
+        w.towns[town].groups[i].ambush_go = .None
+        match go {
+            .Group(gt, gid) => if w.group_at(gt, gid) is .None { w.towns[town].groups[i].sprang = false } else { w.head(land, town, id, go) }
+            _ => {}
+        }
+        return
+    }
+    w.spring_check(land, town, id)
     w.alarm_at(land, town, id)
     w.settle_in(town, id)
     w.guard_town(land, town)
@@ -565,6 +655,7 @@ fn World.settle_in(mut w: World, town: u64, id: u64) {
         .Home => {
             if at != (w.towns[town].tx, w.towns[town].ty) { return }
             w.towns[town].groups[i].beaten = false
+            w.towns[town].groups[i].sprang = false
             if w.towns[town].groups[i].been_out {
                 let (soldiers, load) = (w.towns[town].groups[i].troops.total(), w.towns[town].groups[i].load)
                 w.towns[town].gain(load, w.now)

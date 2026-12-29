@@ -16,6 +16,10 @@ pub struct Man {
     pub faced: f32 = -1.0
     /// The turn they are at: from which way, to which, since when, and the seconds of it.
     pub turn: Turning = Turning{}
+    /// Newly made: when they come out of the door of the house that trained them, on the engine's clock, and how far to
+    /// the side of its middle. Until then they are `hidden`, being seen as the person they were; `out` in the one
+    /// drawing in which they come out.
+    pub out_at: f64 = 0.0, pub aside: f32 = 0.0, pub hidden: bool = false, pub out: bool = false
     /// Whether they are at it, and how far off is whom they fight.
     pub casts: bool = false, pub aim_x: f32 = 0.0, pub aim_y: f32 = 0.0
 }
@@ -26,7 +30,7 @@ pub struct Files { pub men: Vec<Man> = [], pub made: u64 = 0, pub marches: Vec<M
 
 /// One who stands: which of the soldiers, and where; `lift` is how high over the ground.
 @derive(Copy)
-struct Posted { man: u64, x: f32, y: f32, looks: u64 = 6, strikes: bool = false, lift: f32 = 0.0, aim_x: f32 = 0.0, aim_y: f32 = 0.0 }
+struct Posted { man: u64, who: u64 = 0, x: f32, y: f32, looks: u64 = 6, strikes: bool = false, lift: f32 = 0.0, aim_x: f32 = 0.0, aim_y: f32 = 0.0 }
 
 /// Points over the ground a second of who has somewhere to catch up, as they set out: at a run, however far it is. Slower
 /// the nearer they come.
@@ -34,8 +38,12 @@ const HURRY: f32 = 60.0
 /// From farther than this nobody walks: the map shows them there at once.
 const TOO_FAR: f32 = 900.0
 
+/// How long the way from the fire to a training house takes to be seen: a breath for a door by the fire, longer
+/// across the town, and one after another a third of a second apart when there are many.
+pub fn arrive_secs(far: u64) -> f32 { std.num.clamp<f32>(far.to_f32() * 0.16, 0.9, 1.6) }
+
 /// Those the world now has, each the one they were in `was` as far as that goes.
-fn files_of(w: realm.rules.World, was: Files) -> Files {
+fn files_of(l: realm.rules.Land, w: realm.rules.World, was: Files, clock: f64) -> Files {
     let taken: Vec<bool> = [false for _ in was.men]
     let men: Vec<Man> = []
     let next = 0u64
@@ -93,12 +101,72 @@ fn files_of(w: realm.rules.World, was: Files) -> Files {
         }
         men[k].who = made
     }
+    come_out(mut men, l, w, clock)
     let marches: Vec<March> = []
     for m in was.marches {
         if m.town < w.towns.len() && (w.group_at(m.town, m.group) is .Some(_) || w.ranger_of_key(m.town, m.group) is .Some(_)) { marches.push(m.again()) }
     }
     let climbs = [c.again() for c in was.climbs if c.town < w.towns.len() && w.group_at(c.town, c.group) is .Some(_)]
     Files { men, made, marches, climbs }
+}
+
+/// Those of yours who have just been made come out of their house in waves, a wave a second and all within six or so; who
+/// was hidden until now and has come out is told apart for this one drawing.
+priv const WAVES: u64 = 6u64
+priv const WAVE_SECS: f64 = 0.9
+/// Three come through a door side by side.
+priv const ABREAST: u64 = 3u64
+pub fn wave_of(n: u64) -> u64 { std.num.max<u64>((n + WAVES - 1u64) / WAVES, ABREAST) }
+
+priv fn come_out(mut men: Vec<Man>, l: realm.rules.Land, w: realm.rules.World, clock: f64) {
+    let t = w.towns[w.me]
+    // House by house: how many are new there, and how many of them have been given their time.
+    let houses: Vec<(realm.rules.Kind, u64, u64, f32)> = []
+    for m in men {
+        if !m.fresh || m.town != w.me || m.unit.built() { continue }
+        let at = m.unit.trained_at()
+        let known = for n in 0..houses.len() { if houses[n].0 == at { houses[n].1 += 1u64; break true } } else { false }
+        if known { continue }
+        let lot = t.hall()
+        for b in t.buildings { if b.ready == 0u64 && b.kind == at { lot = b.lot(); break } }
+        houses.push((at, 1u64, 0u64, arrive_secs(far_of(t.fire(), realm.rules.door(l, w.walls(), lot)))))
+    }
+    for m in mut men {
+        m.out = false
+        if m.fresh && m.town == w.me && !m.unit.built() {
+            for h in mut houses {
+                if h.0 != m.unit.trained_at() { continue }
+                let (wave, place) = (h.2 / wave_of(h.1), h.2 % wave_of(h.1))
+                h.2 += 1u64
+                m.out_at = clock + h.3.to_f64() + wave.to_f64() * WAVE_SECS + (place / ABREAST).to_f64() * 0.25
+                m.aside = ((place % ABREAST).to_f32() - 1.0) * 9.0
+                break
+            }
+            m.hidden = true
+        } else if m.hidden && m.out_at <= clock { m.hidden = false; m.out = true }
+    }
+}
+
+/// Whether somebody is to come out of a house now who the map still hides.
+pub fn Map.lets_out(m: Map, clock: f64) -> bool {
+    for one in m.files.men { if one.hidden && one.out_at <= clock { return true } }
+    false
+}
+
+/// The places of a town whose companies are still to be made anew, for those of the men there who are not on the map by
+/// another way: each by who they are, since the list they stood in is another one now.
+fn still_posted(files: Files, posted: Vec<Posted>, town: u64) -> Vec<Posted> {
+    let out: Vec<Posted> = []
+    for p in posted {
+        for back in 0..files.men.len() {
+            let k = (p.man + back) % files.men.len()
+            let m = files.men[k]
+            if m.who != p.who { continue }
+            if m.town == town && m.walk is .None { out.push(Posted { man: k, ..p }) }
+            break
+        }
+    }
+    out
 }
 
 /// Where the soldiers of a company begin among all of them.
@@ -131,7 +199,8 @@ fn stand_up(mut world: life.World, mut walkers: Vec<Walker>, mut files: Files, p
         files.men[p.man].aim_y = p.aim_y
         let first = run(pose, p.looks)
         let haste = run(at_pace(standing_pose(m.unit), HURRY), p.looks)
-        let body = life.Sprite { cut: at_ease(world.cuts[first.to_u64()]), x: p.x, y: p.y, tint: look.coat, seed: look.seed, lift: p.lift, ahead: p.lift * 1.4, size: if m.unit.hero() is .Some(_) { 0.0 } else { 1.0 } }
+        // Still on their way from the fire to the door: seen there as the person they were, not yet as this soldier.
+        let body = life.Sprite { cut: at_ease(world.cuts[first.to_u64()]), x: p.x, y: p.y, tint: look.coat, seed: look.seed, lift: p.lift, ahead: p.lift * 1.4, size: if m.unit.hero() is .Some(_) || m.hidden { 0.0 } else { 1.0 } }
         // Whoever fights is at it for as long as the fight goes on, each in their own time.
         if p.strikes { world.walks.push(life.Walk { sprite: body, to_x: p.x, to_y: p.y, to_lift: p.lift, secs: 7200.0, done: (m.who % 97u64).to_f32() / 5000.0, first, steps: pose.steps.to_u32(), beat: 0.2, haste }) }
         else { world.walks.push(life.Walk { sprite: body, to_x: p.x, to_y: p.y, to_lift: p.lift, secs: 1.0, done: 1.0, first, steps: pose.steps.to_u32(), haste }) }
@@ -179,14 +248,18 @@ fn catch_up_all(mut world: life.World, mut files: Files, l: realm.rules.Land, w:
             for b in w.towns[w.me].buildings { if b.ready == 0u64 && b.kind == m.unit.trained_at() { from = b.lot() } }
             let (tx, ty) = realm.rules.door(l, w.walls(), from)
             let (x, y) = f.place(tx.to_f32(), ty.to_f32())
-            dx = x - at.x
+            dx = x + m.aside - at.x
             dy = y - at.y
             dl = land.lift_at(f, x, y) - at.lift
+            // Out of the door only when the person who went in comes out: until then they stand at the door unseen.
+            since = std.num.max<f64>(m.out_at, clock)
         } else {
             if m.bx == 0.0 && m.by == 0.0 { continue }
+            // Seen from the door on, however late the map was to show them.
+            if m.out { since = clock }
             if std.f32.abs(m.bx - at.x) + std.f32.abs(m.by - at.y) < 0.75 {
                 // Bound where they were bound: what is left of the way goes on.
-                if m.secs > 0.0 && clock < m.since + m.secs.to_f64() { dx = m.dx; dy = m.dy; dl = m.dl; since = m.since; secs = m.secs }
+                if m.secs > 0.0 && clock < m.since + m.secs.to_f64() { dx = m.dx; dy = m.dy; dl = m.dl; since = if m.out { clock } else { m.since }; secs = m.secs }
                 else { continue }
             } else { dx = m.x - at.x; dy = m.y - at.y; dl = m.lift - at.lift }
         }

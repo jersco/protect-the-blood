@@ -63,6 +63,82 @@ pub fn World.walking_woods(w: World, land: Land, g: Group) -> bool {
     g.troops.mover().can_hide() && g.battle == 0u64 && !g.climbs() && !g.is_up() && (g.way.len() > 0u64 || g.next > 0u64) && w.in_woods(land, g.tx, g.ty)
 }
 
+/// How near, in tiles as a square is measured, a foe must pass a hidden company for it to spring out at them.
+pub const AMBUSH_REACH: u64 = 4u64
+
+/// Whether a tile stands in the open to the eye: no living tree on it, and none in the cone in front of it on
+/// the screen - the tiles down-screen from it (east is right-and-down, south is left-and-down, both together
+/// straight down) and level with it to either side - whose crowns would stand before whoever is there.
+priv fn World.open_front(w: World, land: Land, at: (u64, u64)) -> bool {
+    if w.wooded(land, at.0, at.1) { return false }
+    let size = land.size.to_i64()
+    for oy in -2i64..=3i64 {
+        for ox in -2i64..=3i64 {
+            let sum = ox + oy
+            let diff = ox - oy
+            if sum < 0i64 || sum > 4i64 || diff < -2i64 || diff > 2i64 || ox == 0i64 && oy == 0i64 { continue }
+            let (x, y) = (at.0.to_i64() + ox, at.1.to_i64() + oy)
+            if x < 0i64 || y < 0i64 || x >= size || y >= size { continue }
+            if w.wooded(land, x.to_u64(), y.to_u64()) { return false }
+        }
+    }
+    true
+}
+
+/// Open ground at the edge of the wood a company at (`tx`, `ty`) can run out to, toward (`fx`, `fy`): nearest
+/// the foe first, so the clash is in the open beside the wood, not under its crowns; none when the wood stands
+/// in water or walls.
+priv fn World.edge_open(w: World, land: Land, town: u64, tx: u64, ty: u64, fx: u64, fy: u64) -> Option<(u64, u64)> {
+    let best: Option<(u64, u64)> = .None
+    let least = 0xFFFFFFFFFFFFFFFFu64
+    for d in 1..=8u64 {
+        for dy in (0i64 - d.to_i64())..=d.to_i64() {
+            for dx in (0i64 - d.to_i64())..=d.to_i64() {
+                let far = std.num.max<u64>(if dx < 0i64 { (0i64 - dx).to_u64() } else { dx.to_u64() }, if dy < 0i64 { (0i64 - dy).to_u64() } else { dy.to_u64() })
+                if far != d { continue }
+                let (x, y) = (tx.to_i64() + dx, ty.to_i64() + dy)
+                if x < 1i64 || y < 1i64 || x + 1i64 >= land.size.to_i64() || y + 1i64 >= land.size.to_i64() { continue }
+                let at = (x.to_u64(), y.to_u64())
+                if !w.passage_standable(land, town, .Foot, at.0, at.1) || !w.open_front(land, at) { continue }
+                if w.tiles_for(land, .Some(town), .Foot, .None, (tx, ty), at) is .None { continue }
+                let score = d * 4u64 + steps_apart(at.0, at.1, fx, fy) * 10u64
+                if score < least { least = score; best = .Some(at) }
+            }
+        }
+    }
+    best
+}
+
+/// A company that stepped has come within reach of a wood where a foe stands hidden, not told to wait: it springs
+/// out to the open ground at the wood's edge and runs at the passer-by there, in the open, shouting. Nobody fights
+/// deep in the trees by choice, and a company told to wait hidden never springs.
+fn World.spring_check(mut w: World, land: Land, town: u64, id: u64) {
+    let .Some(i) = w.group_at(town, id) else { return }
+    if w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].beaten { return }
+    let (fx, fy) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
+    let quarry: Vec<(u64, u64)> = []
+    for ht in 0..w.towns.len() {
+        if ht == town || w.pact(ht, town) { continue }
+        for j in 0..w.towns[ht].groups.len() {
+            let g = w.towns[ht].groups[j]
+            if g.wait_hidden || g.ambush_go is .Some(_) || steps_apart(g.tx, g.ty, fx, fy) > AMBUSH_REACH { continue }
+            if w.group_hidden(land, g) { quarry.push((ht, g.id)) }
+        }
+    }
+    for (ht, hid) in quarry {
+        let .Some(j) = w.group_at(ht, hid) else { continue }
+        let at = (w.towns[ht].groups[j].tx, w.towns[ht].groups[j].ty)
+        w.towns[ht].groups[j].sprang = true
+        match w.edge_open(land, ht, at.0, at.1, fx, fy) {
+            .Some(open) => {
+                w.head(land, ht, hid, .Tile(open.0, open.1))
+                if w.group_at(ht, hid) is .Some(k) { w.towns[ht].groups[k].ambush_go = .Some(.Group(town, id)) }
+            }
+            .None => w.head(land, ht, hid, .Group(town, id)),
+        }
+    }
+}
+
 /// Whether anybody of `me` is within `foot_far` tiles of a place on foot, or `rider_far` of it mounted, scouting or
 /// heroing, as a square is measured. Buildings count from their lot, towers as riders.
 priv fn World.passage_near(w: World, me: u64, tx: u64, ty: u64, foot_far: u64, rider_far: u64) -> bool {
@@ -163,6 +239,29 @@ pub fn World.tiles_for(w: World, land: Land, town: Option<u64>, mover: Mover, st
     if turns.len() < 2u64 { return .None }
     let tiles = path_tiles(land, turns)
     if tiles.len() == 0u64 { return .None }
+    // Nobody marches through the thick of a wood when a way round costs less than about a third more; whoever is
+    // sent into it (its end or its start in woods) goes in. Only asked when the direct way goes through thick woods.
+    if mover != .Engine && storm is .None && !w.in_woods(land, from.0, from.1) && !w.in_woods(land, to.0, to.1) {
+        let through = false
+        for tile in tiles {
+            if w.in_woods(land, tile % land.size, tile / land.size) { through = true }
+        }
+        if through {
+            let blocked = walls.clone()
+            for it in land.items { if it.what == .Tree && w.in_woods(land, it.tx, it.ty) { blocked.push((it.tx, it.ty)) } }
+            for p in w.patches {
+                if p.what == .Tree && (p.stage == .Stands || p.stage == .Young) {
+                    let at = (p.tile % land.size, p.tile / land.size)
+                    if w.in_woods(land, at.0, at.1) { blocked.push(at) }
+                }
+            }
+            let around = path(land, blocked, from, to)
+            if around.len() >= 2u64 {
+                let alt = path_tiles(land, around)
+                if alt.len() > 0u64 && alt.len() * 3u64 <= tiles.len() * 4u64 { tiles = alt }
+            }
+        }
+    }
     let .Some(st) = storm else { return .Some(tiles) }
     let tt = w.towns[st]
     if !(tt.steps(from.0, from.1) > tt.ring() && tt.steps(to.0, to.1) <= tt.ring()) { return .Some(tiles) }
@@ -185,57 +284,127 @@ pub fn World.passage_standable(w: World, land: Land, town: u64, mover: Mover, tx
     land.walkable(tx, ty) && !among(w.passage_walls(land, .Some(town), mover, .None), (tx, ty))
 }
 
+/// Whether open ground stands just down-screen of a tile - east and south together, straight down the picture -
+/// within two tiles, with no living tree on it: the edge of a wood a road can run along the bottom of, and a
+/// fight there stands clear of the crowns.
+priv fn World.south_open(w: World, land: Land, at: (u64, u64)) -> bool {
+    for d in 1..=2u64 {
+        let (x, y) = (at.0 + d, at.1 + d)
+        if x < land.size && y < land.size && w.passage_standable(land, 0u64, .Foot, x, y) && !w.wooded(land, x, y) { return true }
+    }
+    false
+}
+
+/// The nearest woods tile to (`mx`, `my`), square by square, and with open ground just south of it when `south`.
+priv fn passage_woods_near(w: World, land: Land, mx: u64, my: u64, south: bool) -> Option<(u64, u64)> {
+    for d in 0..40u64 {
+        for dy in (0i64 - d.to_i64())..=d.to_i64() {
+            for dx in (0i64 - d.to_i64())..=d.to_i64() {
+                if std.num.max<u64>(if dx < 0i64 { (0i64 - dx).to_u64() } else { dx.to_u64() }, if dy < 0i64 { (0i64 - dy).to_u64() } else { dy.to_u64() }) != d { continue }
+                let (x, y) = (mx.to_i64() + dx, my.to_i64() + dy)
+                if x < 1i64 || y < 1i64 || x + 1i64 >= land.size.to_i64() || y + 1i64 >= land.size.to_i64() { continue }
+                let at = (x.to_u64(), y.to_u64())
+                if w.in_woods(land, at.0, at.1) && w.passage_standable(land, 0u64, .Foot, at.0, at.1) && (!south || w.south_open(land, at)) { return .Some(at) }
+            }
+        }
+    }
+    .None
+}
+
 /// A practice ambush: your foot company standing hidden in woods beside the road to the next town, and one of
-/// theirs walking the road toward it. Only for trying things out.
+/// theirs marching past it on the road and stopping just beyond the hidden company. Only for trying things out.
+///
+/// The road is picked on the picture, not just on the land: down-screen of the wood is east and south together
+/// (`+x +y`), and along the bottom of a wood is the anti-diagonal, east against south (`+x -y` to the right,
+/// `-x +y` to the left). The foe starts down that road to the right, walks it past the hidden company and away
+/// to the left, every tile of the way in the open with no tree crowding in front of it, and the ground the
+/// ambush will spring out to beside the road is checked the same way - so the rush out and the clash are seen.
 pub fn World.woods_now(mut w: World, land: Land, many: u64) -> Option<(u64, u64)> {
     let from = (w.towns[0u64].tx, w.towns[0u64].ty)
     let to = (w.towns[1u64].tx, w.towns[1u64].ty)
-    let spot: (u64, u64) = match w.ambush_spot(land, 0u64, from, to) {
-        .Some(s) => s,
-        .None => {
-            // No woods beside that road: the nearest woods to its middle will serve a practice.
-            let (mx, my) = ((from.0 + to.0) / 2u64, (from.1 + to.1) / 2u64)
-            let near: Option<(u64, u64)> = .None
-            for d in 0..40u64 {
-                if near is .Some(_) { break }
-                for dy in (0i64 - d.to_i64())..=d.to_i64() {
-                    for dx in (0i64 - d.to_i64())..=d.to_i64() {
-                        if std.num.max<u64>(if dx < 0i64 { (0i64 - dx).to_u64() } else { dx.to_u64() }, if dy < 0i64 { (0i64 - dy).to_u64() } else { dy.to_u64() }) != d { continue }
-                        let (x, y) = (mx.to_i64() + dx, my.to_i64() + dy)
-                        if x < 1i64 || y < 1i64 || x + 1i64 >= land.size.to_i64() || y + 1i64 >= land.size.to_i64() { continue }
-                        if near is .None && w.in_woods(land, x.to_u64(), y.to_u64()) && w.passage_standable(land, 0u64, .Foot, x.to_u64(), y.to_u64()) { near = .Some((x.to_u64(), y.to_u64())) }
-                    }
-                }
+    let (mx, my) = ((from.0 + to.0) / 2u64, (from.1 + to.1) / 2u64)
+    // Woods to try, nearest the way's middle first: the corridor wood, then woods with open ground just
+    // down-screen of them, square by square round the middle.
+    let spots: Vec<(u64, u64)> = []
+    let corridor = w.ambush_spot(land, 0u64, from, to)
+    if corridor is .Some(s) { spots.push(s) }
+    for d in 0..30u64 {
+        if spots.len() >= 40u64 { break }
+        for dy in (0i64 - d.to_i64())..=d.to_i64() {
+            for dx in (0i64 - d.to_i64())..=d.to_i64() {
+                if std.num.max<u64>(if dx < 0i64 { (0i64 - dx).to_u64() } else { dx.to_u64() }, if dy < 0i64 { (0i64 - dy).to_u64() } else { dy.to_u64() }) != d { continue }
+                let (x, y) = (mx.to_i64() + dx, my.to_i64() + dy)
+                if x < 1i64 || y < 1i64 || x + 1i64 >= land.size.to_i64() || y + 1i64 >= land.size.to_i64() { continue }
+                let at = (x.to_u64(), y.to_u64())
+                if spots.contains(at) { continue }
+                if w.in_woods(land, at.0, at.1) && w.passage_standable(land, 0u64, .Foot, at.0, at.1) && w.south_open(land, at) { spots.push(at) }
             }
-            let .Some(s) = near else { return .None }
-            s
         }
     }
+    if spots.len() == 0u64 {
+        let .Some(s) = passage_woods_near(w, land, mx, my, false) else { return .None }
+        spots.push(s)
+    }
+    // For each wood in turn, a road along its down-screen edge: its middle `k` tiles down-screen of the wood
+    // (`k` within springing reach, so the ambush springs as the foe passes that middle, not elsewhere),
+    // the foe coming from `span` tiles right along it to `span` tiles left.
+    let spot: Option<(u64, u64)> = .None
+    let road: Option<((u64, u64), (u64, u64))> = .None
+    for cand in spots {
+        if road is .Some(_) { break }
+        for k in [4i64, 3i64, 2i64] {
+            if road is .Some(_) { break }
+            let (cx, cy) = (cand.0.to_i64() + k, cand.1.to_i64() + k)
+            if cx < 1i64 || cy < 1i64 || cx + 1i64 >= land.size.to_i64() || cy + 1i64 >= land.size.to_i64() { continue }
+            let centre = (cx.to_u64(), cy.to_u64())
+            if !w.passage_standable(land, 1u64, .Foot, centre.0, centre.1) || w.in_woods(land, centre.0, centre.1) || !w.open_front(land, centre) { continue }
+            // The foe comes from the right along the road and stops just past its middle, so the company
+            // springing out catches it there, in the open beside the wood, still in sight.
+            for (span_e, span_w) in [(6i64, 2i64), (8i64, 2i64), (6i64, 3i64), (10i64, 3i64), (6i64, 4i64)] {
+                if road is .Some(_) { continue }
+                let (sx, sy) = (cx + span_e, cy - span_e)
+                let (fx, fy) = (cx - span_w, cy + span_w)
+                if sx < 1i64 || sy < 1i64 || sx + 1i64 >= land.size.to_i64() || sy + 1i64 >= land.size.to_i64() { continue }
+                if fx < 1i64 || fy < 1i64 || fx + 1i64 >= land.size.to_i64() || fy + 1i64 >= land.size.to_i64() { continue }
+                let start = (sx.to_u64(), sy.to_u64())
+                let finish = (fx.to_u64(), fy.to_u64())
+                if !w.passage_standable(land, 1u64, .Foot, start.0, start.1) || w.in_woods(land, start.0, start.1) || !w.open_front(land, start) { continue }
+                if !w.passage_standable(land, 1u64, .Foot, finish.0, finish.1) || w.in_woods(land, finish.0, finish.1) || !w.open_front(land, finish) { continue }
+                let .Some(way) = w.tiles_for(land, .Some(1u64), .Foot, .None, start, finish) else { continue }
+                let clear = true
+                // The way is walked from its last tile (the next one last): the ambush must spring only when
+                // the foe first comes within reach beside the road's middle, not on some bend at the start.
+                let triggered = false
+                for i in 0..way.len() {
+                    let tile = way[way.len() - 1u64 - i]
+                    let at = (tile % land.size, tile / land.size)
+                    if w.in_woods(land, at.0, at.1) || !w.open_front(land, at) { clear = false }
+                    if !triggered && steps_apart(at.0, at.1, cand.0, cand.1) <= AMBUSH_REACH {
+                        triggered = true
+                        if steps_apart(at.0, at.1, centre.0, centre.1) > 2u64 { clear = false }
+                    }
+                }
+                if !clear || !triggered { continue }
+                // The ground sprung out to, come from here toward the road's middle, must stand open near it.
+                let clash_ok = match w.edge_open(land, 0u64, cand.0, cand.1, centre.0, centre.1) {
+                    .Some(o) => w.open_front(land, o) && steps_apart(o.0, o.1, centre.0, centre.1) <= 4u64,
+                    .None => false,
+                }
+                if !clash_ok { continue }
+                road = .Some((start, finish))
+                spot = .Some(cand)
+            }
+        }
+    }
+    let spot: (u64, u64) = match spot { .Some(s) => s, .None => spots[0u64] }
     w.groups_made += 1u64
     let mine = w.groups_made
     w.towns[0u64].groups.push(Group { id: mine, troops: Troops { spearmen: many, archers: many / 2u64 }, tx: spot.0, ty: spot.1, goal: .Tile(spot.0, spot.1) })
-    // Their company stands seven tiles toward their own town, on ground a way to the spot is walked from.
-    let (dx, dy) = (to.0.to_i64() - spot.0.to_i64(), to.1.to_i64() - spot.1.to_i64())
-    let (sx, sy) = (if dx > 0i64 { 1i64 } else if dx < 0i64 { -1i64 } else { 0i64 }, if dy > 0i64 { 1i64 } else if dy < 0i64 { -1i64 } else { 0i64 })
-    let want = (spot.0.to_i64() + sx * 7i64, spot.1.to_i64() + sy * 7i64)
-    let foe: Option<(u64, u64)> = .None
-    for d in 0..8u64 {
-        if foe is .Some(_) { break }
-        for oy in (0i64 - d.to_i64())..=d.to_i64() {
-            for ox in (0i64 - d.to_i64())..=d.to_i64() {
-                if std.num.max<u64>(if ox < 0i64 { (0i64 - ox).to_u64() } else { ox.to_u64() }, if oy < 0i64 { (0i64 - oy).to_u64() } else { oy.to_u64() }) != d { continue }
-                let (x, y) = (want.0 + ox, want.1 + oy)
-                if x < 1i64 || y < 1i64 || x + 1i64 >= land.size.to_i64() || y + 1i64 >= land.size.to_i64() { continue }
-                let at = (x.to_u64(), y.to_u64())
-                if foe is .None && w.passage_standable(land, 1u64, .Foot, at.0, at.1) && w.tiles_for(land, .Some(1u64), .Foot, .None, at, spot) is .Some(_) { foe = .Some(at) }
-            }
-        }
-    }
-    if foe is .Some(at) {
+    if road is .Some((at, end)) {
         w.groups_made += 1u64
         let theirs = w.groups_made
-        w.towns[1u64].groups.push(Group { id: theirs, troops: Troops { spearmen: many, archers: many / 2u64 }, tx: at.0, ty: at.1, goal: .Tile(spot.0, spot.1) })
-        w.head(land, 1u64, theirs, .Tile(spot.0, spot.1))
+        w.towns[1u64].groups.push(Group { id: theirs, troops: Troops { spearmen: many, archers: many / 2u64 }, tx: at.0, ty: at.1, goal: .Tile(end.0, end.1) })
+        w.head(land, 1u64, theirs, .Tile(end.0, end.1))
     }
     .Some(spot)
 }

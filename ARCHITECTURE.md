@@ -97,6 +97,9 @@ land lets go of a part by putting a new one in its place, so nothing can be forg
 
 `s.world()` is the world and `s.town()` the player's town.
 
+What is played by hand is saved with the realm (`app/by_hand.blood`): a walk, a fight in a house and the house looked into, never
+with friends. Opened again it waits for a tap like the realm itself (`app/coming.blood`), and no beat of it goes by while nobody is there.
+
 ## A fight in sight
 
 The rules say who fights, how many are left and how long it lasts; they know no single soldier. All else is made for the eye

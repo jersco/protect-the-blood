@@ -1,3 +1,4 @@
+#include "life/records.part.wgsl"
 #include "life/bones.part.wgsl"
 #include "life/numbers.part.wgsl"
 #include "figures.part.wgsl"

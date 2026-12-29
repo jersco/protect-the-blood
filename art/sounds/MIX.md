@@ -30,7 +30,16 @@ noises: the 6 LU are our own.
 | | Where |
 |---|---|
 | Two at work are heard in Calm, nearest the middle first, each blow as it is seen; nothing of it from far off | `app/sound/work.blood` |
+| Of a place close by one thing at a time: the saw, the millstone, the market, a felled tree; pigs and talk once the pack has them | `app/sound/about.blood` |
 | Acts are short and dry, and no limit holds them back | `app/sound/acts.blood` |
 | Music when the day turns, in the hall, before a foe, at an end; else silence with the place in it | `app/sound/music.blood` |
 | Music gives way to a fight and to those at work | `App.music_beside` in `app/sound/noises.blood` |
-| All numbers | `app/sound/much.blood` |
+| How much of all of it: Calm, Normal, Full, and the music by itself | `app/sound/much.blood` |
+
+Thirty seconds each, in Calm with music at normal, in LUFS of the time each kind is heard. The loudest moment is in brackets.
+
+| | Whole | Warnings | Own acts | Near work or fight | Place | Music |
+|---|---|---|---|---|---|---|
+| Town, building and sending | -32 (-25) | | -29 (-25) | -32 (-27) | -39 | -46 |
+| Fight | -31 (-23) | -29 (-24) | | -34 (-28) | -36 | -42 |
+| Siege | -31 (-24) | | | -33 (-25) | -36 | -41 |

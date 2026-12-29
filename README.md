@@ -21,6 +21,8 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 ../vein/vein check          # finds mistakes
 ../vein/vein test rules     # the rules
 ../vein/vein test           # the game, used the way a person does
+../vein/vein test app/tests --release -k "a pause"   # one of its tests, in seconds
+../vein/vein lint           # what works but could be better
 ../vein/vein build web      # makes the web app to give to people
 ```
 

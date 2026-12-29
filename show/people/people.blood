@@ -571,12 +571,35 @@ fn worker(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways,
 /// Puts the towns' villagers on the map, and says in `people` who each walk is. Answers your own by name, as they are now:
 /// `was` is where each of them was at `clock`, on the map before this one.
 /// Who is new among your own comes in by the road: from the gate below the hall, or out of the hall when it is shut in.
-fn folk_mine(l: realm.rules.Land, w: realm.rules.World, f: Frame, walls: Vec<(u64, u64)>, move roll: Roll, move was: Vec<(u64, f32, f32)>, clock: f64) -> Watchers {
+fn folk_mine(l: realm.rules.Land, w: realm.rules.World, f: Frame, walls: Vec<(u64, u64)>, move roll: Roll, move was: Vec<(u64, f32, f32)>, clock: f64, fresh: Vec<realm.rules.Unit>) -> Watchers {
     let gate = (w.towns[w.me].tx, w.towns[w.me].ty + w.towns[w.me].ring())
     let door = if gate.1 < l.size && l.walkable(gate.0, gate.1) && !realm.rules.among(walls, gate) { gate } else { realm.rules.door(l, walls.clone(), w.towns[w.me].hall()) }
     let mine = Watchers { roll, was, clock, hall: f.place(door.0.to_f32(), door.1.to_f32()), home: (0.0, 0.0) }
     { let at = realm.rules.door(l, walls.clone(), w.towns[w.me].hall()); mine.home = threshold(f, w.towns[w.me].hall(), at) }
+    let before_who: Vec<u64> = []
+    for g in mine.roll.gangs { for who in g { before_who.push(who) } }
+    for p in mine.roll.posts { for who in p.who { before_who.push(who) } }
     mine.roll.settle(w.towns[w.me])
+    // Whoever was here before and is gone now, beside a soldier newly made, walks to the door of the house that
+    // trains them and comes out in their gear: seen as the person they were until then, and no longer.
+    if fresh.len() > 0u64 {
+        let now_who: Vec<u64> = []
+        for g in mine.roll.gangs { for who in g { now_who.push(who) } }
+        for p in mine.roll.posts { for who in p.who { now_who.push(who) } }
+        let gone_who: Vec<u64> = [who for who in before_who if who != 0u64 && !now_who.contains(who)]
+        let take = std.num.min<u64>(gone_who.len(), fresh.len())
+        let t = w.towns[w.me]
+        for k in 0..take {
+            let who = gone_who[k]
+            let lot = t.hall()
+            for b in t.buildings { if b.ready == 0u64 && b.kind == fresh[k].trained_at() { lot = b.lot(); break } }
+            let door = realm.rules.door(l, walls, lot)
+            let (fx, fy) = t.fire()
+            let (px, py) = f.place(fx.to_f32(), fy.to_f32())
+            for (one, wx, wy) in mine.was { if one == who { px = wx; py = wy } }
+            mine.roll.arrivals.push(Arrival { who, door, x: px, y: py, at: clock + k.to_f64() * 0.34, secs: arrive_secs(far_of(t.fire(), door)) })
+        }
+    }
     mine
 }
 
@@ -596,6 +619,19 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
     if !own { theirs.settle(w.towns[i]) }
     let (gangs, posts) = if own { (mine.roll.again().gangs, mine.roll.again().posts) } else { (theirs.again().gangs, theirs.again().posts) }
     let fights = melees(w, i)
+    // Those made soldiers since the last map are seen walking from where they were to their training house door.
+    if own && mine.roll.arrivals.len() > 0u64 && fights.len() == 0u64 {
+        let arrivals = mine.roll.arrivals.clone()
+        for a in arrivals {
+            if mine.clock > a.at + a.secs.to_f64() || mine.roll.has(a.who) { continue }
+            let n = realm.rules.mix(a.who - 1u64, w.me, l.seed + 5u64)
+            let to = spot(around, a.door, (0.0, 0.0))
+            if go_over(mut world, l, around, mut ways, (a.x, a.y), (to.0, to.1, (n >> 24u64) % 8u64, IDLE), looks(w.me, n >> 3u64), n, a.secs, (mine.clock - a.at).to_f32(), JOG, 1.0) is .Some(_) {
+                people.push(.Villager(Person { town: w.me, job: .Resting, who: a.who, left: a.at, secs: a.secs }))
+            }
+        }
+    }
+    if own { mine.roll.arrivals = [a for a in mine.roll.arrivals if mine.clock <= a.at + a.secs.to_f64() + 0.5 && !mine.roll.has(a.who)] }
     let hour = realm.rules.hour_of(w.now)
     let spends = fights.len() == 0u64 && hour >= 7u64 && hour < 19u64
     let doors: Vec<(u64, u64, u64)> = if own && spends { doors_near(l, walls, w.towns[i], fire) } else { [] }
@@ -723,13 +759,13 @@ fn add_people(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.Lan
 
 /// One town's people made anew on their own: their walkers, walks and bends, the roll brought up to date (for
 /// your own town, whose people walk on from where they were), the ways learnt on the way, and the solid ground.
-pub fn folk_make(l: realm.rules.Land, w: realm.rules.World, f: Frame, speed: u64, clock: f64, move after: Vec<u8>, mut ways: Ways, walls: Vec<(u64, u64)>, move solid: Solid, move roll: Roll, move was: Vec<(u64, f32, f32)>, i: u64) -> (Vec<Walker>, Vec<life.Walk>, Vec<life.Bend>, Roll, Solid) {
+pub fn folk_make(l: realm.rules.Land, w: realm.rules.World, f: Frame, speed: u64, clock: f64, move after: Vec<u8>, mut ways: Ways, walls: Vec<(u64, u64)>, move solid: Solid, move roll: Roll, move was: Vec<(u64, f32, f32)>, i: u64, fresh: Vec<realm.rules.Unit>) -> (Vec<Walker>, Vec<life.Walk>, Vec<life.Bend>, Roll, Solid) {
     let around = Around { walls: walls.clone(), seen: after, frame: f, solid }
     let world = life.World { wide: f.wide, high: f.high, cuts: [] }
     folk_cuts(mut world.cuts)
     let people: Vec<Walker> = []
     let own = i == w.me
-    let (mine, roll): (Option<Watchers>, Roll) = if own { (.Some(folk_mine(l, w, f, walls.clone(), move roll, move was, clock)), Roll {}) } else { (.None, roll) }
+    let (mine, roll): (Option<Watchers>, Roll) = if own { (.Some(folk_mine(l, w, f, walls.clone(), move roll, move was, clock, fresh)), Roll {}) } else { (.None, roll) }
     let (back, around) = folk_town(mut world, mut people, l, w, move around, f, speed, mine, i, mut ways, walls.clone())
     let roll = match back { .Some(m) => m.roll, .None => roll }
     let roll = if own {

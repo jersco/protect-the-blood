@@ -1,12 +1,13 @@
-/// What soldiers sent somewhere will do there, as their captain tells it: whether they win, and how many of them come
-/// back. It looks at who stands there now and decides nothing.
+/// A reckoning for the rules alone: whether soldiers sent somewhere should win, and how many might come back, from
+/// what is known then — kinds, numbers, walls — and never by playing the fight ahead. Nothing here is shown to a player.
 namespace realm.rules
 
-/// What the captain can say: they win, or they lose. `Even` is kept so that old words still compile and is never said.
+/// What the reckoning can say to the rules: they win, or they lose. `Even` is kept so that old words still compile and
+/// is never said.
 @derive(Copy, Eq)
 pub enum Chance { Wins, Even, Loses }
 
-/// Whether they win and how many of those sent come back.
+/// Whether they win and how many of those sent might come back.
 @derive(Copy, Eq)
 pub struct Forecast { pub wins: bool, pub back: u64 }
 
@@ -16,7 +17,7 @@ pub fn World.would_fare(w: World, town: u64, send: Troops, goal: Goal) -> Option
     .Some(if f.wins { .Wins } else { .Loses })
 }
 
-/// The same said plainly: whether they win, and how many of those sent come back.
+/// The same said plainly: whether they win and how many of those sent might come back.
 pub fn World.forecast(w: World, town: u64, send: Troops, goal: Goal) -> Option<Forecast> {
     if send.total() == 0u64 { return .None }
     match goal {
@@ -39,13 +40,13 @@ pub fn World.forecast(w: World, town: u64, send: Troops, goal: Goal) -> Option<F
         .Horde(id) => {
             let .Some(k) = w.horde_at(id) else { return .None }
             let h = w.hordes[k]
-            .Some(w.against_beasts(town, send, h.beast, h.many, h.life(), h.deals()))
+            .Some(w.against_beasts(town, send, h.beast, h.many, h.fierce))
         }
         .Tile(x, y) => {
             for n in 0..w.lairs.len() {
                 let l = w.lairs[n]
                 if !l.lives(w.now) || w.lair_empty(n) || far_sq(l.tx, l.ty, x, y) > 2u64 { continue }
-                return .Some(w.against_beasts(town, send, l.beast, w.at_lair(n), l.beast.life(), l.beast.deals()))
+                return .Some(w.against_beasts(town, send, l.beast, w.at_lair(n), 100u64))
             }
             .None
         }
@@ -53,44 +54,49 @@ pub fn World.forecast(w: World, town: u64, send: Troops, goal: Goal) -> Option<F
     }
 }
 
+/// What all of these deal in a round at the table, flat, with their arms.
+priv fn Troops.power(t: Troops, arms: Arms) -> u64 {
+    let out = 0u64
+    for u in soldiery() {
+        let n = t.of(u)
+        if n == 0u64 { continue }
+        out += n * u.blow(.Spearman) * 20u64 / u.between() * arms.with(u) / 100u64
+    }
+    out
+}
+
+/// What all of these can take, in tenths of `takes`.
+priv fn Troops.whole(t: Troops) -> u64 {
+    let out = 0u64
+    for u in soldiery() { out += t.of(u) * Unit.whole(u) }
+    out
+}
+
 priv fn World.against_soldiers(w: World, town: u64, send: Troops, def: Troops, wall: u64, bows: u64, theirs: Arms) -> Forecast {
     let ours = w.arms(town)
-    storms_it(send, def, wall, bows, ours, theirs)
+    let (ah, ap) = (send.whole(), send.power(ours))
+    let dh = def.whole() + wall
+    let dp = def.power(theirs)
+    if bows > 0u64 { dp += bows * Unit.Archer.blow(.Spearman) * 20u64 / Unit.Archer.between() * theirs.bows / 100u64 }
+    if ap == 0u64 { return Forecast { wins: false, back: 0u64 } }
+    if dh == 0u64 { return Forecast { wins: true, back: send.total() } }
+    let won = ap * dh > dp * ah
+    if !won { return Forecast { wins: false, back: 0u64 } }
+    let margin = ap * dh - dp * ah
+    let back = send.total() * margin / std.num.max<u64>(ap * dh, 1u64)
+    Forecast { wins: true, back: std.num.max<u64>(back, 1u64) }
 }
 
-/// What the fight comes to: whether the place is taken, and how many of those sent are left.
-priv fn storms_it(send: Troops, def: Troops, wall: u64, bows: u64, ours: Arms, theirs: Arms) -> Forecast {
-    let ex = Exchange { att: send, def, wall, att_sore: unhurt(), def_sore: unhurt(), bows, ours, theirs }
-    let rounds: Vec<Round> = []
-    let stop = fought(mut ex, send, false, mut rounds, { => (100u64, 100u64) })
-    Forecast { wins: stop == .Took, back: ex.att.total() }
-}
-
-priv fn World.against_beasts(w: World, town: u64, send: Troops, beast: Beast, many: u64, life: u64, deals: u64) -> Forecast {
+priv fn World.against_beasts(w: World, town: u64, send: Troops, beast: Beast, many: u64, fierce: u64) -> Forecast {
     let arms = w.arms(town)
-    send.clears(beast, many, life, deals, arms)
-}
-
-/// Whether these fell all of so many beasts, and how many of them are left, as the rounds of that fight go (horde.blood),
-/// with the soldiers' lives taken together: the fewer of them stand, the less they deal.
-priv fn Troops.clears(t: Troops, beast: Beast, many: u64, life: u64, deals: u64, arms: Arms) -> Forecast {
-    let whole = 0u64
-    for u in soldiery() { whole += t.of(u) * takes(u) * 100u64 }
-    if whole == 0u64 || many == 0u64 { return Forecast { wins: many == 0u64, back: t.total() } }
-    let blows = t.hands_on(beast, arms, 0u64) + t.shots_on(beast, arms, false, 0u64)
-    let left = whole
-    let men = t.total()
-    let dealt = 0u64
-    for _ in 0..BOUTS {
-        dealt += blows * (left * 100u64 / whole) / 100u64
-        let alive = many - std.num.min<u64>(dealt / (life * 100u64), many)
-        if alive == 0u64 { return Forecast { wins: true, back: men } }
-        let blow = alive * deals * 10u64 * reach(alive) / 100u64 * beast.bites() / 100u64 / BITES * t.numbs_of(alive) / 100u64 * arms.hurt / 100u64 * t.sheltered() / 100u64
-        let hurt = std.num.max<u64>(blow, 1u64)
-        let before = left
-        left = left.saturating_sub(hurt)
-        if before > 0u64 { men = men * left / before }
-        if left == 0u64 { return Forecast { wins: false, back: 0u64 } }
-    }
-    Forecast { wins: false, back: men }
+    let (ah, ap) = (send.whole(), send.power(arms))
+    let whole = Beast.whole(beast) * fierce / 100u64;
+    let dp = many * Beast.blow(beast) * fierce / 100u64 * 20u64 / Beast.between(beast);
+    if many == 0u64 { return Forecast { wins: true, back: send.total() } }
+    if ap == 0u64 || ah == 0u64 { return Forecast { wins: false, back: 0u64 } }
+    let won = ap * whole > dp * ah
+    if !won { return Forecast { wins: false, back: 0u64 } }
+    let margin = ap * whole - dp * ah
+    let back = send.total() * margin / std.num.max<u64>(ap * whole, 1u64)
+    Forecast { wins: true, back: std.num.max<u64>(back, 1u64) }
 }

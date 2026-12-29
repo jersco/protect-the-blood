@@ -1,7 +1,7 @@
-"""The forged corners and the leather of every menu (`frame` in app/look/frame.blood), painted out of a height map and lit from
+"""The forged corners of every menu (`frame` in app/look/frame.blood), painted out of a height map and lit from
 the upper left. Drawn six times as large as a point and brought down to three.
 
-    python3 forged.py ..        # writes ../assets/pictures/corner_*.webp and leather.webp
+    python3 forged.py ..        # writes ../assets/pictures/corner_*.webp
 """
 import os, sys
 import numpy as np
@@ -70,13 +70,8 @@ def corner(right, low, side=46):
     q = d-2.1; m = np.exp(-(q/.35)**2); p.put(rgb(0x0a0708), m*.6)
     for a, b, r in ((10.2, 10.2, 3.0), (27, 6.0, 1.7), (6.0, 27, 1.7)): stud(p, fx(a), fy(b), r)
     return p
-def leather(w, h, seed=5):
-    n, f = noise(w, h, 70, seed), noise(w, h, 2.2, seed+1); g = noise(w, h, 9, seed+2)
-    ht = np.abs(f-.5)*1.1+g*.5; dif, spec = lit(ht, .12, 8, .55)
-    p = Pic(w, h); c = rgb(0x1f1a1d)*(.55+.62*dif)[..., None]*(1+.5*(n-.5))[..., None]+rgb(0x6b5a48)*spec[..., None]*.25; p.put(np.clip(c, 0, 1), np.ones_like(n)); return p
 
 if __name__ == '__main__':
     out = os.path.join(sys.argv[1], 'assets', 'pictures')
     for name, right, low in (('nw', 0, 0), ('ne', 1, 0), ('sw', 0, 1), ('se', 1, 1)):
         corner(right, low).image().save(os.path.join(out, 'corner_%s.webp' % name), quality=88, method=6)
-    leather(350, 350).image(2).convert('RGB').save(os.path.join(out, 'leather.webp'), quality=90, method=6)

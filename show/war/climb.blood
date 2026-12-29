@@ -284,7 +284,8 @@ priv fn climb_of(mut files: Files, start: u64, l: realm.rules.Land, w: realm.rul
     let from: Vec<(f32, f32, f32)> = []
     for k in 0..men.len() {
         let m = files.men[start + k]
-        from.push(if m.x == 0.0 && m.y == 0.0 { first[k] } else { (m.x, m.y, m.lift - land.lift_at(f, m.x, m.y)) })
+        // Not on the map yet by `x/y`, they may still have where they were bound: start from there, not from a perch.
+        from.push(if m.x == 0.0 && m.y == 0.0 { if m.bx == 0.0 && m.by == 0.0 { first[k] } else { (m.bx, m.by, m.lift - land.lift_at(f, m.bx, m.by)) } } else { (m.x, m.y, m.lift - land.lift_at(f, m.x, m.y)) })
     }
     // Each kind of end with how far it is, and who goes there.
     let far: Vec<f32> = []
@@ -297,17 +298,22 @@ priv fn climb_of(mut files: Files, start: u64, l: realm.rules.Land, w: realm.rul
         let who = turns(men, order, left)
         let (was, places) = ([files.men[start + k] for k in 0..men.len()], from.clone())
         for k in 0..men.len() { files.men[start + k] = Man { nth: was[k].nth, ..was[who[k]] }; from[k] = places[who[k]] }
+        // Each lane starts where the man now in its slot stands, whatever the places above said.
+        for k in 0..men.len() { let rec = files.men[start + k]; if rec.x != 0.0 || rec.y != 0.0 { from[k] = (rec.x, rec.y, rec.lift - land.lift_at(f, rec.x, rec.y)) } }
     }
     // Who comes down first goes on to the front.
     let spots = ends.clone()
     if c.go == .Down {
         let front = sorted_by([p.back for p in places_of(men, false)])
-        let used: Vec<bool> = [false for _ in men]
-        for k in order { for j in front { if !used[j] && men[j] == men[k] { used[j] = true; spots[k] = ends[j]; break } } }
+        let used: Vec<bool> = [k == 0u64 for k in 0..men.len()]
+        // The banner keeps the front place, as everywhere else: the march that follows gives slot 0 the front spot,
+        // and a lane ending behind it would have him sprint the difference.
+        if men.len() > 0u64 { spots[0u64] = ends[0u64] }
+        for k in order { if k == 0u64 { continue }; for j in front { if !used[j] && men[j] == men[k] { used[j] = true; spots[k] = ends[j]; break } } }
     }
     let ways: Vec<Vec<(f32, f32, f32)>> = []
     for k in 0..men.len() {
-        ways.push(if c.go == .Down { r.down(from[k], spots[k]) } else if ups[k] is .Some(p) { r.up(from[k], p) }
+        ways.push(if c.go == .Down { r.down(from[k], spots[k]) } else if c.go == .Stay { [from[k], from[k]] } else if ups[k] is .Some(p) { r.up(from[k], p) }
             // Those there is no room for up there stay below, or come down.
             else if from[k].2 > ON_STEPS { r.down(from[k], (r.steps[0u64].0, r.steps[0u64].1)) } else { [from[k], from[k]] })
     }
@@ -324,7 +330,10 @@ priv fn climb_of(mut files: Files, start: u64, l: realm.rules.Land, w: realm.rul
         most = std.num.max<f32>(most, waits[k] + efforts(ways[k]) / WALKS)
     }
     // Nobody is later than the rules have them there.
-    let haste = std.num.min<f32>(std.num.max<u64>(g.next.saturating_sub(since), 1u64).to_f32() / std.num.max<f32>(most, 1.0), 1.0)
+    // Nobody is drawn faster than twice a walk to be there by the rules' time: `g.next` alone is the
+    // next tile's due while they are still coming to the foot, which would hurry them threefold.
+    let phase_end = std.num.min<u64>(g.next, g.since + w.climb_secs(i, c, g.troops))
+    let haste = std.num.max<f32>(std.num.min<f32>(std.num.max<u64>(phase_end.saturating_sub(since), 1u64).to_f32() / std.num.max<f32>(most, 1.0), 1.0), 0.5)
     let lanes: Vec<Lane> = []
     let high = r.steps[r.steps.len() - 1u64]
     let base = land.lift_at(f, high.0, high.1)
@@ -394,13 +403,20 @@ fn climb(mut world: life.World, mut walkers: Vec<Walker>, mut files: Files, l: r
     let .Some(c) = g.climb else { return }
     let start = files.first(i, g.id)
     let many = ranks_len(g)
-    let key = realm.rules.mix(realm.rules.mix(c.x * 65536u64 + c.y, c.ax * 65536u64 + c.ay, c.fx * 65536u64 + c.fy), g.since, many * 4u64 + (match c.go { .Up => 0u64, .Along => 1u64, .Down => 2u64, .Stay => 3u64 }))
-    for n in 0..many { key = realm.rules.mix(key, files.men[start + n].unit.index(), 3u64) }
+    let base = realm.rules.mix(realm.rules.mix(c.x * 65536u64 + c.y, c.ax * 65536u64 + c.ay, c.fx * 65536u64 + c.fy), g.since, many * 4u64 + (match c.go { .Up => 0u64, .Along => 1u64, .Down => 2u64, .Stay => 3u64 }))
+    // By who stands in each slot, not only by kind: `stand_up` may have dealt the men to other slots
+    // since these lanes were made, and a lane reused for another man starts at that man's snapshot.
+    let key = base
+    for n in 0..many { key = realm.rules.mix(key, files.men[start + n].who, 3u64) }
     let old = files.climbing(i, g.id)
     if !(old is .Some(n) && files.climbs[n].key == key) {
         // Fewer of them on the same way go on from where they are now.
         let known = files.men[start].x != 0.0 || files.men[start].y != 0.0
         let made = climb_of(mut files, start, l, w, i, g, c, key, if known { w.now } else { g.since }, land, f)
+        // Stored as the men now stand, after `climb_of` dealt them to slots: the next draw asks the same.
+        let stored = base
+        for n in 0..many { stored = realm.rules.mix(stored, files.men[start + n].who, 3u64) }
+        made.key = stored
         if files.march(i, g.id) is .Some(n) { let _ = (try files.marches.remove(n)).ok() }
         if old is .Some(n) { files.climbs[n] = made } else { old = .Some(files.climbs.len()); files.climbs.push(made) }
     }

@@ -11,6 +11,10 @@ pub const UNDO: u64 = 5400u64
 priv const TROD_FAR: u64 = 200u64
 pub const TOP_LEVEL: u64 = 4u64
 
+/// A tile an order names, as one small struct the saved orders can carry.
+@derive(Copy, Eq, std.Json)
+pub struct At { pub tx: u64, pub ty: u64 }
+
 @derive(Copy, Eq, std.Json)
 pub enum Order {
     /// This many villagers at this resource.
@@ -26,6 +30,8 @@ pub enum Order {
     Train(Unit)
     /// Up to so many become this now, as many as can be paid, armed and manned.
     Levy(Unit, u64)
+    /// This kind gathers where it is made at this tile, or at the house door when none: see troops.blood `enlist_kind`.
+    Plant(Unit, Option<At>)
     /// Those with nothing to do find work by themselves from now on, or wait to be told: see table.blood.
     Share(bool)
     /// What everybody gets to eat from now on.
@@ -175,6 +181,7 @@ priv fn Order.most(o: Order) -> u64 {
         }
         .Work(_, count) => count
         .Levy(_, many) => many
+        .Plant(_, at) => match at { .Some(a) => std.num.max<u64>(a.tx, a.ty), .None => 0u64 }
         .Crew(_, _, hands) => hands
         .Masons(hands) => hands
         .Shift(from, many, _) => std.num.max<u64>(from, many)
@@ -309,6 +316,7 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
             if w.towns[town].trainable(w.now, unit, many) > 0u64 { return .None }
             w.recruit_block(town, unit)
         }
+        .Plant(unit, at) => w.plant_refusal(land, town, unit, at)
         .Feed(_) | .Tax(_) | .Share(_) => .None
         .Deal(d) => w.deal_refusal(town, d)
         .Rack(a, goal) => w.rack_refusal(town, a, goal)
@@ -521,6 +529,35 @@ pub fn Town.trainable(t: Town, now: u64, unit: Unit, many: u64) -> u64 {
     made
 }
 
+/// Where a flag on this tile sends soldiers: up on a piece of wall or a tower roof that can be stood on and reached
+/// by the stairs, or standing on the ground itself; none where nobody can stand.
+priv fn World.flag_at(w: World, land: Land, town: u64, tx: u64, ty: u64) -> Option<Goal> {
+    if w.towns[town].mans(tx, ty) && w.led_up(land, town, tx, ty) { return .Some(.Wall(tx, ty)) }
+    if w.standable(land, tx, ty) && w.building_at(town, tx, ty) is .None { return .Some(.Tile(tx, ty)) }
+    .None
+}
+
+/// Why a flag may not be planted or taken back here: only a kind made as a soldier has one, and the place must be
+/// stood on and reached from home.
+priv fn World.plant_refusal(w: World, land: Land, town: u64, unit: Unit, at: Option<At>) -> Option<Refused> {
+    if unit.built() || unit == .Scout || unit == .Villager || unit.hero() is .Some(_) { return .Some(.Nobody) }
+    let .Some(a) = at else { return .None }
+    let (tx, ty) = (a.tx, a.ty)
+    if tx >= land.size || ty >= land.size { return .Some(.NoRoad) }
+    let .Some(goal) = w.flag_at(land, town, tx, ty) else { return .Some(.NoRoad) }
+    if w.journey(land, town, .Home, Troops {}.with(unit, 1u64), goal) is .None { return .Some(.NoRoad) }
+    .None
+}
+
+/// Where soldiers of a kind gather when they are made: their flag's goal when there is one and it can still be
+/// reached, else home before their house; the second answer says a flag was planted but cannot be reached any more.
+fn World.rally_goal(w: World, land: Land, town: u64, unit: Unit) -> (Goal, bool) {
+    let flag: Option<Flag> = for f in w.towns[town].flags { if f.unit == unit { break .Some(f) } } else { .None }
+    let .Some(f) = flag else { return (.Home, false) }
+    if w.flag_at(land, town, f.tx, f.ty) is .Some(goal) && w.journey(land, town, .Home, Troops {}.with(unit, 1u64), goal) is .Some(_) { return (goal, false) }
+    (.Home, true)
+}
+
 /// Why one more of a kind cannot be made now: the limit of soldiers, the circle, the arms, a free person and the price.
 priv fn World.recruit_block(w: World, town: u64, unit: Unit) -> Option<Refused> {
     if unit.soldier() && w.towns[town].armed() + w.towns[town].queue.len() >= MOST_ARMED { return .Some(.Armed) }
@@ -546,6 +583,7 @@ fn World.wish_arms(mut w: World, town: u64, unit: Unit) {
 fn World.recruit(mut w: World, land: Land, town: u64, unit: Unit, many: u64) -> u64 {
     let made = 0u64
     let now = w.now
+    let (goal, lost) = if unit.built() || unit == .Scout { (Goal.Home, false) } else { w.rally_goal(land, town, unit) }
     for _ in 0..many {
         if w.recruit_block(town, unit) is .Some(_) { break }
         let price = w.towns[town].train_price(unit)
@@ -568,11 +606,12 @@ fn World.recruit(mut w: World, land: Land, town: u64, unit: Unit, many: u64) -> 
                     w.towns[town].scouts += 1u64;
                     if w.towns[town].explores { w.scouts_out(land, town) }
                 }
-                _ => w.enlist_kind(land, town, unit, .Home)
+                _ => w.enlist_kind(land, town, unit, goal)
             }
         }
     }
     if made > 0u64 {
+        if lost { w.tell(town, .FlagLost(unit)) }
         if !unit.built() {
             w.tell(town, .Trained(unit, made))
             w.guard_town(land, town)
@@ -635,6 +674,11 @@ pub fn World.order(mut w: World, land: Land, town: u64, order: Order) -> Option<
         }
         .Train(unit) => { let _ = w.recruit(land, town, unit, 1u64) }
         .Levy(unit, many) => { let _ = w.recruit(land, town, unit, many) }
+        .Plant(unit, at) => {
+            let keep: Vec<Flag> = [f for f in w.towns[town].flags if f.unit != unit]
+            if at is .Some(a) { keep.push(Flag { unit, tx: a.tx, ty: a.ty }) }
+            w.towns[town].flags = keep
+        }
         .Feed(r) => { w.towns[town].settle(now); w.towns[town].rations = r }
         .Share(on) => w.share(land, town, on)
         .Tax(x) => { w.towns[town].settle(now); w.towns[town].tax = x }

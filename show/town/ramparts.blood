@@ -147,7 +147,7 @@ pub fn wall_shapes(on: Vec<(u64, u64)>, gates: Vec<(u64, u64)>, towers: Vec<(u64
 }
 
 /// The place of a tile in a list of tiles.
-priv fn at_of(on: Vec<(u64, u64)>, x: u64, y: u64) -> Option<u64> {
+pub fn at_of(on: Vec<(u64, u64)>, x: u64, y: u64) -> Option<u64> {
     for i in 0..on.len() { if on[i].0 == x && on[i].1 == y { return .Some(i) } }
     .None
 }
@@ -184,15 +184,93 @@ pub fn wall_line(l: realm.rules.Land, t: realm.rules.Town, move tiles: Vec<(u64,
     tiles
 }
 
+/// Which tiles of `on` stand: dry land in a run of three or more, or any run away from the water. A run shorter
+/// than three at the water's edge is a stub in the surf and is not drawn: the wall ends at the water.
+pub fn dry_enough(l: realm.rules.Land, on: Vec<(u64, u64)>) -> Vec<bool> {
+    if on.len() == 0u64 { return [] }
+    let (minx, miny, maxx, maxy) = (on[0u64].0, on[0u64].1, on[0u64].0, on[0u64].1)
+    for (x, y) in on {
+        if x < minx { minx = x }
+        if y < miny { miny = y }
+        if x > maxx { maxx = x }
+        if y > maxy { maxy = y }
+    }
+    let wide = maxx - minx + 1u64
+    let grid: Vec<i64> = Vec.filled<i64>(wide * (maxy - miny + 1u64), -1i64)
+    let dup: Vec<i64> = Vec.filled<i64>(on.len(), -1i64)
+    for i in 0..on.len() {
+        let at = (on[i].1 - miny) * wide + on[i].0 - minx
+        if grid[at] >= 0i64 { dup[i] = grid[at] } else { grid[at] = i.to_i64() }
+    }
+    let dry: Vec<bool> = []
+    for (x, y) in on { dry.push(x < l.size && y < l.size && l.at(x, y) != .Water) }
+    let keep: Vec<bool> = Vec.filled<bool>(on.len(), true)
+    let seen: Vec<bool> = Vec.filled<bool>(on.len(), false)
+    for s in 0..on.len() {
+        if seen[s] || dup[s] >= 0i64 || !dry[s] { continue }
+        let comp: Vec<u64> = []
+        let stack: Vec<u64> = [s]
+        seen[s] = true
+        let shore = false
+        while stack.len() > 0u64 {
+            let cur = stack[stack.len() - 1u64]
+            stack.truncate(stack.len() - 1u64)
+            comp.push(cur)
+            let (x, y) = (on[cur].0.to_i64(), on[cur].1.to_i64())
+            for (mx, my) in [(1i64, 0i64), (0i64 - 1i64, 0i64), (0i64, 1i64), (0i64, 0i64 - 1i64)] {
+                let (nx, ny) = (x + mx, y + my)
+                if nx >= 0i64 && ny >= 0i64 && nx < l.size.to_i64() && ny < l.size.to_i64() && l.at(nx.to_u64(), ny.to_u64()) == .Water { shore = true }
+                let k = grid_at(grid, wide, minx, miny, nx, ny)
+                if k >= 0i64 && dry[k.to_u64()] && !seen[k.to_u64()] {
+                    seen[k.to_u64()] = true
+                    stack.push(k.to_u64())
+                }
+            }
+        }
+        if comp.len() < 3u64 && shore {
+            for c in comp { keep[c] = false }
+        }
+    }
+    for i in 0..on.len() { if dup[i] >= 0i64 { keep[i] = keep[dup[i].to_u64()] } }
+    for i in 0..on.len() { if !dry[i] { keep[i] = false } }
+    keep
+}
+
+/// Masonry in the corner where two wall tiles meet only at a point, so that no slit shows through it.
+fn corners_filled(mut all: Vec<Standing>, l: realm.rules.Land, t: realm.rules.Town, i: u64, on: Vec<(u64, u64)>, seen: Vec<u8>, f: Frame) {
+    for (x, y) in on.clone() {
+        if x >= l.size || y >= l.size || l.at(x, y) == .Water { continue }
+        for (dx, dy) in [(1i64, 1i64), (1i64, 0i64 - 1i64)] {
+            let (ax, ay) = (x.to_i64() + dx, y.to_i64() + dy)
+            if ax < 0i64 || ay < 0i64 || ax >= l.size.to_i64() || ay >= l.size.to_i64() { continue }
+            if l.at(ax.to_u64(), ay.to_u64()) == .Water { continue }
+            if at_of(on.clone(), ax.to_u64(), ay.to_u64()) is .None { continue }
+            let stone = (t.piece_at(x, y) is .Some(k) && t.pieces[k].stone) || (t.wall >= 2u64 && t.on_ring(x, y))
+            let (fx, fy) = f.place(x.to_f32() + dx.to_f32() * 0.5, y.to_f32() + dy.to_f32() * 0.5)
+            let tint = dim(seen[y * l.size + x].to_u64())
+            put(mut all, .Wall(i), life.Sprite { cut: wall_cut(wall_number(10u64, stone)), x: fx, y: fy, turn: 0.7853982, tint })
+        }
+    }
+}
+
 /// What a town has drawn, as it stands; what is still to be set is seen through.
 fn drawn_walls(mut all: Vec<Standing>, mut shadows: Vec<life.Sprite>, l: realm.rules.Land, t: realm.rules.Town, i: u64, stairs: Vec<realm.rules.Stair>, seen: Vec<u8>, f: Frame) {
     if t.pieces.len() == 0u64 { return }
-    let on = wall_line(l, t, wall_tiles(t))
+    let tiles0 = wall_tiles(t)
+    let keep0 = dry_enough(l, tiles0.clone())
+    let tiles1: Vec<(u64, u64)> = []
+    for i in 0..tiles0.len() { if keep0[i] { tiles1.push(tiles0[i]) } }
+    let on = wall_line(l, t, tiles1)
     let gates: Vec<(u64, u64)> = [(p.tx, p.ty) for p in t.pieces if p.gate]
     let towers: Vec<(u64, u64)> = [(b.tx, b.ty) for b in t.buildings if b.kind == .Tower]
     let shapes = wall_shapes(on.clone(), gates, towers, (t.tx, t.ty))
+    corners_filled(mut all, l, t.clone(), i, on.clone(), seen.clone(), f)
     for p in t.pieces {
         if p.down || seen[p.ty * l.size + p.tx] == 0u8 { continue }
+        match at_of(tiles0.clone(), p.tx, p.ty) {
+            .Some(k) => { if !keep0[k] { continue } }
+            .None => {}
+        }
         // Until its stone is laid the palisade is seen that stood there.
         let n = match at_of(on.clone(), p.tx, p.ty) {
             .Some(k) => wall_number(shapes[k], p.stone && !p.old),

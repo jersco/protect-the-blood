@@ -73,6 +73,8 @@ pub struct Group {
     pub held: bool = false
     /// When going for a foe by themselves begins, a second after the alarm; 0 when it has begun.
     pub goes_at: u64 = 0
+    /// When it last shot from hiding in woods, or 0: it stands in the open until `HIDE_AGAIN` after, see passage.blood.
+    pub shot_from_hide: u64 = 0
 }
 
 /// Whether a group stands on this tile with this goal, in no fight.
@@ -267,7 +269,7 @@ fn World.send_refusal(w: World, land: Land, town: u64, from: Source, troops: Tro
     if !w.of(town, from).has(troops) { return .Some(.NoHands) }
     match goal {
         .Home => {}
-        .Tile(x, y) => if !land.walkable(x, y) { return .Some(.NoRoad) }
+        .Tile(x, y) => if !w.passage_standable(land, town, troops.mover(), x, y) { return .Some(.NoRoad) }
         .Wall(x, y) => {
             if !w.towns[town].mans(x, y) { return .Some(.NoRoad) }
             if !w.led_up(land, town, x, y) { return .Some(.NoStairs) }
@@ -342,7 +344,7 @@ fn World.head(mut w: World, land: Land, town: u64, id: u64, goal: Goal) {
     w.aim(land, town, id)
     // From a wall they first come down.
     if w.group_at(town, id) is .Some(k) && w.towns[town].groups[k].climbs() { return }
-    w.meet(town, id)
+    w.meet(land, town, id)
     if w.falls_in(town, id) { return }
     w.settle_in(town, id)
     w.hold_shrines()
@@ -394,9 +396,11 @@ pub fn Troops.stride(t: Troops) -> u64 {
     if t.mounted() + t.heroes() == t.total() { STRIDE * 2u64 / 3u64 } else if t.engines() > 0u64 { STRIDE * 3u64 / 2u64 } else { STRIDE }
 }
 
-/// How long the step from one tile to the next one takes these soldiers of `town`, who keep to `pace` if that is slower.
-pub fn World.step_secs(_w: World, land: Land, _town: u64, a: (u64, u64), b: (u64, u64), troops: Troops, pace: u64 = 0) -> u64 {
-    land.leg(a, b) * std.num.max<u64>(troops.stride(), pace) / 10u64
+/// How long the step from one tile to the next one takes these soldiers of `town`, who keep to `pace` if that is slower:
+/// through woods on foot three quarters of the speed, riders at half, see passage.blood.
+pub fn World.step_secs(w: World, land: Land, _town: u64, a: (u64, u64), b: (u64, u64), troops: Troops, pace: u64 = 0) -> u64 {
+    let secs = land.leg(a, b) * std.num.max<u64>(troops.stride(), pace) / 10u64
+    if w.in_woods(land, b.0, b.1) { troops.mover().woods_secs(secs) } else { secs }
 }
 
 /// How long the tiles of `way`, the next one last, take from `at`.
@@ -421,7 +425,7 @@ pub fn World.journey(w: World, land: Land, town: u64, from: Source, troops: Troo
         return w.up_secs(land, town, at, troops, x, y)
     }
     let .Some(end) = w.end_of(land, town, goal) else { return .None }
-    let .Some(way) = w.tiles(land, at, end) else { return .None }
+    let .Some(way) = w.tiles_for(land, .Some(town), troops.mover(), w.storm_for(goal), at, end) else { return .None }
     .Some(w.way_secs(land, town, at, way, troops))
 }
 
@@ -432,8 +436,8 @@ fn World.march_ends(w: World, land: Land, town: u64, to: Place) -> ((u64, u64), 
 }
 
 /// The seconds that way takes soldiers on foot.
-fn World.march_secs(w: World, land: Land, town: u64, from: (u64, u64), to: (u64, u64)) -> Option<u64> {
-    let .Some(way) = w.tiles(land, from, to) else { return .None }
+fn World.march_secs(w: World, land: Land, town: u64, from: (u64, u64), to: (u64, u64), storm: Option<u64> = .None) -> Option<u64> {
+    let .Some(way) = w.tiles_for(land, .Some(town), .Foot, storm, from, to) else { return .None }
     .Some(w.way_secs(land, town, from, way, Troops { spearmen: 1u64 }))
 }
 
@@ -463,7 +467,7 @@ fn World.aim(mut w: World, land: Land, town: u64, id: u64) {
     w.towns[town].groups[i].climb = .None
     let at = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
     let way: Vec<u64> = []
-    if w.end_of(land, town, w.towns[town].groups[i].goal) is .Some(end) && w.tiles(land, at, end) is .Some(found) {
+    if w.end_of(land, town, w.towns[town].groups[i].goal) is .Some(end) && w.tiles_for(land, .Some(town), w.towns[town].groups[i].troops.mover(), w.storm_for(w.towns[town].groups[i].goal), at, end) is .Some(found) {
         way = found
     } else { w.towns[town].groups[i].goal = .Tile(at.0, at.1) }
     if way.len() == 0u64 {
@@ -507,12 +511,12 @@ fn World.step(mut w: World, land: Land, town: u64, id: u64) {
         let up: Option<Climb> = if n == 2u64 { w.towns[town].groups[i].climb } else { .None }
         w.towns[town].groups[i].next = w.now + (if up is .Some(c) { w.climb_secs(town, c, w.towns[town].groups[i].troops) } else { w.step_secs(land, town, to, (then % land.size, then / land.size), w.towns[town].groups[i].troops, w.towns[town].groups[i].pace) })
     } else { w.towns[town].groups[i].next = 0u64 }
-    w.shot_at(town, id, std.num.min<u64>(took, ROUND))
+    w.shot_at(land, town, id, std.num.min<u64>(took, ROUND))
     w.followed(land, town, id)
     if w.falls_in(town, id) { return }
     w.rouse(town, id)
     w.waylay(land, town, id)
-    w.meet(town, id)
+    w.meet(land, town, id)
     w.alarm_at(land, town, id)
     w.settle_in(town, id)
     w.guard_town(land, town)

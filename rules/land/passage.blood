@@ -1,0 +1,208 @@
+/// Who may go where, and who is seen there: buildings, walls and woods in one place. Ways (path.blood) ask it what
+/// stands in the way, marches (troops.blood) ask it how fast woods are crossed, what is seen (seats.blood) asks it
+/// who is hidden, and a fight asks it what the woods do to bows and to a first blow out of hiding.
+namespace realm.rules
+
+/// How a company passes over the land: on foot, mounted, or pushing an engine.
+@derive(Copy, Eq)
+pub enum Mover { Foot, Rider, Engine }
+
+/// How far, in tiles as a square is measured, one of town `me` must come to a company hidden standing in woods
+/// before it is seen: own foot at 3, riders, scouts and heroes at 5, and anybody at all to one walking in woods at 6.
+pub const HIDDEN_FAR: u64 = 3u64
+pub const SCOUT_FAR: u64 = 5u64
+pub const WALKING_FAR: u64 = 6u64
+/// A company that shot from hiding stands in the open this long before the woods take it again, in seconds.
+pub const HIDE_AGAIN: u64 = 120u64
+/// What a first blow out of hiding does more, and what bows shot into woods do less, in hundredths.
+pub const AMBUSH_MORE: u64 = 125u64
+pub const WOODS_BOW: u64 = 75u64
+
+/// How these soldiers pass: an engine with them makes the whole company an engine, horse makes it riders, else foot.
+pub fn Troops.mover(t: Troops) -> Mover {
+    if t.engines() > 0u64 { .Engine } else if t.mounted() > 0u64 { .Rider } else { .Foot }
+}
+
+/// Whether such a company can hide in woods at all: only on foot.
+pub fn Mover.can_hide(m: Mover) -> bool { m == .Foot }
+
+/// How a hero passes alone: the king rides, the assassin goes on foot.
+pub fn Hero.mover(h: Hero) -> Mover { match h { .King => .Rider, .Assassin => .Foot } }
+
+/// How long a step that takes `secs` takes through woods: foot at three quarters of the speed, riders at half.
+pub fn Mover.woods_secs(m: Mover, secs: u64) -> u64 {
+    match m { .Foot => secs * 4u64 / 3u64, .Rider => secs * 2u64, .Engine => secs }
+}
+
+/// Whether a tile is in woods: a living tree on it, and living trees on most of the eight tiles round it (four or
+/// more, so five of the nine with its own). Only the tiles round it are asked, never the whole land.
+pub fn World.in_woods(w: World, land: Land, tx: u64, ty: u64) -> bool {
+    if !w.wooded(land, tx, ty) { return false }
+    let size = land.size.to_i64()
+    let n = 0u64
+    for dy in -1i64..=1i64 {
+        for dx in -1i64..=1i64 {
+            if dx == 0i64 && dy == 0i64 { continue }
+            let (x, y) = (tx.to_i64() + dx, ty.to_i64() + dy)
+            if x < 0i64 || y < 0i64 || x >= size || y >= size { continue }
+            if w.wooded(land, x.to_u64(), y.to_u64()) { n += 1u64 }
+        }
+    }
+    n >= 4u64
+}
+
+/// Whether a company stands hidden in woods now: on foot, standing, not beaten, not up on a wall and not in a fight,
+/// in woods, and not shot out of hiding within `HIDE_AGAIN`.
+pub fn World.group_hidden(w: World, land: Land, g: Group) -> bool {
+    if !g.troops.mover().can_hide() || g.battle != 0u64 || g.beaten || g.climbs() || g.is_up() || g.way.len() > 0u64 || g.next > 0u64 { return false }
+    if g.shot_from_hide > 0u64 && w.now < g.shot_from_hide + HIDE_AGAIN { return false }
+    w.in_woods(land, g.tx, g.ty)
+}
+
+/// Whether a company on foot is walking in woods now, seen only from `WALKING_FAR` tiles.
+pub fn World.walking_woods(w: World, land: Land, g: Group) -> bool {
+    g.troops.mover().can_hide() && g.battle == 0u64 && !g.climbs() && !g.is_up() && (g.way.len() > 0u64 || g.next > 0u64) && w.in_woods(land, g.tx, g.ty)
+}
+
+/// Whether anybody of `me` is within `foot_far` tiles of a place on foot, or `rider_far` of it mounted, scouting or
+/// heroing, as a square is measured. Buildings count from their lot, towers as riders.
+priv fn World.passage_near(w: World, me: u64, tx: u64, ty: u64, foot_far: u64, rider_far: u64) -> bool {
+    for g in w.towns[me].groups {
+        let far = if g.troops.mounted() > 0u64 || g.troops.heroes() > 0u64 { rider_far } else { foot_far }
+        if steps_apart(g.tx, g.ty, tx, ty) <= far { return true }
+    }
+    for r in w.rangers { if r.town == me && steps_apart(r.tx, r.ty, tx, ty) <= rider_far { return true } }
+    for who in [Hero.King, Hero.Assassin] {
+        if w.stray(me, who) is .Some(at) && steps_apart(at.tx, at.ty, tx, ty) <= rider_far { return true }
+    }
+    for b in w.towns[me].buildings {
+        if b.ready != 0u64 { continue }
+        let far = if b.kind == .Tower { rider_far } else { foot_far }
+        if b.lot().off(tx, ty) <= far { return true }
+    }
+    for s in w.shrines { if s.holder is .Some(h) && h == me && steps_apart(s.tx, s.ty, tx, ty) <= rider_far { return true } }
+    false
+}
+
+/// Whether town `me` sees company `g` of another town: hidden standing in woods, no, until one of `me` is within
+/// `HIDDEN_FAR` tiles (riders and scouts `SCOUT_FAR`); walking in woods, no, until within `WALKING_FAR`; in a fight
+/// with `me`, yes at once; anything else, as `in_sight` has always said.
+pub fn World.legible(w: World, land: Land, me: u64, town: u64, g: Group) -> bool {
+    if town == me { return true }
+    if g.battle != 0u64 {
+        if w.battle_at(g.battle) is .Some(k) && (w.battles[k].attacker == me || w.battles[k].defender == me) { return true }
+        return w.in_sight(me, g.tx, g.ty)
+    }
+    if w.group_hidden(land, g) { return w.passage_near(me, g.tx, g.ty, HIDDEN_FAR, SCOUT_FAR) }
+    if w.walking_woods(land, g) { return w.passage_near(me, g.tx, g.ty, WALKING_FAR, WALKING_FAR) }
+    w.in_sight(me, g.tx, g.ty)
+}
+
+/// The town whose wall a goal storms, if it does: a town marched on, and a thing behind a standing unbroken wall.
+pub fn World.storm_for(w: World, goal: Goal) -> Option<u64> {
+    match goal {
+        .Town(t) => .Some(t),
+        .Raze(t, _, _) => if w.towns[t].wall_left(w.now) > 0u64 && !w.towns[t].gapped() { .Some(t) } else { .None },
+        _ => .None,
+    }
+}
+
+/// Every tile nobody of `mover_town` (nobody at all when it is none) passes over: buildings, shrines and standing
+/// walls; gates only for their own people, and for a foe storming that town, whose way stops at the wall; a broken
+/// piece or gate open to all; a farm shut only to its own town's people, fields, orchards and markets open to all;
+/// and for an engine, every tile with a living tree on it, carts and towers going round woods.
+pub fn World.passage_walls(w: World, land: Land, mover_town: Option<u64>, mover: Mover, storm: Option<u64>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for s in w.shrines { for at in s.lot().tiles() { out.push(at) } }
+    for i in 0..w.towns.len() {
+        let t = w.towns[i]
+        let own_gate = match mover_town { .Some(m) => m == i, .None => false } || match storm { .Some(s) => s == i, .None => false }
+        for b in t.buildings {
+            if b.kind == .Farm {
+                if match mover_town { .Some(m) => m == i, .None => false } { for at in b.lot().tiles() { out.push(at) } }
+                continue
+            }
+            if b.kind.walked_on() { continue }
+            for at in b.lot().tiles() { out.push(at) }
+        }
+        for p in t.pieces { if p.stands() && (!p.gate || !own_gate) { out.push((p.tx, p.ty)) } }
+        if t.wall > 0u64 {
+            for (x, y) in t.line() {
+                if t.breached(x, y) { continue }
+                if t.gate(x, y) { if !own_gate { out.push((x, y)) } }
+                else { out.push((x, y)) }
+            }
+        }
+    }
+    if mover == .Engine {
+        for it in land.items { if it.what == .Tree && w.wooded(land, it.tx, it.ty) { out.push((it.tx, it.ty)) } }
+        for p in w.patches {
+            if p.what == .Tree && (p.stage == .Stands || p.stage == .Young) { out.push((p.tile % land.size, p.tile / land.size)) }
+        }
+    }
+    out
+}
+
+/// Whether a tile is in one of these lots.
+priv fn passage_in_lots(lots: Vec<Lot>, at: (u64, u64)) -> bool {
+    for l in lots { if l.holds(at.0, at.1) { return true } }
+    false
+}
+
+/// The tiles from `from` to `to` for this mover of this town, the next one last; none when there is no way, or the
+/// end itself is shut to them. For a storming foe the way stops at the first tile of the town's ring: there the
+/// fight at the wall begins, and nobody walks through a shut gate.
+pub fn World.tiles_for(w: World, land: Land, town: Option<u64>, mover: Mover, storm: Option<u64>, from: (u64, u64), to: (u64, u64)) -> Option<Vec<u64>> {
+    if from == to { return .Some([]) }
+    if from.0 >= land.size || from.1 >= land.size || to.0 >= land.size || to.1 >= land.size { return .None }
+    // A hall the way starts or ends in is walked through, as in `World.tiles`.
+    let halls: Vec<Lot> = [t.hall() for t in w.towns if t.hall().holds(from.0, from.1) || t.hall().holds(to.0, to.1)]
+    let all = w.passage_walls(land, town, mover, storm)
+    let walls: Vec<(u64, u64)> = if halls.len() > 0u64 { [at for at in all if !passage_in_lots(halls, at)] } else { all }
+    if among(walls, to) { return .None }
+    let turns = path(land, walls, from, to)
+    if turns.len() < 2u64 { return .None }
+    let tiles = path_tiles(land, turns)
+    if tiles.len() == 0u64 { return .None }
+    let .Some(st) = storm else { return .Some(tiles) }
+    let tt = w.towns[st]
+    if !(tt.steps(from.0, from.1) > tt.ring() && tt.steps(to.0, to.1) <= tt.ring()) { return .Some(tiles) }
+    // Back to the order of walking, stop at the ring, and turn it round again.
+    let size = land.size
+    let out: Vec<u64> = []
+    for k in 0..tiles.len() {
+        let tile = tiles[tiles.len() - 1u64 - k]
+        out.push(tile)
+        if tt.steps(tile % size, tile / size) <= tt.ring() { break }
+    }
+    if out.len() == 0u64 { return .Some(tiles) }
+    let stopped: Vec<u64> = []
+    for k in 0..out.len() { stopped.push(out[out.len() - 1u64 - k]) }
+    .Some(stopped)
+}
+
+/// Whether such a mover of this town may stand on a tile: walkable ground that passage does not shut.
+pub fn World.passage_standable(w: World, land: Land, town: u64, mover: Mover, tx: u64, ty: u64) -> bool {
+    land.walkable(tx, ty) && !among(w.passage_walls(land, .Some(town), mover, .None), (tx, ty))
+}
+
+/// A tile in woods beside the way from `from` to `to`, near its middle: where a company is laid in wait.
+pub fn World.ambush_spot(w: World, land: Land, town: u64, from: (u64, u64), to: (u64, u64)) -> Option<(u64, u64)> {
+    let (mx, my) = ((from.0 + to.0) / 2u64, (from.1 + to.1) / 2u64)
+    let best: Option<(u64, u64)> = .None
+    let least = 0xFFFFFFFFFFFFFFFFu64
+    for k in 0..=16u64 {
+        let (sx, sy) = (from.0.to_i64() + (to.0.to_i64() - from.0.to_i64()) * k.to_i64() / 16i64, from.1.to_i64() + (to.1.to_i64() - from.1.to_i64()) * k.to_i64() / 16i64)
+        for dy in -5i64..=5i64 {
+            for dx in -5i64..=5i64 {
+                let (x, y) = (sx + dx, sy + dy)
+                if x < 1i64 || y < 1i64 || x + 1i64 >= land.size.to_i64() || y + 1i64 >= land.size.to_i64() { continue }
+                let (tx, ty) = (x.to_u64(), y.to_u64())
+                if !w.in_woods(land, tx, ty) || !w.passage_standable(land, town, .Foot, tx, ty) { continue }
+                let score = far_sq(tx, ty, mx, my) + far_sq(tx, ty, sx.to_u64(), sy.to_u64()) * 4u64
+                if score < least { least = score; best = .Some((tx, ty)) }
+            }
+        }
+    }
+    best
+}

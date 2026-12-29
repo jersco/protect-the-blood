@@ -35,6 +35,9 @@ pub struct Battle {
     /// What each side has been dealt that has not yet felled anyone.
     pub attackers_sore: Vec<u64> = []
     pub defenders_sore: Vec<u64> = []
+    /// The town that sprang out of hiding when this fight opened, and whether its first blow has struck: see passage.blood.
+    pub ambush: Option<u64> = .None
+    pub ambush_done: bool = false
 }
 
 /// Whether two towns have a pact: one is sworn to the other, or each welcomes the other.
@@ -141,7 +144,7 @@ priv fn World.joins(w: World, k: u64, town: u64, i: u64) -> bool {
 priv const RALLIES: u64 = 3u64
 
 /// Starts or joins the fight that a group's being where it is brings about.
-fn World.meet(mut w: World, town: u64, id: u64) {
+fn World.meet(mut w: World, land: Land, town: u64, id: u64) {
     let .Some(i) = w.group_at(town, id) else { return }
     if w.towns[town].groups[i].battle != 0u64 || w.towns[town].groups[i].beaten { return }
     let (tx, ty) = (w.towns[town].groups[i].tx, w.towns[town].groups[i].ty)
@@ -153,18 +156,18 @@ fn World.meet(mut w: World, town: u64, id: u64) {
     for other in 0..w.towns.len() {
         for j in 0..w.towns[other].groups.len() {
             if w.towns[other].groups[j].battle != 0u64 || steps_apart(tx, ty, w.towns[other].groups[j].tx, w.towns[other].groups[j].ty) > 1u64 { continue }
-            if w.quarrel(town, i, other, j) { w.clash(town, i, other, j); return }
+            if w.quarrel(town, i, other, j) { w.clash(land, town, i, other, j); return }
         }
     }
 }
 
-priv fn World.open(mut w: World, attacker: u64, defender: u64, tx: u64, ty: u64, assault: bool, shrine: Option<u64>) -> u64 {
+priv fn World.open(mut w: World, attacker: u64, defender: u64, tx: u64, ty: u64, assault: bool, shrine: Option<u64>, ambush: Option<u64> = .None) -> u64 {
     w.fall_out(attacker, defender)
     w.battles_made += 1u64
     let wall = if assault { w.towns[defender].wall_left(w.now) } else { 0u64 }
     let wall_level = if assault { w.towns[defender].guarded() } else { 0u64 }
     w.battles.push(Battle { id: w.battles_made, tx, ty, attacker, defender, assault, shrine, began: w.now, next: w.now + ROUND
-        wall_level, wall_was: wall, wall, attackers_sore: unhurt(), defenders_sore: unhurt() })
+        wall_level, wall_was: wall, wall, attackers_sore: unhurt(), defenders_sore: unhurt(), ambush })
     w.tell(defender, .Beset(attacker))
     w.battles.len() - 1u64
 }
@@ -184,13 +187,19 @@ priv fn World.assault(mut w: World, town: u64, id: u64, at: u64) {
     }
 }
 
-/// Two groups that have met in the open. Who is out against the other attacks, and else the one who came.
-priv fn World.clash(mut w: World, a: u64, i: u64, b: u64, j: u64) {
+/// Two groups that have met in the open. Who is out against the other attacks, and else the one who came; but one
+/// that sprang out of hiding attacks, and those surprised do not charge first.
+priv fn World.clash(mut w: World, land: Land, a: u64, i: u64, b: u64, j: u64) {
     let (mine, theirs) = (w.towns[a].groups[i].goal, w.towns[b].groups[j].goal)
+    let mine_hidden = w.group_hidden(land, w.towns[a].groups[i])
+    let theirs_hidden = w.group_hidden(land, w.towns[b].groups[j])
     let other_came = sets_on(theirs, a, w.towns[a].groups[i].id, mine) && !sets_on(mine, b, w.towns[b].groups[j].id, theirs)
-    let (att, ai, def, di) = if other_came { (b, j, a, i) } else { (a, i, b, j) }
+    let (att, ai, def, di) = if mine_hidden && !theirs_hidden { (a, i, b, j) } else if theirs_hidden && !mine_hidden { (b, j, a, i) } else if other_came { (b, j, a, i) } else { (a, i, b, j) }
+    let ambush: Option<u64> = if mine_hidden && !theirs_hidden { .Some(a) } else if theirs_hidden && !mine_hidden { .Some(b) } else { .None }
+    let ambushed = w.towns[att].groups[ai].troops.total()
     let shrine: Option<u64> = if mine is .Shrine(k) && theirs == .Shrine(k) { .Some(k) } else { .None }
-    let k = w.open(att, def, w.towns[def].groups[di].tx, w.towns[def].groups[di].ty, false, shrine)
+    let k = w.open(att, def, w.towns[def].groups[di].tx, w.towns[def].groups[di].ty, false, shrine, ambush)
+    if ambush is .Some(t) { w.tell(def, .FromWoods(t, ambushed)) }
     w.enter(k, att, ai)
     w.enter(k, def, di)
     w.rally(k)
@@ -271,10 +280,23 @@ fn World.fight_on(mut w: World, land: Land, id: u64) {
     w.by_themselves(attacker, att)
     w.by_themselves(defender, def)
     let (ours, theirs) = (w.arms(attacker), w.arms(defender))
+    // A side standing in woods shelters its foot from bows; the first round out of hiding strikes a quarter harder, once.
+    let grounds = [attacker, defender]
+    let sheltered = [false, false]
+    for s in 0..2u64 {
+        for g in w.towns[grounds[s]].groups {
+            if g.battle == id && g.troops.mover().can_hide() && w.in_woods(land, g.tx, g.ty) { sheltered[s] = true }
+        }
+    }
+    let sprang = match w.battles[k].ambush { .Some(t) => t, .None => 0xFFFFFFFFFFFFFFFFu64 }
+    let first_blow = w.battles[k].rounds.len() == 0u64 && !w.battles[k].ambush_done && sprang != 0xFFFFFFFFFFFFFFFFu64
+    if first_blow { w.battles[k].ambush_done = true }
     let ex = Exchange {
         att, def, wall: w.battles[k].wall, att_sore: w.battles[k].attackers_sore.clone(), def_sore: w.battles[k].defenders_sore.clone()
         bows: if w.battles[k].assault { w.towns[defender].bows() + w.towns[defender].bows_up() / 2u64 } else { 0u64 }, ours, theirs, fallen: w.battles[k].fallen()
         att_oath: w.sworn(attacker), def_oath: w.sworn(defender)
+        att_ambush: first_blow && sprang == attacker, def_ambush: first_blow && sprang == defender
+        att_woods: sheltered[0u64], def_woods: sheltered[1u64]
     }
     w.brings(attacker, att, mut ex.att_sore)
     w.brings(defender, def, mut ex.def_sore)
@@ -349,10 +371,10 @@ priv fn World.finish(mut w: World, land: Land, k: u64) {
         } else { w.aim(land, t, id) }
     }
     for (t, id) in members {
-        w.meet(t, id)
+        w.meet(land, t, id)
         w.settle_in(t, id)
     }
-    if assault { w.next_storms(defender) }
+    if assault { w.next_storms(land, defender) }
     w.back_to_post(land)
     w.guard_town(land, attacker)
     w.guard_town(land, defender)
@@ -360,9 +382,9 @@ priv fn World.finish(mut w: World, land: Land, k: u64) {
 }
 
 /// One army storms a wall at a time: once that is over, whoever has waited before it for their turn goes on.
-priv fn World.next_storms(mut w: World, town: u64) {
+priv fn World.next_storms(mut w: World, land: Land, town: u64) {
     for t in 0..w.towns.len() {
         let waiting: Vec<u64> = [g.id for g in w.towns[t].groups if t != town && g.battle == 0u64 && !g.beaten && w.storms(g.goal, g.tx, g.ty) == .Some(town)]
-        for id in waiting { w.meet(t, id) }
+        for id in waiting { w.meet(land, t, id) }
     }
 }

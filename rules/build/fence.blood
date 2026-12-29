@@ -470,14 +470,37 @@ pub fn World.wall_way(w: World, land: Land, town: u64, asked: Fence) -> Fence {
     }
 }
 
-/// Whether a gate may sit on a tile: nowhere at a corner or an end, and never next to another gate.
+/// Which way the wall runs straight through a tile: true along x, false along y, none at a corner, an end or a meeting.
+priv fn Town.gate_axis(t: Town, x: u64, y: u64) -> Option<bool> {
+    let horiz = t.joins(x + 1u64, y) && t.joins(x.saturating_sub(1u64), y)
+    let vert = t.joins(x, y + 1u64) && t.joins(x, y.saturating_sub(1u64))
+    if horiz && !vert { .Some(true) } else if vert && !horiz { .Some(false) } else { .None }
+}
+
+/// Whether a gate may sit on a tile: a gatehouse is three tiles wide along its wall, so the run through it must be
+/// straight for a tile on each side, with no tower in its footprint and no other gate within two tiles along the wall.
 priv fn Town.gate_ok(t: Town, x: u64, y: u64) -> bool {
-    for (nx, ny) in [(x + 1u64, y), (x.saturating_sub(1u64), y), (x, y + 1u64), (x, y.saturating_sub(1u64))] {
-        if t.piece_at(nx, ny) is .Some(i) && t.pieces[i].gate && !t.pieces[i].down { return false }
+    let .Some(flat) = t.gate_axis(x, y) else { return false }
+    let (dx, dy): (i64, i64) = if flat { (1i64, 0i64) } else { (0i64, 1i64) }
+    let run = 1u64
+    for step in [1i64, 0i64 - 1i64] {
+        let (cx, cy) = (x.to_i64() + dx * step, y.to_i64() + dy * step)
+        let taken = 0u64
+        while cx >= 0i64 && cy >= 0i64 && t.joins(cx.to_u64(), cy.to_u64()) {
+            if taken == 0u64 && t.tower_at(cx.to_u64(), cy.to_u64()) { return false }
+            run += 1u64
+            taken += 1u64
+            cx += dx * step
+            cy += dy * step
+        }
     }
-    let horiz = (if t.joins(x + 1u64, y) { 1u64 } else { 0u64 }) + (if t.joins(x.saturating_sub(1u64), y) { 1u64 } else { 0u64 })
-    let vert = (if t.joins(x, y + 1u64) { 1u64 } else { 0u64 }) + (if t.joins(x, y.saturating_sub(1u64)) { 1u64 } else { 0u64 })
-    horiz + vert == 0u64 || horiz == 2u64 && vert == 0u64 || vert == 2u64 && horiz == 0u64
+    if run < 3u64 { return false }
+    for step in [1i64, 0i64 - 1i64, 2i64, 0i64 - 2i64] {
+        let (nx, ny) = (x.to_i64() + dx * step, y.to_i64() + dy * step)
+        if nx < 0i64 || ny < 0i64 { continue }
+        if t.piece_at(nx.to_u64(), ny.to_u64()) is .Some(i) && t.pieces[i].gate && !t.pieces[i].down { return false }
+    }
+    true
 }
 
 /// What a line would come to for a town: each tile of it, and the price of the whole. A line that would shut the town in
@@ -599,7 +622,15 @@ pub fn World.line_of(w: World, land: Land, town: u64, asked: Fence) -> Drawn {
                     let (cx, cy) = tiles[k]
                     let (nx, ny) = tiles[k + 1u64]
                     if cx.to_i64() - px.to_i64() != nx.to_i64() - cx.to_i64() || cy.to_i64() - py.to_i64() != ny.to_i64() - cy.to_i64() { continue }
-                    if !t.gate_ok(cx, cy) { continue }
+                    // The gatehouse footprint: a tile of wall (new or standing) on each side, no tower there,
+                    // and no other gate within two tiles along the line.
+                    if (laid[k - 1u64] != .Piece && laid[k - 1u64] != .Skip) || (laid[k + 1u64] != .Piece && laid[k + 1u64] != .Skip) { continue }
+                    if t.tower_at(px, py) || t.tower_at(nx, ny) { continue }
+                    let near_gate = false
+                    for j in [k - 2u64, k - 1u64, k, k + 1u64, k + 2u64] {
+                        if t.piece_at(tiles[j].0, tiles[j].1) is .Some(q) && t.pieces[q].gate && !t.pieces[q].down { near_gate = true }
+                    }
+                    if near_gate { continue }
                     laid[k] = .Gate
                     if t.left_open(land, tiles, laid) { found = true } else { laid[k] = .Piece }
                 }
@@ -641,6 +672,7 @@ fn World.fence_refusal(w: World, land: Land, town: u64, f: Fence) -> Option<Refu
             if l == .No { blocked = true }
         }
         if trees { return .Some(.Trees) }
+        if f.what == .Gate && !w.towns[town].drawn(land).gate_ok(f.x1, f.y1) { return .Some(.GateRoom) }
         if blocked { return .Some(.NoPlot) }
     }
     if w.towns[town].wall_busy() && f.what != .Mend && w.towns[town].meets_ring(line) { return .Some(.Making) }
@@ -720,6 +752,38 @@ fn World.fence(mut w: World, land: Land, town: u64, f: Fence) {
             one.old = w.towns[town].pieces[k].stands() && !w.towns[town].pieces[k].down
             w.towns[town].pieces[k] = one
         } else { w.towns[town].pieces.push(one) }
+        // The gatehouse takes the place of the pieces on either side: theirs is given back, and they are
+        // rebuilt as its sides in the gate's stuff, included in the gate's price.
+        if gate && f.what == .Gate {
+            match w.towns[town].gate_axis(tx, ty) {
+                .Some(flat) => {
+                    for step in [1i64, 0i64 - 1i64] {
+                        let (sx, sy) = if flat { (tx.to_i64() + step, ty.to_i64()) } else { (tx.to_i64(), ty.to_i64() + step) }
+                        if sx < 0i64 || sy < 0i64 { continue }
+                        let (ux, uy) = (sx.to_u64(), sy.to_u64())
+                        if w.towns[town].tower_at(ux, uy) { continue }
+                        match w.towns[town].piece_at(ux, uy) {
+                            .Some(k) => {
+                                let p = w.towns[town].pieces[k]
+                                if p.gate || p.moves > 0u64 { continue }
+                                if !p.down {
+                                    let back = w.gives_back(town, p)
+                                    w.note_bit(town, p, Goods { wood: back.wood / 100u64, stone: back.stone / 100u64 })
+                                    w.towns[town].stock[Res.Wood.index()] += back.wood * PART / 100u64
+                                    w.towns[town].stock[Res.Stone.index()] += back.stone * PART / 100u64
+                                }
+                                w.towns[town].pieces[k] = Piece { gate: false, stone, hurt: 0u64, down: false, done: if p.up { now } else { std.num.max<u64>(p.done, now) }, ..p }
+                            }
+                            .None => {
+                                at += mason_price(.Wall, stone).secs * 100u64 / fast
+                                w.towns[town].pieces.push(Piece { tx: ux, ty: uy, gate: false, stone, done: at, asked: now })
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
     }
 }
 

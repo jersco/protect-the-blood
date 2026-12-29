@@ -33,9 +33,12 @@ pub fn Wild.res(w: Wild) -> Res {
     match w { .Tree => .Wood, .Gold => .Gold, .Stone => .Stone, _ => .Food }
 }
 
-/// Days a stump stands before a sapling or grass takes its place, and a sapling before it is a tree.
-pub const STUMP_DAYS: u64 = 2u64
-pub const YOUNG_DAYS: u64 = 2u64
+/// How long a stump stands before a sapling or grass takes its place, and a sapling before it is a tree: half a day
+/// a stump, one day a sapling, so a felled tree is a tree again in a day and a half.
+pub const STUMP_SECS: u64 = DAY / 2u64
+pub const YOUNG_SECS: u64 = DAY
+/// How many steps from a standing lumber camp stumps always come up again, the foresters planting them.
+pub const CAMP_PLANT: u64 = 8u64
 /// Days until picked bushes and fished water are full again, a hunted-out herd is replaced, and a new vein is found.
 pub const BERRY_DAYS: u64 = 2u64
 pub const HERD_DAYS: u64 = 2u64
@@ -263,6 +266,25 @@ priv fn Dawn.beside_wood(g: Dawn, w: World, tile: u64) -> bool {
         }
     }
     false
+}
+
+/// Whether a tile is within `CAMP_PLANT` steps of a standing lumber camp and on nothing built, wall or fence: the
+/// foresters plant every stump there again.
+priv fn World.planted_by(w: World, land: Land, tile: u64) -> bool {
+    let (tx, ty) = (tile % land.size, tile / land.size)
+    if w.walled(tx, ty) { return false }
+    let near = false
+    for t in w.towns {
+        for b in t.buildings {
+            if b.lot().meets(Lot { x0: tx, y0: ty, x1: tx, y1: ty }, 0u64) { return false }
+            if b.kind == .LumberCamp && b.ready == 0u64 {
+                let (mx, my) = b.lot().middle()
+                if steps_apart(tx, ty, mx, my) <= CAMP_PLANT { near = true }
+            }
+        }
+        for p in t.pieces { if steps_apart(p.tx, p.ty, tx, ty) <= 1u64 { return false } }
+    }
+    near
 }
 
 /// Whether a wood may take a tile back: outside every town's ground, not against a house or a wall, not at a shrine.
@@ -574,7 +596,8 @@ pub fn World.tend(mut w: World, land: Land, town: u64) {
         } else {
             w.towns[town].digs[i] = Dig { pace: SCRAPE }
         }
-        // Somebody goes to a new place: the time to say if little is left by the camps.
+        // Somebody goes to a new place: the time to say if little is left by the camps, and to count what is left there.
+        w.reach_update(land, town, r)
         w.look_ahead(land, town, r)
     }
 }
@@ -626,20 +649,22 @@ fn World.dawn(mut w: World, land: Land) {
         // Less comes back each year.
         let full = Patch { stage: .Stands, left: land.holds(p.what, p.tile) * PART * w.bounty(land, p.tile) / 100u64, since: now, ..p }
         if p.stage == .Young {
-            if age >= YOUNG_DAYS * DAY { g.mark(full) }
+            if age >= YOUNG_SECS { g.mark(full) }
             continue
         }
         // What was cleared or built over in a town's own ground, or under a house or wall beyond it, stays as it is.
-        if p.stage == .Bare && p.what == .Tree && age >= STUMP_DAYS * DAY && mix(p.tile, now / DAY, land.seed + 62u64) % CREEP == 0u64
+        if p.stage == .Bare && p.what == .Tree && age >= STUMP_SECS && mix(p.tile, now / DAY, land.seed + 62u64) % CREEP == 0u64
             && g.beside_wood(w, p.tile) && w.lets_wood(land, p.tile) {
             g.mark(Patch { stage: .Young, since: now, ..p })
         }
         if p.stage != .Spent { continue }
         match p.what {
-            .Tree => if age >= STUMP_DAYS * DAY {
-                let comes = g.wooded(w, p.tile) || mix(p.tile, p.since, land.seed + 61u64) % SPROUT == 0u64
+            .Tree => if age >= STUMP_SECS {
+                // By a standing camp every stump comes up again; elsewhere a wooded place, or one stump in `SPROUT`.
+                let planted = w.planted_by(land, p.tile)
+                let comes = planted || g.wooded(w, p.tile) || mix(p.tile, p.since, land.seed + 61u64) % SPROUT == 0u64
                 let (tx, ty) = (p.tile % land.size, p.tile / land.size)
-                let stage: Stage = if comes && !w.in_town_ground(p.tile, land.size) && !w.walled(tx, ty) { .Young } else { .Bare }
+                let stage: Stage = if planted { .Young } else if comes && !w.in_town_ground(p.tile, land.size) && !w.walled(tx, ty) { .Young } else { .Bare }
                 g.mark(Patch { stage, since: now, ..p })
             }
             .Berries => if age >= BERRY_DAYS * DAY { g.mark(full) }
@@ -666,5 +691,7 @@ fn World.dawn(mut w: World, land: Land) {
             }
         }
         w.tend(land, town)
+        // What grew or was found in the night changes what is left by the camps.
+        for r in resources() { w.reach_update(land, town, r) }
     }
 }

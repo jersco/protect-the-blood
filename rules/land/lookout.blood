@@ -2,7 +2,7 @@
 namespace realm.rules
 
 /// A tree or a vein counts as by a camp within this many steps of it.
-priv const BY_CAMP: u64 = 12u64
+pub const BY_CAMP: u64 = 12u64
 /// How many trees within two steps make a wood worth a camp.
 priv const GROVE: u64 = 4u64
 priv const GROVE_WIDE: u64 = 2u64
@@ -11,20 +11,76 @@ priv const GROVE_WIDE: u64 = 2u64
 /// than twice as many.
 priv fn few(r: Res) -> u64 { if r == .Wood { 8u64 } else { 2u64 } }
 
-/// Looks at what a town still has by its camps of `r`, and tells it once when that runs low.
+/// How long what is left within easy reach of the camps lasts: about five minutes of the realm at its usual pace,
+/// an hour of the realm being a minute of the one who plays.
+priv const LOW_FOR: u64 = 5u64 * HOUR
+
+/// Looks at what a town still has by its camps of `r`, and tells it once when that is about five minutes from gone.
 fn World.look_ahead(mut w: World, land: Land, town: u64, r: Res) {
     if w.towns[town].bot || r != .Wood && r != .Stone && r != .Gold { return }
     let bases = w.towns[town].bases(r)
     if bases.len() == 0u64 { return }
-    let near = w.close_by(land, bases, r, BY_CAMP, 2u64 * few(r) + 1u64)
+    let (parts, tiles, _) = w.stock_near(land, bases, r, BY_CAMP)
     let bit = 1u64 << r.index().to_u32()
     let told = w.towns[town].thin & bit != 0u64
-    if near > 2u64 * few(r) && told { w.towns[town].thin -= bit }
-    if near > few(r) || told { return }
+    // Told again only once there has been plenty again: more than twice the old few tiles.
+    if tiles > 2u64 * few(r) && told { w.towns[town].thin -= bit; return }
+    if told { return }
+    let taken = w.towns[town].taken(r)
+    let lasts = if taken > 0u64 { parts / taken } else { LOW_FOR + 1u64 }
+    if lasts > LOW_FOR { return }
     w.towns[town].thin = w.towns[town].thin | bit
     let (tx, ty) = w.next_beyond(land, town, r) ?? (0u64, 0u64)
     w.tell(town, .RunsLow(r, tx, ty))
 }
+
+/// What is left in a tile that stands, counting a dig on it at what the dig has left.
+priv fn World.left_at(w: World, land: Land, tx: u64, ty: u64) -> u64 {
+    let tile = ty * land.size + tx
+    for t in w.towns { for d in t.digs { if d.tile == tile { return d.left } } }
+    match w.thing(land, tx, ty) { .Some(p) => p.left, .None => 0u64 }
+}
+
+/// How much of `r` stands within `wide` steps of any of the places, in parts and in tiles, and how many steps the
+/// nearest of it is from its nearest place. A tile two camps share is counted once.
+pub fn World.stock_near(w: World, land: Land, bases: Vec<(u64, u64)>, r: Res, wide: u64) -> (u64, u64, u64) {
+    let (parts, tiles, far) = (0u64, 0u64, RANGE + 1u64)
+    for k in 0..bases.len() {
+        let (bx, by) = bases[k]
+        for ty in by.saturating_sub(wide)..=by + wide {
+            for tx in bx.saturating_sub(wide)..=bx + wide {
+                let seen = for j in 0..k { if steps_apart(tx, ty, bases[j].0, bases[j].1) <= wide { break true } } else { false }
+                if seen || !w.left_of(land, r, tx, ty) { continue }
+                parts += w.left_at(land, tx, ty)
+                tiles += 1u64
+                for b in bases { far = std.num.min<u64>(far, steps_apart(tx, ty, b.0, b.1)) }
+            }
+        }
+    }
+    (parts, tiles, far)
+}
+
+/// Counts again what stands within easy reach of a town's camps of `r`, and keeps it until the next counting: a dig
+/// sought, or a dawn. Searching every tile about every camp every frame would not stay smooth.
+fn World.reach_update(mut w: World, land: Land, town: u64, r: Res) {
+    if r == .Food || r == .Iron { return }
+    let i = r.index()
+    while w.towns[town].reach.len() <= i { w.towns[town].reach.push(0u64) }
+    while w.towns[town].reach_n.len() <= i { w.towns[town].reach_n.push(0u64) }
+    while w.towns[town].reach_far.len() <= i { w.towns[town].reach_far.push(0u64) }
+    let bases = w.towns[town].bases(r)
+    let (parts, tiles, far) = if bases.len() == 0u64 { (0u64, 0u64, RANGE + 1u64) } else { w.stock_near(land, bases, r, BY_CAMP) }
+    w.towns[town].reach[i] = parts
+    w.towns[town].reach_n[i] = tiles
+    w.towns[town].reach_far[i] = far
+}
+
+/// What stands within easy reach of its camps of `r`, in parts, as last counted.
+pub fn Town.reach_left(t: Town, r: Res) -> u64 { if r.index() < t.reach.len() { t.reach[r.index()] } else { 0u64 } }
+/// How many tiles of `r` stand within easy reach of its camps, as last counted.
+pub fn Town.reach_tiles(t: Town, r: Res) -> u64 { if r.index() < t.reach_n.len() { t.reach_n[r.index()] } else { 0u64 } }
+/// How many steps the nearest of `r` within easy reach is from its nearest camp, as last counted.
+pub fn Town.reach_far(t: Town, r: Res) -> u64 { if r.index() < t.reach_far.len() { t.reach_far[r.index()] } else { RANGE + 1u64 } }
 
 /// Whether something of `r` stands on a tile.
 priv fn World.left_of(w: World, land: Land, r: Res, tx: u64, ty: u64) -> bool {

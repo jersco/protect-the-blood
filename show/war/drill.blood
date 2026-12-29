@@ -73,16 +73,17 @@ fn Field.members_of(s: Field, ci: u64) -> Vec<u64> {
 
 /// Tells a company to the field: what it is to do, and how far it lets itself be drawn. A changed order is
 /// obeyed at once: the anchor is led to its new place from the next step, and men at blows step back first.
-pub fn Field.told(mut s: Field, side: u64, company: u64, bidding: Bidding, stance: Stance) {
+pub fn Field.told(mut s: Field, side: u64, company: u64, bidding: Bidding, stance: Stance, yields: bool = true) {
     let at = s.at
     let .Some(ci) = s.company_at(side, company) else {
-        s.companies.push(Company { side, company, bidding, stance, order_at: at, since: at })
+        s.companies.push(Company { side, company, bidding, stance, yields, order_at: at, since: at })
         s.dresses_companies(at)
         return
     }
     let changed = bidding != s.companies[ci].bidding || stance != s.companies[ci].stance
     s.companies[ci].bidding = bidding
     s.companies[ci].stance = stance
+    s.companies[ci].yields = yields
     if changed {
         s.companies[ci].order_at = at
         for i in 0..s.all.len() {
@@ -311,6 +312,18 @@ priv fn Field.strayed(s: Field, men: Vec<u64>) -> Option<(f32, f32)> {
     y /= n
     if x * x + y * y > 1.0 { .Some((x, y)) } else { .None }
 }
+/// Whether a company and those of its side about it are still a match for the foe in this fight, by the life each has left.
+priv fn Field.fair(s: Field, ci: u64) -> bool {
+    let c = s.companies[ci]
+    let (ours, theirs) = (0.0f32, 0.0f32)
+    for i in 0..s.all.len() {
+        let o = s.all[i]
+        if o.is.fight != c.fight || o.over > 0.0 || o.is.key == 0u64 || o.is.who == .Villager { continue }
+        if o.is.side == c.side { if far2(s.bodies[i].x, s.bodies[i].y, c.ax, c.ay) < FOE_NEAR { ours += o.hale * max_hp_of(o.is) } }
+        else if !(s.company_for(o) is .Some(k) && s.companies[k].runs()) { theirs += o.hale * max_hp_of(o.is) }
+    }
+    ours > theirs * 0.7
+}
 /// So near, in tiles, a foe makes those run again who ran once and stopped.
 priv const CORNERED: f32 = 4.0
 /// Whether somebody's company is broken.
@@ -358,9 +371,11 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
             if o.side == c.side || !o.placed || o.fight != c.fight || o.started == 0u64 { continue }
             if all_members[cj].len() == 0u64 { continue }
             let d = far2(c.ax, c.ay, o.ax, o.ay)
+            // Who ran and got away is let go.
+            if o.runs() && d > AWAY { continue }
             if d < near_d { near_d = d; near_co = .Some(cj) }
         }
-        let foe_co: Option<u64> = if told_co is .Some(fci) && all_members[fci].len() > 0u64 { told_co } else { near_co }
+        let foe_co: Option<u64> = if told_co is .Some(fci) && all_members[fci].len() > 0u64 && !(near_co is .Some(_) && s.companies[fci].runs()) { told_co } else { near_co }
         // Beasts in this fight, as one pack about their middle.
         let (bx, by, bn) = (0.0f32, 0.0f32, 0.0f32)
         for (f, sd, sx, sy, sn) in beasts { if f == c.fight && sd != c.side { bx += sx; by += sy; bn += sn } }
@@ -416,7 +431,8 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
         let auto = foe_near && near_home && c.stance != .Stand && !(c.bidding is .Fight { .. } | .Storm { .. })
         let way_open = if s.around(c.fight) is .Some(b) && meet is .Some((mx, my, _, _)) { s.blocks[b].1.clear(c.ax, c.ay, mx, my, 0.3) } else { true }
         // A broken foe is not cut down for sport, unless this company was told to chase.
-        let foe_broken = foe_co is .Some(fci) && s.companies[fci].runs() && c.stance != .Chase
+        let foe_broken = foe_co is .Some(fci) && s.companies[fci].runs() && c.stance != .Chase && !(c.bidding is .Storm { .. } | .Raze { .. })
+        if !c.yields && c.drill != .Broken && c.broke_at > c.order_at && s.fair(ci) { s.companies[ci].broke_at = -999.0; c.broke_at = -999.0 }
         let spent = c.broke_at > c.order_at
         let wants_fight = (c.bidding is .Fight { .. } || c.bidding is .Storm { .. } || auto && way_open) && meet is .Some(_) && !foe_broken && !spent
         // Where the anchor goes, and which way it faces there.
@@ -435,11 +451,11 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
         let at_meet = meet is .Some((mx, my, _, _)) && far2(c.ax, c.ay, mx, my) < 0.5
         // What it is at, from what it has just been through.
         let drill = c.drill
-        if c.started >= 6u64 && alive * 3u64 < c.started && foe_near && (c.broke_at < 0.0 || foe_d < CORNERED) && (drill == .Melee || drill == .Advance || drill == .Ready) {
+        if c.started >= 6u64 && alive * 3u64 < c.started && foe_near && (c.broke_at < 0.0 || c.yields && foe_d < CORNERED) && (drill == .Melee || drill == .Advance || drill == .Ready) && !s.fair(ci) {
             s.set_drill(ci, .Broken, clock)
             s.companies[ci].broke_at = clock
         } else if drill == .Broken {
-            if !foe_near { s.set_drill(ci, .Reform, clock) }
+            if !foe_near || !c.yields && foe_d > AWAY && clock - c.since > 3.0 { s.set_drill(ci, .Reform, clock) }
         } else if foe_broken && (drill == .Melee || drill == .Advance || drill == .Ready) {
             s.set_drill(ci, .Reform, clock)
         } else if drill == .Withdraw {
@@ -783,6 +799,8 @@ fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
         if tx == x && ty == y { return (0.0, 0.0) }
         return (ux * 0.7, uy * 0.7)
     }
+    // Up on the walk there are no ranks to keep: whoever is up there goes at whoever else is.
+    if me.is.lift > 8.0 && s.all[k].is.lift > 8.0 && far > reach + 0.06 { return s.bound(i, s.bodies[k].x, s.bodies[k].y, reach - 0.08, me.pace()) }
     let engaged = far <= reach + 0.45 || c.drill == .Melee || (match c.bidding { .Storm { .. } => s.all[k].is.lift > me.is.lift + 8.0, _ => false })
     if !engaged { return s.bound(i, sx, sy, 0.0, me.pace() * 1.05) }
     if far > reach + 0.06 {

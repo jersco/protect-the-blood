@@ -134,11 +134,20 @@ pub fn spot(t: Around, at: (u64, u64), lane: (f32, f32)) -> (f32, f32) {
     t.stands_at(x + lane.0, y + lane.1)
 }
 
-/// The way in tiles as it is walked in the lane `lane`: its corners are curves, and it has places enough to lie on the ground.
+/// The way in tiles as it is walked in the lane `lane`: its corners are curves, the lane stays on open ground, and the way
+/// bends round what small thing stands near it.
 priv fn curved(t: Around, way: Vec<(u64, u64)>, lane: (f32, f32)) -> Vec<(f32, f32)> {
     let out: Vec<(f32, f32)> = []
-    for p in eased([(a.0.to_f32(), a.1.to_f32()) for a in way]) { let (x, y) = t.frame.place(p.0, p.1); out.push((x + lane.0, y + lane.1)) }
-    t.solid.round(t.frame, out)
+    for p in eased([(a.0.to_f32(), a.1.to_f32()) for a in way]) {
+        let (x, y) = t.frame.place(p.0, p.1)
+        let bx = x; let by = y
+        for k in [lane, (lane.0 * 0.5, lane.1 * 0.5)] {
+            let (tx, ty) = t.frame.at(x + k.0, y + k.1)
+            if t.solid.free_at(tx, ty) { bx = x + k.0; by = y + k.1; break }
+        }
+        out.push((bx, by))
+    }
+    t.solid.bend(t.frame, out)
 }
 
 /// Which eighth of a turn a leg of such a way faces.
@@ -201,6 +210,13 @@ pub fn walk(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Way
     if e.out_of is .Some(lot) { line[0u64] = threshold(t.frame, lot, e.from) }
     let far = 0.0f32
     for i in 1..line.len() { far += ground_of(line[i - 1u64], line[i]) }
+    if far < 1.0 {
+        // Nowhere to go: they stand where they are, about what they came for.
+        let first = run(e.out, end.2)
+        let body = life.Sprite { cut: at_ease(world.cuts[first.to_u64()]), x: line[0u64].0, y: line[0u64].1, tint: look.coat, seed: look.seed, size: e.size }
+        world.walks.push(life.Walk { sprite: body, to_x: line[0u64].0, to_y: line[0u64].1, secs: 1.0, done, first, steps: e.out.steps.to_u32(), beat: 0.17, back: .Some(first) })
+        return
+    }
     let secs = std.num.max<f32>(far / pace_of(n), 1.0)
     let idles = e.work == IDLE || e.work == MUG
     let stay = (if idles || e.into is .Some(_) { STANDS_ABOUT } else { AT_IT + secs * 0.6 }) + ((n >> 40u64) % 50u64).to_f32() * 0.1
@@ -507,18 +523,22 @@ fn worker(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways,
         // One behind another, and no two in one track.
         let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
         let (ax, ay) = spot(t, way[0u64], lane)
-        let secs = std.num.max<f32>(b.walk.to_f32() / speed.to_f32(), 0.5)
-        let done = 1.0 - (b.since - now).to_f32() / b.walk.to_f32()
-        let bend = world.bends.len().to_u32()
-        for i in 1..(way.len() - 1u64) {
-            let (px, py) = spot(t, way[i], lane)
-            world.bends.push(life.Bend { x: px, y: py, first: run(WALK, heading(way, i)) })
+        let line = curved(t, way, lane)
+        line[0u64] = (ax, ay)
+        line[line.len() - 1u64] = (x, y)
+        let far = 0.0f32
+        for i in 1..line.len() { far += ground_of(line[i - 1u64], line[i]) }
+        if far >= 1.0 {
+            let secs = std.num.max<f32>(b.walk.to_f32() / speed.to_f32(), 0.5)
+            let done = 1.0 - (b.since - now).to_f32() / b.walk.to_f32()
+            let bend = world.bends.len().to_u32()
+            for i in 1..(line.len() - 1u64) { world.bends.push(life.Bend { x: line[i].0, y: line[i].1, first: run(WALK, leg_heading(line[i], line[i + 1u64])) }) }
+            let first = run(WALK, leg_heading(line[0u64], line[1u64]))
+            let there = world.cuts[run(pose, to).to_u64()]
+            let body = life.Sprite { cut: there, x: ax, y: ay, tint: look.coat, seed: look.seed }
+            world.walks.push(life.Walk { sprite: body, to_x: x, to_y: y, secs, done, first, steps: WALK.steps.to_u32(), beat: 0.11, bend, bends: (line.len() - 2u64).to_u32() })
+            return true
         }
-        let first = run(WALK, heading(way, 0u64))
-        let there = world.cuts[run(pose, to).to_u64()]
-        let body = life.Sprite { cut: there, x: ax, y: ay, tint: look.coat, seed: look.seed }
-        world.walks.push(life.Walk { sprite: body, to_x: x, to_y: y, secs, done, first, steps: WALK.steps.to_u32(), beat: 0.11, bend, bends: (way.len() - 2u64).to_u32() })
-        return true
     }
     let first = run(pose, to)
     let body = life.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: look.coat, seed: look.seed }

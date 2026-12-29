@@ -34,6 +34,8 @@ picture compiles nothing.
   `plates.py` is the same for the king, his guards and the assassin, whose rust and scratches are painted.
 - **The people's corners:** after `folk.py`, `iron.py`, `heavies.py` or `mages.py` changed them, the forge's copies must follow:
   `node workshop/forge/store.mjs` (see Adaptions below).
+- **The emblem:** `emblem.film` is the drop of blood that wears the crown of towers. Built with Bloodshot it gives `icon.png`
+  (`EMBLEM_LOOK=0`), the emblem alone (`1`) and its mask (`2`); `icon-dark.png` and `icon-tinted.png` are made of those two.
 - **Sculptures and dead trees:** `sculpt.film` carves the weeping saint, the gargoyle, the hand, the drowned cathedral, the
   basin of blood and three dead trees out of distance fields with bloodshot's own mesher and thins them; `sh carve.sh WORK
   [NUMBER …]` writes them into `sculpts/*.glb` in half a minute, and `sculpt.py` lays the stuffs of the land on them. Then

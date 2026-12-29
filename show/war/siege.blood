@@ -515,7 +515,12 @@ fn Field.storms(mut s: Field, i: u64, k: u64, clock: f64) -> Option<(f32, f32)> 
     let hand = !me.shoots() && !me.casts() && !me.rides()
     if broken {
         // Those who fought up there come down inside, not all at once.
-        if hand && me.is.lift > 8.0 && s.chance() < 0.03 { s.all[i].up = .Drops(clock, out, -0.85 - 0.3 * me.seed()); s.turns_to(i, .Ready, clock); return .Some((0.0, 0.0)) }
+        let aloft = s.nearest_aloft(i)
+        if hand && me.is.side == 1u64 && me.is.lift <= 8.0 && std.f32.abs(along) < 6.0 && !(s.has(me.foe) is .Some(f) && s.off(i, f) < 4.0 && s.all[f].is.lift <= 8.0) {
+            if s.goes_up_behind(i, k, along, out) is .Some(want) { return .Some(want) }
+        }
+        if me.mounts && me.is.lift <= 8.0 { s.all[i].mounts = false }
+        if hand && me.is.lift > 8.0 && !(aloft is .Some((_, far)) && far < 7.0) && s.chance() < 0.03 { s.all[i].up = .Drops(clock, out, -0.85 - 0.3 * me.seed()); s.turns_to(i, .Ready, clock); return .Some((0.0, 0.0)) }
         return .None
     }
     if me.is.lift > 8.0 {
@@ -554,6 +559,8 @@ fn Field.storms(mut s: Field, i: u64, k: u64, clock: f64) -> Option<(f32, f32)> 
     if out < -0.3 {
         if s.has(me.foe) is .Some(f) && s.off(i, f) < 3.0 && s.all[f].is.lift <= 8.0 { return .None }
         let (nth, _) = s.nth_there(i, k, 0.0, -0.8)
+        // More hands than the gate has room for: up behind those who still shoot from the walk.
+        if nth >= 4u64 || me.mounts { if s.goes_up_behind(i, k, along, out) is .Some(want) { return .Some(want) } }
         let (tx, ty) = s.sieges[k].is.at(((nth % 4u64).to_f32() - 1.5) * 0.36, -0.72 - (nth / 4u64).to_f32() * 0.5)
         if nth < 4u64 && !busy_now(me) && clock >= me.next && std.f32.abs(along) < 0.9 && out > -1.0 { s.all[i].way = std.f32.atan2(s.sieges[k].is.dy, s.sieges[k].is.dx); s.strikes(i, clock) }
         return .Some(if busy_now(s.all[i]) { (0.0, 0.0) } else { s.heads(i, tx, ty, me.pace()) })
@@ -597,6 +604,33 @@ fn Field.storms(mut s: Field, i: u64, k: u64, clock: f64) -> Option<(f32, f32)> 
     let there = std.f32.abs(tx - s.bodies[i].x) + std.f32.abs(ty - s.bodies[i].y) < 0.35
     if there && !busy && clock >= me.next && s.has(me.foe) is .Some(fk) && s.all[fk].is.lift > 8.0 { s.strikes(i, clock); return .Some((0.0, 0.0)) }
     .Some(if busy { (0.0, 0.0) } else { s.heads(i, tx, ty, me.pace()) })
+}
+
+/// Up the steps behind the wall, at whoever of the other side still stands on its walk and has the fewest at them already.
+/// None when nobody is up there. The steps themselves are gone up in `keeps_to_the_wall`.
+priv fn Field.goes_up_behind(mut s: Field, i: u64, k: u64, along: f32, out: f32) -> Option<(f32, f32)> {
+    let me = s.all[i]
+    let g = s.sieges[k].is
+    let (best, least, to) = (0u64, 9.0f32, 0.0f32)
+    for j in 0..s.all.len() {
+        let o = s.all[j]
+        if o.is.fight != me.is.fight || o.is.side == me.is.side || o.over > 0.0 || o.down || o.is.lift <= 8.0 { continue }
+        let (a, _) = g.of(s.bodies[j].x, s.bodies[j].y)
+        let at = 0u64
+        for n in 0..s.all.len() { if n != i && s.all[n].foe == o.is.key && s.all[n].is.side == me.is.side && (s.all[n].mounts || s.all[n].is.lift > 8.0) { at += 1u64 } }
+        if at >= 3u64 { continue }
+        // Beside them and not under their feet, wherever there is a walk.
+        let beside = a + (if a < along { 0.55 } else { -0.55 })
+        if !g.has_walk(beside) { beside = a }
+        let much = std.f32.abs(beside - along) + at.to_f32() * 0.9
+        if much < least { least = much; best = o.is.key; to = beside }
+    }
+    if best == 0u64 { s.all[i].mounts = false; return .None }
+    s.all[i].foe = best
+    s.all[i].mounts = std.f32.abs(to - along) < 0.16 && out > -1.0 && out < 0.0
+    if s.all[i].mounts { return .Some((0.0, 0.0)) }
+    let (tx, ty) = g.at(to, -0.80)
+    .Some(if busy_now(me) { (0.0, 0.0) } else { s.heads(i, tx, ty, me.pace()) })
 }
 
 priv fn busy_now(me: Fighter) -> bool { me.does is .At(_) | .Strikes }
@@ -685,6 +719,19 @@ fn Field.keeps_to_the_wall(mut s: Field, wants: Vec<(f32, f32)>, secs: f32) {
             let me = s.all[i]
             if me.is.fight != fight || me.is.led || me.down || me.up is .Climbs(_, _) | .Drops(_, _, _) { continue }
             let (a, o) = s.sieges[k].is.of(s.bodies[i].x, s.bodies[i].y)
+            // Up behind the wall by the steps that are there, all the way before anything else: who has a post on it, and
+            // who has come in and goes for those who have.
+            let top = if me.mounts { s.sieges[k].is.high() } else if me.is.side == 2u64 && !s.sieges[k].is.broken { me.is.post_lift } else { 0.0 }
+            if top > 8.0 && me.is.lift < top - 0.05 && o > (if me.mounts { -1.0f32 } else { -0.72 }) && o < 0.62 {
+                if !s.sieges[k].is.afield { s.all[i].is.lift = top; continue }
+                let to: f32 = if me.mounts { if s.sieges[k].is.stone { 0.0 } else { -0.2 } } else { s.sieges[k].is.of(me.is.post_x, me.is.post_y).1 }
+                s.all[i].is.lift = std.num.min<f32>(me.is.lift + top * secs / 0.9, top)
+                if s.all[i].is.lift >= top - 0.05 { s.all[i].up = .Aloft; s.all[i].mounts = false }
+                let (x, y) = s.sieges[k].is.at(a, o + std.num.clamp<f32>(to - o, -0.9 * secs, 0.9 * secs))
+                s.bodies[i].x = x
+                s.bodies[i].y = y
+                continue
+            }
             if me.is.lift > 8.0 {
                 let (wx, wy) = wants[i]
                 let (nx, ny) = (s.bodies[i].x + (wx + s.bodies[i].vx) * secs, s.bodies[i].y + (wy + s.bodies[i].vy) * secs)
@@ -713,18 +760,6 @@ fn Field.keeps_to_the_wall(mut s: Field, wants: Vec<(f32, f32)>, secs: f32) {
                 continue
             }
             if s.sieges[k].is.broken { continue }
-            // Who has a post up there goes up behind it, by the steps that are there.
-            if me.is.side == 2u64 && me.is.post_lift > 8.0 && o > -0.72 && o < 0.62 {
-                if !s.sieges[k].is.afield { s.all[i].is.lift = me.is.post_lift; continue }
-                let up = me.is.lift + me.is.post_lift * secs / 0.9
-                s.all[i].is.lift = std.num.min<f32>(up, me.is.post_lift)
-                let (_, po) = s.sieges[k].is.of(me.is.post_x, me.is.post_y)
-                let to = o + std.num.clamp<f32>(po - o, -0.9 * secs, 0.9 * secs)
-                let (x, y) = s.sieges[k].is.at(a, to)
-                s.bodies[i].x = x
-                s.bodies[i].y = y
-                continue
-            }
             let kept: f32 = if me.is.side == 1u64 { if o < -0.2 { std.num.min<f32>(o, -0.60) } else { std.num.max<f32>(o, 0.60) } } else if me.is.post_lift > 8.0 { o } else { std.num.min<f32>(o, -0.60) }
             if kept != o { let (x, y) = s.sieges[k].is.at(a, kept); s.bodies[i].x = x; s.bodies[i].y = y }
         }

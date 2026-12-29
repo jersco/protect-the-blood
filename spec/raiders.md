@@ -59,11 +59,13 @@ Outlaws, on a night without a full moon, against a town that has not been easy p
 ## How a raid goes
 
 1. They come out of their lair at dusk and walk to the town as a loose band.
-2. Those who can be frightened come in where the fewest soldiers and bows are.
-3. They go for a house, or the people at the fire, by their temper. When it is down they turn to the next, or leave.
-4. Soldiers who come near enough are fought; farther off the raiders keep at the house.
-5. Wolves and outlaws run when a third of them is left. The dead and trolls never run.
-6. At cockcrow they go back.
+2. Outlaws and trolls gather 9 tiles before the wall for 15 seconds, out of reach of the bows, and then come all at once. Wolves and the dead do not wait.
+3. Those who can be frightened come in where the fewest soldiers and bows are.
+4. They go for a house, or the people at the fire, by their temper. When it is down they turn to the next, or leave.
+5. Soldiers who come near enough are fought; farther off the raiders keep at the house.
+6. Wolves and outlaws run when a third of them is left. The dead and trolls never run.
+7. Whoever runs is a quarter faster than they came. Soldiers told to hunt run after them, as far as their leash; the others let them go. Whoever is caught turns and fights. Riders catch outlaws; nobody catches a wolf.
+8. At cockcrow they go back.
 
 ## What the townsfolk do
 

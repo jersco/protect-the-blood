@@ -57,7 +57,15 @@ pub struct Horde {
     pub fierce: u64 = 100
     /// In the field, where the soldiers themselves decide the fight: the rules do not walk it or fight with it.
     pub afield: bool = false
+    /// Whether it has gathered before the town already, or does not.
+    pub mustered: bool = false
 }
+/// Outlaws and trolls gather out of reach of the bows, so many tiles before the wall and for so many of the world's seconds,
+/// and then come all at once. Wolves and the dead come as they are.
+pub const MUSTERS_AT: u64 = 9u64
+pub const MUSTERS_FOR: u64 = 900u64
+/// Whether it stands there now and waits.
+pub fn Horde.musters(h: Horde, now: u64) -> bool { h.mustered && h.mood == .Comes && h.since > now }
 
 /// How fierce werewolves have to be to climb a wall instead of beating on it.
 priv const CLIMBS: u64 = 130u64
@@ -245,7 +253,7 @@ fn World.sets_out(mut w: World, land: Land, town: u64, lair: u64, many: u64, apa
     let way = w.way_in(land, raid, w.before(land, town, prey))
     if way.len() == 0u64 { return .None }
     w.hordes_made += 1u64
-    w.hordes.push(Horde { id: w.hordes_made, beast: l.beast, many, came: many, lair, town, mood: .Comes, tx: l.tx, ty: l.ty, way, prey: .Some(prey), apart, bent, fierce: 100u64 + FIERCER * w.towns[town].bold })
+    w.hordes.push(Horde { id: w.hordes_made, beast: l.beast, many, came: many, lair, town, mood: .Comes, tx: l.tx, ty: l.ty, way, prey: .Some(prey), apart, bent, mustered: l.beast == .Wolf || l.beast == .Dead || w.towns[town].steps(l.tx, l.ty) <= w.towns[town].ring() + MUSTERS_AT, fierce: 100u64 + FIERCER * w.towns[town].bold })
     let at = w.hordes.len() - 1u64
     w.stride_on(land, at)
     .Some(prey)
@@ -285,8 +293,24 @@ fn World.stride_on(mut w: World, land: Land, k: u64) {
 
 /// How long a horde's step from one tile to the next takes.
 pub fn Horde.step_secs(h: Horde, land: Land, a: (u64, u64), b: (u64, u64)) -> u64 {
-    land.leg(a, b) * h.beast.pace() / 10u64
+    // Whoever was beaten off runs for it.
+    land.leg(a, b) * h.beast.pace() * (if h.flees() { FLEEING } else { 100u64 }) / 1000u64
 }
+/// Whether it goes home beaten, and not with what it came for.
+pub fn Horde.flees(h: Horde) -> bool { h.mood == .Goes && !h.sated && h.many < h.came }
+/// What a tile takes them who run, in hundredths of what it takes them else.
+pub const FLEEING: u64 = 80u64
+/// How near those who go home have to be to whoever is after them to turn and fight.
+pub const RUN_DOWN: u64 = 2u64
+/// Whether those who go home are caught by somebody who was sent after them, or hunts.
+pub fn World.run_down(w: World, h: Horde) -> bool {
+    if h.mood != .Goes || h.many == 0u64 || h.town >= w.towns.len() { return false }
+    if h.afield { return true }
+    for g in w.towns[h.town].groups { if g.goal == .Horde(h.id) && !g.beaten && g.troops.total() > 0u64 && steps_apart(g.tx, g.ty, h.tx, h.ty) <= RUN_DOWN { return true } }
+    false
+}
+/// Whether it is only run after, if at all.
+pub fn World.gets_away(w: World, h: Horde) -> bool { h.mood == .Goes && !w.run_down(h) }
 
 /// The bows of companies that have a horde in reach and are not at hands with it.
 priv fn World.bows_beside(w: World, k: u64) -> u64 {
@@ -396,6 +420,15 @@ priv fn World.looks_about(mut w: World, land: Land, k: u64) {
     if day_breaks(w.now) { w.slinks_off(land, k); return }
     // What they were on their way to is not there any more: they turn to the next thing at once.
     if w.gone_already(land, k) && w.goes_for_house(land, k) { return }
+    if !w.hordes[k].mustered && n > 0u64 && there <= w.towns[town].ring() + MUSTERS_AT {
+        w.hordes[k].mustered = true
+        if w.towns[town].bows_on(w.hordes[k].tx, w.hordes[k].ty) == 0u64 {
+            w.stride_on(land, k)
+            w.hordes[k].since += MUSTERS_FOR
+            w.hordes[k].next += MUSTERS_FOR
+            return
+        }
+    }
     if n > 0u64 {
         let tile = w.hordes[k].way[n - 1u64]
         if !w.hordes[k].climbs() && w.barred(town, (tile % land.size, tile / land.size)) { w.falls_to(k, true); return }
@@ -680,7 +713,7 @@ fn World.routed(mut w: World, land: Land, k: u64) {
 }
 
 /// It is no more. Whoever was after it stands where they are.
-priv fn World.dispel(mut w: World, land: Land, k: u64) {
+fn World.dispel(mut w: World, land: Land, k: u64) {
     let (id, town) = (w.hordes[k].id, w.hordes[k].town)
     let _ = (try w.hordes.remove(k)).ok()
     // Nobody is out against them any more: the people go back to their work.

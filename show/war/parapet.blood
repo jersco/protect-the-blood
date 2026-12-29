@@ -4,45 +4,44 @@ namespace realm.show
 /// How high the walk of a stone wall is, and the step behind a palisade, in the map's points.
 const STONE_WALK: f32 = 36.0
 const WOOD_WALK: f32 = 15.0
-/// A stone walk has room for two rows, one behind the other, each so far from its middle, in tiles.
+/// How far before the middle of a stone walk the front row stands and how far behind it the other, in tiles; and the one
+/// row on the planks behind a palisade.
 priv const ROW: f32 = 0.16
-/// How many stand on one tile of wall side by side.
-priv const ABREAST_UP: u64 = 3u64
+priv const PLANKS: f32 = 0.22
+/// From one to the next beside them, and from the middle of a tower's roof to each of the four who stand on it.
+priv const SIDE_BY_SIDE: f32 = 0.31
+priv const ON_ROOF: f32 = 0.17
 
-/// Where one of them stands.
-struct Perch { x: f32, y: f32, lift: f32 }
+/// Where one of them stands: on the map, how high over the ground, and on which piece.
+@derive(Copy)
+struct Perch { x: f32, y: f32, lift: f32, tx: u64, ty: u64 }
 
-/// The places of so many soldiers of a group that is on its town's wall, from the middle to both sides, and which way they
-/// look: outward.
-fn perches(t: realm.rules.Town, g: realm.rules.Group, n: u64, f: Frame) -> (Vec<Perch>, u64) {
-    let out: Vec<Perch> = []
+/// The places on their wall of the soldiers drawn of a group, none for whom there is no room, and which way they look:
+/// outward. Bows stand in front.
+fn perches(t: realm.rules.Town, g: realm.rules.Group, men: Vec<realm.rules.Unit>, f: Frame) -> (Vec<Option<Perch>>, u64) {
+    let out: Vec<Option<Perch>> = [.None for _ in men]
     let .Wall(wx, wy) = g.goal else { return (out, 6u64) }
-    let bought = t.wall > 0u64 && t.steps(wx, wy) == t.ring()
-    let along_x = if bought { realm.rules.steps_apart(0u64, wy, 0u64, t.ty) == t.ring() } else { t.runs(wx, wy) ?? false }
-    let stone = if bought { t.wall >= 2u64 } else if t.piece_at(wx, wy) is .Some(k) { t.pieces[k].stone && t.pieces[k].up } else { false }
-    // Out is away from the tile they came up from.
-    let (ox, oy): (f32, f32) = if along_x { (0.0, if wy > t.ty { 1.0 } else { -1.0 }) } else { (if wx > t.tx { 1.0 } else { -1.0 }, 0.0) }
-    let back: f32 = if stone { 0.0 } else { 0.24 }
-    let lift = if stone { STONE_WALK } else { WOOD_WALK }
-    // The front row fills first over five tiles, then the one behind it, then both further out.
-    for turn in 0..(if stone { 48u64 } else { 24u64 }) {
-        if out.len() >= n { break }
-        let (k, row) = if !stone { (turn, 0u64) } else { (turn / 10u64 * 5u64 + turn % 5u64, turn / 5u64 % 2u64) }
-        let back = if stone { if row == 0u64 { -ROW } else { ROW } } else { back }
-        // The middle one, one to the right, one to the left, two to the right.
-        let step = (k + 1u64) / 2u64
-        let right = k % 2u64 == 1u64
-        let (x, y) = if along_x { (if right { wx + step } else { wx.saturating_sub(step) }, wy) } else { (wx, if right { wy + step } else { wy.saturating_sub(step) }) }
-        if !t.has_walk(x, y) { continue }
-        for i in 0..ABREAST_UP {
-            if out.len() >= n { break }
-            // Those behind look out between those before them.
-            let side = (i.to_f32() - 1.0) * 0.31 + (if row == 1u64 { 0.155 } else { 0.0 })
-            let (px, py) = f.place(x.to_f32() + (if along_x { side } else { 0.0 }) - ox * back, y.to_f32() + (if along_x { 0.0f32 } else { side }) - oy * back)
-            out.push(Perch { x: px, y: py, lift })
+    let to = t.inward(wx, wy)
+    let next: Vec<u64> = [k for k in 0..men.len() if men[k].shoots()]
+    for k in 0..men.len() { if !men[k].shoots() { next.push(k) } }
+    let berths = t.berths(g, men.len())
+    for k in 0..berths.len() {
+        let b = berths[k]
+        if t.watched(b.x, b.y) {
+            let age = 0u64
+            for h in t.buildings { if h.tx == b.x && h.ty == b.y { age = std.num.max<u64>(t.finish(h.kind, h.tx, h.ty), 1u64) - 1u64 } }
+            let (x, y) = f.place(b.x.to_f32() + (if b.side % 2u64 == 0u64 { ON_ROOF } else { -ON_ROOF }), b.y.to_f32() + (if b.side < 2u64 { ON_ROOF } else { -ON_ROOF }))
+            out[next[k]] = .Some(Perch { x, y, lift: deck_of(age), tx: b.x, ty: b.y })
+            continue
         }
+        let i = t.inward(b.x, b.y)
+        let back = if !t.stone_walk(b.x, b.y) { PLANKS } else if b.row == 0u64 { -ROW } else { ROW }
+        // Those behind look out between those before them.
+        let side = (b.side.to_f32() - 1.0) * SIDE_BY_SIDE + (if b.row == 1u64 { SIDE_BY_SIDE * 0.5 } else { 0.0 })
+        let (x, y) = f.place(b.x.to_f32() + (if i.0 == 0i64 { side } else { i.0.to_f32() * back }), b.y.to_f32() + (if i.0 == 0i64 { i.1.to_f32() * back } else { side }))
+        out[next[k]] = .Some(Perch { x, y, lift: walk_height(t, b.x, b.y), tx: b.x, ty: b.y })
     }
-    (out, facing((ox * 100.0).to_i64(), (oy * 100.0).to_i64()))
+    (out, facing(0i64 - to.0, 0i64 - to.1))
 }
 
 /// The tile at which those on the wall, or in a company that stands about, shoot now.

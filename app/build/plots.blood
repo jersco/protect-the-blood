@@ -57,10 +57,9 @@ priv fn App.offer_camp(s: App, kind: rules.Kind, at: (u64, u64), v: Seen) -> Opt
     for r in 0..=LOOKED {
         for one in ring_of(at, r) {
             let lot = kind.lot(one.0, one.1)
-            if !s.in_free(v, lot) || s.world().held(s.play.land, s.world().me, kind, lot, .None) is .Some(_) { continue }
+            if !s.in_free(v, lot) || !s.world().plot(s.play.land, s.world().me, kind, one.0, one.1) { continue }
             let worth = std.num.min<u64>(s.worth_at(kind, lot), ENOUGH)
-            if worth > 0u64 && s.world().trees_on(s.play.land, lot) > 0u64 { worth = 1u64 }
-            if worth <= most || !s.world().plot(s.play.land, s.world().me, kind, one.0, one.1) { continue }
+            if worth <= most { continue }
             if worth == ENOUGH { return .Some(one) }
             most = worth
             best = .Some(one)
@@ -69,24 +68,28 @@ priv fn App.offer_camp(s: App, kind: rules.Kind, at: (u64, u64), v: Seen) -> Opt
     best
 }
 
-/// The free lot on the screen nearest `at`, or one little farther that stands wall to wall with another.
+/// The free lot nearest `at`, on the screen when there is one, or one little farther that stands wall to wall with
+/// another. Never a lot with living trees while any free ground lies within reach.
 priv fn App.offer_near(s: App, kind: rules.Kind, at: (u64, u64), v: Seen) -> Option<(u64, u64)> {
     let town = s.town()
     let first: Option<(u64, u64)> = .None
+    let near: Option<(u64, u64)> = .None
     let last = LOOKED
     let r = 0u64
     while r <= last {
         for one in ring_of(at, r) {
             let lot = kind.lot(one.0, one.1)
+            if !s.world().plot(s.play.land, s.world().me, kind, one.0, one.1) { continue }
+            if near is .None { near = .Some(one) }
             let alone = town.touches(kind, lot) == 0u64
-            if alone && first is .Some(_) || !s.in_free(v, lot) || !s.world().plot(s.play.land, s.world().me, kind, one.0, one.1) { continue }
+            if alone && first is .Some(_) || !s.in_free(v, lot) { continue }
             if !alone { return .Some(one) }
             first = .Some(one)
             last = std.num.min<u64>(r + TO_TOUCH, last)
         }
         r += 1u64
     }
-    first
+    match first { .Some(one) => .Some(one), .None => near }
 }
 
 /// The free lot nearest another.
@@ -95,25 +98,14 @@ fn App.free_about(s: App, kind: rules.Kind, at: (u64, u64)) -> Option<(u64, u64)
     .None
 }
 
-/// The lot wall to wall with the last of a kind that was begun, when that is on the screen.
-priv fn App.beside_last(s: App, kind: rules.Kind, v: Seen) -> Option<(u64, u64)> {
-    let last: Option<(u64, u64)> = .None
-    for b in s.town().buildings { if b.kind == kind { last = .Some((b.tx, b.ty)) } }
-    let .Some(from) = last else { return .None }
-    let .Some(at) = s.beside(kind, [from]) else { return .None }
-    let lot = kind.lot(at.0, at.1)
-    if s.town().touches(kind, lot) > 0u64 && s.in_free(v, lot) { .Some(at) } else { .None }
-}
-
-/// Where a building just chosen is offered. The land never moves for it, so that is always on the screen: beside the last
-/// of its kind, or else the best free lot nearest the middle, or nearest `to`, where the mouse points. When nothing there
-/// will do it stands in the middle, and says why not.
+/// Where a building just chosen is offered. The land never moves for it: the nearest free lot to what the player looks
+/// at, which is the mouse when it points or the middle of the view. When nothing there will do it stands there and says
+/// why not.
 fn App.offered_at(s: App, kind: rules.Kind, v: Seen, to: Option<(f32, f32)>) -> (u64, u64) {
     let (wx, wy) = to ?? (v.x, v.y)
     let town = s.town()
     let at = show.lot_about(s.map.frame, kind, wx, wy).0 ?? kind.around(town.tx, town.ty)
     if kind.outlying() { if s.offer_camp(kind, at, v) is .Some(one) { return one } }
-    else if to is .None && s.beside_last(kind, v) is .Some(one) { return one }
     s.offer_near(kind, at, v) ?? at
 }
 
@@ -184,14 +176,17 @@ priv fn blocked_said(s: App, why: rules.Block, lot: rules.Lot) -> str {
                 if s.world().clears(s.play.land, x, y) { continue }
                 if s.play.land.bears(x, y) { return "There is still ore in the ground here. Build beside it." }
                 return match s.play.land.at(x, y) {
-                    .Water | .Ford => "There is water in the way. Try beside it.", .Wood => "There are trees in the way. Clear them first, or try beside them."
-                    .Hills | .Rock => "There is rock in the way. Try beside it.", .Sand => "Sand is too soft to build on.", .Grass | .Dry => "Something grows here. Clear it first, or try beside it."
+                    .Water | .Ford => "There is water in the way. Try beside it.",
+                    .Hills | .Rock => "There is rock in the way. Try beside it.",
+                    .Sand => "Sand is too soft to build on.",
+                    _ => "You cannot build on this ground. Try beside it."
                 }
             }
             "You cannot build on this ground. Try beside it."
         }
         .Taken(by) => if by is .Some(k) { "${kind_name(k)} stands there. Try beside it." } else if lot.meets(s.town().yard(), 0u64) { "People gather round the fire, so this square stays free. Try farther out." } else { "A shrine stands there. Try beside it." }
         .Walled => "Your wall stands there. Try beside it."
+        .Trees => "Trees are in the way."
         .Street(by) => if by is .Some(k) { "This is too close to the ${kind_low(k)}. Leave a way round it." } else { "This is too close to the shrine." }
         .Shuts(whose) => if whose is .Some(k) { "This would block the door of the ${kind_low(k)}. Try farther from it." } else { "Nobody could walk past or get in here. Leave a free lane." }
     }
@@ -227,20 +222,119 @@ fn App.store_far_words(s: App, p: Placing) -> str {
     if hauls < 100u64 { "This is far from a granary: only $hauls% of the work here counts." } else { "" }
 }
 
-/// The word that puts it down, how many of its lots will do, why the first that will not does not, and how a far food lot
-/// stands.
-fn App.placing_says(s: App, p: Placing) -> (str, u64, str, str) {
+/// What keeps one of the lots of what is being placed off its ground, if anything does.
+fn App.lot_block(s: App, p: Placing, at: (u64, u64)) -> Option<rules.Block> {
+    let w = s.world()
+    let lot = p.kind.lot(at.0, at.1)
+    if p.moving is .Some(k) { w.blocked_moving(s.play.land, w.me, p.kind, lot, k) } else { w.blocked(s.play.land, w.me, p.kind, lot) }
+}
+
+/// The lots of what is being placed with living trees in the way.
+fn App.tree_lots(s: App, p: Placing) -> Vec<rules.Lot> {
+    let out: Vec<rules.Lot> = []
+    for at in p.spots() { if s.lot_block(p, at) is .Some(.Trees) { out.push(p.kind.lot(at.0, at.1)) } }
+    out
+}
+
+/// Whether a clearing order already covers every tile of a lot.
+fn App.lot_clearing(s: App, lot: rules.Lot) -> bool {
+    for c in s.town().clears {
+        if c.x0 <= lot.x0 && c.y0 <= lot.y0 && c.x1 >= lot.x1 && c.y1 >= lot.y1 { return true }
+    }
+    false
+}
+
+/// Whether any trees on the lots still wait to be cleared, how long the clearing takes, and why it cannot be ordered.
+fn App.tree_clear(s: App, p: Placing) -> (bool, u64, Option<rules.Refused>) {
+    let w = s.world()
+    let land = s.play.land
+    let me = w.me
+    let any = false
+    let secs = 0u64
+    let no: Option<rules.Refused> = .None
+    for lot in s.tree_lots(p) {
+        if s.lot_clearing(lot) { continue }
+        any = true
+        let order = rules.Order.Clear(lot.x0, lot.y0, lot.x1, lot.y1)
+        if w.refusal(land, me, order) is .Some(why) {
+            if no is .None || no == .Some(.Beyond) && why == .NoHands { no = .Some(why) }
+        } else {
+            secs = std.num.max<u64>(secs, w.clear_time(land, me, lot))
+        }
+    }
+    (any, secs, no)
+}
+
+/// What stands in the way of trees being cleared, and how long it takes, in words.
+fn App.tree_block_words(s: App, p: Placing) -> str {
+    let (_, secs, no) = s.tree_clear(p)
+    if no is .Some(why) { return "Trees are in the way. ${why_not(why)}" }
+    let wait = wait_words(std.num.max<u64>(secs / s.play.speed(), 1u64))
+    "Trees are in the way. It takes $wait."
+}
+
+/// The one key that clears the trees on the lot, or on every lot of a row that has them.
+fn App.tree_clear_key(s: App, p: Placing) -> Option<Key> {
+    let (any, _, _) = s.tree_clear(p)
+    if !any { return .None }
+    .Some(Key { key: "cure", words: "Clear the trees", said: "Clear the trees", tap: .Board(.ClearTrees), strong: true })
+}
+
+/// The word that puts it down, how many of its lots will do, why the first that will not does not, how a far food lot
+/// stands, and which lots will be left out when some of them can be built.
+fn App.placing_says(s: App, p: Placing) -> (str, u64, str, str, str) {
     let spots = p.spots()
     let refused = s.refusals(p)
     let ready = 0u64
-    let why = ""
+    let trees = 0u64
+    let waiting = 0u64
+    let others = 0u64
+    let first_tree = false
+    let first_other = ""
+    let first_set = false
     for i in 0..spots.len() {
         if refused[i] is .Some(no) {
-            if why == "" {
-                if no == .NoPlot { why = if p.moving is .Some(k) { s.blocked_moving_words(p.kind, spots[i], k) } else { s.blocked_words(p.kind, spots[i]) } }
-                else { why = s.why(no, .Some(p.kind)) }
+            let lot = p.kind.lot(spots[i].0, spots[i].1)
+            let tree = no == .NoPlot && s.lot_block(p, spots[i]) is .Some(.Trees)
+            if tree {
+                trees += 1u64
+                if s.lot_clearing(lot) { waiting += 1u64 }
+            } else {
+                others += 1u64
+                if first_other == "" {
+                    first_other = if no == .NoPlot { if p.moving is .Some(k) { s.blocked_moving_words(p.kind, spots[i], k) } else { s.blocked_words(p.kind, spots[i]) } } else { s.why(no, .Some(p.kind)) }
+                }
+            }
+            if !first_set {
+                first_set = true
+                first_tree = tree
             }
         } else { ready += 1u64 }
     }
-    (if p.moving is .Some(_) { "Put here" } else { "Build" }, ready, why, s.store_far_words(p))
+    let why = ""
+    if ready == 0u64 {
+        if first_tree {
+            if trees == waiting && others == 0u64 { why = "Being cleared" }
+            else if trees == waiting && first_other != "" { why = first_other }
+            else { why = s.tree_block_words(p) }
+        } else { why = first_other }
+    }
+    let left = ""
+    if ready > 0u64 {
+        if trees > 0u64 {
+            if waiting == trees {
+                left = if trees == 1u64 { "1 lot is being cleared." } else { "$trees lots are being cleared." }
+            } else {
+                let (_, secs, no) = s.tree_clear(p)
+                let wait = wait_words(std.num.max<u64>(secs / s.play.speed(), 1u64))
+                let what = if trees == 1u64 { "1 lot has trees and will be left out." } else { "$trees lots have trees and will be left out." }
+                left = if no is .Some(why) { "$what ${why_not(why)}" } else { "$what Clearing takes $wait." }
+            }
+        }
+        if others > 0u64 {
+            let one = if others == 1u64 { "1 other lot cannot be built here." } else { "$others other lots cannot be built here." }
+            left = if left == "" { one } else { "$left $one" }
+        }
+    }
+    (if p.moving is .Some(_) { "Put here" } else { "Build" }, ready, why, s.store_far_words(p), left)
 }

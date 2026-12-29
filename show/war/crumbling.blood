@@ -1,0 +1,205 @@
+/// Walls that come apart: a struck section crumbles from where it was to where the blow took it, stones fall from the
+/// place struck, and a fallen one comes down course by course instead of vanishing, with whoever stood on it. Under the
+/// builders' hands it grows back the same way.
+namespace realm.show
+
+/// Less than this of a section gone is not seen.
+priv const SCRATCH: f32 = 0.004
+/// How long a section takes to come down, in seconds.
+priv const CRUMBLES_DOWN: f32 = 3.0
+
+/// One section of wall: `was` of it was gone and `gone` is, which it comes to in the `over` seconds since `since`.
+@derive(Copy)
+struct Crumbling { tile: u64, was: f32 = 0.0, gone: f32 = 0.0, since: f64, down: bool = false, over: f32 = 1.2 }
+
+/// How much of it is seen to be gone at a time.
+priv fn Crumbling.shown(c: Crumbling, clock: f64) -> f32 { c.was + (c.gone - c.was) * std.num.clamp<f32>(((clock - c.since) / c.over.to_f64()).to_f32(), 0.0, 1.0) }
+
+/// Whether it lies on the ground: nothing of it stands any more.
+fn Crumbling.fallen(c: Crumbling, clock: f64) -> bool { c.down && clock - c.since > CRUMBLES_DOWN.to_f64() }
+
+/// Whether it grows back from nothing.
+fn Crumbling.regrows(c: Crumbling) -> bool { !c.down && c.was >= 0.999 && c.gone <= SCRATCH }
+
+/// Has a piece of it lose its blocks from the last blow's share to this one's, ragged at the crest; a fallen one all of them.
+fn Crumbling.breaks(c: Crumbling, mut s: life.Sprite, high: f32) {
+    if !c.down && c.gone <= SCRATCH && c.was <= SCRATCH { return }
+    s.answers = if c.down { .Breaks(std.num.min<f32>(c.was, 1.0), 2.0, high) } else { .Breaks(c.was, c.gone, high) }
+    s.begun = hour_of(c.since)
+    s.spread = c.over
+}
+
+/// Every section that was struck, kept from one drawing to the next, and the tiles struck since the last.
+struct Crumblings { all: Vec<Crumbling> = [], struck: Vec<u64> = [] }
+
+/// The section at a tile, if it was struck.
+fn Crumblings.at(c: Crumblings, tile: u64) -> Option<Crumbling> {
+    for one in c.all { if one.tile == tile { return .Some(one) } }
+    .None
+}
+
+/// For how many seconds the gang is still seen at work that will be done at `at` in the world's seconds.
+priv fn seconds_to(at: u64, now: u64, speed: u64) -> f32 { std.num.max<f32>(at.saturating_sub(now).to_f32() / std.num.max<u64>(speed, 1u64).to_f32(), 0.5) }
+
+/// Takes in how the walls of every town stand now, and the gates that are stormed.
+fn Crumblings.sees(mut c: Crumblings, w: realm.rules.World, size: u64, stormed: Vec<(u64, f32, bool)>, clock: f64, speed: u64) {
+    let now: Vec<(u64, f32, bool, u64)> = []
+    for t in w.towns {
+        for p in t.struck() { now.push((p.ty * size + p.tx, 1.0 - p.health().to_f32() / 100.0, p.down, p.mending)) }
+    }
+    for (tile, gone, down) in stormed {
+        if !(for h in now { if h.0 == tile { break true } } else { false }) { now.push((tile, gone, down, 0u64)) }
+    }
+    c.struck = []
+    let kept: Vec<Crumbling> = []
+    for e in c.all {
+        let (gone, down, mending) = (0.0f32, false, 0u64)
+        let still = false
+        for (tile, g, d, m) in now { if tile == e.tile { still = true; gone = g; down = d; mending = m } }
+        let age = clock - e.since
+        if !still && e.gone == 0.0 && age > 1.5 && !(e.was >= 0.999 && age <= e.over.to_f64()) { continue }
+        // What is shown now of the last change: a new blow crumbles on from there, a stone or two at a time,
+        // never a jump bigger than the blows since it was last drawn can account for.
+        let shown = e.shown(clock)
+        if mending > 0u64 && !down && e.gone > SCRATCH && !e.down {
+            // Under the gang: it grows back course by course over the mend's remaining seconds. A piece
+            // that is down stays down until the mend completes: converting it here, then back on the next
+            // drawing, would restart its fall at every drawing and leave it standing in the breach.
+            kept.push(Crumbling { tile: e.tile, was: std.num.max<f32>(shown, gone), since: clock, over: seconds_to(mending, w.now, speed) })
+        } else if mending > 0u64 && !e.down && e.gone <= SCRATCH && e.was > SCRATCH {
+            kept.push(e)
+        } else if std.f32.abs(e.gone - gone) > SCRATCH || e.down != down {
+            // A fallen piece mended whole grows back from fully fallen: marked by its whole `was`, so the
+            // doors of a gate stay buried until it has grown back.
+            kept.push(Crumbling { tile: e.tile, was: if e.down && !down { 1.0 } else { shown }, gone, since: clock, down, over: if down { CRUMBLES_DOWN } else { 2.5 } })
+            if gone > e.gone || down && !e.down { c.struck.push(e.tile) }
+        } else { kept.push(e) }
+    }
+    for (tile, gone, down, mending) in now {
+        if for e in kept { if e.tile == tile { break true } } else { false } { continue }
+        if mending > 0u64 && !down && gone > SCRATCH { kept.push(Crumbling { tile, was: gone, since: clock, over: seconds_to(mending, w.now, speed) }); continue }
+        kept.push(Crumbling { tile, gone, since: clock, down, over: if down { CRUMBLES_DOWN } else { 2.5 } })
+        if gone > SCRATCH || down { c.struck.push(tile) }
+    }
+    c.all = kept
+}
+
+/// On which side of `b` `a` lies along one axis.
+priv fn side_of_it(a: u64, b: u64) -> f32 { if a > b { 1.0 } else if a < b { 0.0 - 1.0 } else { 0.0 } }
+
+/// Which way is out of the town a tile belongs to: away from the nearest hall.
+priv fn outward(w: realm.rules.World, tx: u64, ty: u64) -> (f32, f32) {
+    let (outx, outy) = (0.0f32, 0.0f32)
+    let best = 0xFFFFFFFFu64
+    for t in w.towns {
+        let d = realm.rules.steps_apart(tx, ty, t.tx, t.ty)
+        if d < best { best = d; outx = side_of_it(tx, t.tx); outy = side_of_it(ty, t.ty) }
+    }
+    if outx == 0.0 && outy == 0.0 { outy = 1.0 }
+    (outx, outy)
+}
+
+/// Stones from the place struck, falling as the blow lands, and rubble where a piece came down, sinking into the ground over
+/// a few seconds; scaffolding where one grows back. `gates` are the great gates, which are of wood.
+fn Crumblings.sheds(c: Crumblings, mut world: life.World, mut walkers: Vec<Walker>, gates: Vec<(u64, bool)>, w: realm.rules.World, size: u64, seen: Vec<u8>, f: Frame, clock: f64) {
+    for e in c.all {
+        let age = clock - e.since
+        let (tx, ty) = (e.tile % size, e.tile / size)
+        let (outx, outy) = outward(w, tx, ty)
+        let is_gate = false
+        for gt in gates { if gt.0 == e.tile { is_gate = true } }
+        let tint = if is_gate { ui.Color { r: 0.62, g: 0.44, b: 0.27, a: 1.0 } } else { dim(seen[e.tile].to_u64()) }
+        if c.struck.contains(e.tile) && age < 1.3 {
+            let many = if e.down { 5u64 } else { 2u64 }
+            for k in 0..many {
+                let seed = realm.rules.mix(e.tile, k + 1u64, 19u64)
+                let ox = ((seed % 1000u64).to_f32() / 500.0 - 1.0) * 0.30
+                let oy = (((seed / 1000u64) % 1000u64).to_f32() / 500.0 - 1.0) * 0.30
+                let (sx, sy) = f.place(tx.to_f32() + ox, ty.to_f32() + oy)
+                let (ex, ey) = f.place(tx.to_f32() + ox + outx * 0.95, ty.to_f32() + oy + outy * 0.95)
+                let top = 52.0f32
+                let bend_at = world.bends.len()
+                world.bends.push(life.Bend { x: sx + (ex - sx) * 0.35, y: sy + (ey - sy) * 0.35, lift: top * 0.55, first: 0, at: 0.35 })
+                world.bends.push(life.Bend { x: sx + (ex - sx) * 0.7, y: sy + (ey - sy) * 0.7, lift: top * 0.18, first: 0, at: 0.7 })
+                world.bends.push(life.Bend { x: sx + (ex - sx) * 0.85, y: sy + (ey - sy) * 0.85, lift: top * 0.05, first: 0, at: 0.85 })
+                world.walks.push(life.Walk { sprite: life.Sprite { cut: if is_gate { rubble_cut(k) } else { stone_cut(k) }, x: sx, y: sy, lift: top, tint, size: 0.5 + (seed % 3u64).to_f32() * 0.12 }, to_x: ex, to_y: ey, to_lift: 0.0, secs: 1.3, done: std.f64.clamp(age / 1.3, 0.0, 1.0).to_f32(), first: 0, steps: 0, bend: bend_at.to_u32(), bends: 3, topple: if seed % 2u64 == 0u64 { 0.3 } else { 0.0 - 0.3 } })
+                walkers.push(.Other)
+            }
+        }
+        if e.down && age < 2.5 {
+            // Dust stays low where it fell.
+            for k in 0..2u64 {
+                let seed = realm.rules.mix(e.tile, k + 7u64, 23u64)
+                let ox = ((seed % 1000u64).to_f32() / 500.0 - 1.0) * 0.35
+                let oy = (((seed / 1000u64) % 1000u64).to_f32() / 500.0 - 1.0) * 0.35
+                let (sx, sy) = f.place(tx.to_f32() + ox + outx * 0.3, ty.to_f32() + oy + outy * 0.3)
+                let tint = ui.Color { r: 0.75, g: 0.71, b: 0.62, a: 0.55 }
+                world.walks.push(life.Walk { sprite: life.Sprite { cut: mist_cut(k), x: sx, y: sy, lift: 2.0, tint, flat: true, size: 1.1 }, to_x: sx + outx * 12.0, to_y: sy + outy * 12.0, to_lift: 4.0, secs: 2.5, done: std.f64.clamp(age / 2.5, 0.0, 1.0).to_f32(), first: 0, steps: 0, swell: 1.6, fade: 0.4 })
+                walkers.push(.Other)
+            }
+        }
+        if e.down && age < 5.0 {
+            let (sx, sy) = f.place(tx.to_f32() + outx * 0.55, ty.to_f32() + outy * 0.55)
+            let bend_at = world.bends.len()
+            world.bends.push(life.Bend { x: sx, y: sy, lift: 0.0, first: 0, at: 0.5 })
+            world.walks.push(life.Walk { sprite: life.Sprite { cut: rubble_cut(2u64), x: sx, y: sy, lift: 7.0, tint, size: 1.1 }, to_x: sx, to_y: sy, to_lift: 0.0 - 14.0, secs: 5.0, done: std.f64.clamp(age / 5.0, 0.0, 1.0).to_f32(), first: 0, steps: 0, bend: bend_at.to_u32(), bends: 1 })
+            walkers.push(.Other)
+        }
+        if e.gone == 0.0 && e.was > 0.004 && age < e.over.to_f64() {
+            // Growing back under the gang: scaffolding on the town side of the tile while it mends.
+            let (sx, sy) = f.place(tx.to_f32() - outx * 0.3, ty.to_f32() - outy * 0.3)
+            world.walks.push(life.Walk { sprite: life.Sprite { cut: site_look_cut(2u64), x: sx, y: sy, tint: dim(seen[e.tile].to_u64()), size: 0.45 }, to_x: sx, to_y: sy, secs: 1.0, done: 1.0, first: 0, steps: 0 })
+            walkers.push(.Other)
+        }
+    }
+}
+
+/// Whoever stands on a section that has just fallen goes down with it: outward and down from the fall, over a second or so.
+/// Those beside it are placed off the edge already, and walk back from it.
+fn Crumblings.takes_down(c: Crumblings, mut world: life.World, walkers: Vec<Walker>, gates: Vec<(u64, bool)>, w: realm.rules.World, size: u64, surface: Surface, f: Frame, clock: f64) {
+    let fall_tiles: Vec<(u64, f64)> = []
+    for e in c.all {
+        if e.down {
+            fall_tiles.push((e.tile, e.since))
+            for (gt, gh) in gates {
+                if gt == e.tile {
+                    let (etx, ety) = (gt % size, gt / size)
+                    if gh { fall_tiles.push((ety * size + etx + 1u64, e.since)); fall_tiles.push((ety * size + etx.saturating_sub(1u64), e.since)) }
+                    else { fall_tiles.push(((ety + 1u64) * size + etx, e.since)); fall_tiles.push((ety.saturating_sub(1u64) * size + etx, e.since)) }
+                }
+            }
+        }
+    }
+    for k in 0..world.walks.len() {
+        if walkers[k] is .Other { continue }
+        let walk = world.walks[k]
+        let here = life.walker(walk, world, 0.0, clock)
+        if f.tile(here.x, here.y) is .Some((tx, ty)) {
+            let tile = ty * size + tx
+            for (ft, fat) in fall_tiles {
+                if ft == tile && here.lift > surface.lift_at(f, here.x, here.y) + 20.0 {
+                    let (outx, outy) = outward(w, tx, ty)
+                    let (ex, ey) = f.place(tx.to_f32() + outx * 0.55, ty.to_f32() + outy * 0.55)
+                    let glift = surface.lift_at(f, ex, ey)
+                    let bend_at = world.bends.len()
+                    world.bends.push(life.Bend { x: (here.x + ex) * 0.5, y: (here.y + ey) * 0.5, lift: (here.lift + glift) * 0.5, first: walk.first, at: 0.5 })
+                    world.walks[k] = life.Walk { sprite: here, to_x: ex, to_y: ey, to_lift: glift, secs: 1.2, done: std.f64.clamp((clock - fat) / 1.2, 0.0, 1.0).to_f32(), bend: bend_at.to_u32(), bends: 1, ..walk }
+                }
+            }
+        }
+    }
+}
+
+/// Mixes in what is falling or growing back from nothing, second by second.
+fn Crumblings.stamp(c: Crumblings, n: u64, clock: f64) -> u64 {
+    let n = n
+    for e in c.all {
+        if !e.down && !e.regrows() { continue }
+        let age = std.num.min<u64>(std.f64.max(clock - e.since, 0.0).to_u64(), 4u64)
+        n = realm.rules.mix(n, e.tile, age * 2u64 + if e.down { 1u64 } else { 0u64 })
+    }
+    n
+}
+
+/// `secs` went by in which nothing moved.
+fn Crumblings.held(mut c: Crumblings, secs: f64) { for i in 0..c.all.len() { c.all[i].since += secs } }

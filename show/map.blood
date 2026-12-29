@@ -302,8 +302,8 @@ fn town_shows(seen: Vec<u8>, n: u64, t: realm.rules.Town) -> bool {
     false
 }
 
-/// The parts of a map that the next one takes over.
-pub struct Before {
+/// What the next drawing takes over from a map: what is still so, and where everybody was at that moment.
+priv struct Before {
     pub frame: Option<Frame> = .None
     pub sprites: Vec<life.Sprite> = []
     pub stands: Vec<Stand> = []
@@ -313,15 +313,28 @@ pub struct Before {
     pub stays: Stays = Stays {}
     pub ways: Ways = Ways {}
     pub banners: Banners = Banners {}
+    /// Your villagers: who does what, where each was, and which way they looked; and the soldiers likewise.
+    roll: Roll = Roll {}
+    folk: Vec<(u64, f32, f32)> = []
+    faces: Vec<(u64, f32)> = []
+    files: Files = Files {}
 }
 
+/// Where everybody stands at a moment, for a drawing that begins there: as the map has them, and those the field has moved as
+/// the field has them.
+pub struct Whereabouts { pub folk: Vec<(u64, f32, f32)>, pub files: Files }
+
+pub fn Map.stood(m: Map, clock: f64) -> Whereabouts { Whereabouts { folk: m.whereabouts(clock), files: m.files_at(clock) } }
+
 /// Takes them out of a map that is about to be drawn again.
-pub fn Map.hand_over(mut m: Map) -> Before {
+priv fn Map.hand_over(mut m: Map, clock: f64, move stood: Whereabouts) -> Before {
     let nothing: life.Clouds = life.Clouds.of(0u64, 0u64, [])
+    let faces = m.faces(clock)
     Before {
         frame: .Some(m.frame), sprites: std.mem.replace(mut m.world.sprites, []), stands: std.mem.replace(mut m.stands, [])
         packed: std.mem.replace(mut m.packed, life.Packed {}), sky: .Some(std.mem.replace(mut m.sky, nothing)), fog: .Some(std.mem.replace(mut m.fog, Fog {})), stays: std.mem.replace(mut m.stays, Stays {}),
         ways: std.mem.replace(mut m.ways, Ways {}), banners: std.mem.replace(mut m.banners, Banners {})
+        roll: m.roll.again(), faces, folk: stood.folk, files: stood.files
     }
 }
 
@@ -423,13 +436,11 @@ priv fn bear(mut b: Before, l: realm.rules.Land, ground: Surface, w: realm.rules
 
 /// How the map is to be shown: how lit the windows are, 0 to 1; with the fog lifted; how fast time goes; and the fight
 /// being watched.
-pub struct Show { pub all: bool = false, pub speed: u64 = 1, pub faces: Vec<(u64, f32)> = [], pub watch: Option<Watch> = .None, pub roam: Option<(u64, u64)> = .None, pub piece: Option<(u64, u64)> = .None, pub year: Option<u64> = .None
+pub struct Show { pub all: bool = false, pub speed: u64 = 1, pub watch: Option<Watch> = .None, pub roam: Option<(u64, u64)> = .None, pub piece: Option<(u64, u64)> = .None, pub year: Option<u64> = .None
     /// The dark tale (mood.blood).
     pub look: bool = false
-    /// Your villagers on the map before this one, where each was, and the engine's clock.
-    pub roll: Roll = Roll {}, pub was: Vec<(u64, f32, f32)> = [], pub clock: f64 = 0.0
-    /// The soldiers of that map likewise.
-    pub files: Files = Files {}
+    /// The engine's clock.
+    pub clock: f64 = 0.0
     /// Your gathering flags to stand on the map now, by kind and tile: see rally.blood in show/people.
     pub rally: Vec<(realm.rules.Unit, (u64, u64))> = []
     /// Gates stormed in a battle of rounds, which the rules keep apart from other hurt walls: by tile, how much of
@@ -443,8 +454,24 @@ pub struct Show { pub all: bool = false, pub speed: u64 = 1, pub faces: Vec<(u64
 /// The map as it is drawn, on the surface of its land.
 pub fn draw_map(l: realm.rules.Land, move under: Ground, w: realm.rules.World, show: Show) -> Map { redraw(l, move under, w, show, Before {}, BUDGET_ALL) }
 
-/// The same after another map of the same land, of which it takes over what is still so.
-pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, show: Show, move old: Before, budget: u64) -> Map {
+/// The map drawn anew as the world is now. It takes over from itself what is still so, and everybody goes on from where they
+/// are, or from where they `stood` if that is told. `budget` is how much is made at once: the rest is `pending`. Another land
+/// has other people, and is drawn from nothing.
+pub fn Map.next(mut m: Map, l: realm.rules.Land, w: realm.rules.World, show: Show, budget: u64 = BUDGET_ALL, move stood: Option<Whereabouts> = .None) {
+    if m.under.seed != l.seed { m = redraw(l, Ground.new(l), w, show, Before {}, budget); return }
+    let from = stood ?? m.stood(show.clock)
+    let old = m.hand_over(show.clock, move from)
+    let under = std.mem.replace(mut m.under, Ground {})
+    m = redraw(l, move under, w, show, move old, budget)
+}
+
+/// The same land and people drawn from nothing, with everybody where this map has them.
+pub fn Map.from_nothing(m: Map, l: realm.rules.Land, w: realm.rules.World, show: Show) -> Map {
+    let stood = m.stood(show.clock)
+    redraw(l, Ground.new(l), w, show, Before { roll: m.roll.again(), faces: m.faces(show.clock), folk: stood.folk, files: stood.files }, BUDGET_ALL)
+}
+
+priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, show: Show, move old: Before, budget: u64) -> Map {
     // The report of a watched fight, and where its attackers came to and from. No mist lies over a fight that is shown,
     // however far the eye steps back, and no tree stands between the eye and those marching in.
     let fought: Option<u64> = if show.watch is .Some(watch) { report_at(w, watch.report) } else { .None }
@@ -470,7 +497,7 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
     old.stays.keep.walls = walls.clone()
     old.stays.keep.walls_stamp = walls_key
     let ways_off = off_limits(l, w, walls)
-    let files = files_of(l, w, show.files, show.clock)
+    let files = files_of(l, w, old.files, show.clock)
     let fresh: Vec<realm.rules.Unit> = [m.unit for m in files.men if m.fresh && m.town == w.me && !m.unit.built()]
     let rings: Vec<(u64, u64, u64)> = [(t.tx, t.ty, t.ring()) for t in w.towns if t.wall > 0u64]
     let year = show.year ?? (w.now % realm.rules.SEASON) * 1000u64 / realm.rules.SEASON
@@ -541,7 +568,7 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
     if keep.land != l.seed { keep = Keeping { land: l.seed } }
     while keep.towns.len() < w.towns.len() { keep.towns.push(TownKeep {}) }
     if keep.towns.len() > w.towns.len() { keep.towns.truncate(w.towns.len()) }
-    if keep.roll.made == 0u64 && keep.roll.gangs.len() == 0u64 { keep.roll = show.roll.again() }
+    if keep.roll.made == 0u64 && keep.roll.gangs.len() == 0u64 { keep.roll = old.roll.again() }
     // What must be made anew, your own town first: its buildings, wall, drawn pieces and gloom, then the solid
     // ground and what grows, then its people's walks, then the other towns, then the land's own parts.
     // How much of each struck wall tile is gone, and when the last blow fell: kept between drawings, so a piece
@@ -691,7 +718,7 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
                 }
                 keep.towns[i].folk = KeptFolk { stamp: folk_stamps[i], walkers: people, walks, bends, bends_from: 0u64 }
             } else if kind == 4u64 {
-                let was: Vec<(u64, f32, f32)> = if i == w.me { show.was.clone() } else { [] }
+                let was: Vec<(u64, f32, f32)> = if i == w.me { old.folk.clone() } else { [] }
                 let roll_in = std.mem.replace(mut keep.roll, Roll {})
                 let (people, walks, bends, roll_out, solid_out) = folk_make(l, w, f, show.speed, show.clock, seen.clone(), mut old.ways, ways_off.clone(), move solid, move roll_in, move was, i, fresh.clone())
                 solid = solid_out
@@ -883,7 +910,7 @@ pub fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sho
             walkers.push(.Other)
         }
     }
-    for (who, faced) in show.faces {
+    for (who, faced) in old.faces {
         for k in 0..walkers.len() {
             let one = match walkers[k] { .Villager(p) => p.who, .Builder(b) => b.who, _ => 0u64 }
             if one == who { world.walks[k].faced = faced; world.walks[k].faced_at = show.clock; break }

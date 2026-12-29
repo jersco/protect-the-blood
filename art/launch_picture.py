@@ -103,7 +103,7 @@ def standin_emblem():
 
 
 def emblem_source():
-    found = sorted(PICS.glob("emblem*.png")) if PICS.exists() else []
+    found = [PICS / "emblem.png"] if (PICS / "emblem.png").exists() else (sorted(PICS.glob("emblem*.png")) if PICS.exists() else [])
     if not found:
         return standin_emblem()
     img = Image.open(found[0]).convert("RGBA")

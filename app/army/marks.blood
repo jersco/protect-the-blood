@@ -1,9 +1,8 @@
 /// The marks over the map: rings and lights on those chosen, the thing picked and the waves of what was just put down.
 namespace realm
 
-/// How many points across the ring round one on foot is, and round a rider; and the pixels of the sheet marks are given for.
+/// How many points across the ring round one on foot is; and the pixels of the sheet marks are given for.
 const RING_WIDE: f32 = 33.0
-priv fn ring_wide(s: life.Sprite) -> f32 { if show.rides(s.cut) { 32.0 } else { 17.0 } }
 const MARK_PX: f32 = 0.17f32
 const OWN_MARK: ui.Color = ui.Color { r: 1.0, g: 0.93, b: 0.68, a: 1.0 }
 const FOE_MARK: ui.Color = ui.Color { r: 1.0, g: 0.36, b: 0.26, a: 1.0 }
@@ -54,44 +53,45 @@ fn App.can_choose(s: App, at: Hit) -> Option<(f32, f32, f32, f32)> {
     }
 }
 
-/// One ring round a company, which goes along with them; whether there is one. Those who stand about a town have none: it
-/// would be round half of that. A few who trail behind do not widen it.
-priv fn App.company_ring(s: App, mut out: life.World, t: u64, id: u64, light: ui.Color, came: f32) -> bool {
-    let who: Vec<(u64, f32, f32)> = []
-    for k in 0..s.map.walkers.len() {
-        if !(s.map.walkers[k] is .Company(town, one, _, _, _, _) && town == t && one == id) { continue }
-        if s.field.walks.contains(k) { continue }
-        let walk = s.map.world.walks[k]
-        if walk.sprite.ahead >= show.ALOFT || walk.sprite.cut.figure == 0u8 { continue }
-        // Where they are bound in their ranks, not where they still hurry from.
-        let now = life.walker(life.Walk { off_secs: 0.0, ..walk }, s.map.world, s.beat - s.map.at, s.beat)
-        who.push((k, now.x, now.y))
-    }
-    if who.len() == 0u64 { return false }
-    let (x, y) = (0.0f32, 0.0f32)
-    for one in who { x += one.1; y += one.2 }
-    x /= who.len().to_f32(); y /= who.len().to_f32()
-    let (reach, near, lead) = (0.0f32, std.f32.MAX, 0u64)
-    for i in 0..who.len() {
-        let (dx, dy) = (who[i].1 - x, 2.0 * (who[i].2 - y))
-        let far = std.f32.sqrt(dx * dx + dy * dy)
-        reach += far * far
-        if far < near { near = far; lead = i }
-    }
-    // As wide as an even crowd so far apart fills.
-    reach = std.f32.sqrt(2.0 * reach / who.len().to_f32())
-    if reach > WIDEST { return false }
-    // It walks as the one in their midst does.
-    let (k, wx, wy) = who[lead]
-    let walk = s.map.world.walks[k]
-    let (dx, dy) = (x - wx, y - wy)
-    let bend = out.bends.len().to_u32()
-    for b in walk.bend..(walk.bend + walk.bends) { let one = s.map.world.bends[b.to_u64()]; out.bends.push(life.Bend { x: one.x + dx, y: one.y + dy, first: 0u32, back: 0u32, ..one }) }
-    out.walks.push(life.Walk { sprite: life.mark(.Band, MARK_PX, walk.sprite.x + dx, walk.sprite.y + dy, walk.sprite.lift, 2.0 * (reach + 14.0), light, came_at(came)), to_x: walk.to_x + dx, to_y: walk.to_y + dy, off_secs: 0.0, first: 0u32, steps: 1u32, bend, ..walk })
-    true
+/// The colour of a bar by what is left of its soldier: green whole, amber under two thirds, red under one third.
+priv fn bar_light(frac: f32) -> ui.Color {
+    if frac >= 0.66 { ui.Color { r: 0.30, g: 0.88, b: 0.38, a: frac } }
+    else if frac >= 0.33 { ui.Color { r: 0.96, g: 0.66, b: 0.16, a: frac } }
+    else { ui.Color { r: 0.92, g: 0.28, b: 0.22, a: frac } }
 }
-/// A company that stands wider than this about its middle has no ring round it, in points of the map.
-priv const WIDEST: f32 = 46.0
+
+/// One slim bar over a head at (`x`, `y`) lifted `lift`: about 11 points wide at the usual zoom (heroes a little
+/// wider, gold-edged), never under 10 nor over 26 on the screen, filled from the left by `frac`, in `tint`'s colour.
+priv fn bar_at(hero: bool, x: f32, y: f32, lift: f32, scale: f32, frac: f32, tint: ui.Color, came: f32) -> life.Sprite {
+    let px = std.num.clamp<f32>((if hero { 14.0 } else { 11.0 }) * scale / 1.5, if hero { 12.0 } else { 10.0 }, 26.0)
+    let wide = px / std.num.max<f32>(scale, 0.01)
+    life.mark(if hero { .BarHero } else { .Bar }, MARK_PX, x, y, lift + 44.0 - 0.9 * wide, wide, ui.Color { a: frac, ..tint }, came_at(came))
+}
+
+/// What share of company `id` of `town` is left, as the rules know it from its battle; all of it if it is in none.
+priv fn App.company_share(s: App, town: u64, id: u64) -> f32 {
+    let .Some(i) = s.world().group_at(town, id) else { return 1.0 }
+    let b_id = s.world().towns[town].groups[i].battle
+    if b_id == 0u64 { return 1.0 }
+    let w = s.world()
+    for b in w.battles {
+        if b.id != b_id { continue }
+        let (att, def) = w.sides(b.id)
+        let (now, came) = if b.attacker == town { (att.total(), b.came.total()) } else { (def.total(), b.stood.total()) }
+        return std.num.min<f32>(now.to_f32() / std.num.max<u64>(came, 1u64).to_f32(), 1.0)
+    }
+    1.0
+}
+
+/// What share of this soldier is left: a hero's own, a fighter in the field's own, else its company's.
+priv fn App.bar_frac(s: App, m: show.Man) -> f32 {
+    if m.unit == .King || m.unit == .Assassin {
+        let who = if m.unit == .King { rules.Hero.King } else { rules.Hero.Assassin }
+        for c in s.in_the_field() { if c.town == m.town && c.who == who { return std.num.clamp<f32>(c.hale.to_f32() / 100.0, 0.0, 1.0) } }
+    }
+    if s.field.hale_of(m.who) is .Some((hale, _)) { return std.num.clamp<f32>(hale, 0.0, 1.0) }
+    s.company_share(m.town, m.group)
+}
 
 /// The soldier of company `id` standing nearest (`x`, `y`), within a few points.
 priv fn App.man_at_place(s: App, id: u64, x: f32, y: f32) -> Option<show.Man> {
@@ -121,9 +121,9 @@ priv fn App.stand_told(s: App, id: u64, x: f32, y: f32) -> bool {
     m.nth * m.per < s.told_troops(id).of(m.unit)
 }
 
-/// A ring round each company chosen, those on the march too, or round each of a few of them, and round one of your two who is; and a wider,
-/// pale one where each company chosen is bound.
-fn App.marks(s: App, mut v: ui.View<Msg>) -> life.World {
+/// A slim bar over the head of each soldier told to go, filled by what is left of them, and over a foe struck in the last
+/// 3 seconds; a thin ring stays only for a target, and a wider pale mark where each company chosen is bound.
+fn App.marks(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) -> life.World {
     let plain = life.mark(.Ring, MARK_PX, 0.0, 0.0, 0.0, RING_WIDE, OWN_MARK)
     let out = life.World { wide: s.map.frame.wide, high: s.map.frame.high, cuts: [plain.cut, life.mark(.Arrow, MARK_PX, 0.0, 0.0, 0.0, 10.0, OWN_MARK).cut] }
     // A company of somebody else's that was tapped is marked as yours are, in red.
@@ -162,24 +162,38 @@ fn App.marks(s: App, mut v: ui.View<Msg>) -> life.World {
         // One for the body, the coat and the hair of each.
         if (p.x, p.y) == last || p.ahead >= show.ALOFT { continue }
         last = (p.x, p.y)
-        if s.stand_told(id, p.x, p.y) { out.sprites.push(life.mark(.Ring, MARK_PX, p.x, p.y, p.lift, ring_wide(p) * 1.3, light, came_at(came))) }
-        else { out.sprites.push(life.mark(.Foot, MARK_PX, p.x, p.y, p.lift, ring_wide(p), ui.Color { a: 0.28, ..light }, came_at(came))) }
+        if t == s.world().me && !s.stand_told(id, p.x, p.y) { continue }
+        let m = s.man_at_place(id, p.x, p.y)
+        let hero = m is .Some(mm) && (mm.unit == .King || mm.unit == .Assassin)
+        let (frac, tint) = if t == s.world().me {
+            let f = if m is .Some(mm) { s.bar_frac(mm) } else { s.company_share(t, id) }
+            (f, bar_light(f))
+        } else { (s.company_share(t, id), FOE_MARK) }
+        out.sprites.push(bar_at(hero, p.x, p.y, p.lift, camera.scale.x, frac, tint, came))
     }
-    // One ring says who they are; only of a company too far apart for one has each a little light at the feet.
-    let ringed: Vec<(u64, u64)> = []
+    // A bar over each walker told to go, and over a foe struck in the last 3 seconds; the rest have none.
     let me = s.world().me
-    if !some { for id in s.hand.chosen { if s.company_ring(mut out, me, id, light, came) { ringed.push((me, id)) } } }
-    if other is .Some((t, id)) { if s.company_ring(mut out, t, id, light, came) { ringed.push((t, id)) } }
     for k in 0..s.map.walkers.len() {
         let .Company(t, id, _, _, _, _) = s.map.walkers[k] else { continue }
-        if ringed.contains((t, id)) { continue }
-        if !(t == s.world().me && s.hand.chosen.contains(id) || other is .Some((ot, oid)) && ot == t && oid == id) { continue }
+        let own = t == me && s.hand.chosen.contains(id)
+        let foe_co = other is .Some((ot, oid)) && ot == t && oid == id
+        let man = s.man_at_walk(k)
+        let bar: Option<life.Sprite> = .None
+        if own && s.is_told(id, k) {
+            let (frac, hero) = if man is .Some(m) { (s.bar_frac(m), m.unit == .King || m.unit == .Assassin) } else { (s.company_share(t, id), false) }
+            bar = .Some(bar_at(hero, s.map.world.walks[k].sprite.x, s.map.world.walks[k].sprite.y, s.map.world.walks[k].sprite.lift, camera.scale.x, frac, bar_light(frac), came))
+        } else if foe_co {
+            bar = .Some(bar_at(false, s.map.world.walks[k].sprite.x, s.map.world.walks[k].sprite.y, s.map.world.walks[k].sprite.lift, camera.scale.x, s.company_share(t, id), FOE_MARK, came))
+        } else if man is .Some(m) && m.town != me {
+            if s.field.hale_of(m.who) is .Some((hale, hurt)) && hurt > -8.0 && s.beat - hurt <= 3.0 {
+                bar = .Some(bar_at(false, s.map.world.walks[k].sprite.x, s.map.world.walks[k].sprite.y, s.map.world.walks[k].sprite.lift, camera.scale.x, std.num.clamp<f32>(hale, 0.0, 1.0), FOE_MARK, came))
+            }
+        }
+        let .Some(sprite) = bar else { continue }
         let walk = s.map.world.walks[k]
-        if walk.sprite.ahead >= show.ALOFT { continue }
-        let told = s.is_told(id, k)
         let bend = out.bends.len().to_u32()
         for b in walk.bend..(walk.bend + walk.bends) { out.bends.push(life.Bend { first: 0u32, back: 0u32, ..s.map.world.bends[b.to_u64()] }) }
-        out.walks.push(life.Walk { sprite: life.mark(if told && some { .Ring } else { .Foot }, MARK_PX, walk.sprite.x, walk.sprite.y, walk.sprite.lift, ring_wide(walk.sprite), if told { if some { light } else { faint } } else { ui.Color { a: 0.22, ..light } }, came_at(came)), first: 0u32, steps: 1u32, bend, ..walk })
+        out.walks.push(life.Walk { sprite, first: 0u32, steps: 1u32, bend, ..walk })
     }
     for id in s.hand.chosen {
         let .Some(i) = s.world().group_at(s.world().me, id) else { continue }
@@ -190,7 +204,13 @@ fn App.marks(s: App, mut v: ui.View<Msg>) -> life.World {
     }
     s.picked_mark(mut out, came)
     if s.hand.picked is .Some(p) && p.offer is .Stray(chosen) {
-        for (who, x, y, lift) in s.stray_places() { if who == chosen { out.sprites.push(life.mark(.Ring, MARK_PX, x, y, lift, 30.0, OWN_MARK, came_at(came))); out.sprites.push(life.mark(.Arrow, MARK_PX, x, y, lift + 19.0, 9.0, OWN_MARK, came_at(came))) } }
+        for (who, x, y, lift) in s.stray_places() {
+            if who == chosen {
+                let frac = { let f = 1.0f32; for c in s.in_the_field() { if c.town == me && c.who == who { f = std.num.clamp<f32>(c.hale.to_f32() / 100.0, 0.0, 1.0) } }; f }
+                out.sprites.push(bar_at(true, x, y, lift, camera.scale.x, frac, bar_light(frac), came))
+                out.sprites.push(life.mark(.Arrow, MARK_PX, x, y, lift + 19.0, 9.0, OWN_MARK, came_at(came)))
+            }
+        }
     }
     out
 }

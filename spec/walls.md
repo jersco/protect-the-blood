@@ -108,6 +108,8 @@ It does no harm to anybody close by, so it needs soldiers with it.
 
 Everybody has a place that is his until he falls or another way up is free. Nobody carries a ladder about once they are in the town.
 
+Over the passage of a great gate lies a bridge between its towers: it belongs to the walk, higher than the rest of it, and whoever goes from one side of the wall to the other crosses it. Inside the towers nobody has a post.
+
 Bowmen shoot from their line while the others climb. Whoever stands on a wall shows only head and shoulders: the merlons and the wall stop about half of what is shot at them, and an arrow that comes over strikes in full.
 
 ## How a storm goes

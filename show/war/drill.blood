@@ -1,0 +1,548 @@
+/// Companies drilled as one: the anchor is led, every man keeps the place formation.blood gives him about it,
+/// the line dresses toward the foe, advances in step, meets along its whole front and closes its gaps; those
+/// behind stand ready. Beasts keep their own ways of going, but against a line they meet it along its front.
+/// Soldiers nobody has told (`Field.told`) go on as minds.blood had them.
+namespace realm.show
+
+/// Formation points to tiles: a tile is three metres and a man is nineteen points tall and 1.70 metres.
+priv const POINT_DIV: f32 = 33.94
+/// How far from his place a man may go to meet whoever is before it, in tiles.
+priv const SLOT_LEAVE: f32 = 1.5
+/// How far off a foe counts as near enough to dress toward, in tiles.
+priv const FOE_NEAR: f32 = 12.0
+/// How far apart the anchors of two companies stand when their first ranks meet, in tiles.
+priv const CONTACT: f32 = 0.62
+/// How fast a company turns, in radians a second.
+priv const TURNS: f32 = 2.6
+
+/// The number the next man of this company takes in it: one more than the highest so far.
+fn Field.roster_next(s: Field, side: u64, company: u64) -> u64 {
+    let best = 0u64
+    for o in s.all {
+        if o.is.side == side && o.is.group == company && o.is.who is .Soldier(_) && o.roster > best { best = o.roster }
+    }
+    best + 1u64
+}
+
+/// The company `side`/`company` in the field, if it was told.
+fn Field.company_at(s: Field, side: u64, company: u64) -> Option<u64> {
+    for k in 0..s.companies.len() { if s.companies[k].side == side && s.companies[k].company == company { return .Some(k) } }
+    .None
+}
+/// The company a fighter belongs to, if a soldier told to the field.
+fn Field.company_for(s: Field, f: Fighter) -> Option<u64> {
+    if !(f.is.who is .Soldier(_)) { return .None }
+    s.company_at(f.is.side, f.is.group)
+}
+fn Field.my_company(s: Field, i: u64) -> Option<u64> { s.company_for(s.all[i]) }
+
+/// What a company is at, for whoever watches.
+pub fn Field.company_drill(s: Field, side: u64, company: u64) -> Option<Drill> {
+    let .Some(k) = s.company_at(side, company) else { return .None }
+    .Some(s.companies[k].drill)
+}
+/// Where a company's anchor stands and faces.
+pub fn Field.anchor_of(s: Field, side: u64, company: u64) -> Option<(f32, f32, f32, f32)> {
+    let .Some(k) = s.company_at(side, company) else { return .None }
+    .Some((s.companies[k].ax, s.companies[k].ay, s.companies[k].dx, s.companies[k].dy))
+}
+/// How far from his place somebody with this key stands; none when nobody has it.
+pub fn Field.place_off(s: Field, key: u64) -> Option<f32> {
+    let .Some(i) = s.has(key) else { return .None }
+    let (x, y) = s.slot_pos(i)
+    .Some(std.f32.sqrt((s.bodies[i].x - x) * (s.bodies[i].x - x) + (s.bodies[i].y - y) * (s.bodies[i].y - y)))
+}
+
+/// The men of a company who stand, in the order they came in.
+fn Field.members_of(s: Field, ci: u64) -> Vec<u64> {
+    let c = s.companies[ci]
+    let out: Vec<u64> = []
+    for i in 0..s.all.len() {
+        let o = s.all[i]
+        if o.is.side == c.side && o.is.group == c.company && o.is.who is .Soldier(_) && o.over == 0.0 && o.is.key != 0u64 { out.push(i) }
+    }
+    out
+}
+
+/// Tells a company to the field: what it is to do, and how far it lets itself be drawn. A changed order is
+/// obeyed at once: the anchor is led to its new place from the next step, and men at blows step back first.
+pub fn Field.told(mut s: Field, side: u64, company: u64, bidding: Bidding, stance: Stance) {
+    let at = s.at
+    let .Some(ci) = s.company_at(side, company) else {
+        s.companies.push(Company { side, company, bidding, stance, order_at: at, since: at })
+        s.dresses_companies(at)
+        return
+    }
+    let changed = bidding != s.companies[ci].bidding || stance != s.companies[ci].stance
+    s.companies[ci].bidding = bidding
+    s.companies[ci].stance = stance
+    if changed {
+        s.companies[ci].order_at = at
+        for i in 0..s.all.len() {
+            let o = s.all[i]
+            if o.is.side == side && o.is.group == company && o.is.who is .Soldier(_) {
+                if o.thinks > at { s.all[i].thinks = at }
+            }
+        }
+    }
+    s.dresses_companies(at)
+}
+
+/// Every man's place about his company's anchor, from formation.blood: spears and shields first, swords
+/// behind, bows behind those, riders on the flanks. Rebuilt from those who stand, so that when one falls the
+/// man behind takes his place.
+fn Field.dresses_companies(mut s: Field, clock: f64) {
+    for ci in 0..s.companies.len() {
+        let c0 = s.companies[ci]
+        let members = s.members_of(ci)
+        if members.len() == 0u64 { continue }
+        let men: Vec<realm.rules.Unit> = []
+        for idx in members {
+            let u = match s.all[idx].is.who { .Soldier(u) => u, _ => realm.rules.Unit.Spearman }
+            men.push(u)
+        }
+        let places = places_of(men, true)
+        let (halfw, depth, pace) = (0.0f32, 0.0f32, 0.0f32)
+        for n in 0..members.len() {
+            let i = members[n]
+            s.all[i].slot_aside = places[n].aside / POINT_DIV
+            s.all[i].slot_back = places[n].back / POINT_DIV
+            if s.all[i].roster == 0u64 { s.all[i].roster = s.roster_next(c0.side, c0.company) }
+            halfw = std.num.max<f32>(halfw, std.f32.abs(s.all[i].slot_aside))
+            depth = std.num.max<f32>(depth, s.all[i].slot_back)
+            // A metre apart wants bodies narrower than they are drawn, or they push each other out of place.
+            let foot = match s.all[i].is.who { .Soldier(u) => !u.mounted() && !u.engine(), _ => false }
+            if foot && s.bodies[i].wide > 0.16 { s.bodies[i].wide = 0.16 }
+            if foot { let p = s.all[i].pace(); pace = if pace == 0.0f32 { p } else { std.num.min<f32>(pace, p) } }
+        }
+        if pace == 0.0f32 { pace = 2.2 }
+        let (cx, cy, n) = (0.0f32, 0.0f32, 0.0f32)
+        for idx in members { cx += s.bodies[idx].x; cy += s.bodies[idx].y; n += 1.0 }
+        cx /= n
+        cy /= n
+        s.companies[ci].halfw = halfw + 0.17
+        s.companies[ci].depth = depth
+        s.companies[ci].pace = pace
+        s.companies[ci].town = s.all[members[0u64]].is.town
+        s.companies[ci].fight = s.all[members[0u64]].is.fight
+        if s.companies[ci].started == 0u64 { s.companies[ci].started = members.len() }
+        if !s.companies[ci].placed {
+            let c = s.companies[ci]
+            let (hx, hy, dx, dy) = match c.bidding {
+                .Hold { x, y, dx, dy } => (x, y, dx, dy)
+                .Go { x, y } => { let (ux, uy) = unit_of(x - cx, y - cy); (cx, cy, ux, uy) }
+                .Fight { side: ts, company: tc } => {
+                    let (ux, uy) = if s.company_at(ts, tc) is .Some(fci) && s.companies[fci].placed { unit_of(s.companies[fci].ax - cx, s.companies[fci].ay - cy) }
+                        else { let f = s.face_mean(members); f }
+                    (cx, cy, ux, uy)
+                }
+                .Storm { tx, ty } => { let (ux, uy) = unit_of(tx.to_f32() - cx, ty.to_f32() - cy); (cx, cy, ux, uy) }
+                .Raze { tx, ty } => { let (ux, uy) = unit_of(tx.to_f32() - cx, ty.to_f32() - cy); (cx, cy, ux, uy) }
+            }
+            let (dx, dy) = unit_of(dx, dy)
+            s.companies[ci].ax = cx
+            s.companies[ci].ay = cy
+            s.companies[ci].hx = hx
+            s.companies[ci].hy = hy
+            s.companies[ci].dx = dx
+            s.companies[ci].dy = dy
+            s.companies[ci].placed = true
+            s.companies[ci].since = clock
+        }
+    }
+}
+/// The way the men of a company look, one long.
+priv fn Field.face_mean(s: Field, members: Vec<u64>) -> (f32, f32) {
+    let (x, y) = (0.0f32, 0.0f32)
+    for idx in members { x += s.all[idx].is.dx; y += s.all[idx].is.dy }
+    unit_of(x, y)
+}
+
+/// Where somebody's place is: so far to the right of the anchor and behind its first rank.
+fn Field.slot_pos(s: Field, i: u64) -> (f32, f32) {
+    let me = s.all[i]
+    let .Some(ci) = s.my_company(i) else { return (me.is.post_x, me.is.post_y) }
+    let c = s.companies[ci]
+    (c.ax - c.dy * me.slot_aside - c.dx * me.slot_back, c.ay + c.dx * me.slot_aside - c.dy * me.slot_back)
+}
+
+/// The company a bidding is against, if it is against one.
+priv fn bidding_against(b: Bidding) -> Option<(u64, u64)> {
+    match b { .Fight { side, company } => .Some((side, company)), _ => .None }
+}
+/// One long, turned from `dx`, `dy` toward `tx`, `ty` by at most `most` radians.
+priv fn drill_turned(dx: f32, dy: f32, tx: f32, ty: f32, most: f32) -> (f32, f32) {
+    let from = std.f32.atan2(dy, dx)
+    let to = std.f32.atan2(ty, tx) - from
+    to -= std.f32.floor(to / 6.2831853 + 0.5) * 6.2831853
+    let by = std.num.clamp<f32>(to, 0.0 - most, most)
+    (std.f32.cos(from + by), std.f32.sin(from + by))
+}
+priv fn far2(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay)
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+/// How far bows shoot, in tiles: from the ground as the rules count for standing companies, from a wall
+/// farther, as they count for those up there.
+fn bow_range_of(f: Fighter) -> f32 { if f.is.lift > 8.0 { 9.0 } else { 6.0 } }
+/// Whether an arrow from `i` to `k` goes over nobody of their own who fights by hand between them.
+fn Field.bow_clear(s: Field, i: u64, k: u64) -> bool {
+    let (x, y, tx, ty) = (s.bodies[i].x, s.bodies[i].y, s.bodies[k].x, s.bodies[k].y)
+    let (dx, dy) = (tx - x, ty - y)
+    let len2 = dx * dx + dy * dy
+    if len2 < 0.01 { return true }
+    for j in 0..s.all.len() {
+        let o = s.all[j]
+        if j == i || j == k || o.is.side != s.all[i].is.side || o.is.fight != s.all[i].is.fight || o.over > 0.0 || !o.closes() { continue }
+        let t = std.num.clamp<f32>(((s.bodies[j].x - x) * dx + (s.bodies[j].y - y) * dy) / len2, 0.0, 1.0)
+        if t < 0.08 || t > 0.95 { continue }
+        let (px, py) = (x + dx * t - s.bodies[j].x, y + dy * t - s.bodies[j].y)
+        if px * px + py * py < 0.15 { return false }
+    }
+    true
+}
+/// Whether somebody's company is broken.
+fn Field.foe_broken(s: Field, k: u64) -> bool {
+    if s.company_for(s.all[k]) is .Some(ci) { return s.companies[ci].drill == .Broken }
+    false
+}
+
+/// All companies go on: drill changes, anchors are led, and men are dressed.
+fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
+    if s.companies.len() == 0u64 { return }
+    s.dresses_companies(clock)
+    for ci in 0..s.companies.len() {
+        let c = s.companies[ci]
+        if !c.placed { continue }
+        let members = s.members_of(ci)
+        let alive = members.len()
+        if alive == 0u64 { continue }
+        // The foe: the company told against, else the nearest of the other side in this fight, else beasts.
+        let told_co: Option<u64> = match c.bidding { .Fight { side: ts, company: tc } => s.company_at(ts, tc), _ => .None }
+        let near_co: Option<u64> = .None
+        let near_d = 1.0e8f32
+        for cj in 0..s.companies.len() {
+            if cj == ci { continue }
+            let o = s.companies[cj]
+            if o.side == c.side || !o.placed || o.fight != c.fight || o.started == 0u64 { continue }
+            if s.alive_of(cj) == 0u64 { continue }
+            let d = far2(c.ax, c.ay, o.ax, o.ay)
+            if d < near_d { near_d = d; near_co = .Some(cj) }
+        }
+        let foe_co: Option<u64> = if told_co is .Some(fci) && s.alive_of(fci) > 0u64 { told_co } else { near_co }
+        // Beasts in this fight, as one pack about their middle.
+        let (bx, by, bn) = (0.0f32, 0.0f32, 0.0f32)
+        for idx in 0..s.all.len() {
+            let o = s.all[idx]
+            if o.is.who is .Beast(_) && o.is.side != c.side && o.is.fight == c.fight && o.over == 0.0 && o.is.key != 0u64 { bx += s.bodies[idx].x; by += s.bodies[idx].y; bn += 1.0 }
+        }
+        // Where the foe stands, which way it faces, and how it is to be met.
+        let foe_d = if foe_co is .Some(fci) { far2(c.ax, c.ay, s.companies[fci].ax, s.companies[fci].ay) } else if bn > 0.0 { far2(c.ax, c.ay, bx / bn, by / bn) } else { 99.0f32 }
+        let foe_near = foe_d < FOE_NEAR || foe_co is .Some(fci) && s.companies[fci].side != c.side && far2(c.ax, c.ay, s.companies[fci].ax, s.companies[fci].ay) < FOE_NEAR + s.companies[fci].halfw
+        if foe_near { s.companies[ci].seen_foe = clock }
+        // The point where the first ranks meet this foe, and the way to face it there.
+        let meet: Option<(f32, f32, f32, f32)> = .None
+        if foe_co is .Some(fci) {
+            let f = s.companies[fci]
+            let flank = 0u64
+            if bidding_against(c.bidding) is .Some((ts, tc)) {
+                for cj in 0..ci {
+                    let o = s.companies[cj]
+                    if o.side == c.side && bidding_against(o.bidding) == .Some((ts, tc)) && s.alive_of(cj) > 0u64 { flank += 1u64 }
+                }
+            }
+            let (frx, fry) = (0.0 - f.dy, f.dx)
+            meet = .Some(if flank == 0u64 { (f.ax + f.dx * CONTACT, f.ay + f.dy * CONTACT, 0.0 - f.dx, 0.0 - f.dy) }
+                else if flank == 1u64 { (f.ax + frx * (f.halfw + CONTACT) + f.dx * f.depth * 0.5, f.ay + fry * (f.halfw + CONTACT) + f.dy * f.depth * 0.5, 0.0 - frx, 0.0 - fry) }
+                else if flank == 2u64 { (f.ax - frx * (f.halfw + CONTACT) + f.dx * f.depth * 0.5, f.ay - fry * (f.halfw + CONTACT) + f.dy * f.depth * 0.5, frx, fry) }
+                else {
+                    let sign: f32 = if flank % 2u64 == 1u64 { 1.0 } else { -1.0 }
+                    let off = (f.halfw + c.halfw + 0.4) * ((flank + 1u64) / 2u64).to_f32() * sign
+                    (f.ax + f.dx * CONTACT + frx * off, f.ay + f.dy * CONTACT + fry * off, 0.0 - f.dx, 0.0 - f.dy)
+                })
+        } else if bn > 0.0 {
+            let (fx, fy) = (bx / bn, by / bn)
+            let (ux, uy) = unit_of(c.ax - fx, c.ay - fy)
+            meet = .Some((fx + ux * CONTACT, fy + uy * CONTACT, 0.0 - ux, 0.0 - uy))
+        }
+        // Whether this foe is to be gone for: told against it, or drawn to it as the stance allows.
+        let auto = foe_near && c.stance != .Stand && !(c.bidding is .Fight { .. } | .Storm { .. })
+        let way_open = if s.around(c.fight) is .Some(b) && meet is .Some((mx, my, _, _)) { s.blocks[b].1.clear(c.ax, c.ay, mx, my, 0.3) } else { true }
+        let wants_fight = (c.bidding is .Fight { .. } || c.bidding is .Storm { .. } || auto && way_open) && meet is .Some(_)
+        // Where the anchor goes, and which way it faces there.
+        let base: (f32, f32, f32, f32) = match c.bidding {
+            .Hold { x, y, dx, dy } => (x, y, dx, dy)
+            .Go { x, y } => { let (ux, uy) = if far2(c.ax, c.ay, x, y) > 1.0 { unit_of(x - c.ax, y - c.ay) } else { (c.dx, c.dy) }; (x, y, ux, uy) }
+            .Fight { .. } => meet ?? (c.ax, c.ay, c.dx, c.dy)
+            .Storm { tx, ty } => {
+                if s.siege_at(c.fight) is .Some(k) { let g = s.sieges[k].is; (tx.to_f32() + g.dx * 2.3, ty.to_f32() + g.dy * 2.3, 0.0 - g.dx, 0.0 - g.dy) }
+                else if meet is .Some(m) { m } else { (tx.to_f32(), ty.to_f32(), c.dx, c.dy) }
+            }
+            .Raze { tx, ty } => { let (ux, uy) = unit_of(c.ax - tx.to_f32(), c.ay - ty.to_f32()); (tx.to_f32() + ux * 0.9, ty.to_f32() + uy * 0.9, 0.0 - ux, 0.0 - uy) }
+        }
+        let (desx, desy, desfx, desfy) = base
+        let (desx, desy) = if auto && c.stance == .Guard && meet is .Some((mx, my, _, _)) {
+            let home_d = far2(c.hx, c.hy, mx, my)
+            if home_d > 6.0 { let (ux, uy) = unit_of(mx - c.hx, my - c.hy); (c.hx + ux * 6.0, c.hy + uy * 6.0) } else { (mx, my) }
+        } else if auto && meet is .Some((mx, my, _, _)) { (mx, my) } else { (desx, desy) }
+        let at_meet = meet is .Some((mx, my, _, _)) && far2(c.ax, c.ay, mx, my) < 0.5
+        // What it is at, from what it has just been through.
+        let drill = c.drill
+        if c.started >= 6u64 && alive * 3u64 < c.started && foe_near && (drill == .Melee || drill == .Advance || drill == .Ready) {
+            s.set_drill(ci, .Broken, clock)
+        } else if drill == .Broken {
+            if !foe_near { s.set_drill(ci, .Reform, clock) }
+        } else if drill == .Withdraw {
+            if foe_d > 3.5 || clock - c.since > 2.5 { s.set_drill(ci, .Reform, clock) }
+        } else if (drill == .Melee || drill == .Advance) && clock - c.order_at < 2.0 && clock >= c.order_at && foe_d < 3.0 && (c.bidding is .Hold { .. } || c.bidding is .Go { .. }) {
+            s.set_drill(ci, .Withdraw, clock)
+        } else if foe_near {
+            if drill == .March { s.set_drill(ci, .Ready, clock) }
+            else if drill == .Ready {
+                if at_meet { s.set_drill(ci, .Melee, clock) }
+                else if wants_fight && clock - c.since > 0.9 { s.set_drill(ci, .Advance, clock) }
+            } else if drill == .Advance {
+                if at_meet { s.set_drill(ci, .Melee, clock) }
+            } else if drill == .Reform { s.set_drill(ci, .Ready, clock) }
+        } else {
+            if drill == .Melee || drill == .Advance || drill == .Ready || drill == .Withdraw { s.set_drill(ci, .Reform, clock) }
+            else if drill == .Reform {
+                let dressed = s.dressed(ci, members)
+                if dressed || clock - c.since > 3.0 { s.set_drill(ci, if far2(c.ax, c.ay, desx, desy) > 2.5 { .March } else { .Ready }, clock) }
+            }
+        }
+        let drill = s.companies[ci].drill
+        let c = s.companies[ci]
+        // Where the anchor goes now, at what pace, and which way it faces.
+        let (gox, goy, gofx, gofy, pacek) = if drill == .Broken {
+            let (fx, fy) = if meet is .Some((mx, my, _, _)) { (mx, my) } else { (c.ax - c.dx, c.ay - c.dy) }
+            let (ux, uy) = unit_of(c.ax - fx, c.ay - fy)
+            (c.ax + ux * 5.0, c.ay + uy * 5.0, ux, uy, 1.25f32)
+        } else if drill == .Withdraw {
+            let (fx, fy) = if meet is .Some((mx, my, _, _)) { (mx, my) } else { (c.ax + c.dx, c.ay + c.dy) }
+            let (ux, uy) = unit_of(fx - c.ax, fy - c.ay)
+            (desx, desy, ux, uy, 0.85f32)
+        } else {
+            let pacek: f32 = match drill { .March => 1.0, .Ready => if wants_fight { 0.45 } else { 1.0 }, .Advance => if foe_d < 4.0 { 1.3 } else { 1.0 }, .Melee => 0.22, .Reform => 1.0, .Withdraw => 0.85, .Broken => 1.25 }
+            let (gofx, gofy) = if wants_fight && meet is .Some((_, _, ux, uy)) { (ux, uy) }
+                else if foe_near && drill != .March { unit_of(desx - c.ax, desy - c.ay) }
+                else if far2(c.ax, c.ay, desx, desy) > 1.0 { unit_of(desx - c.ax, desy - c.ay) }
+                else { (desfx, desfy) }
+            let gofx = if foe_near && drill != .March && !(c.bidding is .Fight { .. }) && meet is .Some((mx, my, _, _)) { unit_of(mx - c.ax, my - c.ay).0 } else { gofx }
+            let gofy = if foe_near && drill != .March && !(c.bidding is .Fight { .. }) && meet is .Some((mx, my, _, _)) { unit_of(mx - c.ax, my - c.ay).1 } else { gofy }
+            (desx, desy, gofx, gofy, pacek)
+        }
+        let step = c.pace * pacek * secs
+        let d = far2(c.ax, c.ay, gox, goy)
+        if d > 0.001 && step > 0.0 {
+            let go = std.num.min<f32>(step, d)
+            s.companies[ci].ax += (gox - c.ax) / d * go
+            s.companies[ci].ay += (goy - c.ay) / d * go
+        }
+        let (ndx, ndy) = drill_turned(c.dx, c.dy, gofx, gofy, TURNS * secs)
+        s.companies[ci].dx = ndx
+        s.companies[ci].dy = ndy
+    }
+}
+/// How many of a company stand.
+fn Field.alive_of(s: Field, ci: u64) -> u64 { s.members_of(ci).len() }
+/// Whether every man of a company is within half a tile of his place.
+fn Field.dressed(s: Field, ci: u64, members: Vec<u64>) -> bool {
+    for idx in members {
+        let (x, y) = s.slot_pos(idx)
+        if far2(s.bodies[idx].x, s.bodies[idx].y, x, y) > 0.5 { return false }
+    }
+    true
+}
+/// What a company is at becomes `drill`, and since when.
+fn Field.set_drill(mut s: Field, ci: u64, drill: Drill, clock: f64) {
+    if s.companies[ci].drill != drill { s.companies[ci].drill = drill; s.companies[ci].since = clock }
+}
+
+/// How many of the same side are after `k` already, who go by hand.
+fn Field.after_one(s: Field, k: u64, foe_key: u64) -> u64 {
+    let n = 0u64
+    for o in s.all {
+        if o.is.key != foe_key && o.is.side == s.all[k].is.side && o.is.fight == s.all[k].is.fight && o.foe == s.all[k].is.key && o.closes() && o.over == 0.0 { n += 1u64 }
+    }
+    n
+}
+/// How much room there is at one of the other side: one man, more where one man is not enough.
+priv fn room_at_foe(o: Fighter) -> u64 {
+    if o.is.who is .Beast(.Troll) { 6u64 } else if o.is.who is .Beast(_) | .Soldier(.King | .Assassin | .Rider | .Knight) { 3u64 } else { 1u64 }
+}
+
+/// A soldier of a company looks about: whom he is sent against first, then whoever is at blows with his own,
+/// then whoever stands before his place, keeping whom he has. One against one, and a second where there is
+/// nobody else for him.
+fn Field.drilled_thinks(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let .Some(ci) = s.my_company(i) else { return }
+    let c = s.companies[ci]
+    s.all[i].thinks = clock + (if me.closes() { 0.30 + s.chance().to_f64() * 0.25 } else { 0.5 + s.chance().to_f64() * 0.4 })
+    s.all[i].via = .None
+    s.all[i].heads = .None
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    // The wall piece that is stormed, and which way is along it.
+    let storm_piece: Option<(f32, f32, u64)> = match c.bidding {
+        .Storm { tx, ty } => {
+            if s.siege_at(me.is.fight) is .Some(k) { let al = s.sieges[k].is.of(tx.to_f32(), ty.to_f32()).0; .Some((al, tx.to_f32(), k)) } else { .None }
+        }
+        _ => .None
+    }
+    let on_wall = me.is.lift > 8.0 && storm_piece is .Some((_, _, k)) && s.sieges[k].is.fight == me.is.fight
+    let best = 0u64
+    let least = 1.0e8f32
+    for k in 0..s.all.len() {
+        let o = s.all[k]
+        if k == i || o.is.fight != me.is.fight || o.is.side == me.is.side || o.over > 0.0 || o.is.key == 0u64 { continue }
+        let far = s.off(i, k)
+        let score = far * 0.45
+        let skip = false
+        // At the company told against, and nowhere else, until it is gone.
+        if bidding_against(c.bidding) is .Some((ts, tc)) {
+            if !(o.is.side == ts && o.is.group == tc && o.is.who is .Soldier(_)) { skip = true }
+        }
+        if c.bidding is .Storm { .. } {
+            // That piece of wall and one on either side first, then who is at the wall below, then the rest.
+            // Arrows do not harm a wall: a bow is never pointed at stone.
+            let tier = 3u64
+            if o.is.lift > 8.0 {
+                if storm_piece is .Some((al, _, sk)) {
+                    let oa = s.sieges[sk].is.of(s.bodies[k].x, s.bodies[k].y).0
+                    tier = if std.f32.abs(oa - al) <= 1.5 { 0u64 } else { 1u64 }
+                } else { tier = 1u64 }
+            } else if match c.bidding { .Storm { tx, ty } => far2(s.bodies[k].x, s.bodies[k].y, tx.to_f32(), ty.to_f32()) < 4.0, _ => false } || o.stair > 0u64 { tier = 2u64 }
+            score += tier.to_f32() * 100.0
+        } else if on_wall {
+            // Defenders: engines and ladders before men, then whoever is closest under the wall.
+            let engine = o.stair > 0u64 || match o.is.who { .Soldier(.Ram | .SiegeTower | .Ladderman) => true, _ => false }
+            // `o.stair` in the second clause above is a soldier's; the match is what matters.
+            score += (if engine { 0.0f32 } else { 100.0 }) + far * 0.2
+        } else if !(c.bidding is .Fight { .. }) && far > 14.0 { skip = true }
+        if skip { continue }
+        // Before his place: how far to the side of the anchor this foe stands, against his own place there.
+        let lateral = (s.bodies[k].x - c.ax) * (0.0 - c.dy) + (s.bodies[k].y - c.ay) * c.dx
+        score += std.f32.abs(lateral - me.slot_aside) * 1.7
+        let at = s.after_one(k, me.is.key)
+        let room = room_at_foe(o)
+        score += if at >= room { 3.4 } else { at.to_f32() * 0.5 }
+        if o.foe == me.is.key { score -= 2.0 }
+        if o.is.key == me.foe { score -= 0.9 }
+        if me.rides() {
+            if !o.closes() { score -= 1.6 }
+        } else if me.closes() && !o.closes() { score += 1.4 }
+        if !me.rides() && o.rides() && far > 1.3 { score += 2.0 }
+        if s.foe_broken(k) && c.stance != .Chase { score += 40.0 }
+        if score < least { least = score; best = o.is.key }
+    }
+    s.all[i].foe = best
+    // Round what stands between, as in minds.blood.
+    if s.around(me.is.fight) is .Some(b) && (me.closes() || me.is.who is .Beast(_)) && me.is.lift < 8.0 {
+        let ways = s.blocks[b].1.ways(x, y)
+        let (tx, ty) = if s.has(best) is .Some(k) { (s.bodies[k].x, s.bodies[k].y) } else { let (sx, sy) = s.slot_pos(i); (sx, sy) }
+        let (vx, vy) = ways.first(s.blocks[b].1, tx, ty, s.bodies[i].wide)
+        if vx != tx || vy != ty { s.all[i].via = .Some((vx, vy)); s.all[i].thinks = std.f64.min(s.all[i].thinks, clock + 0.25) }
+    }
+}
+
+/// A beast against a line meets it along its front: whoever stands before it, by its place, not all at one end.
+fn Field.beast_line_thinks(mut s: Field, i: u64, clock: f64) -> bool {
+    let me = s.all[i]
+    if !(me.is.who is .Beast(_)) { return false }
+    let line: Option<u64> = .None
+    let near = 15.0f32
+    for ci in 0..s.companies.len() {
+        let c = s.companies[ci]
+        if c.side == me.is.side || !c.placed || c.fight != me.is.fight || s.alive_of(ci) == 0u64 { continue }
+        let d = far2(s.bodies[i].x, s.bodies[i].y, c.ax, c.ay)
+        if d < near { near = d; line = .Some(ci) }
+    }
+    let .Some(ci) = line else { return false }
+    let c = s.companies[ci]
+    s.all[i].thinks = clock + 0.30 + s.chance().to_f64() * 0.25
+    s.all[i].via = .None
+    let lateral = (s.bodies[i].x - c.ax) * (0.0 - c.dy) + (s.bodies[i].y - c.ay) * c.dx
+    let best = 0u64
+    let least = 1.0e8f32
+    for k in 0..s.all.len() {
+        let o = s.all[k]
+        if o.is.side != c.side || o.is.group != c.company || !(o.is.who is .Soldier(_)) || o.over > 0.0 || o.is.key == 0u64 { continue }
+        let score = s.off(i, k) * 0.5 + std.f32.abs(lateral - o.slot_aside) * 1.8 + s.after_one(k, me.is.key).to_f32() * 0.8 - (if o.is.key == me.foe { 0.9f32 } else { 0.0 })
+        if score < least { least = score; best = o.is.key }
+    }
+    s.all[i].foe = best
+    if s.around(me.is.fight) is .Some(b) && me.is.lift < 8.0 {
+        if s.has(best) is .Some(k) {
+            let ways = s.blocks[b].1.ways(s.bodies[i].x, s.bodies[i].y)
+            let (vx, vy) = ways.first(s.blocks[b].1, s.bodies[k].x, s.bodies[k].y, s.bodies[i].wide)
+            if vx != s.bodies[k].x || vy != s.bodies[k].y { s.all[i].via = .Some((vx, vy)) }
+        }
+    }
+    true
+}
+
+/// How a soldier of a company goes, and when he strikes: to his place, or to whoever is before it, never
+/// more than a tile and a half from his place; bows shoot from their range over the line, and fall back
+/// behind it when a foe is closer than two tiles.
+fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
+    let .Some(ci) = s.my_company(i) else { return (0.0, 0.0) }
+    let c = s.companies[ci]
+    let me = s.all[i]
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let (sx, sy) = s.slot_pos(i)
+    let busy = me.does is .At(_) | .Strikes
+    let foe = s.has(me.foe)
+    let far = if foe is .Some(k) { s.off(i, k) } else { 99.0f32 }
+    if c.drill == .Broken { return s.bound(i, sx, sy, 0.0, me.pace() * 1.25) }
+    if c.drill == .Withdraw {
+        if foe is .Some(k) && far < me.reach() + 0.7 && me.is.lift <= 8.0 {
+            if busy { return (0.0, 0.0) }
+            let (dx, dy) = unit_of(x - s.bodies[k].x, y - s.bodies[k].y)
+            return (dx * me.pace() * 0.8, dy * me.pace() * 0.8)
+        }
+        return s.bound(i, sx, sy, 0.0, me.pace() * 0.9)
+    }
+    if !me.closes() {
+        if foe is .Some(k) && far < 2.0 && me.is.lift <= 8.0 {
+            let (dx, dy) = unit_of(x - s.bodies[k].x, y - s.bodies[k].y)
+            return s.bound(i, x + dx * 1.2, y + dy * 1.2, 0.0, me.pace() * 1.1)
+        }
+        if me.casts() { return s.bound(i, sx, sy, 0.0, me.pace()) }
+        if me.shoots() {
+            if busy { return (0.0, 0.0) }
+            if foe is .Some(k) && far <= bow_range_of(me) && s.bow_clear(i, k) && clock >= me.next {
+                s.strikes(i, clock)
+                return (0.0, 0.0)
+            }
+            let (tx, ty) = if me.is.lift > 8.0 { (me.is.post_x, me.is.post_y) } else { (sx, sy) }
+            return s.bound(i, tx, ty, 0.0, me.pace())
+        }
+        return s.bound(i, sx, sy, 0.0, me.pace())
+    }
+    let .Some(k) = foe else { return s.bound(i, sx, sy, 0.0, me.pace() * (if c.drill == .Reform || c.drill == .March { 1.1 } else { 1.0 })) }
+    if s.foe_broken(k) && c.stance != .Chase { return s.bound(i, sx, sy, 0.0, me.pace()) }
+    let reach = me.reach() + s.bodies[k].wide - 0.215
+    if busy {
+        let (_, lands) = me.blow_secs()
+        let t = (clock - me.began).to_f32()
+        if me.does is .At(.Hit | .Jolt | .Block | .Parry) || t > lands || far < reach * 0.78 { return (0.0, 0.0) }
+        let (dx, dy) = unit_of(s.bodies[k].x - x, s.bodies[k].y - y)
+        return (dx * 0.7, dy * 0.7)
+    }
+    let engaged = far <= reach + 0.45 || c.drill == .Melee
+    if !engaged { return s.bound(i, sx, sy, 0.0, me.pace() * 1.05) }
+    if far > reach + 0.06 {
+        let (dx, dy) = unit_of(s.bodies[k].x - x, s.bodies[k].y - y)
+        let (tx, ty) = (s.bodies[k].x - dx * (reach - 0.08), s.bodies[k].y - dy * (reach - 0.08))
+        let d = far2(sx, sy, tx, ty)
+        let (tx, ty) = if d > SLOT_LEAVE { (sx + (tx - sx) / d * SLOT_LEAVE, sy + (ty - sy) / d * SLOT_LEAVE) } else { (tx, ty) }
+        if clock >= me.next && far < reach + 0.32 { s.strikes(i, clock); return (0.0, 0.0) }
+        let much: f32 = match c.drill { .March | .Advance => 1.08, _ => 1.0 }
+        return s.bound(i, tx, ty, 0.0, me.pace() * much)
+    }
+    if clock >= me.next { s.strikes(i, clock); return (0.0, 0.0) }
+    if far < reach * 0.78 { return s.bound(i, sx, sy, 0.0, me.pace() * 0.6) }
+    (0.0, 0.0)
+}

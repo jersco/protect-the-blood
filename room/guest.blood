@@ -19,7 +19,7 @@ pub enum Stage {
 
 /// What is wanted as soon as the server listens, and again whenever the line was cut.
 @derive(Eq)
-pub enum Wish { Look, Begin { name: str, tempo: Tempo, towns: u64 }, Enter(str) }
+pub enum Wish { Look, Begin { name: str, tempo: Tempo, towns: u64 }, Enter(str), Invite { name: str } }
 
 priv struct Ordered { number: u64, order: realm.rules.Order }
 
@@ -48,7 +48,15 @@ pub struct Guest {
     truth: realm.rules.World = realm.rules.blank_world()
     doing: Vec<Ordered> = []
     number: u64 = 0
+    /// A realm of one's own being handed over: its mark, and its land and world as one text, kept until the server
+    /// has taken it, so a cut line sends it all again. The mark is of the text itself, so the same realm sent twice
+    /// is known for one.
+    lift: str = ""
+    raising: str = ""
 }
+
+/// How much of a handed-over realm goes in one piece: well under what a line carries.
+priv const PIECE: u64 = 12000u64
 
 /// What came of something the server said.
 pub enum Came {
@@ -80,6 +88,23 @@ pub fn Guest.opened(mut g: Guest) {
 /// Asks for a pass with which another device of theirs plays along.
 pub fn Guest.shares(mut g: Guest) { let what: Say = .Share; g.shared = ""; g.say(what) }
 
+/// Hands over the realm of one's own as it stands, under `name`: its land and its whole world. It is kept here
+/// until the server has taken it, and sent again whenever the line is opened anew.
+pub fn Guest.invites(mut g: Guest, name: str, land: realm.rules.Land, world: realm.rules.World) {
+    g.raising = "${std.json.encode(land.soil())}\n${std.json.encode(world)}"
+    g.lift = "${std.hash.wyhash(std.bytes.of_str(g.raising).view_of(), 1u64)}"
+    g.wish = .Invite { name: name.clone() }
+    if g.stage == .Greeted || g.stage == .Inside { g.ask() }
+}
+
+/// Stops handing a realm over: it stays on this device, and nothing of it goes on being sent.
+pub fn Guest.stops(mut g: Guest) {
+    g.raising = ""
+    g.lift = ""
+    g.wish = .Look
+    if g.stage == .Greeted || g.stage == .Inside { g.ask() }
+}
+
 /// The matches they are in, a new one, or one by its invitation: at once, or as soon as the server listens.
 pub fn Guest.wants(mut g: Guest, move wish: Wish) {
     g.wish = wish
@@ -87,10 +112,27 @@ pub fn Guest.wants(mut g: Guest, move wish: Wish) {
 }
 
 priv fn Guest.ask(mut g: Guest) {
+    if g.wish is .Invite { name } {
+        // The realm was made ready by `invites`; without one there is nothing to hand over.
+        if g.raising == "" { return }
+        let whole = g.raising.len()
+        let at = 0u64
+        let first = true
+        while at < whole {
+            let end = std.text.floor_char_boundary(g.raising, std.num.min<u64>(at + PIECE, whole))
+            let piece = g.raising[at..end].clone()
+            let what: Say = if first { .Offer { lift: g.lift.clone(), name: name.clone(), whole, piece } } else { .Part { lift: g.lift.clone(), piece } }
+            g.say(what)
+            first = false
+            at = end
+        }
+        return
+    }
     let what: Say = match g.wish {
         .Look => .List
         .Begin { name, tempo, towns } => .Begin { name: name.clone(), tempo, towns }
         .Enter(invite) => .Enter { invite: invite.clone() }
+        .Invite { name: _ } => .List
     }
     g.say(what)
 }
@@ -105,6 +147,8 @@ pub fn Guest.leaves(mut g: Guest, for_good: bool) {
     g.here = []
     g.invite = ""
     g.was = ""
+    g.raising = ""
+    g.lift = ""
     let list: Say = .List
     g.say(list)
 }
@@ -146,6 +190,9 @@ pub fn Guest.heard(mut g: Guest, words: str) -> Came {
             let .Some(land) = soil.land() else { return .Broken }
             g.stage = .Inside
             g.wish = .Enter(invite.clone())
+            // The server has taken the realm it was sent, or opened the one it took before.
+            g.raising = ""
+            g.lift = ""
             g.invite = invite
             g.title = name
             g.truth = realm.rules.blank_world()
@@ -167,7 +214,7 @@ pub fn Guest.heard(mut g: Guest, words: str) -> Came {
             g.doing.retain({ d => d.number != number })
             if no is .Some(why) { .Refused(why) } else { .Nothing }
         }
-        .Sorry { why } => { g.pass = ""; .Sorry(why) }
+        .Sorry { why } => { g.pass = ""; g.raising = ""; g.lift = ""; .Sorry(why) }
         .Pong { at: _ } => .Nothing
     }
 }

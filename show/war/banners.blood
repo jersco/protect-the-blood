@@ -20,9 +20,9 @@ const BANNER_GOES: f32 = 1.0
 const BANNER_CATCHES: f32 = 0.4
 /// How far ahead of its place a banner is led, in seconds of the way its place is going: the map is drawn anew at most
 /// four times a second, so a banner is sent a little past where its company is.
-const BANNER_AHEAD: f32 = 0.30
+const BANNER_AHEAD: f32 = 0.42
 /// How far it drags behind its place at speed, in seconds: it leans with its pace.
-const BANNER_LEAN: f32 = 0.10
+const BANNER_LEAN: f32 = 0.12
 /// The fastest a company's place is taken to go, in points a second: nobody's banner is carried at a gallop.
 const BANNER_PACE: f32 = 100.0
 /// How near two banners in the field may stand across and along the eye before the farther gives way sideways, in points.
@@ -48,11 +48,11 @@ fn banner_by(sign: u64, owner: u64, seen: u64) -> [(life.Cut, ui.Color); 2] {
 }
 pub fn banner(owner: u64, t: realm.rules.Troops, seen: u64) -> [(life.Cut, ui.Color); 2] { banner_by(sign_of(t), owner, seen) }
 
+/// Whether a cut is a banner of a company: all of it, or its cloth.
+fn is_banner_cut(c: life.Cut) -> bool { c.y == 3994u16 && c.h == 90u16 && c.w == 56u16 && c.x >= 4273u16 && c.x <= 4276u16 }
+
 /// Whether a walk of the map carries a banner of a company: all of it, or its cloth.
-pub fn banner_walk(w: life.Walk) -> bool {
-    let c = w.sprite.cut
-    c.y == 3994u16 && c.h == 90u16 && c.w == 56u16 && c.x >= 4273u16 && c.x <= 4276u16
-}
+pub fn banner_walk(w: life.Walk) -> bool { is_banner_cut(w.sprite.cut) }
 
 /// In a fight it is smaller, and stands behind them, so that the fight is seen.
 const IN_A_FIGHT: f32 = 0.80
@@ -172,11 +172,12 @@ fn plant(mut all: Vec<Standing>, what: Stand, owner: u64, there: realm.rules.Tro
     for (cut, tint) in banner(owner, there, seen) { put(mut all, what, life.Sprite { cut, x, y, lift, ahead: over, tint, size }); over += 8.0 }
 }
 
-/// Whether a standing sprite of `what` is the banner of a company: all of it, or its cloth.
-fn is_banner(s: Standing) -> bool { s.what is .Company(_, _) && s.sprite.ahead >= ALOFT && (s.sprite.ahead < ALOFT + 16.0 || s.sprite.ahead >= ALOFT + RAISED && s.sprite.ahead < ALOFT + RAISED + 16.0) }
+/// Whether a standing thing is a company's banner: all of it, or its cloth. A banner over another town's ground is
+/// planted low, among its men, so it is known by its cut.
+fn is_banner(s: Standing) -> bool { s.what is .Company(_, _) && is_banner_cut(s.sprite.cut) }
 
 /// Whether the map's own banner of a company is its first part, `all of it`, and not its cloth.
-fn is_whole(s: Standing) -> bool { s.sprite.ahead < ALOFT + 8.0 || s.sprite.ahead >= ALOFT + RAISED && s.sprite.ahead < ALOFT + RAISED + 8.0 }
+fn is_whole(s: Standing) -> bool { s.sprite.cut.x != 4276u16 }
 
 /// Takes the map's own banners of the companies in the field out of what stands on it, and remembers where each stood:
 /// a banner coming into the field sets out from there, and one going back to it walks there. A track that has walked
@@ -212,6 +213,21 @@ pub fn banners_apart(all: Vec<Standing>, mut banners: Banners, w: realm.rules.Wo
 fn Banners.find(b: Banners, t: u64, id: u64) -> Option<u64> {
     for k in 0..b.all.len() { if b.all[k].town == t && b.all[k].id == id { return .Some(k) } }
     .None
+}
+
+/// Whether a banner is still on its way to its place or still slowing down there: then the map is drawn again soon.
+pub fn Banners.settles(b: Banners, clock: f64) -> bool {
+    for t in b.all {
+        if t.going == .Field {
+            let at = t.at(clock)
+            let dx = at.0 - t.gx
+            let dy = at.1 - t.gy
+            if dx * dx + dy * dy > 9.0 || t.vx * t.vx + t.vy * t.vy > 36.0 { return true }
+        } else if t.going == .Enter || t.going == .Exit {
+            if clock < t.due + 0.05 { return true }
+        }
+    }
+    false
 }
 
 /// Lets each banner the field has in hand walk as a shape of the map: from where it is drawn now to where it will be at
@@ -287,7 +303,7 @@ pub fn banners_walk(mut world: life.World, mut walkers: Vec<Walker>, w: realm.ru
         let nb = b
         if b.asked >= 0.0 && clock - b.asked > 0.02 {
             let d = (clock - b.asked).to_f32()
-            let soft = std.num.clamp<f32>(d / 0.16, 0.35, 1.0)
+            let soft = std.num.clamp<f32>(d / 0.35, 0.15, 0.85)
             nb.vx += ((tx - b.gx) / d - b.vx) * soft
             nb.vy += ((ty - b.gy) / d - b.vy) * soft
         }
@@ -409,7 +425,9 @@ fn bear_banners(mut world: life.World, mut walkers: Vec<Walker>, w: realm.rules.
         if banners.find(t, id) is .Some(bi) {
             let b = banners.all[bi]
             if !b.done {
-                spots.push(home)
+                let had = false
+                for sp in spots.clone() { if sp.t == t && sp.id == id { had = true } }
+                if !had { spots.push(home) }
                 // On the march, or still coming to their places, it catches up with the first of them once it has walked
                 // back. A company that stands posted with no banner of the map's own keeps this one with it.
                 if b.going == .Exit && clock >= b.due && (g.next > 0u64 || lead.off_secs > 0.0) {
@@ -430,3 +448,4 @@ fn bear_banners(mut world: life.World, mut walkers: Vec<Walker>, w: realm.rules.
         carry_banner(mut world, mut walkers, lead, g, t, id, tail, tiles, behind, led, flag_of(w, t, g), (0.0, 0.0, 0.0), clock)
     }
 }
+

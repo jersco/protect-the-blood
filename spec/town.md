@@ -32,16 +32,16 @@ In the code: prices `rules/world/world.blood`, what people bring in `rules/world
 
 ## The hall
 
-Towers do not count among the buildings; there may be eight of them for each level.
+Watchtowers do not count among the buildings; they have a number of their own. A young town needs one of every craft and houses for those who work there, so the first two halls give the most room.
 
 <!-- table hall -->
 
-| Hall | Price | Takes | Buildings | Beds in the hall | Sorcerers |
-|---|---|---|---|---|---|
-| Level 1 | stands | - | 16 | 16 | 4 |
-| Level 2 | 500 wood, 250 stone | 90 s | 32 | 24 | 8 |
-| Level 3 | 1200 wood, 600 stone, 150 gold | 3 min 0 s | 48 | 32 | 12 |
-| Level 4 | 3000 wood, 1500 stone, 600 gold | 5 min 0 s | 64 | 40 | 16 |
+| Hall | Price | Takes | Buildings | Watchtowers | Beds in the hall | Sorcerers |
+|---|---|---|---|---|---|---|
+| Level 1 | stands | - | 24 | 8 | 20 | 4 |
+| Level 2 | 500 wood, 250 stone | 90 s | 40 | 12 | 32 | 8 |
+| Level 3 | 1200 wood, 500 stone, 150 gold | 3 min 0 s | 52 | 16 | 44 | 12 |
+| Level 4 | 2600 wood, 1000 stone, 400 gold | 5 min 0 s | 64 | 20 | 56 | 16 |
 
 <!-- end -->
 

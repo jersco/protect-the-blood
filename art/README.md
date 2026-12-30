@@ -12,7 +12,7 @@ where they stand) and draws it. It is not named `.blood`, as `vein` would take i
 picture compiles nothing.
 
 **In Blood, and more of it with every step:** `blood run --release realm.art.main -- solids FOLDER [KIND]` makes the shapes of all that
-stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]` paints what they are made of, `ground FILE` the ground. The tools under them
+stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]` paints what they are made of, `ground FILE` the ground, `moves FILE` how people move. The tools under them
 (shapes, dice, noise, paint, WebP) are `life.craft`, for any game. The rest of this folder is still Python and follows.
 
 - **What is drawn:** `roster.py` lists every picture and the room it needs. The models: `homes.py` (houses, hall,
@@ -27,8 +27,8 @@ stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]`
   both with the people.
 - **Letters:** `python3 fonts.py ../assets/fonts` settles both faces: capitals and figures in the middle of their line, and
   figures as tall as capitals. Their licence allows a changed copy.
-- **Moves:** how people walk, stand on guard, strike and fall is written in `moves/` (`steps.js`, `fights.js`, on the body of
-  `rig.js`); `node art/moves/export.mjs`, from the game's folder, writes `../scene/moves.gen.blood`.
+- **Moves:** how people walk, stand on guard, strike and fall is written in `moves/` (`gaits.blood`, `fights.blood`, on the body of
+  `body.blood`); `realm.art.main -- moves scene/moves.gen.blood` tells them to the game.
 - **The people's cloth:** its folds fell in Blender: `drape/drape.js` lets a coat, a gown, a sleeve, breeches and a cloak drop on
   the body of `drape/spec.py`, and `python3 drapes.py FOLDER` keeps how they lie in `folds.npz`, which `folk.py` reads. The
   numbers `HEADS, HANDS, FEET, LIMBS, RAGGED` at its top say how large those parts are drawn and how torn a hem is; the head's

@@ -38,7 +38,7 @@ give (saves between, telling a fight again from its orders) the saved world and 
 
 - From below, 2.5 m or more, a shot does 30 of 100. From above it reaches a third farther, and a head shot counts double.
 - Feats: behind ×2, charge ×2.5, a set point against a horse ×2, out of hiding ×2, head ×2, every fifth blow in a row ×2.
-- Life in tenths: archer 300, spearman 400, rider 600, pikeman 720, swordsman 800, knight 1200, ram 4200.
+- Life in tenths: archer 300, spearman 400, rider 660, pikeman 620, swordsman 940, knight 1600, ram 4200.
 - Swords and spears do little to stone; rams do thirty times a spearman's work.
 
 **An arrow is a thing that flies.** It is aimed where its man will be if he goes on as he goes. It misses because he turned,

@@ -1,0 +1,169 @@
+# What a town lives on
+
+What is gathered, what it costs, what is eaten and paid, and how it holds together. Prices of buildings, arms and the hall are in [town.md](town.md), those of soldiers in [soldiers.md](soldiers.md).
+
+In the code: `rules/world/pace.blood` (what one hand brings in), `rules/land/growth.blood` (what runs out and grows back), `rules/town/table.blood` (food), `rules/town/market.blood` and `rules/town/pay.blood` (gold), `rules/town/folk.blood` (who comes and who leaves), `rules/minds/bots.blood` (how a king of the computer's keeps house).
+
+## How it goes round
+
+1. People come to the fire while there are beds and they are glad. Whoever has nothing to do goes to work by himself, unless you have set the numbers.
+2. They bring in wood, stone, gold and food. A smelter turns wood and stone into iron.
+3. Wood and stone become buildings, and buildings make room for more people and more work.
+4. Iron, wood and gold become soldiers. Those eat nothing from the store but want gold, so a great army lives on taxes, on trade or on war.
+5. Nothing but your own orders spends anything. What a store has too much of can go to market.
+
+## What it is worth
+
+One coin for everything: the minutes one hand works for it.
+
+<!-- table worth-goods -->
+
+| 20 of | One hand brings them in | Sold for | which is digging gold for | Bought for | which is digging gold for |
+|---|---|---|---|---|---|
+| wood | 2.22 min | 5 gold | 1.25 min | 10 gold | 2.50 min |
+| food | 2.00 min | 5 gold | 1.25 min | 10 gold | 2.50 min |
+| stone | 3.33 min | 8 gold | 2.00 min | 16 gold | 4.00 min |
+| iron | 7.89 min | 16 gold | 4.00 min | 32 gold | 8.00 min |
+
+<!-- end -->
+
+So a market never beats hands of your own: whoever sells gets less than if the same hand had dug for gold, and whoever buys pays about what it would have been to make it. It is there for what lies about, and for what is needed now.
+
+<!-- table worth-soldiers -->
+
+| Soldier | With his arms | One hand works for it | Against a spearman | Counts for, at pay and in a battle nobody sees |
+|---|---|---|---|---|
+| Spearman | 30 wood, 20 food, 12 gold | 8.33 min | 1.00 x | 1 |
+| Archer | 45 wood, 20 food, 16 gold | 11.00 min | 1.32 x | 1 |
+| Pikeman | 50 wood, 25 food, 22 gold, 4 iron | 15.13 min | 1.82 x | 1 |
+| Crossbowman | 60 wood, 25 food, 28 gold, 8 iron | 19.32 min | 2.32 x | 1 |
+| Rider | 60 food, 50 gold | 18.50 min | 2.22 x | 1 |
+| Swordsman | 40 food, 45 gold, 28 iron | 26.29 min | 3.16 x | 2 |
+| Knight | 90 food, 120 gold, 28 iron | 50.04 min | 6.01 x | 3 |
+
+<!-- end -->
+
+One for one the dear ones win, and they save beds, blood and time in the field. For the same work there are more of the cheap ones, and then it is a matter of who stands against whom. Nobody is good for everything:
+
+<!-- table matches -->
+
+| For the same work | Beats | Is about even with | Loses to |
+|---|---|---|---|
+| Spearman | Archer, Rider, Knight | Pikeman | Crossbowman, Swordsman |
+| Archer | - | Crossbowman | Spearman, Pikeman, Rider, Swordsman, Knight |
+| Pikeman | Archer, Rider, Knight | Spearman, Crossbowman | Swordsman |
+| Crossbowman | Spearman, Swordsman | Archer, Pikeman | Rider, Knight |
+| Rider | Archer, Crossbowman | Knight | Spearman, Pikeman, Swordsman |
+| Swordsman | Spearman, Archer, Pikeman, Rider | - | Crossbowman, Knight |
+| Knight | Archer, Crossbowman, Swordsman | Rider | Spearman, Pikeman |
+
+<!-- end -->
+
+This is measured, not written: two bands that cost the same fight it out in the open field, once small and once large. Archers alone lose to nearly everybody who gets to them. They are for behind a line, or up on a wall. Battles nobody watches are reckoned by the rules and come out the same way, but for those that are about even (`blood run --release realm.arena.main -- worth 240`).
+
+## What there is, and what comes back
+
+<!-- table grows -->
+
+| Thing | Holds | Is there again after |
+|---|---|---|
+| Tree | 160 wood | 1.5 days |
+| Berry bushes | 300 food | 2.0 days |
+| A herd | 450 food | 2.0 days |
+| Fish | 700 food | 2.0 days |
+| Rock | 1200 stone | a new one farther out after 1.0 days |
+| Gold ore | 1000 gold | a new one farther out after 1.0 days |
+
+<!-- end -->
+
+Rock and ore hold twice as much far from every hall. When nothing is left within reach they go on slowly with deadwood, roots and rubble, and each town has a deep vein at home that never ends. So nobody is ever stuck, only slow.
+
+Work slows down with the way: at full pace close by, a little less with every tile, never under two fifths. A camp by the wood and a granary by the fields are worth their price.
+
+## Food
+
+<!-- table fed -->
+
+| One hand | Brings in a minute | Feeds, normal | Extra | Double |
+|---|---|---|---|---|
+| On a farm | 10.00 | 3.33 | 2.22 | 1.67 |
+| On a farm, all of it baked, the baker counted | 15.00 | 5.00 | 3.33 | 2.50 |
+| In an orchard | 8.00 | 2.67 | 1.78 | 1.33 |
+| With pigs | 11.00 | 3.67 | 2.44 | 1.83 |
+
+<!-- end -->
+
+In winter fields and orchards give a third in the first year, and less each year after; pigs do not mind. Several kinds of food please people more.
+
+## Gold
+
+<!-- table taxes -->
+
+| Tax | A hundred people pay in a minute | Mood at each meal |
+|---|---|---|
+| Alms | -30 gold | 4 |
+| None | 0 gold | 1 |
+| Low | 20 gold | -1 |
+| Fair | 40 gold | -2 |
+| High | 60 gold | -4 |
+| Cruel | 80 gold | -8 |
+
+<!-- end -->
+
+A meal is every half minute. Twelve soldiers serve for their bread. The others are paid at each meal, and when the chest is empty one of them after another lays down his arms and goes to the fire.
+
+<!-- table pay -->
+
+| Soldiers, a swordsman counted twice and a knight three times | Pay in a minute | Hands digging gold for it |
+|---|---|---|
+| 12 | 0.00 gold | 0.00 |
+| 24 | 6.00 gold | 1.50 |
+| 48 | 18.00 gold | 4.50 |
+| 96 | 42.00 gold | 10.50 |
+| 192 | 90.00 gold | 22.50 |
+
+<!-- end -->
+
+## Who comes and who goes
+
+<!-- table comes -->
+
+| Mood | What happens | Every |
+|---|---|---|
+| 10 | somebody leaves | 26 s |
+| 30 | somebody leaves | 35 s |
+| 49 | somebody leaves | 43 s |
+| 50 | somebody comes | 43 s |
+| 70 | somebody comes | 39 s |
+| 85 | somebody comes | 36 s |
+| 100 | somebody comes | 33 s |
+
+<!-- end -->
+
+Nobody comes while there is no bed, or while too many sit at the fire already.
+
+## How a king of the computer's keeps house
+
+He plays by the same rules and prices, and sees no more than a player does. Every few minutes he looks at his town:
+
+| He asks | And does |
+|---|---|
+| What is the dearest thing I plan? | Hands go first to the good he is shortest of for that, then to what there is not yet plenty of |
+| Do my people eat? | A quarter of them work for food, half in winter |
+| Have I iron for the men I mean to arm? | Four hands at the smelters; a seventh of his people while wood and stone lie about |
+| Is there more than the plan and a reserve? | It goes to market |
+| Is there more gold than any plan needs? | It buys iron, then a whole band of soldiers at once |
+| Has a company nothing left to do abroad? | It is called home. Walled in, it breaks out |
+
+## Checking that it holds
+
+`blood run --release realm.arena.main -- growth 210` lets ten kings of the computer's play three and a half hours by themselves and tells how their towns stood, what lay in store, who was at work and who stood in whose streets. `-- resumes 10` plays the same realm twice, once in one go and once saved and read back every hour, and says whether both are the same.
+
+What to look for in it:
+
+| Healthy | Sick |
+|---|---|
+| Halls of level 3 after about an hour, of level 4 after an hour and a half to three hours | A town stands still for half an hour with goods in store |
+| Every store moves up and down | One good lies in thousands while another is always at nothing |
+| Half of an old army wears armour | Only spears and bows after two hours |
+| Beaten towns arm again within the hour | A town without a soldier for longer |

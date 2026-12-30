@@ -74,7 +74,7 @@ Watchtowers do not count among the buildings; they have a number of their own. A
 | Pike | Armoury | 50 wood, 4 iron | 13 s |
 | Crossbow | Armoury | 60 wood, 8 iron | 17 s |
 | Sword | Smithy | 12 iron | 15 s |
-| Armour | Smithy | 20 iron | 23 s |
+| Armour | Smithy | 16 iron | 23 s |
 
 <!-- end -->
 

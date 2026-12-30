@@ -19,10 +19,10 @@ In the code: `rules/wilds/beasts.blood` (what each kind is), `rules/wilds/raider
 
 | Blows of ... to fell | Spearman | Pikeman | Swordsman | Archer | Crossbowman | Rider | Knight | King | Assassin |
 |---|---|---|---|---|---|---|---|---|---|
-| Outlaw | 23 | 72 | 80 | 17 | 23 | 44 | 160 | 900 | 400 |
-| Wolf | 24 | 80 | 89 | 18 | 25 | 48 | 178 | 1000 | 429 |
-| Dead | 19 | 60 | 67 | 14 | 19 | 37 | 134 | 750 | 334 |
-| Troll | 3 | 4 | 4 | 2 | 2 | 4 | 8 | 43 | 36 |
+| Outlaw | 23 | 62 | 94 | 17 | 23 | 44 | 160 | 900 | 400 |
+| Wolf | 24 | 69 | 105 | 18 | 25 | 48 | 178 | 1000 | 429 |
+| Dead | 19 | 52 | 79 | 14 | 19 | 37 | 134 | 750 | 334 |
+| Troll | 3 | 3 | 5 | 2 | 2 | 4 | 8 | 43 | 36 |
 
 <!-- end -->
 

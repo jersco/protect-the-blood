@@ -11,10 +11,14 @@ test "stores are counted from the rate, to the second" {
     let l = land()
     let w = realm.rules.new_world(l)
     still(mut w)
+    let .Some((cx, cy)) = w.free_plot(l, 0u64, .LumberCamp) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .LumberCamp, tx: cx, ty: cy })
     assert w.order(l, 0u64, .Work(.Wood, 6u64)) is .None
-    w.advance(l, realm.rules.HOUR)
-    assert w.towns[0u64].has(.Wood, w.now) == 200u64 + 18u64
-    assert w.towns[0u64].has(.Food, w.now) == 200u64
+    let (wood0, food0) = (w.towns[0u64].parts(.Wood, w.now), w.towns[0u64].parts(.Food, w.now))
+    let (wood_rate, food_rate) = (w.towns[0u64].rate(.Wood), w.towns[0u64].rate(.Food))
+    w.advance(l, w.now + 61u64)
+    assert w.towns[0u64].parts(.Wood, w.now).to_i64() == wood0.to_i64() + wood_rate * 61i64
+    assert w.towns[0u64].parts(.Food, w.now).to_i64() == food0.to_i64() + food_rate * 61i64
 }
 
 test "a building is paid at once and stands after its time" {
@@ -22,13 +26,17 @@ test "a building is paid at once and stands after its time" {
     let w = realm.rules.new_world(l)
     still(mut w)
     let .Some((tx, ty)) = w.free_plot(l, 0u64, .House) else { assert false; return }
+    let wood0 = w.towns[0u64].has(.Wood, w.now)
+    let room0 = w.towns[0u64].room()
     assert w.order(l, 0u64, .Build(.House, tx, ty)) is .None
-    assert w.towns[0u64].has(.Wood, w.now) == 150u64
+    assert w.towns[0u64].has(.Wood, w.now) == wood0 - realm.rules.building_price(.House, 1u64).wood
     assert w.order(l, 0u64, .Build(.House, tx, ty)) is .Some(.NoPlot)
-    w.advance(l, realm.rules.HOUR - 1u64)
-    assert w.towns[0u64].standing(.House) == 0u64 && w.towns[0u64].room() == 10u64
-    w.advance(l, realm.rules.HOUR)
-    assert w.towns[0u64].standing(.House) == 1u64 && w.towns[0u64].room() == 15u64
+    let ready = w.towns[0u64].buildings[w.towns[0u64].buildings.len() - 1u64].ready
+    assert ready > w.now
+    w.advance(l, ready - 1u64)
+    assert w.towns[0u64].standing(.House) == 0u64 && w.towns[0u64].room() == room0
+    w.advance(l, ready)
+    assert w.towns[0u64].standing(.House) == 1u64 && w.towns[0u64].room() == room0 + realm.rules.HOUSE_BEDS
 }
 
 test "a building takes its tiles, leaves a street to the next and to the wall, and a field may touch" {
@@ -171,17 +179,19 @@ test "a building is taken back whole only as a real undo, and never whole after 
     let w = realm.rules.new_world(l)
     still(mut w)
     w.towns[0u64].stock[realm.rules.Res.Wood.index()] = 2000u64 * realm.rules.PART
-    let at = houses(mut w, l, 4u64)
+    // One builder for eight houses: the last two are still unfinished when the undo time runs out.
+    w.towns[0u64].villagers = 1u64
+    let at = houses(mut w, l, 8u64)
     w.advance(l, realm.rules.UNDO)
     let wood = realm.rules.Res.Wood.index()
-    let whole = 50u64 * realm.rules.PART
+    let whole = realm.rules.building_price(.House, 1u64).wood * realm.rules.PART
     let had = w.towns[0u64].stock[wood]
-    assert w.order(l, 0u64, .Cancel(at[3u64].0, at[3u64].1)) is .None
+    assert w.order(l, 0u64, .Cancel(at[7u64].0, at[7u64].1)) is .None
     assert w.towns[0u64].stock[wood] == had + whole
     // A second later three quarters come back, of one that is begun as of one that waits.
     w.advance(l, w.now + 1u64)
     let late = w.towns[0u64].stock[wood]
-    assert w.order(l, 0u64, .Cancel(at[2u64].0, at[2u64].1)) is .None
+    assert w.order(l, 0u64, .Cancel(at[6u64].0, at[6u64].1)) is .None
     assert w.towns[0u64].stock[wood] == late + whole * 3u64 / 4u64
     // Ordered and taken back at once, but raided in between.
     let more = houses(mut w, l, 1u64)
@@ -198,21 +208,28 @@ test "when what others wait behind is taken back, they move up and no builder st
     let w = realm.rules.new_world(l)
     still(mut w)
     w.towns[0u64].stock[realm.rules.Res.Wood.index()] = 2000u64 * realm.rules.PART
+    // Two builders for five houses: two are begun, three wait with nobody at them.
+    w.towns[0u64].villagers = 2u64
     let first = w.towns[0u64].buildings.len()
     let at = houses(mut w, l, 5u64)
-    let hour = realm.rules.HOUR
-    assert w.towns[0u64].buildings[first + 4u64].ready == 3u64 * hour
-    // One of the two begun goes half way: the first that waits takes its builder from now.
-    w.advance(l, hour / 2u64)
+    assert w.towns[0u64].buildings[first].crew.hands == 1u64 && w.towns[0u64].buildings[first + 1u64].crew.hands == 1u64
+    assert w.towns[0u64].buildings[first + 2u64].crew.hands == 0u64 && w.towns[0u64].buildings[first + 2u64].ready == realm.rules.NEVER
+    let begun = w.towns[0u64].buildings[first + 1u64].ready
+    let now0 = w.now
+    // One of the two begun goes: the first that waits takes its builder from now, and nobody stands idle.
     assert w.order(l, 0u64, .Cancel(at[0u64].0, at[0u64].1)) is .None
     let b = w.towns[0u64].buildings
-    assert b[first].ready == hour && b[first + 1u64].ready == hour / 2u64 + hour
-    assert b[first + 2u64].ready == 2u64 * hour && b[first + 3u64].ready == hour / 2u64 + 2u64 * hour
-    // One that waits goes: only those behind it move.
-    assert w.order(l, 0u64, .Cancel(at[2u64].0, at[2u64].1)) is .None
+    assert b[first].ready == begun && b[first].crew.hands == 1u64
+    assert b[first + 1u64].crew.hands == 1u64 && b[first + 1u64].ready == now0 + w.walk_to(0u64, b[first + 1u64].tx, b[first + 1u64].ty) + realm.rules.building_price(.House, 1u64).secs
+    assert b[first + 2u64].crew.hands == 0u64 && b[first + 3u64].crew.hands == 0u64
+    assert w.towns[0u64].at_sites() == 2u64 && w.towns[0u64].idle() == 0u64
+    let moved = b[first + 1u64].ready
+    // One that waits goes: the begun ones are untouched, and only those behind it move up in the waiting order.
+    assert w.order(l, 0u64, .Cancel(at[3u64].0, at[3u64].1)) is .None
     let c = w.towns[0u64].buildings
-    assert c[first].ready == hour && c[first + 1u64].ready == hour / 2u64 + hour && c[first + 2u64].ready == 2u64 * hour
-    w.advance(l, hour / 2u64 + 2u64 * hour)
+    assert c[first].ready == begun && c[first + 1u64].ready == moved && c[first + 2u64].crew.hands == 0u64
+    assert w.towns[0u64].at_sites() == 2u64 && w.towns[0u64].idle() == 0u64
+    while w.towns[0u64].standing(.House) < 3u64 && w.now < now0 + 12u64 * realm.rules.HOUR { w.advance(l, w.now + 300u64) }
     assert w.towns[0u64].standing(.House) == 3u64
 }
 
@@ -250,7 +267,7 @@ test "an order sent twice counts once" {
     let l = land()
     let w = realm.rules.new_world(l)
     still(mut w)
-    let sent = realm.rules.Sent { id: 41u64, town: 0u64, order: .Train(.Villager) }
+    let sent = realm.rules.Sent { id: 41u64, town: 0u64, order: .Train(.Cart) }
     assert w.take(l, sent) is .None
     assert w.take(l, sent) is .Some(.Again)
     assert w.towns[0u64].queue.len() == 1u64
@@ -371,7 +388,7 @@ test "a raid takes its time on the road, is fought out round by round, and takes
     assert there.goal != .Home && w.towns[0u64].steps(there.tx, there.ty) > realm.rules.HOME_RING
     assert w.order(l, 0u64, .Send(.Group(id), there.troops, .Home)) is .None
     rest(mut w, l, 0u64)
-    assert w.towns[0u64].groups.len() == 1u64 && w.towns[0u64].soldiers() > 17u64
+    assert w.towns[0u64].groups.len() == 1u64 && w.towns[0u64].soldiers() >= 16u64
     assert w.towns[0u64].has(.Wood, w.now) == before + w.reports[0u64].taken.wood
 }
 
@@ -455,12 +472,23 @@ test "help comes to a fight that is going on, and who is called out of it takes 
     let l = land()
     let w = at_war(l, realm.rules.Troops { spearmen: 60u64 }, realm.rules.Troops { spearmen: 60u64 })
     let (ax, ay) = (w.towns[0u64].tx, w.towns[0u64].ty)
+    let home_id = w.towns[0u64].groups[0u64].id
     let guard = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 30u64 }, .Tile(ax, ay + realm.rules.HOME_RING + 1u64))
+    rest(mut w, l, 0u64)
+    // The company left at home waits at a post west of the guard, told to hold: the guard does not take it, and it does not go out by itself.
+    let stop = (0u64, 0u64)
+    for d in 5u64..9u64 { if stop == (0u64, 0u64) && w.standable(l, ax.saturating_sub(d), ay + realm.rules.HOME_RING + 1u64) { stop = (ax.saturating_sub(d), ay + realm.rules.HOME_RING + 1u64) } }
+    assert stop != (0u64, 0u64)
+    assert w.order(l, 0u64, .Send(.Group(home_id), realm.rules.Troops { spearmen: 30u64 }, .Tile(stop.0, stop.1))) is .None
+    assert w.order(l, 0u64, .Bear(home_id, .Hold)) is .None
     rest(mut w, l, 0u64)
     let come = send(mut w, l, 1u64, realm.rules.Troops { spearmen: 45u64 }, .Group(0u64, guard))
     while w.battles.len() == 0u64 && w.now < 3u64 * realm.rules.DAY { w.advance(l, w.now + 60u64) }
     assert w.battles.len() == 1u64 && w.battles[0u64].attacker == 1u64 && w.battles[0u64].stood.spearmen == 30u64
-    let help = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 20u64 }, .Group(1u64, come))
+    assert w.order(l, 0u64, .Send(.Group(home_id), realm.rules.Troops { spearmen: 20u64 }, .Group(1u64, come))) is .None
+    let help = 0u64
+    for g in w.towns[0u64].groups { if g.goal == .Group(1u64, come) && g.troops.spearmen == 20u64 { help = g.id } }
+    assert help > 0u64
     let late = w.now + 1200u64
     while w.battles.len() == 1u64 && w.battles[0u64].stood.spearmen == 30u64 && w.now < late { w.advance(l, w.now + 20u64) }
     assert w.battles.len() == 1u64
@@ -671,7 +699,10 @@ priv fn check(w: realm.rules.World, town: u64) {
     for p in w.parties { if p.town == town { carting += p.carts } }
     assert w.towns[town].carting == carting
     assert w.towns[town].drafted == if w.kings[town].riding == 0u64 { w.kings[town].guard.len() } else { 0u64 }
-    assert w.towns[town].groups.len() <= realm.rules.GROUPS + 1u64
+    // The king, the assassin and hired men who arrive come on top: whoever leads or was paid for is never turned away.
+    let own: Vec<u64> = [g.id for g in w.towns[town].groups if g.troops.heroes() == 0u64 && !g.been_out]
+    assert own.len() <= realm.rules.GROUPS + 1u64
+    assert w.towns[town].groups.len() <= realm.rules.GROUPS + 6u64
     for g in w.towns[town].groups {
         assert g.troops.total() > 0u64 || g.battle != 0u64
         assert g.battle == 0u64 || w.battle_at(g.battle) is .Some(_)
@@ -705,7 +736,7 @@ test "fights come out the same on every machine" {
         }
     }
     // Played on Linux and on a Mac: the dice and the fight are whole numbers, and this is what they make.
-    assert sum == 12831947275091973869u64
+    assert sum == 991844563406820565u64
 }
 
 test "a shrine is taken, gives its gift to who holds it, and is stormed or given up" {
@@ -740,14 +771,15 @@ test "a shrine is taken, gives its gift to who holds it, and is stormed or given
 test "a realm that is over stands still and takes no orders" {
     let l = land()
     let w = realm.rules.new_world(l)
-    // Somebody goes for a shrine at some time or other.
+    // A short realm, by its own ends field: somebody goes for a shrine at some time or other.
+    w.ends = 30u64 * realm.rules.DAY
     let held = 0u64
-    while !w.over() && w.now < realm.rules.REALM {
+    while !w.over() && w.now < w.ends {
         w.advance(l, w.now + realm.rules.DAY)
         for s in w.shrines { if s.holder is .Some(_) { held += 1u64 } }
     }
     assert held > 0u64
-    w.advance(l, 2u64 * realm.rules.REALM)
+    w.advance(l, 2u64 * w.ends)
     assert w.over() && w.done && w.now <= realm.rules.REALM
     let was = print(w)
     w.advance(l, 3u64 * realm.rules.REALM)

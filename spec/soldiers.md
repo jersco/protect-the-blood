@@ -9,8 +9,8 @@ In the code: life and what a soldier is good against `rules/army/battle.blood`, 
 | Who | Price | Made in | Waits for | Takes | Armour | Weapon | Life |
 |---|---|---|---|---|---|---|---|
 | Spearman | 30 wood, 20 food, 12 gold | Barracks | - | 6 s | Cloth | Point | 400 |
-| Pikeman | 25 food, 22 gold | Barracks | Pike | 12 s | Metal | Point | 720 |
-| Swordsman | 40 food, 45 gold | Barracks | Sword, Armour | 20 s | Metal | Edge | 800 |
+| Pikeman | 25 food, 22 gold | Barracks | Pike | 12 s | Metal | Point | 620 |
+| Swordsman | 40 food, 45 gold | Barracks | Sword, Armour | 20 s | Metal | Edge | 940 |
 | Archer | 45 wood, 20 food, 16 gold | Barracks | - | 7 s | Cloth | Arrow | 300 |
 | Crossbowman | 25 food, 28 gold | Barracks | Crossbow | 14 s | Leather | Bolt | 340 |
 | Rider | 60 food, 50 gold | Stable | - | 13 s | Leather | Point | 660 |
@@ -42,9 +42,9 @@ The three blows are what one blow does to a man clad so, with what the soldier i
 |---|---|---|---|---|---|---|
 | Spearman | 0.70 | 1.35 | 1.8 | 33 | 30 | 25 |
 | Pikeman | 0.95 | 1.15 | 2.1 | 46 | 42 | 35 |
-| Swordsman | 0.54 | 1.35 | 1.8 | 94 | 51 | 35 |
+| Swordsman | 0.54 | 1.35 | 1.8 | 120 | 57 | 39 |
 | Archer | 9.00 | 1.35 | 2.8 | 75 | 60 | 40 |
-| Crossbowman | 7.50 | 1.35 | 5.6 | 300 | 240 | 160 |
+| Crossbowman | 7.50 | 1.35 | 5.6 | 300 | 240 | 200 |
 | Rider | 0.74 | 2.50 | 1.9 | 48 | 74 | 37 |
 | Knight | 0.74 | 2.50 | 2.0 | 120 | 120 | 100 |
 | King | 0.78 | 1.35 | 1.6 | 300 | 240 | 168 |
@@ -80,7 +80,7 @@ What one arrow or bolt does:
 | Shot | on cloth | on leather | on metal | on an engine |
 |---|---|---|---|---|
 | Arrow | 75 | 60 | 40 | 6 |
-| Bolt | 300 | 240 | 160 | 24 |
+| Bolt | 300 | 240 | 200 | 24 |
 
 <!-- end -->
 
@@ -92,7 +92,7 @@ What one arrow or bolt does:
 |---|---|---|
 | Spearman | Rider, Knight | x2.50 |
 | Pikeman | Rider, Knight | x3.00 |
-| Swordsman | Spearman, Pikeman | x1.50 |
+| Swordsman | Spearman, Pikeman | x1.70 |
 | Archer | Spearman | their shots, see above |
 | Crossbowman | Pikeman, Swordsman, Knight | their shots, see above |
 | Rider | Archer, Crossbowman | x1.70 |
@@ -111,15 +111,15 @@ Two whole men on flat ground, with no blow that is worth more. Nothing is rolled
 
 | Blows or shots of ... to fell | Spearman | Pikeman | Swordsman | Archer | Crossbowman | Rider | Knight | King | Assassin |
 |---|---|---|---|---|---|---|---|---|---|
-| Spearman | 13 | 29 | 32 | 10 | 12 | 9 | 26 | 360 | 200 |
-| Pikeman | 9 | 21 | 23 | 7 | 9 | 6 | 16 | 258 | 143 |
-| Swordsman | 5 | 14 | 23 | 5 | 7 | 13 | 46 | 258 | 118 |
-| Archer | 6 | 18 | 20 | 4 | 6 | 11 | 40 | 225 | 100 |
-| Crossbowman | 2 | 5 | 5 | 1 | 2 | 3 | 10 | 57 | 25 |
-| Rider | 9 | 20 | 22 | 4 | 5 | 15 | 44 | 244 | 137 |
-| Knight | 4 | 8 | 8 | 3 | 3 | 9 | 16 | 90 | 75 |
-| King | 2 | 5 | 5 | 1 | 2 | 3 | 10 | 54 | 25 |
-| Assassin | 2 | 6 | 7 | 1 | 2 | 4 | 14 | 44 | 35 |
+| Spearman | 13 | 25 | 38 | 10 | 12 | 9 | 26 | 360 | 200 |
+| Pikeman | 9 | 18 | 27 | 7 | 9 | 6 | 16 | 258 | 143 |
+| Swordsman | 4 | 10 | 25 | 5 | 6 | 12 | 42 | 231 | 106 |
+| Archer | 6 | 16 | 24 | 4 | 6 | 11 | 40 | 225 | 100 |
+| Crossbowman | 2 | 4 | 5 | 1 | 2 | 3 | 8 | 45 | 25 |
+| Rider | 9 | 17 | 26 | 4 | 5 | 15 | 44 | 244 | 137 |
+| Knight | 4 | 7 | 10 | 3 | 3 | 9 | 16 | 90 | 75 |
+| King | 2 | 4 | 6 | 1 | 2 | 3 | 10 | 54 | 25 |
+| Assassin | 2 | 6 | 8 | 1 | 2 | 4 | 14 | 44 | 35 |
 
 <!-- end -->
 

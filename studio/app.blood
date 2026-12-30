@@ -21,6 +21,8 @@ pub enum Msg {
     Look(u64), Replay
     /// One of everybody is chosen, or let go when they were; and only what is around them is seen from above.
     Choose(u64), Close(bool)
+    /// One of the game's machines, by its number, and one of the things it can be.
+    Machine(u64), State(str)
     Step(str)
     /// The numbers under a heading; one is moved, which is written into the source once it rests; one goes back to where it was.
     Under(str), Moved(u64, f32), PutBack(u64)
@@ -32,7 +34,7 @@ pub enum Msg {
 }
 
 @derive(Copy, Eq)
-pub enum Page { Faults, Everybody, Numbers, Light }
+pub enum Page { Faults, Everybody, States, Numbers, Light }
 
 @derive(Copy, Eq)
 pub enum Mode { Game, Models }
@@ -45,6 +47,8 @@ pub struct App {
     page: Page = .Faults
     chosen: Option<u64> = .None
     close: bool = false
+    machine: u64 = 0
+    state: str = ""
     mode: Mode = .Game
     /// The model room, and what its things are; made when it is first opened.
     pub room: life.studio.Room = life.studio.Room {}
@@ -52,11 +56,11 @@ pub struct App {
     folded: bool = false
     loud: bool = false
 
-    /// Which trial is on, since when by the engine's clock, and everything seen of it so far.
+    /// Which trial is on, since when by the engine's clock, and everything seen of it so far. Without one the town is watched.
     pub trial: Option<u64> = .None
     pub since: f64 = 0.0
     time: f64 = 0.0
-    pub film: Film = Film { name: "", secs: 0.0, watch: life.watch.Watch {} }
+    pub film: Film = Film.new("", 0.0)
     kept: f64 = -1.0
     slow: bool = false
     paused: bool = false
@@ -83,6 +87,8 @@ pub struct App {
 /// How often what is beside the game is drawn, and how long before a fault a replay goes slowly.
 priv const TICK: std.time.Duration = std.time.millis(250)
 priv const BEFORE: f64 = 2.0
+/// The town without a trial is watched for as long as it is there.
+priv const ALWAYS: f64 = 1.0e9
 /// How many ticks after the desk was closed it is called again.
 priv const AGAIN: u64 = 12u64
 /// The world's speed as it is played, and slowly.
@@ -132,6 +138,7 @@ fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.says("meter:0", mut cmds)
                 s.sounds(false, mut cmds)
                 s.calls = 1u64
+                s.begins("", ALWAYS)
             }
             if s.calls > 0u64 { s.calls -= 1u64; if s.calls == 0u64 { s.desk = http.socket(mut cmds, "ws://127.0.0.1:${life.studio.PORT}/") } }
             if s.until is .Some(at) && s.at() >= at { s.until = .None; s.goes_slowly(true, mut cmds) }
@@ -140,12 +147,14 @@ fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Play(i) => { s.looked = .None; s.until = .None; s.plays(i, mut cmds) }
         .Again => if s.trial is .Some(i) { s.until = .None; s.plays(i, mut cmds) }
-        .Leave => { s.trial = .None; s.looked = .None; s.says("practice:leave", mut cmds) }
+        .Leave => { s.trial = .None; s.looked = .None; s.begins("", ALWAYS); s.says("practice:leave", mut cmds) }
         .Slow(on) => s.goes_slowly(on, mut cmds)
         .Paused(on) => { s.paused = on; s.sends(.Pause(on), mut cmds) }
         .Page(p) => s.page = p
         .Choose(who) => s.chosen = if s.chosen is .Some(was) && was == who { .None } else { .Some(who) }
         .Close(on) => s.close = on
+        .Machine(i) => { s.machine = i; s.state = "" }
+        .State(is) => s.state = if s.state == is { "" } else { is.clone() }
         .Look(i) => if i < s.film.watch.faults.len() { s.looked = .Some(s.film.watch.faults[i]) }
         .Replay => if s.looked is .Some(f) && s.trial is .Some(i) {
             s.plays(i, mut cmds)
@@ -221,21 +230,25 @@ fn App.plays(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
     let all = realm.trials()
     if i >= all.len() { return }
     s.trial = .Some(i)
-    s.since = s.time
-    s.kept = -1.0
-    s.film = Film { name: all[i].name.clone(), secs: all[i].secs.to_f64(), watch: life.watch.Watch {} }
+    s.begins(all[i].name, all[i].secs.to_f64())
     s.paused = false
     s.slow = false
     s.says(all[i].steps, mut cmds)
 }
+/// From now on it is watched anew.
+priv fn App.begins(mut s: App, name: str, secs: f64) {
+    s.since = s.time
+    s.kept = -1.0
+    s.film = Film.new(name, secs)
+}
 fn App.goes_slowly(mut s: App, on: bool, mut cmds: ui.Cmds<Msg>) { s.slow = on; s.says("speed:${if on { SLOW } else { PACE }}", mut cmds) }
 
-/// How far the trial is, in seconds of the clock everybody moves by.
-pub fn App.at(s: App) -> f64 { if s.trial is .Some(_) { s.time - s.since } else { 0.0 } }
+/// How far the trial is, or how long the town has been watched, in seconds of the clock everybody moves by.
+pub fn App.at(s: App) -> f64 { s.time - s.since }
 
 /// Looks at everybody in this picture. A trial that has had its time is not judged further.
 priv fn App.watches(mut s: App) {
-    if !(s.trial is .Some(_)) || s.at() > s.film.secs { return }
+    if s.at() > s.film.secs { return }
     s.film.takes_in(s.game, s.at(), true)
 }
 
@@ -258,6 +271,7 @@ fn App.value_of(s: App, i: u64) -> f32 { if s.moved is .Some((k, to)) && k == i 
 pub fn App.state(s: App) -> str {
     if s.mode == .Models { return s.room.told() }
     if s.page == .Everybody { return s.everybody_told() }
+    if s.page == .States { return s.states_told() }
     let out = "{\"trial\":\"${s.film.name}\",\"at\":${tenths(s.at())},\"faults\":["
     let first = true
     for f in s.film.watch.faults {

@@ -17,7 +17,8 @@ stateDiagram-v2
     s0 --> s1: He is struck; A foe is near and has not enough men at him
     s1 --> s2: Nobody is at him any more
     s2 --> s1: He is struck; A foe is near and has not enough men at him
-    s2 --> s0: A moment has gone by
+    s2 --> s0: A moment has gone by; He is down, climbs, or runs with his company
+    s1 --> s0: He is down, climbs, or runs with his company
 ```
 
 <!-- end -->
@@ -32,6 +33,8 @@ stateDiagram-v2
 | On his guard | He is struck | Fights |
 | On his guard | A foe is near and has not enough men at him | Fights |
 | On his guard | A moment has gone by | Does what he was sent for |
+| Fights | He is down, climbs, or runs with his company | Does what he was sent for |
+| On his guard | He is down, climbs, or runs with his company | Does what he was sent for |
 
 <!-- end -->
 
@@ -81,7 +84,7 @@ stateDiagram-v2
     s4 --> s5: Called away
     s4 --> s3: The first ranks meet
     s3 --> s5: Called away
-    s3 --> s4: Nobody is in reach any more
+    s3 --> s4: It is not at its meeting place, and nobody is in reach
     s5 --> s6: Clear of the foe; No foe is near
     s6 --> s1: A foe is near
     s6 --> s0: Its place is elsewhere
@@ -110,7 +113,7 @@ stateDiagram-v2
 | Goes in | Called away | Falls back |
 | Goes in | The first ranks meet | At blows |
 | At blows | Called away | Falls back |
-| At blows | Nobody is in reach any more | Goes in |
+| At blows | It is not at its meeting place, and nobody is in reach | Goes in |
 | Falls back | Clear of the foe | Dresses its ranks |
 | Falls back | No foe is near | Dresses its ranks |
 | Dresses its ranks | A foe is near | Ready |

@@ -9,7 +9,10 @@
   slowly at the end" begins the trial again and goes slowly from two seconds before.
 - **Who:** everybody in the fight as they are now, from above: a line goes to whom they are at, a ring is round who stand in each other, and under it
   how many of each side are at a foe, on their way or standing. A tap on one says why they do what they do; "Show them" goes there.
-- **Numbers:** a slider for each number of the source that asks for one. It is written into the file as it comes to rest, and "Back to" undoes it. In
+- **States:** the machines of `spec/minds.md` at work: a fighter, a company, what is built, doors, ladders, hordes, herds. How many are at each thing
+  now, which ways through the table were gone (bright as it happens) and which never; pressed, a state says what leads out of it and how often. In
+  orange whoever was back at once: that is a tremble.
+- **Tune:** a slider for each number of the source that asks for one. It is written into the file as it comes to rest, and "Back to" undoes it. In
   Blood: `const NAME: f32 = 0.62` under `/// 0..2 what it is`; or a table with `Studio:` in the comment above it, each line with
   `// low..high what it is`, or without ranges, as for the light of the hours.
 - **Light:** hours, seasons, how near, and from which side.
@@ -41,6 +44,7 @@ The window is an app like any other, so `vein do` and `vein mcp` use it:
     vein do tap "Field"
     vein do state                                    what is on, and every fault of it
     vein do state everybody                          with "Who" open: where everybody stands, whom they are at and why
+    vein do state machines                           with "States" open: who is at what, the ways gone and those never gone
     vein do state in_each_other                      and who stand in each other
     vein do open_address "/?do=settled:12;hour:dusk"   any step of app/bench/dev.blood
     vein do open_address "/?model=Swordsman:cut:45:550:3:2"   a model: what it does, from which side in degrees, how far into it in
@@ -51,6 +55,7 @@ The desk needs no window for these:
 
     blood run --release realm.studio.desk.main -- judge              all trials, about a minute and a half
     blood run --release realm.studio.desk.main -- judge field ram faults
+    blood run --release realm.studio.desk.main -- states             every machine over all trials: how often each way is gone, which never, and who trembles
     blood run --release realm.studio.desk.main -- path stir 1 26 28      one person, picture by picture, and why they do it
     blood run --release realm.studio.desk.main -- at wall 40             where everybody is at that moment, and why
     blood run --release realm.studio.desk.main -- moves knight       what is wrong in how people move: arms too long, hands that jump, feet that slide

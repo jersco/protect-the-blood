@@ -1,5 +1,5 @@
 #!/bin/sh
-# The rooms inside the houses and the placing board, until they too are made in Blood (README.md says how all else is):
+# The rooms inside the houses, until they too are made in Blood (README.md says how all else is):
 #     sh make.sh [WORK]
 # Fetches the renderer into WORK (kept for the next time) and builds it. Needs git, python3 with numpy and Pillow, and a Mac with Metal.
 set -eu
@@ -17,4 +17,3 @@ work=$(cd "$work" && pwd)
     ./scripts/bloodshot build realm_art
 )
 python3 -B "$art/rooms.py" "$work/bloodshot/target/realm_art" "$work/rooms" "$art/../assets/rooms.webp" "$art/../show/house/rooms.blood"
-python3 -B "$art/board.py" "$art/../assets/board.png"

@@ -23,7 +23,7 @@ In the code: `show/war/things.blood`. A gate is of wood, whatever the wall besid
 
 | Struck by | On | It feels | One sees |
 |---|---|---|---|
-| Arrow, bolt | Wood | nothing | it sticks, splinters |
+| Arrow, bolt | Wood | 100 % | it sticks, splinters |
 | Arrow, bolt | Stone | nothing | it glances off |
 | Sword, spear, axe | Wood | 100 % | splinters |
 | Sword, spear, axe | Stone | 35 % | chips, sparks, dust |
@@ -74,7 +74,7 @@ It does no harm to anybody close by, so it needs soldiers with it.
 
 | From | Bow | Crossbow |
 |---|---|---|
-| Open ground, in a fight that is seen | 9.00 tiles | 7.50 tiles |
+| Open ground, in a fight that is seen | 11.00 tiles | 9.00 tiles |
 | A wall | 9 tiles | 9 tiles |
 | The roof of a tower | 10 tiles | 10 tiles |
 | High ground makes it | x1.33 | x1.33 |
@@ -92,8 +92,8 @@ It does no harm to anybody close by, so it needs soldiers with it.
 | So many about a siege tower | 10 | `AT_A_TOWER` |
 | So many at the gate or the ram | 8 | `AT_A_GATE` |
 | Those there is no room for yet stand ready at | 3.9 tiles | `READY_AT` |
-| Bows and sorcerers stand at | 5.6 tiles | `SHOOTS_AT` |
-| Riders wait at | 7.4 tiles | `RIDES_AT` |
+| Bows and sorcerers stand at | 7.4 tiles | `SHOOTS_AT` |
+| Riders wait at | 9.4 tiles | `RIDES_AT` |
 | Side by side they keep | 0.48 tiles | `ELBOW_ROOM` |
 | Up on the wall one goes for whoever is nearer than | 7.0 tiles | `UP_HERE` |
 | An archer leaves his merlon along the walk for a shot by at most | 2.5 tiles | `ALONG_THE_WALK` |

@@ -177,8 +177,10 @@ pub struct Town {
     /// Whether its scouts are to ride out over the open land, and what they have found and told already: see scouts.blood.
     pub explores: bool = false
     pub finds: Vec<u64> = []
-    /// What its villagers at each resource are at, by `Res.index`.
+    /// What its villagers at each workplace are at: one dig per workplace, each carrying its good and workplace.
     pub digs: Vec<Dig> = []
+    /// A bit for each good, by `Res.index`, whose gathering has stopped for a full store: see stores.blood.
+    pub held: u64 = 0
     /// A bit for each resource, by `Res.index`, that this town was told runs low by its camps: see lookout.blood.
     pub thin: u64 = 0
     /// What stands within easy reach of its camps, by `Res.index`, in parts, in tiles, and how many steps the nearest
@@ -372,7 +374,7 @@ pub struct World {
 
 pub const NEWS: u64 = 40u64
 /// Raised when a saved world can no longer be played.
-pub const RULES: u64 = 34u64
+pub const RULES: u64 = 35u64
 
 fn zeros(n: u64) -> Vec<u64> {
     let v: Vec<u64> = Vec.with_capacity<u64>(n)
@@ -464,7 +466,7 @@ priv fn stone_for(made: u64) -> u64 { made * IRON_STONE / IRON_BATCH }
 /// whole batches, so stone and wood come out exact in whole parts however time is split.
 fn Town.smelting(t: Town, wood: u64, stone: u64) -> u64 {
     let pace = t.smelt()
-    if pace == 0u64 { return 0u64 }
+    if pace == 0u64 || t.held(.Iron) { return 0u64 }
     let keep = IRON_KEEPS * PART
     let full = pace
     for (left, comes, goes, is_wood) in [(wood, t.taken(.Wood), wood_for(full), true), (stone, t.taken(.Stone), stone_for(full), false)] {
@@ -486,7 +488,9 @@ pub fn Town.rate(t: Town, r: Res) -> i64 {
     let used = (if r == .Wood { wood_for(made) } else { stone_for(made) }).to_i64()
     if r == .Gold { return taken + t.tithe() }
     if r != .Food { return taken - used }
-    taken + t.larder().all().to_i64() - t.eaten().to_i64()
+    // A full store stops the fields as it stops the digs: see stores.blood.
+    let grown = if t.held(.Food) { 0i64 } else { t.larder().all().to_i64() }
+    taken + grown - t.eaten().to_i64()
 }
 
 /// What a town has of a resource at `at`, in whole ones.
@@ -537,21 +541,31 @@ priv fn lasts_for(has: u64, comes: u64, goes: u64, keep: u64) -> u64 {
 
 /// Counts the stores up to `at`, before anything that changes how fast they grow.
 fn Town.settle(mut t: Town, at: u64) {
-    if at <= t.since { return }
+    if at <= t.since {
+        // Nothing has passed, but the stores may have been changed at this very second: the full-stop follows them.
+        t.hold_check()
+        return
+    }
     let passed = at - t.since
     while t.stock.len() < resources().len() { t.stock.push(0u64) }
     while t.work.len() < resources().len() { t.work.push(0u64) }
-    while t.digs.len() < resources().len() { t.digs.push(Dig {}) }
     let all: Vec<u64> = []
     for r in resources() { all.push(t.parts(r, at)) }
+    for r in resources() { t.stock[r.index()] = all[r.index()] }
+    // What came in from the land is gone from it, dig by dig, at the pace each dig worked at.
     for r in resources() {
-        t.stock[r.index()] = all[r.index()]
-        // What came in from the land is gone from it.
-        if r.index() < t.digs.len() && t.digs[r.index()].tile != NOWHERE {
-            t.digs[r.index()].left = t.digs[r.index()].left.saturating_sub(t.taken(r) * passed)
+        if t.hands(r) == 0u64 || r == .Iron { continue }
+        let takes = t.takings(r)
+        let k = 0u64
+        for i in 0..t.digs.len() {
+            if t.digs[i].res != r { continue }
+            if t.digs[i].tile != NOWHERE { t.digs[i].left = t.digs[i].left.saturating_sub(takes[k] * passed) }
+            k += 1u64
         }
     }
     t.since = at
+    // What is settled full stops its gatherers; what has room again lets them start. See stores.blood.
+    t.hold_check()
 }
 
 fn World.tell(mut w: World, town: u64, what: What) {

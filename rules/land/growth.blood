@@ -3,9 +3,10 @@
 /// shoals recover, herds wander, veins run low while new ones are found further out, and each town has a deep vein at
 /// home that never stops giving. The land itself never changes: the world keeps only what has become of it, tile by tile.
 ///
-/// A town's villagers at a resource are at one thing at a time, its dig, and nobody else's town is at the same one. The
-/// dig empties as fast as the store fills; when it is empty they go on to the next nearest. When nothing is left within
-/// reach they scrape together deadwood, roots and rubble, slower: nobody is ever without a way back.
+/// A town's villagers at a resource are at one thing at a time per workplace, its dig, and nobody else's town is at the
+/// same one: see digs.blood. The dig empties as fast as the store fills; when it is empty its people go on to the next
+/// nearest their camp. When nothing is left within reach they scrape together deadwood, roots and rubble, slower:
+/// nobody is ever without a way back.
 namespace realm.rules
 
 // The numbers of gathering and growing back, all of them.
@@ -51,18 +52,18 @@ pub const FARTHER: u64 = 4u64
 pub const LEAST: u64 = 40u64
 /// Nobody walks farther than this for anything.
 pub const RANGE: u64 = 72u64
-/// The pace, in a hundred, of what is picked up when nothing is left to work.
-pub const SCRAPE: u64 = 33u64
+/// The pace, in a hundred, of what is picked up when nothing is left to work: little, so that going farther pays.
+pub const SCRAPE: u64 = 15u64
 /// The saplings the woods sow each day.
 priv const SEEDS: u64 = 48u64
 /// One stump in this many comes up again with nothing standing near, so that a wood felled whole is not gone for good.
 pub const SPROUT: u64 = 6u64
 /// Meadow where a tree stood, beside one that stands, takes seed on one dawn in this many: a wood closes from its edges.
 pub const CREEP: u64 = 4u64
-/// How far from its hall a town's deep vein may lie, and the pace of it, in a hundred: never faster than the longest
-/// walk to rich rock.
+/// How far from its hall a town's deep vein may lie, and the pace of it, in a hundred: slower than any real tile, so
+/// the deep vein is worked only when nothing standing is left in reach.
 pub const DEEP_WITHIN: u64 = 24u64
-pub const DEEP_PACE: u64 = LEAST
+pub const DEEP_PACE: u64 = 20u64
 
 /// The tile of no dig.
 pub const NOWHERE: u64 = 0xFFFFFFFFu64
@@ -76,9 +77,11 @@ pub enum Stage { Stands, Spent, Young, Pit, Bare }
 @derive(Copy, std.Json)
 pub struct Patch { pub tile: u64, pub what: Wild, pub stage: Stage, pub left: u64 = 0, pub since: u64 = 0 }
 
-/// What a town's villagers at one resource are at: the tile, what is left in it in parts, and their pace in a hundred.
+/// What a town's villagers at one workplace are at: the tile, what is left in it in parts, their pace in a hundred, the
+/// good they take, and the workplace they belong to (its lowest tile packed: see digs.blood). A town saved before digs
+/// carried their good and workplace has neither: both come back as defaults, and `World.carry_digs` sorts them out.
 @derive(Copy, std.Json)
-pub struct Dig { pub tile: u64 = NOWHERE, pub left: u64 = 0, pub pace: u64 = 100 }
+pub struct Dig { pub tile: u64 = NOWHERE, pub left: u64 = 0, pub pace: u64 = 100, pub res: Res = .Wood, pub at: u64 = NOWHERE }
 
 /// The villagers at a resource who take it from the land: for food, those that no field, orchard, sty or oven has room for.
 pub fn Town.hands(t: Town, r: Res) -> u64 {
@@ -89,9 +92,13 @@ pub fn Town.hands(t: Town, r: Res) -> u64 {
 /// The building a resource is worked from; food is also found without one.
 pub fn Res.workplace(r: Res) -> Kind { match r { .Wood => .LumberCamp, .Food => .Farm, .Iron => .Smelter, _ => .Quarry } }
 
-/// How many find work at a resource. A quarry has as many places for gold as for stone.
+/// How many find work at a resource. A quarry has six places in all, shared between stone and gold: places counted for
+/// one of them are already counted for the other.
 pub fn Town.places(t: Town, r: Res) -> u64 {
-    t.housed_at(r) + (if r == .Food { FORAGERS } else { 0u64 })
+    if r == .Food { return t.housed_at(r) + FORAGERS }
+    if r == .Stone { return t.housed_at(.Stone).saturating_sub(t.working(.Gold)) }
+    if r == .Gold { return t.housed_at(.Gold).saturating_sub(t.working(.Stone)) }
+    t.housed_at(r)
 }
 
 /// How many more would find work there.
@@ -113,29 +120,8 @@ pub fn Town.bases(t: Town, r: Res) -> Vec<(u64, u64)> {
     out
 }
 
-pub fn Town.pace(t: Town, r: Res) -> u64 { if r.index() < t.digs.len() { t.digs[r.index()].pace } else { 100u64 } }
-
-/// How fast the villagers take a resource from the land, in parts a second.
-pub fn Town.taken(t: Town, r: Res) -> u64 {
-    let each = match r {
-        .Wood => a_second(WOOD_AN_HOUR)
-        .Stone => a_second(STONE_AN_HOUR)
-        .Gold => a_second(GOLD_AN_HOUR)
-        // What grows wild is gathered at half the pace of a field.
-        .Food => a_second(FARM_AN_HOUR) / 2u64
-        // Iron is not taken from the land: a smelter makes it, see `rate`.
-        .Iron => 0u64
-    }
-    t.hands(r) * each * t.pace(r) * (if r == .Food { 100u64 } else { t.tools(r) }) / 10000u64
-}
-
-/// When a dig will be empty, if anyone is at it.
-pub fn Town.spent_at(t: Town, r: Res) -> Option<u64> {
-    if r.index() >= t.digs.len() || t.digs[r.index()].tile == NOWHERE { return .None }
-    let taken = t.taken(r)
-    if taken == 0u64 { return .None }
-    .Some(t.since + (t.digs[r.index()].left + taken - 1u64) / taken)
-}
+// How fast the villagers take a resource, when a dig empties, and what pace they work at: see digs.blood, where the
+// digs are one per workplace.
 
 /// Where the patch of a tile is, or would go, among the patches, which are kept in the order of their tiles.
 pub fn World.slot(w: World, tile: u64) -> u64 {
@@ -320,9 +306,8 @@ priv fn Dawn.strike(mut g: Dawn, mut w: World, from: u64, what: Wild) {
     }
     let (hx, hy) = (w.towns[town].tx, w.towns[town].ty)
     let was = steps_apart(fx, fy, hx, hy)
-    // One in three new veins is a rich one of three tiles, and two in three are used up without a find: as much comes
-    // to light as is gone.
-    let many: u64 = if what == .Game { 1u64 } else if w.roll(3u64) == 0u64 { 3u64 } else { 0u64 }
+    // A spent vein always brings one new tile farther out; one time in three the find is a rich one of three tiles.
+    let many: u64 = if what == .Game { 1u64 } else if w.roll(3u64) == 0u64 { 3u64 } else { 1u64 }
     let found = 0u64
     if many == 0u64 { return }
     for _ in 0..80u64 {
@@ -440,208 +425,6 @@ priv fn Dawn.done(g: Dawn, mut w: World) {
     w.patches = out
 }
 
-priv fn World.claimed(w: World, tile: u64) -> bool {
-    for t in w.towns { for d in t.digs { if d.tile == tile { return true } } }
-    false
-}
-
-priv fn nearest_sq(bases: Vec<(u64, u64)>, tx: u64, ty: u64) -> u64 {
-    let least = RANGE * RANGE + 1u64
-    for b in bases { least = std.num.min<u64>(least, far_sq(tx, ty, b.0, b.1)) }
-    least
-}
-
-/// The nearest thing to a town's camps, or to its hall, that yields `r`, stands, is within reach and is nobody's dig.
-priv fn World.seek(w: World, land: Land, town: u64, r: Res) -> Option<u64> {
-    let bases = w.towns[town].bases(r)
-    let best = NOWHERE
-    let least = RANGE * RANGE + 1u64
-    if bases.len() == 0u64 { return .None }
-    // Round each base in squares, ever farther out, until nothing farther can be nearer than what was found.
-    let last = land.size - 1u64
-    for b in bases {
-        for far in 0..=RANGE {
-            if far * far > least { break }
-            let (x0, x1) = (b.0.saturating_sub(far), std.num.min<u64>(b.0 + far, last))
-            let ring_done = false
-            for y in b.1.saturating_sub(far)..=std.num.min<u64>(b.1 + far, last) {
-                if ring_done { break }
-                // The whole of its first and last row, and the two ends of the others.
-                let edge = apart(y, b.1) == far
-                let x = x0
-                while x <= x1 {
-                    if (edge || apart(x, b.0) == far) && land.item_at(x, y) is .Some(i) && land.items[i].what.res() == r {
-                        let (tile, d) = (y * land.size + x, far_sq(x, y, b.0, b.1))
-                        if (d < least || d == least && tile < best) && w.patch_at(tile) is .None && !w.claimed(tile) {
-                            best = tile
-                            least = d
-                            // Nothing later on this ring can be nearer, and tiles are visited in their order.
-                            if d == far * far { ring_done = true; break }
-                        }
-                    }
-                    x = if edge || x == x1 { x + 1u64 } else { x1 }
-                }
-            }
-        }
-    }
-    // Only patches within the reach of the nearest find so far can beat it; walk those rows, in the order of their tiles.
-    let rad = isqrt(least)
-    let row_lo = last
-    let row_hi = 0u64
-    for b in bases {
-        let lo = b.1.saturating_sub(rad)
-        let hi = std.num.min<u64>(b.1 + rad, last)
-        if lo < row_lo { row_lo = lo }
-        if hi > row_hi { row_hi = hi }
-    }
-    let spans: Vec<(u64, u64)> = []
-    if row_lo <= row_hi {
-        for y in row_lo..=row_hi {
-            spans.truncate(0u64)
-            for b in bases {
-                if y < b.1 && b.1 - y > rad || y > b.1 && y - b.1 > rad { continue }
-                let lo = b.0.saturating_sub(rad)
-                let hi = std.num.min<u64>(b.0 + rad, last)
-                if lo <= hi { spans.push((lo, hi)) }
-            }
-            if spans.len() == 0u64 { continue }
-            if spans.len() > 1u64 { spans.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } }) }
-            let i = 0u64
-            while i < spans.len() {
-                let lo = spans[i].0
-                let hi = spans[i].1
-                i += 1u64
-                while i < spans.len() && spans[i].0 <= hi + 1u64 {
-                    if spans[i].1 > hi { hi = spans[i].1 }
-                    i += 1u64
-                }
-                let base_tile = y * land.size
-                let k = w.slot(base_tile + lo)
-                let at = k
-                while at < w.patches.len() && w.patches[at].tile <= base_tile + hi {
-                    let p = w.patches[at]
-                    if p.stage == .Stands && p.what.res() == r {
-                        let d = nearest_sq(bases, p.tile % land.size, p.tile / land.size)
-                        if d <= RANGE * RANGE && (d < least || d == least && p.tile <= best) && !w.claimed(p.tile) {
-                            best = p.tile
-                            least = d
-                        }
-                    }
-                    at += 1u64
-                }
-            }
-        }
-    }
-    if best == NOWHERE { .None } else { .Some(best) }
-}
-
-priv fn pace_to(land: Land, t: Town, r: Res, tile: u64) -> u64 {
-    let far = RANGE
-    for b in t.bases(r) { far = std.num.min<u64>(far, steps_apart(b.0, b.1, tile % land.size, tile / land.size)) }
-    far = far.saturating_sub(if r == .Food { NEAR_HALL } else { NEAR })
-    std.num.max<u64>(100u64.saturating_sub(far * FARTHER), LEAST)
-}
-
-/// Puts a dig down: what is left in it stays for whoever comes next.
-priv fn World.leave(mut w: World, land: Land, town: u64, i: u64) {
-    let d = w.towns[town].digs[i]
-    w.towns[town].digs[i] = Dig {}
-    if d.tile == NOWHERE { return }
-    let .Some(was) = w.thing(land, d.tile % land.size, d.tile / land.size) else { return }
-    // A deep vein is worked with no mark left on it.
-    if was.stage != .Stands { return }
-    let stage: Stage = if d.left == 0u64 { .Spent } else { .Stands }
-    w.mark(land, Patch { stage, left: d.left, since: w.now, ..was })
-}
-
-/// A new camp stands: those who work from it look for what is nearest to it.
-fn World.look_again(mut w: World, land: Land, town: u64, made: Kind) {
-    let now = w.now
-    for r in resources() {
-        let i = r.index()
-        if r == .Food || r == .Iron || r.workplace() != made || i >= w.towns[town].digs.len() { continue }
-        w.towns[town].settle(now)
-        w.leave(land, town, i)
-    }
-}
-
-/// Sees that a town's villagers have something to be at, for every resource they are sent to.
-pub fn World.tend(mut w: World, land: Land, town: u64) {
-    while w.towns[town].digs.len() < resources().len() { w.towns[town].digs.push(Dig {}) }
-    while w.towns[town].work.len() < resources().len() { w.towns[town].work.push(0u64) }
-    let now = w.now
-    for r in resources() {
-        let i = r.index()
-        // Iron is made in a smelter, not taken from the land.
-        if r == .Iron {
-            w.towns[town].settle(now)
-            w.leave(land, town, i)
-            continue
-        }
-        if w.towns[town].hands(r) == 0u64 {
-            w.towns[town].settle(now)
-            w.leave(land, town, i)
-            continue
-        }
-        // Those who found nothing scrape on until something grows back or a new camp stands: looking everywhere again costs too much.
-        if w.towns[town].digs[i].tile != NOWHERE || w.towns[town].digs[i].pace == SCRAPE {
-            // A town saved before the camps' reach was counted counts it once, here.
-            if w.towns[town].reach.len() <= i { w.reach_update(land, town, r) }
-            continue
-        }
-        w.towns[town].settle(now)
-        let found = w.seek(land, town, r)
-        let pace = if found is .Some(tile) { pace_to(land, w.towns[town], r, tile) } else { 0u64 }
-        if pace <= DEEP_PACE && w.deep_dig(land, town, r) is .Some(deep) {
-            w.towns[town].digs[i] = deep
-        } else if found is .Some(tile) {
-            let .Some(thing) = w.thing(land, tile % land.size, tile / land.size) else { continue }
-            w.towns[town].digs[i] = Dig { tile, left: thing.left, pace }
-        } else {
-            w.towns[town].digs[i] = Dig { pace: SCRAPE }
-        }
-        // Somebody goes to a new place: the time to say if little is left by the camps, and to count what is left there.
-        w.reach_update(land, town, r)
-        w.look_ahead(land, town, r)
-    }
-}
-
-/// A town's deep vein of gold or stone: the nearest to its hall that the land made, unless it was built or cleared over.
-/// Worked out, it still gives, slowly, and never stops.
-pub fn World.deep_vein(w: World, land: Land, town: u64, what: Wild) -> Option<u64> {
-    if what != .Gold && what != .Stone { return .None }
-    let t = w.towns[town]
-    let best = NOWHERE
-    let least = 2u64 * DEEP_WITHIN * DEEP_WITHIN + 1u64
-    for it in land.items {
-        if it.what != what || t.steps(it.tx, it.ty) > DEEP_WITHIN { continue }
-        let (tile, d) = (it.ty * land.size + it.tx, far_sq(t.tx, t.ty, it.tx, it.ty))
-        if d < least && !(w.patch_at(tile) is .Some(p) && p.stage == .Bare) {
-            best = tile
-            least = d
-        }
-    }
-    if best == NOWHERE { .None } else { .Some(best) }
-}
-
-/// The dig at a town's deep vein, once its rich rock is gone and nobody else is at it.
-priv fn World.deep_dig(w: World, land: Land, town: u64, r: Res) -> Option<Dig> {
-    if r != .Gold && r != .Stone || w.towns[town].bases(r).len() == 0u64 { return .None }
-    let what: Wild = if r == .Gold { .Gold } else { .Stone }
-    let .Some(tile) = w.deep_vein(land, town, what) else { return .None }
-    if !(w.patch_at(tile) is .Some(p) && (p.stage == .Spent || p.stage == .Pit)) || w.claimed(tile) { return .None }
-    .Some(Dig { tile, left: what.holds() * PART, pace: DEEP_PACE })
-}
-
-/// A dig is empty: it leaves its mark, and its villagers look for the next.
-fn World.spend(mut w: World, land: Land, town: u64, i: u64) {
-    let now = w.now
-    w.towns[town].settle(now)
-    w.towns[town].digs[i].left = 0u64
-    w.leave(land, town, i)
-    w.tend(land, town)
-}
-
 /// What a night does for the land.
 fn World.dawn(mut w: World, land: Land) {
     let now = w.now
@@ -688,11 +471,11 @@ fn World.dawn(mut w: World, land: Land) {
     g.done(mut w)
     // Whoever was scraping looks again.
     for town in 0..w.towns.len() {
-        for r in resources() {
-            if r != .Iron && w.towns[town].pace(r) == SCRAPE && w.towns[town].digs[r.index()].tile == NOWHERE {
-                w.towns[town].settle(now)
-                w.towns[town].digs[r.index()] = Dig {}
-            }
+        w.carry_digs(land)
+        w.towns[town].settle(now)
+        for i in 0..w.towns[town].digs.len() {
+            let d = w.towns[town].digs[i]
+            if d.res != .Iron && d.tile == NOWHERE && d.pace == SCRAPE { w.towns[town].digs[i] = Dig { res: d.res, at: d.at } }
         }
         w.tend(land, town)
         // What grew or was found in the night changes what is left by the camps.

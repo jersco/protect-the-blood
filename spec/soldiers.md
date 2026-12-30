@@ -43,8 +43,8 @@ The three blows are what one blow does to a man clad so, with what the soldier i
 | Spearman | 0.70 | 1.35 | 1.8 | 33 | 30 | 25 |
 | Pikeman | 0.95 | 1.15 | 2.1 | 46 | 42 | 35 |
 | Swordsman | 0.54 | 1.35 | 1.8 | 120 | 57 | 39 |
-| Archer | 9.00 | 1.35 | 2.8 | 75 | 60 | 40 |
-| Crossbowman | 7.50 | 1.35 | 5.6 | 300 | 240 | 200 |
+| Archer | 11.00 | 1.35 | 2.8 | 75 | 60 | 40 |
+| Crossbowman | 9.00 | 1.35 | 5.6 | 300 | 240 | 200 |
 | Rider | 0.74 | 2.50 | 1.9 | 48 | 74 | 37 |
 | Knight | 0.74 | 2.50 | 2.0 | 120 | 120 | 100 |
 | King | 0.78 | 1.35 | 1.6 | 300 | 240 | 168 |

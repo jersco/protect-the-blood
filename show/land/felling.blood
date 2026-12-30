@@ -1,0 +1,309 @@
+/// Trees that fall, rocks that break up, and the dust of both: what is seen to come down while a tile is watched,
+/// kept from one drawing to the next like the crumbling walls (`Crumblings` in show/war). A fall is a pure function
+/// of the clock and of when the tree was cut free: nothing falls belatedly, and nothing falls where nobody looks.
+namespace realm.show
+
+/// Seconds a felled tree takes to reach the ground.
+pub const FALL_SECS: f32 = 1.6
+/// Seconds the whole falling walk runs: it strikes the ground at `FALL_SECS`, bounces once, and lies flat after.
+pub const FALL_WALK_SECS: f32 = 3.5555556
+/// Seconds a fallen tree lies on the ground before the stump is all that is left.
+pub const LIES_SECS: f32 = 6.0
+/// Seconds from the cut to a fallen tree being gone altogether.
+pub const GONE_SECS: f32 = 7.6
+/// Seconds a worked-out rock takes to break down and sink away.
+pub const ROCK_SINKS: f32 = 2.0
+/// How many engine seconds after a tile was felled a fall may still begin: latecomers see only the stump.
+priv const PROMPT_SECS: f32 = 4.0
+/// How far a sinking rock goes down, in points, while it breaks up.
+priv const SINKS_BY: f32 = 26.0
+/// How much of its size a breaking rock keeps by the end, as a share.
+priv const BREAKS_TO: f32 = 0.45
+
+/// How far over a felled tree is, as a share of flat, `age` seconds after it was cut free: slowly at first and then
+/// fast, as its own weight takes it, flat at `FALL_SECS`, up a little once, and flat again. This is the counting
+/// `life`'s topple walks use (`Walk.topple`), so what is drawn and what is measured here are the same fall.
+pub fn tree_turn(age: f32) -> f32 {
+    if age <= 0.0 { return 0.0 }
+    let share = age / FALL_WALK_SECS
+    let t = share / 0.45
+    if t < 1.0 { return t * t * (0.35 * t + 0.65 * t * t) }
+    let u = std.num.clamp<f32>((share - 0.45) / 0.16, 0.0, 1.0)
+    1.0 - 0.26 * u * (1.0 - u)
+}
+
+/// The picture of a standing tree that is falling, by its number (as `wild` draws it standing).
+pub fn fall_cut(n: u64) -> life.Cut { wild_cut(.Tree, .Stands, n) }
+/// How large such a tree stands, by its number.
+pub fn fall_size(n: u64) -> f32 { stature(n) }
+/// The picture of a rock that is breaking up, by its number.
+pub fn rock_cut(gold: bool, n: u64) -> life.Cut { if gold { gold_cut(n) } else { stone_cut(n) } }
+/// A small stone of the rubble a rock breaks into, by its number.
+pub fn chip_cut(n: u64) -> life.Cut { boulder_cut(n) }
+/// One tree on its way down: its tile, when in the world's seconds it was felled (`at`, so the same felling is
+/// counted once), since when on the engine's clock, and which way in tiles (`dx`, `dy`) it falls.
+@derive(Copy)
+pub struct Falling { pub tile: u64, pub at: u64, pub since: f64, pub dx: f32, pub dy: f32 }
+
+/// One rock breaking up after it was worked out.
+@derive(Copy)
+struct Breaking { tile: u64, at: u64, since: f64, gold: bool }
+
+/// The moment a rock was worked down another step, for the dust and chips of it.
+@derive(Copy)
+struct Stepping { tile: u64, since: f64 }
+
+/// A rock tile being worked, and the step it had got to when last looked at: steps are counted only forward from
+/// what was seen, so nothing is dusted for what happened unwatched.
+@derive(Copy)
+struct Worked { tile: u64, step: u64 }
+
+/// Everything coming down or breaking up now, kept from one drawing to the next.
+pub struct Fellings {
+    falls: Vec<Falling> = []
+    breaks: Vec<Breaking> = []
+    chips: Vec<Stepping> = []
+    worked: Vec<Worked> = []
+    /// Tree tiles seen as stumps while watched: a bare tile that was a stump is an old stump, not a fresh felling.
+    stumps: Vec<u64> = []
+}
+
+/// The fall on a tile, if a tree there is on its way down.
+pub fn Fellings.fall_at(f: Fellings, tile: u64) -> Option<Falling> {
+    for one in f.falls { if one.tile == tile { return .Some(one) } }
+    .None
+}
+
+/// How many trees are falling now.
+pub fn Fellings.falling(f: Fellings) -> u64 { f.falls.len() }
+
+/// How many rocks are breaking up now.
+pub fn Fellings.breaking(f: Fellings) -> u64 { f.breaks.len() }
+
+/// How many rocks have just stepped down under the gang.
+pub fn Fellings.chipping(f: Fellings) -> u64 { f.chips.len() }
+
+/// Whether what stands at `tile` in a patch was felled in time for a fall to be seen now.
+priv fn prompt(p: realm.rules.Patch, w: realm.rules.World, speed: u64) -> bool {
+    p.since <= w.now && (w.now - p.since).to_f32() <= PROMPT_SECS * std.num.max<u64>(speed, 1u64).to_f32()
+}
+
+priv fn tile_sign(a: u64, b: u64) -> f32 { if a > b { 1.0 } else if a < b { 0.0 - 1.0 } else { 0.0 } }
+
+/// Which way a tree on `tile` falls: away from the town whose gang cut it (found by the tile, never by a dig's
+/// place in a list), or away from the nearest town, or by the tile's own number where those are one.
+priv fn away_from(w: realm.rules.World, size: u64, tile: u64) -> (f32, f32) {
+    let (tx, ty) = (tile % size, tile / size)
+    let home: Option<(u64, u64)> = .None
+    for t in w.towns {
+        for d in t.digs { if d.tile == tile { home = .Some((t.tx, t.ty)) } }
+        if home is .Some(_) { break }
+    }
+    let (cx, cy) = home ?? (0xFFFFFFFFu64, 0xFFFFFFFFu64)
+    let (cx, cy) = if cx == 0xFFFFFFFFu64 {
+        let (bx, by) = (tx, ty + 1u64)
+        let best = 0xFFFFFFFFu64
+        for t in w.towns {
+            let d = realm.rules.steps_apart(tx, ty, t.tx, t.ty)
+            if d < best { best = d; bx = t.tx; by = t.ty }
+        }
+        (bx, by)
+    } else { (cx, cy) }
+    let (dx, dy) = (tile_sign(tx, cx), tile_sign(ty, cy))
+    if dx == 0.0 && dy == 0.0 {
+        return match realm.rules.mix(tile, 77u64, 91u64) % 4u64 { 0u64 => (1.0f32, 0.0f32), 1u64 => (0.0, 1.0), 2u64 => (0.0 - 1.0, 0.0), _ => (0.0, 0.0 - 1.0) }
+    }
+    (dx, dy)
+}
+
+/// Whether `tile` is in ground a town is clearing now, with hands at it.
+priv fn clearing_at(w: realm.rules.World, size: u64, tile: u64) -> bool {
+    let (tx, ty) = (tile % size, tile / size)
+    for t in w.towns {
+        for c in t.clears {
+            if c.crew.hands > 0u64 && tx >= c.x0 && tx <= c.x1 && ty >= c.y0 && ty <= c.y1 { return true }
+        }
+    }
+    false
+}
+
+/// Takes in what has been felled and worked out since the last drawing. Only what is watched now (`seen` 4) and
+/// freshly done begins to fall: what happened in the mist, or before anyone looked, is left as the stump or pit
+/// it already is in the picture.
+fn Fellings.sees(mut f: Fellings, w: realm.rules.World, l: realm.rules.Land, seen: Vec<u8>, clock: f64, speed: u64) {
+    let size = l.size
+    // What is over is forgotten, once its patch is no longer fresh either: until then the entry stands in the
+    // way of the same felling being counted again.
+    let falls: Vec<Falling> = []
+    for one in f.falls {
+        if clock - one.since < GONE_SECS.to_f64() { falls.push(one); continue }
+        if w.patch_at(one.tile) is .Some(p) && one.at == p.since && prompt(p, w, speed) { falls.push(one) }
+    }
+    f.falls = falls
+    let breaks: Vec<Breaking> = []
+    for one in f.breaks {
+        if clock - one.since < ROCK_SINKS.to_f64() + 0.5 { breaks.push(one); continue }
+        if w.patch_at(one.tile) is .Some(p) && one.at == p.since && prompt(p, w, speed) { breaks.push(one) }
+    }
+    f.breaks = breaks
+    let chips: Vec<Stepping> = []
+    for one in f.chips { if clock - one.since < 1.4 { chips.push(one) } }
+    f.chips = chips
+    // Trees felled since: a spent tree from a dig, or a bare one a clearing gang has just taken.
+    for p in w.patches {
+        if p.what != .Tree { continue }
+        if seen[p.tile] != 4u8 || !prompt(p, w, speed) { continue }
+        if for one in f.falls { if one.tile == p.tile && one.at == p.since { break true } } else { false } { continue }
+        let fresh = if p.stage == .Spent { true }
+            else if p.stage == .Bare { clearing_at(w, size, p.tile) && !(for t in f.stumps { if t == p.tile { break true } } else { false }) }
+            else { false }
+        if !fresh { continue }
+        let (dx, dy) = away_from(w, size, p.tile)
+        f.falls.push(Falling { tile: p.tile, at: p.since, since: clock, dx, dy })
+    }
+    // Rocks worked out: broken down into the pit or the small stones that are left.
+    for p in w.patches {
+        if p.what != .Stone && p.what != .Gold { continue }
+        if p.stage != .Spent || seen[p.tile] != 4u8 || !prompt(p, w, speed) { continue }
+        if !(for one in f.worked { if one.tile == p.tile { break true } } else { false }) { continue }
+        if for one in f.breaks { if one.tile == p.tile && one.at == p.since { break true } } else { false } { continue }
+        f.breaks.push(Breaking { tile: p.tile, at: p.since, since: clock, gold: p.what == .Gold })
+    }
+    // Rocks being worked: remember the step each dig has reached, and dust where watched ones step down.
+    let digging: Vec<u64> = []
+    for t in w.towns { for d in t.digs { if d.tile != realm.rules.NOWHERE { digging.push(d.tile) } } }
+    for tile in digging.clone() {
+        let (tx, ty) = (tile % size, tile / size)
+        let .Some(p) = w.thing(l, tx, ty) else { continue }
+        if p.what != .Stone && p.what != .Gold { continue }
+        if p.stage != .Stands { continue }
+        let step = grow_step(l, w, tile, p)
+        let watched = seen[tile] == 4u8
+        let known = false
+        for k in 0..f.worked.len() {
+            if f.worked[k].tile != tile { continue }
+            known = true
+            if watched && step > f.worked[k].step { f.chips.push(Stepping { tile, since: clock }) }
+            f.worked[k].step = step
+        }
+        if !known { f.worked.push(Worked { tile, step }) }
+    }
+    let worked: Vec<Worked> = []
+    for one in f.worked { if digging.contains(one.tile) { worked.push(one) } }
+    f.worked = worked
+    // The stumps watched now, for the bare tiles of later drawings.
+    let stumps: Vec<u64> = []
+    for p in w.patches { if p.what == .Tree && p.stage == .Spent && seen[p.tile] == 4u8 { stumps.push(p.tile) } }
+    f.stumps = stumps
+}
+
+/// Puts what is falling, breaking and chipping now among the walks: the trees as toppling walks, the rocks sinking
+/// with their rubble, dust and, out of winter, a few leaves where a crown lands.
+fn Fellings.puts(f: Fellings, mut world: life.World, mut walkers: Vec<Walker>, l: realm.rules.Land, seen: Vec<u8>, fr: Frame, year: u64, clock: f64) {
+    let size = l.size
+    let walks = world.walks.len()
+    let winter = std.num.max<f32>(near(year, 875u64), near(year + 1000u64, 875u64)) > 0.45
+    for one in f.falls {
+        let age = (clock - one.since).to_f32()
+        if age < 0.0 || age >= GONE_SECS || seen[one.tile] != 4u8 { continue }
+        let (tx, ty) = (one.tile % size, one.tile / size)
+        let n = tree_number(l, tx, ty)
+        let (x, y) = fr.place(tx.to_f32(), ty.to_f32())
+        let (jx, jy) = off_middle(n)
+        let tint = dim(seen[one.tile].to_u64())
+        let sprite = life.Sprite { cut: fall_cut(n), x: x + jx, y: y + jy, tint: leaves(n, year, tint.r), size: fall_size(n) }
+        // A billboard tips in the picture: right or left as the way it falls falls across the picture.
+        let across = one.dx - one.dy
+        let right = across > 0.0 || across == 0.0 && realm.rules.mix(one.tile, 91u64, 7u64) % 2u64 == 0u64
+        let sgn: f32 = if right { 1.0 } else { 0.0 - 1.0 }
+        if age < FALL_WALK_SECS {
+            let walk = whole_walk(mut world, sprite, FALL_WALK_SECS, age)
+            world.walks.push(life.Walk { topple: sgn * 0.25, ..walk })
+        }
+        // Lying flat for the rest of its time, appearing as the falling walk ends.
+        let flat = life.Sprite { turn: sgn * 0.25, ..sprite }
+        let walk = whole_walk(mut world, flat, GONE_SECS, age)
+        world.walks.push(life.Walk { wait: FALL_WALK_SECS / GONE_SECS, ..walk })
+        // Where the crown lands: as far across from the foot as the tree stood tall.
+        let tall = sprite.cut.foot_y.to_f32() * SHEET_PX * sprite.size
+        let (cx, cyy) = (sprite.x + sgn * tall, sprite.y + tall * 0.05)
+        if age < FALL_SECS + 0.35 {
+            puff(mut world, cx, cyy, sgn * 5.0, 2.0, FALL_SECS, age, 1.15, ui.Color { a: 0.8, ..EARTH })
+            puff(mut world, cx - sgn * tall * 0.35, cyy + 2.0, sgn * 3.0, 1.0, FALL_SECS, age, 0.8, ui.Color { a: 0.7, ..EARTH })
+        }
+        if !winter && age >= FALL_SECS && age < FALL_SECS + 0.9 {
+            for k in 0..4u64 {
+                let m = realm.rules.mix(one.tile, k + 1u64, 53u64)
+                let ox = ((m % 61u64).to_f32() - 30.0) * 0.7
+                let oy = ((m >> 8u64) % 41u64).to_f32() * 0.4
+                let leaf = life.Sprite { cut: leaf_cut(), x: cx + ox, y: cyy + oy, lift: 5.0 + (m % 7u64).to_f32(), tint: leaves(n + k, year, tint.r), size: 0.5 }
+                let walk = whole_walk(mut world, leaf, 1.0, age - FALL_SECS)
+                world.walks.push(life.Walk { drop: 11.0, spin: ((m >> 16u64) % 21u64).to_f32() / 100.0 - 0.1, ..walk })
+            }
+        }
+    }
+    for one in f.breaks {
+        let age = (clock - one.since).to_f32()
+        if age < 0.0 || age >= ROCK_SINKS || seen[one.tile] != 4u8 { continue }
+        let (tx, ty) = (one.tile % size, one.tile / size)
+        let n = tree_number(l, tx, ty)
+        let (x, y) = fr.place(tx.to_f32(), ty.to_f32())
+        let rich = if one.gold { l.rich(.Gold, one.tile) } else { l.rich(.Stone, one.tile) }
+        let size0 = (if rich { 1.3 } else { 1.0 }) * 0.55
+        let tint = dim(seen[one.tile].to_u64())
+        let rock = life.Sprite { cut: rock_cut(one.gold, n), x, y, tint, size: size0 }
+        let walk = whole_walk(mut world, rock, ROCK_SINKS, age)
+        world.walks.push(life.Walk { to_lift: 0.0 - SINKS_BY, swell: BREAKS_TO, ..walk })
+        for k in 0..3u64 {
+            let m = realm.rules.mix(one.tile, k + 3u64, 67u64)
+            let ox = ((m % 81u64).to_f32() - 40.0) * 0.35
+            let oy = ((m >> 8u64) % 61u64).to_f32() * 0.3 - 6.0
+            let stone = life.Sprite { cut: chip_cut(n + k), x: x + ox, y: y + oy, tint, size: 0.42 }
+            let walk = whole_walk(mut world, stone, ROCK_SINKS, age)
+            world.walks.push(life.Walk { wait: 0.08, drop: 4.0 + (k % 2u64).to_f32() * 2.0, ..walk })
+        }
+        if age < 0.3 { puff(mut world, x, y, 3.0, 1.0, 0.0, age, 0.85, ui.Color { a: 0.75, ..EARTH }) }
+    }
+    for one in f.chips {
+        let age = (clock - one.since).to_f32()
+        if age < 0.0 || age >= 0.9 || seen[one.tile] != 4u8 { continue }
+        let (tx, ty) = (one.tile % size, one.tile / size)
+        let n = tree_number(l, tx, ty)
+        let (x, y) = fr.place(tx.to_f32(), ty.to_f32())
+        let tint = dim(seen[one.tile].to_u64())
+        for k in 0..3u64 {
+            let m = realm.rules.mix(one.tile + k * 131u64, one.since.to_u64(), 71u64)
+            let ox = ((m % 71u64).to_f32() - 35.0) * 0.4
+            let stone = life.Sprite { cut: chip_cut(n + k), x: x + ox, y: y + 2.0, lift: 8.0 + (m % 9u64).to_f32(), tint, size: 0.34 }
+            let walk = whole_walk(mut world, stone, 0.9, age)
+            world.walks.push(life.Walk { drop: 9.0, spin: ((m >> 12u64) % 21u64).to_f32() / 100.0 - 0.1, ..walk })
+        }
+        if age < 0.3 { puff(mut world, x, y, 2.0, 1.0, 0.0, age, 0.6, ui.Color { a: 0.7, ..EARTH }) }
+    }
+    for _ in walks..world.walks.len() { walkers.push(.Other) }
+}
+
+/// How far on a fall is, for the stamp: coming down, just landed, lying, gone. Walks go by themselves in between.
+priv fn stretch_of(age: f32, ends: [f32; 3]) -> u64 { if age < ends[0] { 0u64 } else if age < ends[1] { 1u64 } else if age < ends[2] { 2u64 } else { 3u64 } }
+
+/// Mixes in what is falling or breaking, so the walks are made anew when something begins or is over, and not between.
+fn Fellings.stamp(f: Fellings, n0: u64, clock: f64) -> u64 {
+    let n = n0
+    for one in f.falls {
+        n = realm.rules.mix(n, one.tile, stretch_of((clock - one.since).to_f32(), [FALL_SECS, FALL_SECS + 0.9, GONE_SECS]) * 4u64 + 1u64)
+    }
+    for one in f.breaks {
+        n = realm.rules.mix(n, one.tile, stretch_of((clock - one.since).to_f32(), [ROCK_SINKS, ROCK_SINKS, ROCK_SINKS]) * 4u64 + 2u64)
+    }
+    for one in f.chips {
+        n = realm.rules.mix(n, one.tile, stretch_of((clock - one.since).to_f32(), [0.9, 0.9, 0.9]) * 4u64 + 3u64)
+    }
+    n
+}
+
+/// `secs` went by in which nothing moved.
+fn Fellings.held(mut f: Fellings, secs: f64) {
+    for i in 0..f.falls.len() { f.falls[i].since += secs }
+    for i in 0..f.breaks.len() { f.breaks[i].since += secs }
+    for i in 0..f.chips.len() { f.chips[i].since += secs }
+}

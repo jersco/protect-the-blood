@@ -2,7 +2,7 @@
 
 What is gathered, what it costs, what is eaten and paid, and how it holds together. Prices of buildings, arms and the hall are in [town.md](town.md), those of soldiers in [soldiers.md](soldiers.md).
 
-In the code: `rules/world/pace.blood` (what one hand brings in), `rules/land/growth.blood` (what runs out and grows back), `rules/town/table.blood` (food), `rules/town/market.blood` and `rules/town/pay.blood` (gold), `rules/town/folk.blood` (who comes and who leaves), `rules/minds/bots.blood` (how a king of the computer's keeps house).
+In the code: `rules/world/pace.blood` (what one hand brings in), `rules/land/growth.blood` (what runs out and grows back), `rules/land/digs.blood` (one dig to a camp or quarry, and hands shared over them), `rules/town/stores.blood` (how much the stores hold), `rules/town/table.blood` (food), `rules/town/market.blood` and `rules/town/pay.blood` (gold), `rules/town/folk.blood` (who comes and who leaves), `rules/minds/bots.blood` (how a king of the computer's keeps house).
 
 ## How it goes round
 
@@ -49,12 +49,12 @@ One for one the dear ones win, and they save beds, blood and time in the field. 
 
 | For the same work | Beats | Is about even with | Loses to |
 |---|---|---|---|
-| Spearman | Archer, Rider, Knight | Pikeman | Crossbowman, Swordsman |
-| Archer | - | Crossbowman | Spearman, Pikeman, Rider, Swordsman, Knight |
+| Spearman | Rider, Knight | Archer, Pikeman, Crossbowman | Swordsman |
+| Archer | - | Spearman, Swordsman | Pikeman, Crossbowman, Rider, Knight |
 | Pikeman | Archer, Rider, Knight | Spearman, Crossbowman | Swordsman |
-| Crossbowman | Spearman, Swordsman | Archer, Pikeman | Rider, Knight |
+| Crossbowman | Archer | Spearman, Pikeman, Swordsman | Rider, Knight |
 | Rider | Archer, Crossbowman | Knight | Spearman, Pikeman, Swordsman |
-| Swordsman | Spearman, Archer, Pikeman, Rider | - | Crossbowman, Knight |
+| Swordsman | Spearman, Pikeman, Rider | Archer, Crossbowman | Knight |
 | Knight | Archer, Crossbowman, Swordsman | Rider | Spearman, Pikeman |
 
 <!-- end -->
@@ -76,9 +76,13 @@ This is measured, not written: two bands that cost the same fight it out in the 
 
 <!-- end -->
 
-Rock and ore hold twice as much far from every hall. When nothing is left within reach they go on slowly with deadwood, roots and rubble, and each town has a deep vein at home that never ends. So nobody is ever stuck, only slow.
+Rock and ore hold twice as much far from every hall. A worked-out vein always brings a new one farther out, one tile for certain and sometimes a rich three side by side. When nothing is left within reach they go on slowly with deadwood, roots and rubble, at fifteen in a hundred of full pace, and each town has a deep vein at home that never ends, at twenty in a hundred. So nobody is ever stuck, only slow, and going farther pays better than staying home.
 
-Work slows down with the way: at full pace close by, a little less with every tile, never under two fifths. A camp by the wood and a granary by the fields are worth their price.
+Work slows down with the way: at full pace close by, a little less with every tile, never under two fifths. A camp by the wood and a granary by the fields are worth their price. Every camp and every quarry works its own nearest tile, its own wood or vein, so a second camp in a second wood is a second gang in its own wood, and the near ground is used up where the camps stand while the far ground still stands.
+
+## Room in the stores
+
+The hall holds 3,000 of each good, 5,000 at its second level, 8,000 at its third and 12,000 at its fourth. Every storehouse holds 2,500 more of each good, and every granary 2,500 more of food. Gold has no limit. When a good is full its gatherers stop where they are, their digs keeping what is left in them, and they start again by themselves once there is room for a twentieth more. What comes by trade, plunder or a refund may go over the limit; nothing is ever taken away for being over it. So a storehouse is worth building before the stores are full, and what is over can always go to market.
 
 ## Food
 
@@ -152,6 +156,7 @@ He plays by the same rules and prices, and sees no more than a player does. Ever
 | Do my people eat? | A quarter of them work for food, half in winter |
 | Have I iron for the men I mean to arm? | Four hands at the smelters; a seventh of his people while wood and stone lie about |
 | Is there more than the plan and a reserve? | It goes to market |
+| Is a store full? | It builds a storehouse, or a granary for food, and sells what is over |
 | Is there more gold than any plan needs? | It buys iron, then a whole band of soldiers at once |
 | Has a company nothing left to do abroad? | It is called home. Walled in, it breaks out |
 

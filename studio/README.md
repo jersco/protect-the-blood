@@ -1,0 +1,69 @@
+# The desk, by words
+
+The desk is the studio without a window: it judges trials, measures models and throws, and lends the window its numbers.
+One table of words drives the command line, its help and the MCP server, so a word is the same by every door.
+
+## The words
+
+    blood run --release realm.studio.desk.main -- help                 every word, and what it takes
+    blood run --release realm.studio.desk.main -- help judge           one word
+    blood run --release realm.studio.desk.main -- judge                all trials, on several threads
+    blood run --release realm.studio.desk.main -- judge field         one trial
+    blood run --release realm.studio.desk.main -- judge field faults  each fault by itself
+    blood run --release realm.studio.desk.main -- judge keep before.txt
+    blood run --release realm.studio.desk.main -- judge since before.txt
+    blood run --release realm.studio.desk.main -- path field 3 1.2 1.9
+    blood run --release realm.studio.desk.main -- at field 12.5
+    blood run --release realm.studio.desk.main -- states
+    blood run --release realm.studio.desk.main -- pairs knight
+    blood run --release realm.studio.desk.main -- moves knight
+    blood run --release realm.studio.desk.main -- facts hall
+    blood run --release realm.studio.desk.main -- flights arrow
+
+`help` alone lists them all; a word that is not there says so and lists them.
+
+`judge ... keep FILE` plays the trials and keeps the judgement in FILE: per trial and kind of fault, how often and for how
+long. `judge ... since FILE` plays them again and prints only what is worse or better, as `field, stands in another: 3 -> 5`.
+That is how a change to fighting is checked: keep before, change, since after.
+
+Each run uses at most `BLOOD_THREADS` threads (4 while working here). `BLOOD` says where Blood is where it is not on the PATH.
+
+## The window: sheet and look
+
+Only one window exists, so `sheet` and `look` hold it one at a time, by `build/studio/window.lock` (the holder's pid and the
+time). A lock of one who is dead, or a minute old, is taken over; waiting thirty seconds brings word of who has it.
+
+    blood run --release realm.studio.desk.main -- sheet FILE.png hour:dawn "hour:night;turn:90"
+    blood run --release realm.studio.desk.main -- look --do practice:field:swordsman:10:pikeman:10 > FILE.png
+    blood run --release realm.studio.desk.main -- look --model Swordsman:cut:90:400:3:2 --out FILE.png
+
+`look --do` takes steps as `/?do=STEPS`, `look --model` a model as `/?model=NAME:ACT:SIDE:MS:WHICH:LIGHT`. Without `--out` the
+picture comes back as the answer's image (over MCP) or on standard output (on the command line). With no window open, `look`
+says so and how to open one: `vein dev realm.studio mac`.
+
+## MCP
+
+`.mcp.json` in the game's folder names the server, so any client started there has it:
+
+    { "mcpServers": { "studio": { "command": "scripts/studio.sh", "args": [] } } }
+
+`scripts/studio.sh` finds Blood through `BLOOD`, `../vein/.toolchain/*/blood` or the PATH, builds the desk once, and runs it
+with `mcp`. Starting the desk with `mcp` does the same without the script.
+
+The server speaks the Model Context Protocol on standard input and output, one JSON message a line, no port. For each call it
+builds the newest source — `blood build realm.studio.desk.main -o build/studio/desk-<its pid> --release`, quick where nothing
+changed — and runs that program with the word, so an agent never judges old code and many servers never write one file. A build
+that fails is answered with the compiler's first errors. Each server removes its own built files when its line closes.
+
+An example, by hand:
+
+    $ build/studio/desk-mcp mcp
+    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+    {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18",...}}
+    {"jsonrpc":"2.0","id":2,"method":"tools/list"}
+    {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"judge",...},{"name":"facts",...},...]}}
+    {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"judge","arguments":{"trials":["field"],"faults":true}}}
+    {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"field: 29 watched for 40.0 s, ..."}],...}}
+
+`tools/call` takes each word's arguments by name, as `tools/list` tells them. A picture (`look`, without `out`) comes back as
+image content. Several agents can run servers at once; the trials, facts and flights need no window and no lock.

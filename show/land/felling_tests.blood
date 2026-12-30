@@ -1,0 +1,125 @@
+/// A felled tree falls once, trunk only going down to flat; a rock worked out chips and breaks up; and nothing
+/// falls belatedly after an absence or in the mist.
+namespace realm.show.felling_tests
+
+/// The first tile of `what` on the land, if there is one.
+priv fn tile_of(l: realm.rules.Land, what: realm.rules.Wild) -> Option<u64> {
+    for ty in 0..l.size {
+        for tx in 0..l.size {
+            if l.item_at(tx, ty) is .Some(i) && l.items[i].what == what { return .Some(ty * l.size + tx) }
+        }
+    }
+    .None
+}
+
+/// A world at `now` with `seen` as given on every tile (4 watched, 2 known only).
+priv fn world_at(l: realm.rules.Land, now: u64, how: u8) -> (realm.rules.World, Vec<u8>) {
+    let w = realm.rules.new_world(l)
+    w.now = now
+    let seen: Vec<u8> = []
+    seen.resize_u8(l.size * l.size, how)
+    (w, seen)
+}
+
+test "a felled tree falls once, only down to flat, then is gone" {
+    // The counting itself: standing, slow at first, flat at FALL_SECS, one small bounce, flat again.
+    assert realm.show.tree_turn(0.0) == 0.0
+    assert realm.show.tree_turn(0.4) < 0.15
+    assert std.f32.abs(realm.show.tree_turn(realm.show.FALL_SECS) - 1.0) < 0.001
+    let was = 0.0f32
+    for i in 0..=16u64 {
+        let turn = realm.show.tree_turn(i.to_f32() * 0.1)
+        assert turn >= was - 0.000001
+        was = turn
+    }
+    let least = 1.0f32
+    for i in 0..=6u64 {
+        let turn = realm.show.tree_turn(realm.show.FALL_SECS + i.to_f32() * 0.1)
+        if turn < least { least = turn }
+    }
+    assert least >= 0.93 && least < 1.0
+    assert realm.show.tree_turn(3.5) == 1.0
+    // The walk the game draws turns by the same counting.
+    let sprite = life.Sprite { cut: realm.show.fall_cut(3u64), x: 10.0, y: 10.0 }
+    let ages: [f32; 8] = [0.0, 0.4, 0.8, 1.2, 1.6, 1.85, 2.5, 3.5]
+    for age in ages {
+        let world = life.World { wide: 100.0, high: 100.0 }
+        let walk = realm.show.whole_walk(mut world, sprite, realm.show.FALL_WALK_SECS, age)
+        let walk = life.Walk { topple: 0.25, ..walk }
+        let shown = life.walker(walk, world, 0.0, age.to_f64())
+        assert std.f32.abs(shown.turn - 0.25 * realm.show.tree_turn(age)) < 0.003
+    }
+    // A tree felled while watched begins exactly one fall, however often it is looked at.
+    let l = realm.rules.new_land(realm.rules.SEED)
+    let .Some(tile) = tile_of(l, .Tree) else { return }
+    let (w, seen) = world_at(l, 100000u64, 4u8)
+    w.patches.push(realm.rules.Patch { tile, what: .Tree, stage: .Spent, left: 0u64, since: 99998u64 })
+    let f = realm.show.Fellings {}
+    f.sees(w, l, seen.clone(), 100.0, 1u64)
+    assert f.falling() == 1u64
+    assert f.fall_at(tile) is .Some(_)
+    f.sees(w, l, seen.clone(), 100.5, 1u64)
+    f.sees(w, l, seen.clone(), 105.0, 1u64)
+    assert f.falling() == 1u64
+    // After its time, and the world's, for it to be forgotten: gone, and not fallen again.
+    w.now = 100100u64
+    f.sees(w, l, seen.clone(), 100.0 + realm.show.GONE_SECS.to_f64() + 1.0, 1u64)
+    assert f.falling() == 0u64
+    f.sees(w, l, seen.clone(), 120.0, 1u64)
+    assert f.falling() == 0u64
+}
+
+test "nothing falls after an absence, nor in the mist" {
+    let l = realm.rules.new_land(realm.rules.SEED)
+    let .Some(tile) = tile_of(l, .Tree) else { return }
+    // Felled long ago in the world's time: only the stump is seen.
+    let (w, seen) = world_at(l, 100000u64, 4u8)
+    w.patches.push(realm.rules.Patch { tile, what: .Tree, stage: .Spent, left: 0u64, since: 1000u64 })
+    let f = realm.show.Fellings {}
+    f.sees(w, l, seen.clone(), 100.0, 1u64)
+    assert f.falling() == 0u64
+    // Felled just now but only known, not watched: nothing is animated in the mist.
+    let (w2, misty) = world_at(l, 100000u64, 2u8)
+    w2.patches.push(realm.rules.Patch { tile, what: .Tree, stage: .Spent, left: 0u64, since: 99999u64 })
+    let f2 = realm.show.Fellings {}
+    f2.sees(w2, l, misty.clone(), 100.0, 1u64)
+    assert f2.falling() == 0u64
+    // Felled while nobody looked, and looked at only once the moment is past.
+    let (w3, seen3) = world_at(l, 100030u64, 4u8)
+    w3.patches.push(realm.rules.Patch { tile, what: .Tree, stage: .Spent, left: 0u64, since: 100000u64 })
+    let f3 = realm.show.Fellings {}
+    f3.sees(w3, l, seen3.clone(), 130.0, 1u64)
+    assert f3.falling() == 0u64
+}
+
+test "a rock worked out chips at each step and breaks up once" {
+    let l = realm.rules.new_land(realm.rules.SEED)
+    let .Some(tile) = tile_of(l, .Stone) else { return }
+    let (w, seen) = world_at(l, 100000u64, 4u8)
+    let full = l.holds(.Stone, tile) * realm.rules.PART
+    if full == 0u64 { return }
+    w.patches.push(realm.rules.Patch { tile, what: .Stone, stage: .Stands, left: full, since: 99990u64 })
+    let at = w.patches.len() - 1u64
+    if w.towns[0u64].digs.len() == 0u64 { w.towns[0u64].digs.push(realm.rules.Dig {}) }
+    w.towns[0u64].digs[0u64] = realm.rules.Dig { tile, left: full / 2u64, pace: 100u64 }
+    let f = realm.show.Fellings {}
+    f.sees(w, l, seen.clone(), 100.0, 1u64)
+    assert f.chipping() == 0u64
+    // Half worked away, then nearly: a step down each time, dust from it.
+    w.towns[0u64].digs[0u64] = realm.rules.Dig { tile, left: full / 4u64, pace: 100u64 }
+    f.sees(w, l, seen.clone(), 101.0, 1u64)
+    assert f.chipping() >= 1u64
+    w.towns[0u64].digs[0u64] = realm.rules.Dig { tile, left: full / 10u64, pace: 100u64 }
+    f.sees(w, l, seen.clone(), 102.0, 1u64)
+    assert f.chipping() >= 1u64
+    // Worked out: one breaking up, into the pit or small stones, and no second.
+    w.towns[0u64].digs[0u64] = realm.rules.Dig {}
+    w.patches[at] = realm.rules.Patch { tile, what: .Stone, stage: .Spent, left: 0u64, since: 100000u64 }
+    f.sees(w, l, seen.clone(), 103.0, 1u64)
+    assert f.breaking() == 1u64
+    f.sees(w, l, seen.clone(), 103.5, 1u64)
+    assert f.breaking() == 1u64
+    w.now = 100100u64
+    f.sees(w, l, seen.clone(), 106.0, 1u64)
+    assert f.breaking() == 0u64
+}

@@ -2,7 +2,7 @@
 
 Everything in a fight is a small machine of its own: it is in one state, and only something that happens to it brings it into another. **Each fighter has one**, soldier, raider and beast alike; so has each company, each wall, tower and house, and so have the doors of each gate. A company only hands out orders and places.
 
-In the code: `show/war/mind.blood` (fighters), `show/war/duties.blood` (companies), `show/war/things.blood` (what is built), `show/war/gates.blood` (doors). A machine is a table of three columns, `life.Shift`, and runs as a `life.Now`; to change what somebody does, change a line of it. The pictures here are drawn from the same tables.
+In the code: `show/war/mind.blood` (fighters), `show/war/duties.blood` (companies), `show/war/things.blood` (what is built), `show/war/gates.blood` (doors), `show/war/siege.blood` (ladders and towers), `show/land/roaming.blood` (beasts), `rules/wilds/moods.blood` (hordes), `show/people/day.blood` (townsfolk). A machine is a table of three columns, `life.Shift`, and runs as a `life.Now`; to change what somebody does, change a line of it. The pictures here are drawn from the same tables.
 
 ## A fighter
 
@@ -247,3 +247,137 @@ stateDiagram-v2
 <!-- end -->
 
 From one swing to the next at least five seconds go by, so that no gate swings to and fro. With a foe near they open only for whoever of their own stands right before them. When the gate falls they fall with it.
+
+## A ladder, a siege tower
+
+<!-- table stage-picture -->
+
+```mermaid
+stateDiagram-v2
+    s0: On its way
+    s1: Goes up
+    s2: Stands
+    s3: Goes over
+    s4: Lies on the ground
+    [*] --> s0
+    s0 --> s1: It is at its place before the wall
+    s1 --> s2: It leans on the wall, or its bridge is down
+    s2 --> s3: Those on the wall have pushed it over; It is lost, or the siege is over
+    s0 --> s3: It is lost, or the siege is over
+    s1 --> s3: It is lost, or the siege is over
+    s3 --> s4: It is on the ground
+    s4 --> s1: Somebody who means to go up it takes it
+```
+
+<!-- end -->
+
+<!-- table stage-shifts -->
+
+| It is | What happens | Then it is |
+|---|---|---|
+| On its way | It is at its place before the wall | Goes up |
+| Goes up | It leans on the wall, or its bridge is down | Stands |
+| Stands | Those on the wall have pushed it over | Goes over |
+| On its way | It is lost, or the siege is over | Goes over |
+| Goes up | It is lost, or the siege is over | Goes over |
+| Stands | It is lost, or the siege is over | Goes over |
+| Goes over | It is on the ground | Lies on the ground |
+| Lies on the ground | Somebody who means to go up it takes it | Goes up |
+
+<!-- end -->
+
+A tower is never pushed over and never taken up again.
+
+## A horde
+
+<!-- table mood-picture -->
+
+```mermaid
+stateDiagram-v2
+    s0: Comes for the town
+    s1: Goes home
+    s2: Is after soldiers
+    [*] --> s0
+    s0 --> s1: They have what they came for; Two of three are down, or it took too long; The light comes; Nobody can get at those they were after; The town is under truce
+    s2 --> s1: They have what they came for; Two of three are down, or it took too long; The light comes; Nobody can get at those they were after; The town is under truce
+    s2 --> s0: It is under truce, and another town is not
+```
+
+<!-- end -->
+
+<!-- table mood-shifts -->
+
+| It is | What happens | Then it is |
+|---|---|---|
+| Comes for the town | They have what they came for | Goes home |
+| Comes for the town | Two of three are down, or it took too long | Goes home |
+| Comes for the town | The light comes | Goes home |
+| Comes for the town | Nobody can get at those they were after | Goes home |
+| Comes for the town | The town is under truce | Goes home |
+| Is after soldiers | They have what they came for | Goes home |
+| Is after soldiers | Two of three are down, or it took too long | Goes home |
+| Is after soldiers | The light comes | Goes home |
+| Is after soldiers | Nobody can get at those they were after | Goes home |
+| Is after soldiers | The town is under truce | Goes home |
+| Is after soldiers | It is under truce, and another town is not | Comes for the town |
+
+<!-- end -->
+
+What it goes for on its way is told in raiders.md. Those who go home do not turn round again, and who is met in its lair fights to the last.
+
+## A beast of a herd
+
+<!-- table urge-picture -->
+
+```mermaid
+stateDiagram-v2
+    s0: Grazes
+    s1: Looks up
+    s2: Walks
+    s3: Runs
+    [*] --> s0
+    s0 --> s1: It has grazed a while
+    s1 --> s0: It has looked about
+    s0 --> s2: It has strayed from the herd, or feels like it
+    s1 --> s2: It has strayed from the herd, or feels like it
+    s2 --> s0: It is there, or does not come on
+    s3 --> s2: Nobody is near for 2.5 s
+    s0 --> s3: Somebody comes too near
+    s1 --> s3: Somebody comes too near
+    s2 --> s3: Somebody comes too near
+```
+
+<!-- end -->
+
+<!-- table urge-shifts -->
+
+| It is | What happens | Then it is |
+|---|---|---|
+| Grazes | It has grazed a while | Looks up |
+| Looks up | It has looked about | Grazes |
+| Grazes | It has strayed from the herd, or feels like it | Walks |
+| Looks up | It has strayed from the herd, or feels like it | Walks |
+| Walks | It is there, or does not come on | Grazes |
+| Runs | Nobody is near for 2.5 s | Walks |
+| Grazes | Somebody comes too near | Runs |
+| Looks up | Somebody comes too near | Runs |
+| Walks | Somebody comes too near | Runs |
+
+<!-- end -->
+
+## The people of a town
+
+They are no machine: what they are at follows from how the world stands just now, and the first line that is so counts.
+
+<!-- table day -->
+
+| What is so | They |
+|---|---|
+| A horde is among the houses, and there is room for one more against it | Take up arms |
+| Somebody who came for the town is within 7 tiles of them or their way, and no wall is between | Run into the hall or a tower, or crouch |
+| They belong to a gang | Go to their work and back |
+| By day, with nothing to do and no seat: every third | Go about the town |
+| There is a seat for them by the fire | Sit by the fire |
+| Nothing of that | Stand by the fire |
+
+<!-- end -->

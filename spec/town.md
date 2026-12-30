@@ -10,9 +10,9 @@ Checked under the finger and again when it is ordered, by the same rule: `rules/
 
 | Which | Where |
 |---|---|
-| House, Barracks, Stable, Watchtower, Market, Armoury, Sorcerers' tower | within 34 tiles of their own hall, and walls and gates too |
+| House, Barracks, Stable, Watchtower, Market, Armoury, Sorcerers' tower | within 48 tiles of their own hall, and walls and gates too |
 | Farm, Lumber camp, Quarry, Smelter, Smithy, Orchard, Pig yard, Bakery | anywhere |
-| Storehouse, Granary | the first within 34 tiles of the hall; each further one wall to wall with another, or within 8 tiles of a place of work whose goods it takes |
+| Storehouse, Granary | the first within 48 tiles of the hall; each further one wall to wall with another, or within 8 tiles of a place of work whose goods it takes |
 
 <!-- end -->
 

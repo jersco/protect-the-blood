@@ -50,11 +50,11 @@ One for one the dear ones win, and they save beds, blood and time in the field. 
 | For the same work | Beats | Is about even with | Loses to |
 |---|---|---|---|
 | Spearman | Rider, Knight | Archer, Pikeman, Crossbowman | Swordsman |
-| Archer | - | Spearman, Swordsman | Pikeman, Crossbowman, Rider, Knight |
-| Pikeman | Archer, Rider, Knight | Spearman, Crossbowman | Swordsman |
+| Archer | - | Spearman | Pikeman, Crossbowman, Rider, Swordsman, Knight |
+| Pikeman | Archer, Rider, Knight | Spearman, Crossbowman, Swordsman | - |
 | Crossbowman | Archer | Spearman, Pikeman, Swordsman | Rider, Knight |
 | Rider | Archer, Crossbowman | Knight | Spearman, Pikeman, Swordsman |
-| Swordsman | Spearman, Pikeman, Rider | Archer, Crossbowman | Knight |
+| Swordsman | Spearman, Archer, Rider | Pikeman, Crossbowman | Knight |
 | Knight | Archer, Crossbowman, Swordsman | Rider | Spearman, Pikeman |
 
 <!-- end -->

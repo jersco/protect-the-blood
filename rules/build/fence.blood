@@ -123,9 +123,6 @@ pub fn Town.finish(t: Town, kind: Kind, tx: u64, ty: u64) -> u64 {
 /// The wall the town has: the ring that is bought whole, or the one that is drawn and closed.
 pub fn Town.guarded(t: Town) -> u64 { std.num.max<u64>(t.wall, t.closed) }
 
-/// Whether a wall can be drawn on a tile, as far as its distance goes.
-pub fn Town.in_reach(t: Town, tx: u64, ty: u64) -> bool { t.steps(tx, ty) <= t.reach() }
-
 /// How many corner points a line may carry.
 pub const MAX_BEND: u64 = 6u64
 
@@ -198,13 +195,10 @@ pub fn Fence.tiles(f: Fence) -> Vec<(u64, u64)> {
     out
 }
 
-/// The side of the square of tiles a town's drawn walls are followed in.
-priv fn Town.fence_side(t: Town) -> u64 { t.reach() * 2u64 + 1u64 }
-
-/// What is reached on foot from the hall without crossing a shut tile; and whether that goes on outside.
-priv fn Town.reached(t: Town, land: Land, shut: Vec<bool>) -> (Vec<bool>, bool) {
-    let side = t.fence_side()
-    let reach = t.reach()
+/// What is reached on foot from the hall without crossing a shut tile, in the square of tiles that goes `reach` out from it;
+/// and whether that goes on outside.
+priv fn Town.reached(t: Town, land: Land, reach: u64, shut: Vec<bool>) -> (Vec<bool>, bool) {
+    let side = reach * 2u64 + 1u64
     let been: Vec<bool> = Vec.filled<bool>(side * side, false)
     let line: Vec<u64> = []
     // Round the hall, whichever of its sides is open.
@@ -221,8 +215,11 @@ priv fn Town.reached(t: Town, land: Land, shut: Vec<bool>) -> (Vec<bool>, bool) 
         if cx == 0u64 || cy == 0u64 || cx == side - 1u64 || cy == side - 1u64 { out = true; continue }
         for n in [at - 1u64, at + 1u64, at - side, at + side] {
             if been[n] || shut[n] { continue }
+            // The edge of the map is as good as a wall.
+            if t.tx + n % side < reach || t.ty + n / side < reach { continue }
             let (ax, ay) = (t.tx + cx - reach, t.ty + cy - reach)
             let (bx, by) = (t.tx + n % side - reach, t.ty + n / side - reach)
+            if bx >= land.size || by >= land.size { continue }
             let within = hall.meets(Lot { x0: bx, y0: by, x1: bx, y1: by }, 0u64)
             if !within && !hall.meets(Lot { x0: ax, y0: ay, x1: ax, y1: ay }, 0u64) && land.step(ax, ay, bx, by) is .None { continue }
             if !within && !land.walkable(bx, by) { continue }
@@ -233,8 +230,7 @@ priv fn Town.reached(t: Town, land: Land, shut: Vec<bool>) -> (Vec<bool>, bool) 
     (been, out)
 }
 
-priv fn Town.cell(t: Town, tx: u64, ty: u64) -> Option<u64> {
-    let reach = t.reach()
+priv fn Town.cell(t: Town, reach: u64, tx: u64, ty: u64) -> Option<u64> {
     if t.steps(tx, ty) <= reach { .Some((ty + reach - t.ty) * (reach * 2u64 + 1u64) + tx + reach - t.tx) } else { .None }
 }
 
@@ -242,18 +238,19 @@ priv fn Town.cell(t: Town, tx: u64, ty: u64) -> Option<u64> {
 fn World.closure(w: World, land: Land, town: u64) -> u64 { w.towns[town].closure(land) }
 
 fn Town.closure(t: Town, land: Land) -> u64 {
-    let side = t.fence_side()
+    let reach = t.walls_out()
+    let side = reach * 2u64 + 1u64
     let shut: Vec<bool> = Vec.filled<bool>(side * side, false)
     let any = false
-    for p in t.pieces { if p.stands() && t.cell(p.tx, p.ty) is .Some(c) { shut[c] = true; any = true } }
-    for b in t.buildings { if b.kind == .Tower && t.cell(b.tx, b.ty) is .Some(c) { shut[c] = true } }
+    for p in t.pieces { if p.stands() && t.cell(reach, p.tx, p.ty) is .Some(c) { shut[c] = true; any = true } }
+    for b in t.buildings { if b.kind == .Tower && t.cell(reach, b.tx, b.ty) is .Some(c) { shut[c] = true } }
     if !any { return 0u64 }
-    let (been, out) = t.reached(land, shut)
+    let (been, out) = t.reached(land, reach, shut)
     if out { return 0u64 }
     let least = 2u64
     for p in t.pieces {
         if !p.stands() || p.up && p.stone { continue }
-        let .Some(c) = t.cell(p.tx, p.ty) else { continue }
+        let .Some(c) = t.cell(reach, p.tx, p.ty) else { continue }
         // Only those one meets from within: what stands about inside or out beyond is no part of it.
         let met = false
         for n in [c.saturating_sub(1u64), c + 1u64, c.saturating_sub(side), c + side] { if n < been.len() && been[n] { met = true } }
@@ -267,16 +264,18 @@ fn Town.closure(t: Town, land: Land) -> u64 {
 fn World.left_open(w: World, land: Land, town: u64, tiles: Vec<(u64, u64)>, laid: Vec<Laid>) -> bool { w.towns[town].left_open(land, tiles, laid) }
 
 fn Town.left_open(t: Town, land: Land, tiles: Vec<(u64, u64)>, laid: Vec<Laid>) -> bool {
-    let side = t.fence_side()
+    let reach = t.walls_out()
+    for (x, y) in tiles { reach = std.num.max<u64>(reach, t.steps(x, y)) }
+    let side = reach * 2u64 + 1u64
     let shut: Vec<bool> = Vec.filled<bool>(side * side, false)
-    for p in t.pieces { if !p.gate && !p.leaves && t.cell(p.tx, p.ty) is .Some(c) { shut[c] = true } }
-    for b in t.buildings { if b.kind == .Tower && t.cell(b.tx, b.ty) is .Some(c) { shut[c] = true } }
+    for p in t.pieces { if !p.gate && !p.leaves && t.cell(reach, p.tx, p.ty) is .Some(c) { shut[c] = true } }
+    for b in t.buildings { if b.kind == .Tower && t.cell(reach, b.tx, b.ty) is .Some(c) { shut[c] = true } }
     for i in 0..tiles.len() {
-        let .Some(c) = t.cell(tiles[i].0, tiles[i].1) else { continue }
+        let .Some(c) = t.cell(reach, tiles[i].0, tiles[i].1) else { continue }
         if laid[i] == .Piece { shut[c] = true }
         if laid[i] == .Gate { shut[c] = false }
     }
-    t.reached(land, shut).1
+    t.reached(land, reach, shut).1
 }
 
 /// Whether a vein of gold or stone still stands unworked on a tile.
@@ -290,8 +289,8 @@ pub fn World.live_vein(w: World, land: Land, tx: u64, ty: u64) -> bool {
 
 /// What stops a wall on a tile: 0 when it may stand there or the place is as good as a wall already (water, rock, an
 /// own tower or piece), 1 when trees are in the way, 2 when nothing may stand there.
-priv fn World.wall_block(w: World, land: Land, t: Town, tx: u64, ty: u64) -> u64 {
-    if !t.in_reach(tx, ty) { return 2u64 }
+priv fn World.wall_block(w: World, land: Land, town: u64, t: Town, tx: u64, ty: u64) -> u64 {
+    if !w.may_fortify(town, tx, ty) { return 2u64 }
     if !land.walkable(tx, ty) || t.tower_at(tx, ty) { return 0u64 }
     if t.piece_at(tx, ty) is .Some(i) && t.pieces[i].moves == 0u64 && !t.pieces[i].down { return 0u64 }
     if t.piece_at(tx, ty) is .Some(i) && t.pieces[i].moves > 0u64 { return 0u64 }
@@ -302,19 +301,19 @@ priv fn World.wall_block(w: World, land: Land, t: Town, tx: u64, ty: u64) -> u64
 }
 
 /// Tiles of a way that cannot be built on.
-priv fn World.way_blocked(w: World, land: Land, t: Town, f: Fence) -> u64 {
+priv fn World.way_blocked(w: World, land: Land, town: u64, t: Town, f: Fence) -> u64 {
     let bad = 0u64
-    for (x, y) in f.tiles() { if w.wall_block(land, t, x, y) > 0u64 { bad += 1u64 } }
+    for (x, y) in f.tiles() { if w.wall_block(land, town, t, x, y) > 0u64 { bad += 1u64 } }
     bad
 }
 
 /// A way round what is in the way of both square ways: the cheapest way within six tiles of the square between the
 /// ends, where turning costs far more than a tile, as corner points; none when there is no way there.
-priv fn World.wall_detour(w: World, land: Land, t: Town, f: Fence) -> Option<Vec<(u64, u64)>> {
-    let lo_x = std.num.max<u64>(t.tx.saturating_sub(t.reach()), std.num.min<u64>(f.x0, f.x1).saturating_sub(6u64))
-    let hi_x = std.num.min<u64>(std.num.min<u64>(t.tx + t.reach(), land.size - 1u64), std.num.max<u64>(f.x0, f.x1) + 6u64)
-    let lo_y = std.num.max<u64>(t.ty.saturating_sub(t.reach()), std.num.min<u64>(f.y0, f.y1).saturating_sub(6u64))
-    let hi_y = std.num.min<u64>(std.num.min<u64>(t.ty + t.reach(), land.size - 1u64), std.num.max<u64>(f.y0, f.y1) + 6u64)
+priv fn World.wall_detour(w: World, land: Land, town: u64, t: Town, f: Fence) -> Option<Vec<(u64, u64)>> {
+    let lo_x = std.num.max<u64>(t.tx.saturating_sub(BOUNDS), std.num.min<u64>(f.x0, f.x1).saturating_sub(6u64))
+    let hi_x = std.num.min<u64>(std.num.min<u64>(t.tx + BOUNDS, land.size - 1u64), std.num.max<u64>(f.x0, f.x1) + 6u64)
+    let lo_y = std.num.max<u64>(t.ty.saturating_sub(BOUNDS), std.num.min<u64>(f.y0, f.y1).saturating_sub(6u64))
+    let hi_y = std.num.min<u64>(std.num.min<u64>(t.ty + BOUNDS, land.size - 1u64), std.num.max<u64>(f.y0, f.y1) + 6u64)
     // A line that begins or ends beyond the town's reach has no way round.
     for (x, y) in [(f.x0, f.y0), (f.x1, f.y1)] { if x < lo_x || x > hi_x || y < lo_y || y > hi_y { return .None } }
     let (bw, bh) = (hi_x - lo_x + 1u64, hi_y - lo_y + 1u64)
@@ -325,7 +324,7 @@ priv fn World.wall_detour(w: World, land: Land, t: Town, f: Fence) -> Option<Vec
     for yy in lo_y..=hi_y {
         for xx in lo_x..=hi_x {
             let at = (yy - lo_y) * bw + xx - lo_x
-            blocked[at] = w.wall_block(land, t, xx, yy) > 0u64
+            blocked[at] = w.wall_block(land, town, t, xx, yy) > 0u64
             good[at] = !land.walkable(xx, yy) || t.tower_at(xx, yy) || t.piece_at(xx, yy) is .Some(_)
         }
     }
@@ -453,17 +452,17 @@ pub fn World.wall_way(w: World, land: Land, town: u64, asked: Fence) -> Fence {
     let (major, minor) = if dx >= dy { (dx, dy) } else { (dy, dx) }
     if minor <= 1u64 || minor * 6u64 <= major {
         let (ex, ey) = if dx >= dy { (f.x1, f.y0) } else { (f.x0, f.y1) }
-        if t.in_reach(ex, ey) { return Fence { straight: true, x1: ex, y1: ey, ..f } }
+        if w.may_fortify(town, ex, ey) { return Fence { straight: true, x1: ex, y1: ey, ..f } }
     }
     let a = Fence { bend: 1u64, bx0: f.x1, by0: f.y0, ..f }
     let b = Fence { bend: 1u64, bx0: f.x0, by0: f.y1, ..f }
-    let (sa, sb) = (w.way_blocked(land, t, a), w.way_blocked(land, t, b))
+    let (sa, sb) = (w.way_blocked(land, town, t, a), w.way_blocked(land, town, t, b))
     if sa == 0u64 && sb > 0u64 { return a }
     if sb == 0u64 && sa > 0u64 { return b }
     if sa == 0u64 && sb == 0u64 {
         return if dx >= dy { a } else { b }
     }
-    match w.wall_detour(land, t, f) {
+    match w.wall_detour(land, town, t, f) {
         .Some(bends) => f.with_bends(bends),
         .None => {
             if sa < sb { a } else if sb < sa { b } else if dx >= dy { a } else { b }
@@ -512,7 +511,7 @@ pub fn World.line_of(w: World, land: Land, town: u64, asked: Fence) -> Drawn {
     // The ring that was bought is altered like any other wall.
     let t = w.towns[town].drawn(land)
     let price = Price { secs: 0u64 }
-    if !t.in_reach(f.x0, f.y0) || !t.in_reach(f.x1, f.y1) { return Drawn { tiles: [(f.x0, f.y0)], laid: [.No], price } }
+    if !w.may_fortify(town, f.x0, f.y0) || !w.may_fortify(town, f.x1, f.y1) { return Drawn { tiles: [(f.x0, f.y0)], laid: [.No], price } }
     let one: Vec<(u64, u64)> = [(f.x1, f.y1)]
     let tiles = if f.what == .Gate { one } else { f.tiles() }
     let laid: Vec<Laid> = []
@@ -535,7 +534,7 @@ pub fn World.line_of(w: World, land: Land, town: u64, asked: Fence) -> Drawn {
         }
         // Trees are not felled for a wall: they stop it, and are cleared by a clear order of the player's own.
         if w.wooded(land, x, y) { laid.push(.Trees); continue }
-        if w.live_vein(land, x, y) || w.held_tile(x, y) || many >= PIECES { laid.push(.No); continue }
+        if !w.may_fortify(town, x, y) || w.live_vein(land, x, y) || w.held_tile(x, y) || many >= PIECES { laid.push(.No); continue }
         many += 1u64
         laid.push(if f.what == .Gate { .Gate } else { .Piece })
     }
@@ -753,7 +752,7 @@ fn World.fence(mut w: World, land: Land, town: u64, f: Fence) {
         if w.towns[town].piece_at(tx, ty) is .Some(k) {
             one.old = w.towns[town].pieces[k].stands() && !w.towns[town].pieces[k].down
             w.towns[town].pieces[k] = one
-        } else { w.towns[town].pieces.push(one) }
+        } else { w.towns[town].spread_to(Lot { x0: tx, y0: ty, x1: tx, y1: ty }); w.towns[town].pieces.push(one) }
         // The gatehouse takes the place of the pieces on either side: theirs is given back, and they are
         // rebuilt as its sides in the gate's stuff, included in the gate's price.
         if gate && f.what == .Gate {

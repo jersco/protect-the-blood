@@ -2,6 +2,22 @@
 
 In the code: prices `rules/world/world.blood`, what people bring in `rules/world/pace.blood` and `rules/town/table.blood`, people `rules/town/folk.blood`, arms `rules/town/armoury.blood`, what buildings withstand `rules/army/harm.blood`.
 
+## Where a building stands
+
+Checked under the finger and again when it is ordered, by the same rule: `rules/build/territory.blood`.
+
+<!-- table stands -->
+
+| Which | Where |
+|---|---|
+| House, Barracks, Stable, Watchtower, Market, Armoury, Sorcerers' tower | within 34 tiles of their own hall, and walls and gates too |
+| Farm, Lumber camp, Quarry, Smelter, Smithy, Orchard, Pig yard, Bakery | anywhere |
+| Storehouse, Granary | the first within 34 tiles of the hall; each further one wall to wall with another, or within 8 tiles of a place of work whose goods it takes |
+
+<!-- end -->
+
+Nothing at all stands on a neighbour's own ground.
+
 ## Buildings
 
 *Hands* is how many find work there.

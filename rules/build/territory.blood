@@ -1,0 +1,116 @@
+/// Where a kind of building may stand, counted from the halls. What defends a town and those who live in it stay near its own
+/// hall, and off everybody else's; what works the land may stand anywhere on it, for the way home and the raiders are its
+/// bounds; and stores grow from the store that is there. Distances are those of a square (`steps_apart`), so that a wall
+/// drawn along the bounds is a clean rectangle.
+namespace realm.rules
+
+/// Which of the three rules a kind goes by. The table in plans.blood says it for every one.
+@derive(Copy, Eq)
+pub enum Stands {
+    /// Within `BOUNDS` of the own hall and farther than `KEEPS_OFF` from any other.
+    Defended
+    /// Anywhere that bears it.
+    Anywhere
+    /// The first as what is defended; every other one wall to wall with a store there, or no more than `TIED` tiles from a place of work.
+    Stored
+}
+
+/// How far from its hall a town builds what is defended, walls too. The nearest two towns there are stand 54 tiles apart, so
+/// that this and the next come out even between them.
+pub const BOUNDS: u64 = 34u64
+/// How near another town's hall nobody else puts up anything defended: no towers before a neighbour's gate.
+pub const KEEPS_OFF: u64 = 20u64
+/// How near a camp, a quarry or a field a store may stand by itself.
+pub const TIED: u64 = 8u64
+
+/// How far the farthest corner of a lot is from a town's hall.
+fn Town.lot_steps(t: Town, lot: Lot) -> u64 {
+    std.num.max<u64>(std.num.max<u64>(t.steps(lot.x0, lot.y0), t.steps(lot.x1, lot.y1)), std.num.max<u64>(t.steps(lot.x1, lot.y0), t.steps(lot.x0, lot.y1)))
+}
+
+/// How far the nearest corner is.
+fn Town.lot_near(t: Town, lot: Lot) -> u64 {
+    std.num.min<u64>(std.num.min<u64>(t.steps(lot.x0, lot.y0), t.steps(lot.x1, lot.y1)), std.num.min<u64>(t.steps(lot.x1, lot.y0), t.steps(lot.x0, lot.y1)))
+}
+
+/// Whether a town's walls, towers and houses may stand on a tile, as far as the halls have a say in it.
+pub fn World.may_fortify(w: World, town: u64, tx: u64, ty: u64) -> bool {
+    w.towns[town].steps(tx, ty) <= BOUNDS && !w.foreign(town, Lot { x0: tx, y0: ty, x1: tx, y1: ty })
+}
+
+/// Whether a lot lies on the ground another town has round its hall.
+fn World.foreign(w: World, town: u64, lot: Lot) -> bool {
+    for i in 0..w.towns.len() { if i != town && w.towns[i].lot_near(lot) <= std.num.max<u64>(w.towns[i].reach(), KEEPS_OFF) { return true } }
+    false
+}
+
+/// What the halls and the stores have against a `kind` of `town` on a lot, if anything. `skip` is the building that is moved there.
+fn World.out_of_place(w: World, town: u64, kind: Kind, lot: Lot, skip: Option<u64>) -> Option<Block> {
+    let t = w.towns[town]
+    let rule = kind.stands()
+    if w.foreign(town, lot) { return .Some(.Foreign) }
+    if rule == .Anywhere { return .None }
+    if rule == .Stored && t.has_store(kind, skip) { return if t.tied(kind, lot, skip) { .None } else { .Some(.Untied) } }
+    if t.lot_steps(lot) <= BOUNDS { .None } else { .Some(.Far) }
+}
+
+/// Whether a town has a store of this kind besides building `skip`, finished or not.
+fn Town.has_store(t: Town, kind: Kind, skip: Option<u64>) -> bool {
+    for i in 0..t.buildings.len() { if t.buildings[i].kind == kind && skip != .Some(i) { return true } }
+    false
+}
+
+/// Whether a store on a lot would share a side with one of its kind, or stand by what brings its goods in.
+fn Town.tied(t: Town, kind: Kind, lot: Lot, skip: Option<u64>) -> bool {
+    for i in 0..t.buildings.len() {
+        if skip == .Some(i) { continue }
+        let b = t.buildings[i]
+        let o = b.lot()
+        if b.kind == kind && lot.beside(o) { return true }
+        if b.kind.fills(kind) && lot.meets(o, TIED) { return true }
+    }
+    false
+}
+
+/// Whether what is made in a building goes to a store of this kind.
+pub fn Kind.fills(k: Kind, store: Kind) -> bool {
+    match k {
+        .LumberCamp | .Quarry | .Smelter => store == .Storehouse
+        .Farm | .Orchard | .Piggery | .Bakery => store == .Granary
+        _ => false
+    }
+}
+
+/// Whether two lots stand wall to wall: they share a side, or a part of one, and not a corner alone.
+pub fn Lot.beside(a: Lot, b: Lot) -> bool {
+    let (level, upright) = (a.y0 <= b.y1 && b.y0 <= a.y1, a.x0 <= b.x1 && b.x0 <= a.x1)
+    level && (a.x1 + 1u64 == b.x0 || b.x1 + 1u64 == a.x0) || upright && (a.y1 + 1u64 == b.y0 || b.y1 + 1u64 == a.y0)
+}
+
+/// Whether a lot lies on the line of the wall a town bought, or right behind it where the wall is walked along. A lord
+/// who has none yet keeps the line free for it.
+fn Town.on_line(t: Town, kind: Kind, lot: Lot) -> bool {
+    if t.wall == 0u64 && !t.bot || kind == .Tower { return false }
+    let free: u64 = if kind.walked_on() { 0u64 } else { 1u64 }
+    let (near, far) = (t.lot_near(lot), t.lot_steps(lot))
+    near <= t.ring() && far + free >= t.ring()
+}
+
+/// How far from its hall the farthest thing of a town's walls stands, or its own square if that is farther.
+fn Town.walls_out(t: Town) -> u64 {
+    let far = t.reach()
+    for p in t.pieces { far = std.num.max<u64>(far, t.steps(p.tx, p.ty)) }
+    for b in t.buildings { if b.kind == .Tower { far = std.num.max<u64>(far, t.steps(b.tx, b.ty)) } }
+    far
+}
+
+/// How far out anything a town has built can lie. It is kept with the town, so that a look at a lot need not go through every building of every town.
+fn Town.spreads(t: Town) -> u64 { std.num.max<u64>(REACH, t.spread) }
+fn Town.spread_to(mut t: Town, lot: Lot) { t.spread = std.num.max<u64>(t.spread, t.lot_steps(lot)) }
+
+/// How far from its hall a town looks after its ground: where nothing grows wild, its guards come to help and its people see. A
+/// lord's is the square they claimed; a player's goes as far as their walls and houses do.
+pub fn Town.tended(t: Town) -> u64 { if t.bot { t.reach() } else { std.num.max<u64>(t.reach(), std.num.min<u64>(t.spread, BOUNDS)) } }
+
+/// How exposed a building is: so many tiles beyond the ground its town defends, 0 within it. Raiders like that.
+pub fn Town.exposed(t: Town, b: Building) -> u64 { t.lot_near(b.lot()).saturating_sub(BOUNDS) }

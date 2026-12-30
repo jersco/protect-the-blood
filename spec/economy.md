@@ -49,12 +49,12 @@ One for one the dear ones win, and they save beds, blood and time in the field. 
 
 | For the same work | Beats | Is about even with | Loses to |
 |---|---|---|---|
-| Spearman | Rider, Knight | Archer, Pikeman, Crossbowman | Swordsman |
-| Archer | - | Spearman | Pikeman, Crossbowman, Rider, Swordsman, Knight |
-| Pikeman | Archer, Rider, Knight | Spearman, Crossbowman, Swordsman | - |
-| Crossbowman | Archer | Spearman, Pikeman, Swordsman | Rider, Knight |
-| Rider | Archer, Crossbowman | Knight | Spearman, Pikeman, Swordsman |
-| Swordsman | Spearman, Archer, Rider | Pikeman, Crossbowman | Knight |
+| Spearman | Archer, Rider, Knight | Crossbowman | Pikeman, Swordsman |
+| Archer | - | - | Spearman, Pikeman, Crossbowman, Rider, Swordsman, Knight |
+| Pikeman | Spearman, Archer, Rider, Knight | Crossbowman, Swordsman | - |
+| Crossbowman | Archer, Swordsman | Spearman, Pikeman | Rider, Knight |
+| Rider | Archer, Crossbowman | Swordsman, Knight | Spearman, Pikeman |
+| Swordsman | Spearman, Archer | Pikeman, Rider | Crossbowman, Knight |
 | Knight | Archer, Crossbowman, Swordsman | Rider | Spearman, Pikeman |
 
 <!-- end -->
@@ -78,7 +78,25 @@ This is measured, not written: two bands that cost the same fight it out in the 
 
 Rock and ore hold twice as much far from every hall. A worked-out vein always brings a new one farther out, one tile for certain and sometimes a rich three side by side. When nothing is left within reach they go on slowly with deadwood, roots and rubble, at fifteen in a hundred of full pace, and each town has a deep vein at home that never ends, at twenty in a hundred. So nobody is ever stuck, only slow, and going farther pays better than staying home.
 
-Work slows down with the way: at full pace close by, a little less with every tile, never under two fifths. A camp by the wood and a granary by the fields are worth their price. Every camp and every quarry works its own nearest tile, its own wood or vein, so a second camp in a second wood is a second gang in its own wood, and the near ground is used up where the camps stand while the far ground still stands.
+Work slows down with the way: at full pace close by, a little less with every tile, never under two fifths. That is the way from the camp to the tree. The way from the camp to the store is a second one:
+
+<!-- table hauled -->
+
+| Tiles to the next store | Wood, stone, gold, iron | Food |
+|---|---|---|
+| 5 | 100% | 100% |
+| 12 | 100% | 77% |
+| 20 | 88% | 61% |
+| 34 | 73% | 45% |
+| 60 | 55% | 30% |
+| 90 | 43% | 22% |
+| 120 | 35% | 17% |
+
+<!-- end -->
+
+Goods go to the hall or the nearest storehouse, food to the hall or the nearest granary. So a storehouse beside a far camp is worth its price, and is at risk out there. People at work run from a foe who comes within eight tiles and is not kept off by a whole wall; nothing is made there until it is clear. What comes out of the wilds likes a building better the farther it lies outside the ground its town defends. A store brought down loses its share of what is not safe under the hall: half is spoilt, half lies about for half a minute, and the first company to come by takes it up.
+
+A camp by the wood and a granary by the fields are worth their price. Every camp and every quarry works its own nearest tile, its own wood or vein, so a second camp in a second wood is a second gang in its own wood, and the near ground is used up where the camps stand while the far ground still stands.
 
 ## Room in the stores
 

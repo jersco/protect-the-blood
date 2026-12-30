@@ -15,7 +15,6 @@ pub struct Stretched {
     pub goes: Vec<(u64, u64)> = []
     pub price: Price = Price { secs: 0u64 }
     pub back: Price = Price { secs: 0u64 }
-    pub claims: bool = false
     pub opens: bool = false
     pub no: Option<Refused> = .None
 }
@@ -196,21 +195,12 @@ fn World.redraw(mut w: World, land: Land, town: u64) {
 /// Why a town's wall cannot be altered now: its ring is being raised or moved out as a whole.
 fn Town.wall_busy(t: Town) -> bool { t.wall > 0u64 && (t.walling > 0u64 || t.moving_wall > 0u64) }
 
-/// How far from its hall a town may pull its wall now, and what keeps it from going a step of land further.
-pub fn World.wall_room(w: World, land: Land, town: u64) -> (u64, Option<Refused>) {
-    let t = w.towns[town]
-    if t.claiming > 0u64 { return (t.reach() + CLAIM, .None) }
-    let no: Option<Refused> = match w.refusal(land, town, .Claim) { .Some(.Short(_)) => .None, .Some(.Needs(_)) => .None, .Some(why) => .Some(why), .None => .None }
-    (if no is .None { t.reach() + CLAIM } else { t.reach() }, no)
-}
-
 /// What a stretch would come to.
 pub fn World.stretch_of(w: World, land: Land, town: u64, s: Stretch) -> Stretched {
     let out = Stretched {}
     let real = w.towns[town]
-    let (room, _) = w.wall_room(land, town)
     let straight = s.x0 == s.x1 || s.y0 == s.y1
-    if !straight || real.steps(s.x0, s.y0) > real.reach() || real.steps(s.x1, s.y1) > real.reach() || real.steps(s.tx, s.ty) > room { out.no = .Some(.Beyond); return out }
+    if !straight || !w.may_fortify(town, s.tx, s.ty) { out.no = .Some(.Beyond); return out }
     if real.wall_busy() { out.no = .Some(.Making); return out }
     let t = real.drawn(land)
     let on: Vec<Link> = [Link { x: p.tx.to_i64(), y: p.ty.to_i64(), gate: p.gate, stone: p.stone } for p in t.pieces if !p.leaves]
@@ -236,11 +226,11 @@ pub fn World.stretch_of(w: World, land: Land, town: u64, s: Stretch) -> Stretche
         let (tx, ty) = (l.x.to_u64(), l.y.to_u64())
         future.pieces.push(Piece { tx, ty, gate: l.gate, stone: l.stone, up: true })
         if link_at(on, l.x, l.y) is .Some(_) { continue }
-        let far = t.steps(tx, ty)
-        if far > room { out.no = .Some(.Beyond) } else if far > t.reach() { out.claims = true }
+        let within = w.may_fortify(town, tx, ty)
+        if !within { out.no = .Some(.Beyond) }
         // Trees are not felled for a pulled wall either: they stop it, as they stop a drawn one.
         let wooded = w.wooded(land, tx, ty)
-        let good = far <= room && t.piece_at(tx, ty) is .None && !w.held_tile(tx, ty) && !wooded && !w.live_vein(land, tx, ty)
+        let good = within && t.piece_at(tx, ty) is .None && !w.held_tile(tx, ty) && !wooded && !w.live_vein(land, tx, ty)
         if !good && out.no is .None { out.no = .Some(if wooded { Refused.Trees } else { Refused.NoPlot }) }
         out.rise.push(Piece { tx, ty, gate: l.gate, stone: l.stone })
         out.laid.push(if wooded { Laid.Trees } else if !good { Laid.No } else if l.gate { .Gate } else { .Piece })
@@ -257,11 +247,6 @@ pub fn World.stretch_of(w: World, land: Land, town: u64, s: Stretch) -> Stretche
     out.back = Price { wood: wood / 100u64, stone: stone / 100u64, secs: 0u64 }
     if out.rise.len() == 0u64 && out.goes.len() == 0u64 { if out.no is .None { out.no = .Some(.NoPlot) }; return out }
     if t.pieces.len() + out.rise.len() > PIECES && out.no is .None { out.no = .Some(.TooMuch) }
-    if out.claims {
-        future.land += 1u64
-        if t.claiming > 0u64 { out.price.secs += t.claiming.saturating_sub(w.now) }
-        else { let p = claim_price(t.land + 1u64); out.price = Price { secs: out.price.secs + p.secs, ..out.price.add(p) } }
-    }
     if out.no is .None && !future.left_open(land, [], []) { out.no = .Some(.ShutIn) }
     out.opens = real.guarded() > 0u64 && future.closure(land) == 0u64
     out
@@ -308,7 +293,6 @@ fn World.stretch(mut w: World, land: Land, town: u64, s: Stretch) {
     w.towns[town].stock[Res.Wood.index()] += plan.back.wood * PART
     w.towns[town].stock[Res.Stone.index()] += plan.back.stone * PART
     w.towns[town].pay(plan.price, now)
-    if plan.claims && w.towns[town].claiming == 0u64 { w.towns[town].claiming = now + claim_price(w.towns[town].land + 1u64).secs }
     let id = 1u64
     for p in w.towns[town].pieces { id = std.num.max<u64>(id, p.moves + 1u64) }
     for (tx, ty) in plan.goes {
@@ -319,10 +303,10 @@ fn World.stretch(mut w: World, land: Land, town: u64, s: Stretch) {
         w.towns[town].pieces[i] = Piece { leaves: true, moves: id, stone: p.stone && p.up, up: true, old: false, ..p }
     }
     let (at, fast) = w.masons_called(land, town)
-    if plan.claims { at = std.num.max<u64>(at, w.towns[town].claiming) }
     for one in plan.rise {
         if !w.wooded(land, one.tx, one.ty) { w.clear(land, town, Lot { x0: one.tx, y0: one.ty, x1: one.tx, y1: one.ty }) }
         at += mason_price(if one.gate { .Gate } else { .Wall }, one.stone).secs * 100u64 / fast
+        w.towns[town].spread_to(Lot { x0: one.tx, y0: one.ty, x1: one.tx, y1: one.ty })
         w.towns[town].pieces.push(Piece { done: at, asked: now, moves: id, ..one })
     }
     w.moves_done(land, town)
@@ -339,7 +323,7 @@ fn World.moves_done(mut w: World, land: Land, town: u64) {
         for p in w.towns[town].pieces {
             if p.moves != id { continue }
             any = true
-            if !p.leaves && (!p.up || w.towns[town].steps(p.tx, p.ty) > w.towns[town].reach()) { ready = false }
+            if !p.leaves && !p.up { ready = false }
         }
         if !any || !ready { continue }
         w.towns[town].pieces = [if p.moves == id { Piece { moves: 0u64, ..p } } else { p } for p in w.towns[town].pieces if p.moves != id || !p.leaves]

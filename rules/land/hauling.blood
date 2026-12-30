@@ -1,0 +1,86 @@
+/// The way home of what is gathered. Whoever works fills their arms, carries that to the nearest store that takes it, and
+/// comes back; the longer the way, the less of the hour is work. That, and who may come along that way, is all that keeps
+/// the works of a town near it. Whoever sees a foe near leaves everything and runs, and nothing is made there until it is
+/// clear again.
+namespace realm.rules
+
+/// So near a store, in tiles, nothing is lost: goods to the hall or a storehouse, food to the hall or a granary.
+const NEAR_STORE: u64 = 5u64
+const NEAR_STORES: u64 = 12u64
+/// How long one load is worked at, told as the tiles of way that take as long. Fields fill a basket sooner than a quarry its sled, so a long
+/// way costs them more.
+priv const FOOD_WORTH: u64 = 24u64
+priv const GOODS_WORTH: u64 = 60u64
+/// How near a foe is, in tiles, when those at work run for it: they have no armour and no weapon.
+pub const RUNS_AT: u64 = 8u64
+
+/// What is left of an hour's work, in hundredths, with the nearest store so many tiles off: the time a load takes to
+/// gather, out of that and the way there and back.
+pub fn Res.carried(r: Res, tiles: u64) -> u64 {
+    let (worth, near) = if r == .Food { (FOOD_WORTH, NEAR_STORE) } else { (GOODS_WORTH, NEAR_STORES) }
+    100u64 * worth / (worth + tiles.saturating_sub(near))
+}
+
+/// How many tiles from a place the nearest store is that takes a good: the hall takes everything.
+pub fn Town.store_off(t: Town, r: Res, x: u64, y: u64) -> u64 {
+    let takes: Kind = if r == .Food { .Granary } else { .Storehouse }
+    let least = t.hall().off(x, y)
+    for o in t.buildings { if o.kind == takes && o.ready == 0u64 { least = std.num.min<u64>(least, o.lot().off(x, y)) } }
+    least
+}
+
+/// What is left of the work on a lot after the way to the store, in hundredths.
+pub fn Town.hauls_from(t: Town, r: Res, lot: Lot) -> u64 {
+    let (x, y) = lot.middle()
+    r.carried(t.store_off(r, x, y))
+}
+
+/// The same for a building that stands: nothing while its people have run.
+pub fn Town.hauls(t: Town, b: Building) -> u64 { if b.fled { 0u64 } else { t.hauls_from(b.kind.works() ?? .Food, b.lot()) } }
+
+/// Works out anew what the way to the stores leaves of the work at each dig: a camp, a quarry or a store has come, gone or been
+/// moved, or people ran or came back. What was made up to now has to be settled before.
+fn World.haul_anew(mut w: World, town: u64) {
+    for i in 0..w.towns[town].digs.len() {
+        let d = w.towns[town].digs[i]
+        // What grows wild is picked by whoever has nothing better to do, near the hall.
+        if d.res == .Food { continue }
+        let left = for b in w.towns[town].buildings { if at_number(b.tx, b.ty) == d.at { break if b.fled { 0u64 } else { w.towns[town].hauls_from(d.res, b.lot()) } } } else { 100u64 }
+        w.towns[town].digs[i].hauls = left
+    }
+}
+
+/// Where those stand who come for a town: what comes out of the wilds, and companies on their way against it.
+fn World.comers(w: World, town: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = [(h.tx, h.ty) for h in w.hordes if h.town == town && h.mood == .Comes]
+    for t in 0..w.towns.len() {
+        if t == town { continue }
+        for g in w.towns[t].groups { if !g.beaten && g.troops.total() > 0u64 && g.goal.against() == .Some(town) { out.push((g.tx, g.ty)) } }
+    }
+    out
+}
+
+/// Whether a wall of the town keeps what stands at `from` off a building.
+fn Town.keeps_off(t: Town, at: u64, from: (u64, u64), b: Building) -> bool {
+    t.wall_left(at) > 0u64 && !t.gapped() && t.steps(b.tx, b.ty) < t.ring() && t.steps(from.0, from.1) >= t.ring()
+}
+
+/// The people at the works of a town look up: those who see a foe near run, and those who ran come back when it is clear.
+fn World.looks_up(mut w: World, town: u64) {
+    let foes = w.comers(town)
+    let any = foes.len() > 0u64
+    if !any { for b in w.towns[town].buildings { if b.fled { any = true } } }
+    if !any { return }
+    let turned: Vec<u64> = []
+    for k in 0..w.towns[town].buildings.len() {
+        let b = w.towns[town].buildings[k]
+        if b.kind.works() is .None || b.ready > 0u64 { continue }
+        let runs = for at in foes { if b.lot().off(at.0, at.1) <= RUNS_AT && !w.towns[town].keeps_off(w.now, at, b) { break true } } else { false }
+        if runs != b.fled { turned.push(k) }
+    }
+    if turned.len() == 0u64 { return }
+    let now = w.now
+    w.towns[town].settle(now)
+    for k in turned { w.towns[town].buildings[k].fled = !w.towns[town].buildings[k].fled }
+    w.haul_anew(town)
+}

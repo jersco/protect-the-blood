@@ -25,6 +25,10 @@ seconds later the new one stands beside the old one, with what is different in n
 textures out of scale. "Before", "After" and "Both" turn between them. The game has it only after "Keep it". What does not compile leaves the last
 one standing and says where it is wrong. If Blood is not on the PATH, open the desk with `BLOOD=/where/blood/is`.
 
+**How they move:** what is wrong in what somebody does stands in orange over the list of what they can do, with the second it is worst at; pressed, it
+shows that moment. `studio/moves.blood` plays every act as the game shows it and hands it to `life.watch.judged`; a test sees to it that there
+is no fault in any of them.
+
 ## By words
 
 The window is an app like any other, so `vein do` and `vein mcp` use it:
@@ -42,6 +46,7 @@ The desk needs no window for these:
     blood run --release realm.studio.desk.main -- judge field ram faults
     blood run --release realm.studio.desk.main -- path stir 1 26 28      one person, picture by picture, and why they do it
     blood run --release realm.studio.desk.main -- at wall 40             where everybody is at that moment, and why
+    blood run --release realm.studio.desk.main -- moves knight       what is wrong in how people move: arms too long, hands that jump, feet that slide
     blood run --release realm.studio.desk.main -- facts hall wall    the models in numbers, to find what is wrong without looking
     blood run --release realm.studio.desk.main -- pairs knight       everybody against knights at a fair price
     blood run --release realm.studio.desk.main -- sheet FILE.png hour:dawn hour:noon "hour:night;turn:90"    (with the window open)

@@ -12,6 +12,13 @@
   `// low..high what it is`, or without ranges, as for the light of the hours.
 - **Light:** hours, seasons, how near, and from which side.
 
+## Models
+
+At the top: Game or Models. There everything the game has stands on shelves, people, beasts and those seen up close too: one at a time on a
+stand, in the game's own light and with its own shaders. Drag to turn, pinch or wheel to come nearer. On the right: how fine, which light,
+which one of its kind, and what it does, with its time on a slider. The room itself is Life's (`life.studio`); what stands in it is in
+`studio/models.blood`.
+
 ## By words
 
 The window is an app like any other, so `vein do` and `vein mcp` use it:
@@ -19,6 +26,8 @@ The window is an app like any other, so `vein do` and `vein mcp` use it:
     vein do tap "Field"
     vein do state                                    what is on, and every fault of it
     vein do open_address "/?do=settled:12;hour:dusk"   any step of app/bench/dev.blood
+    vein do open_address "/?model=Swordsman:cut:45:550:3:2"   a model: what it does, from which side in degrees, how far into it in
+                                                     thousandths of a second, which one, and the light (0 noon, 1 dawn, 2 dusk, 3 night)
     vein do picture --out FILE.png
 
 The desk needs no window for these:

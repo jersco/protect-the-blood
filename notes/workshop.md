@@ -40,7 +40,7 @@ shaders in its own light. It needs only `node workshop/studio.mjs`, not the runn
 belongs together. For scripts the page has `forge.show("smithy.2")`, `forge.seed(7)`, `await forge.again()`,
 `forge.choose(3)`, `forge.change({ tall: 1.3 })`, `await forge.keep()` and `forge.picture()`.
 
-`adapt.mjs` changes buildings, `bake.mjs` finds light and leaves out what is not seen (as `art/solid.py` does, checked by
+`adapt.mjs` changes buildings, `bake.mjs` finds light and leaves out what is not seen (as `art/bake.blood` does, checked by
 `bake_check.mjs`), `people.mjs` and `pieces.mjs` dress people, `view.mjs` draws, `store.mjs` keeps. The king, the assassin
 and the beasts are other figures and are not in it.
 

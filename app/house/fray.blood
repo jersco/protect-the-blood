@@ -33,8 +33,6 @@ pub struct Fray {
     /// The room they came in by.
     from: u64 = 0
 }
-/// What lies flat is drawn from the top of the picture down: a ring is counted this much lower, to lie on its room.
-const OVER: f32 = 900.0
 
 /// Whether you are the house's own assassin.
 fn Fray.warden(f: Fray) -> bool { !f.bout.assassin && f.bout.duel.warden() == .Some(f.me()) }
@@ -44,7 +42,7 @@ fn Fray.me(f: Fray) -> u64 { if f.bout.duel.hands.len() > 0u64 { f.bout.duel.han
 fn Fray.point(f: Fray, i: u64) -> (f32, f32) {
     let b = f.bout.duel.all[i]
     // Whoever lies in bed or sits lies where the bed is.
-    if b.act == .Sleep && show.rest_spot(show.room_look(f.bout.plan, b.floor)) is .Some((x, y, _)) {
+    if b.act == .Sleep && show.king_rests(show.room_look(f.bout.plan, b.floor)) is .Some((x, y, _, _)) {
         let (cx, cy) = show.room_at(f.bout.plan, b.floor)
         return (show.EDGE + cx + x, show.EDGE + cy + y)
     }
@@ -233,36 +231,23 @@ priv fn Fray.touched(mut f: Fray, x: f32, y: f32) {
 const GREY: ui.Color = ui.Color { r: 0.60, g: 0.62, b: 0.72, a: 1.0 }
 
 /// The rooms, those you are not in darker.
-fn Fray.house(f: Fray) -> life.World {
+fn Fray.rooms(f: Fray, own: ui.Color, fine: bool) -> life.Setting {
     let plan = f.bout.plan
     let (wide, high) = show.plan_size(plan)
-    let world = life.World { wide: wide + show.EDGE * 2.0, high: high + show.EDGE * 2.0 }
+    let here = f.bout.duel.all[f.me()].floor
+    let rooms: Vec<show.RoomShown> = []
+    for room in 0..plan.rooms().len() {
+        let (x, y) = show.room_at(plan, room)
+        rooms.push(show.RoomShown { look: show.room_look(plan, room), x: show.EDGE + x, y: show.EDGE + y, lit: if room == here { 1.0 } else if f.bout.assassin { 0.15 } else { 0.45 } })
+    }
+    show.indoors(rooms, own, true, fine, wide + show.EDGE * 2.0, high + show.EDGE * 2.0)
+}
+
+/// The ways out of a room, and where you are bound.
+priv fn Fray.rings(f: Fray, mut world: life.World) {
+    let plan = f.bout.plan
     let here = f.bout.duel.all[f.me()].floor
     let assassin = f.bout.assassin
-    // From the top floor down, as they lie over one another.
-    let order: Vec<u64> = [r for r in 0..plan.rooms().len()]
-    for i in 1..order.len() {
-        let k = i
-        while k > 0u64 && show.room_at(plan, order[k]).1 < show.room_at(plan, order[k - 1u64]).1 {
-            let one = order[k]
-            order[k] = order[k - 1u64]
-            order[k - 1u64] = one
-            k -= 1u64
-        }
-    }
-    for room in order {
-        let tint = if room == here { show.WHITE } else if assassin { ui.Color { r: 0.13, g: 0.14, b: 0.20, a: 1.0 } } else { ui.Color { r: 0.42, g: 0.43, b: 0.52, a: 1.0 } }
-        let (x, y) = show.room_at(plan, room)
-        world.sprites.push(life.Sprite { cut: show.room_cut(show.room_look(plan, room)), x: show.EDGE + x, y: show.EDGE + y, flat: true, tint })
-        // The king asleep is one of the bed's pictures.
-        for i in 1..f.bout.duel.all.len() {
-            let b = f.bout.duel.all[i]
-            if b.act == .Sleep && b.floor == room && (!assassin || room == here) && show.rest_spot(show.room_look(plan, room)) is .Some((_, _, n)) {
-                let (px, py) = f.point(i)
-                world.sprites.push(life.Sprite { cut: show.who_cut(n), x: px, y: py })
-            }
-        }
-    }
     // The doors of the floor you are on glow, the ways out of the house paler.
     let d = f.bout.duel
     let breath = d.beat % 40u64
@@ -271,14 +256,13 @@ fn Fray.house(f: Fray) -> life.World {
         if g.to is .None && !assassin { continue }
         let (px, py) = show.stage_point(plan, here, g.x, g.z)
         let tint = if g.to is .Some(_) { ui.Color { r: 1.0, g: 0.66, b: 0.26, a: glow } } else { ui.Color { r: 0.50, g: 0.66, b: 1.0, a: glow } }
-        world.sprites.push(life.Sprite { cut: show.ring_cut(), x: px, y: py + OVER, lift: OVER, flat: true, glows: true, tint })
+        world.sprites.push(life.Sprite { cut: show.ring_cut(), x: px, y: py, flat: true, glows: true, tint })
     }
     // Where you are bound.
     if d.standing(f.me()) && d.over is .None && d.all[f.me()].intent is .To(floor, x, z) {
         let (px, py) = show.stage_point(plan, floor, x, z)
-        world.sprites.push(life.Sprite { cut: show.ring_cut(), x: px, y: py + OVER, lift: OVER, flat: true, glows: true, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 } })
+        world.sprites.push(life.Sprite { cut: show.ring_cut(), x: px, y: py, flat: true, glows: true, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 } })
     }
-    world
 }
 
 /// Everybody, on their way from where they were at the last beat to where they are now: those behind the models, the
@@ -302,7 +286,12 @@ priv fn Fray.people(f: Fray) -> (life.World, Vec<life.Figure>, life.World) {
             let sure = b.wary.to_f32() / 100.0
             world.sprites.push(life.Sprite { cut: show.turned(show.CONES[way], over), x, y, flat: true, glows: true, tint: ui.Color { r: 1.0, g: 0.90 - 0.6 * sure, b: 0.62 - 0.5 * sure, a: 0.75 } })
         }
-        if b.act != .Sleep {
+        if b.act == .Sleep {
+            if show.king_rests(show.room_look(f.bout.plan, b.floor)) is .Some((_, _, way, act)) {
+                let shape = show.model_of(b.who)
+                figures.push(life.Figure { shape, x, y, to_x: x, to_y: y, secs, size: show.model_size(shape), way, to_way: way, act, phase: 0.0, rate: 0.0, go: 0.0, was_act: act, was_phase: 0.0, was_go: 0.0, gone: 3.0, seed: i.to_f32() * 0.37, tint: show.WHITE })
+            }
+        } else {
             let hit = b.hurt > 0u64 && d.beat < b.hurt + 4u64
             let faint: f32 = if b.veiled > d.beat { 0.25 } else if b.act == .Dodge { 0.6 } else { 1.0 }
             let shape = show.model_of(b.who)
@@ -391,13 +380,17 @@ fn App.fray_screen(s: App, mut v: ui.View<Msg>, f: Fray) {
     let dark = v.style(ui.Style { bg: .Some(ink(0x070509u32)) })
     v.stack("fray", ui.Box { w: .Fill, h: .Fill, style: dark }) { mut v =>
         v.stack("stage${f.pace.run}", ui.Box.fill()) { mut v =>
-            let house = f.house()
-            let (wide, high) = (house.wide, house.high)
+            let rooms = f.rooms(show.looks(s.world().me, 11u64).coat, show.fine_mood(s.kept.settings.graphics, s.mouse))
+            let (wide, high) = (rooms.world.wide, rooms.world.high)
             let (x, y) = f.point(f.me())
             let camera = v.zoom_by_fingers(3.0, false, 0.6, wide, high, .Some((x, y)), .Box)
             jolted(mut v, camera, f.bout.duel, f.me(), f.pace.beats())
             follow(mut v, camera, wide, high, x, y - 20.0, std.num.max<f32>(1.25, std.num.min<f32>(std.num.min<f32>(v.width() / 270.0, v.height() / 330.0), 2.2)))
-            let _ = life.sprites(mut v, "house", ui.Box.fill(), show.rooms_sheet(), house, camera)
+            let (under, figures, before) = f.people()
+            f.rings(mut under)
+            rooms.marks = .Some((show.marks_sheet(), move under))
+            let none: Vec<life.Guest> = []
+            let _ = life.party(mut v, "house", ui.Box.fill(), s.shapes, figures, [], none, s.rooms, rooms, camera, show.candle(), false, { mut piles, who, scale => {} })
             v.stack("hand", ui.Box.fill()) { mut v =>
                 if f.on && f.bout.duel.over is .None {
                     v.key(.Space, ui.Mods {}, .Fray(.Leap))
@@ -413,9 +406,6 @@ fn App.fray_screen(s: App, mut v: ui.View<Msg>, f: Fray) {
                 let signs = f.signs()
                 if signs.sprites.len() > 0u64 { let _ = life.sprites(mut v, "signs", ui.Box.fill(), hits_at(1.9), signs, camera) }
                 let hits = f.hits()
-                let (behind, figures, before) = f.people()
-                let _ = life.sprites(mut v, "people", ui.Box.fill(), show.marks_sheet(), behind, camera)
-                life.figures(mut v, "models", ui.Box.fill(), s.shapes, figures, wide, high, camera, show.candle())
                 let flying = f.flying()
                 if flying.len() > 0u64 { life.flares(mut v, "flying", ui.Box.fill(), flying, wide, high, camera, DIM) }
                 if life.sprites(mut v, "nearer", ui.Box.fill(), show.marks_sheet(), before, camera) is .Some(t) && f.on { v.answer(.Fray(.Tap(t))) }

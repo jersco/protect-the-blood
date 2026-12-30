@@ -12,7 +12,7 @@ Ground and people are drawn by `life` (github.com/jersco/life).
   `placing.blood` puts its board, ghost and drop up with `Surface.stand`.
 - `app/hud/controls.blood` `life.mesh("ground")` and `life.sprites("world")` over it, same camera, same size.
 - `app/app.blood`      message `Viewed(view)` calls `map.under.look(view)`; the ground is kept while the seed is the same.
-- `assets/ground.webp`  nine 512 px textures in 3 x 3, made by `art/surface.py`.
+- `assets/ground.webp`  nine 512 px textures in 3 x 3, made by `art/ground.blood`.
 - tests: `ground_slow_tests` (lands of 96..768), `draw_time_slow_tests` (first view), `land_pictures_slow_tests`.
 
 ## Decided

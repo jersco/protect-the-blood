@@ -16,8 +16,7 @@ Everything seen in the game is modelled and painted by the code in this folder. 
     blood run --release realm.art.main -- figures FOLDER PICTURES [NAME]   # those seen up close: ../assets/models, their skins in ../assets
     blood run --release realm.art.main -- moves FILE               # how people move: ../scene/moves.gen.blood
 
-**Still in Python, and on its way to Blood:** the rooms inside the houses. The Python models of buildings are kept only for the forge (`raw.py`) and for the rooms;
-to change a building, change `models/`.
+**Not in Blood yet:** the older Python models of buildings, which only the forge still reads (`raw.py`); to change a building, change `models/`.
 
 - **No shadows are painted.** Whatever stands throws its own, from its shape (`life.Show.casts`). People and beasts bring a simple one along.
 - **People:** `people/` makes the townsfolk, soldiers, sorcerers and horses, the siege engines and what is left of somebody, all on the
@@ -39,26 +38,26 @@ to change a building, change `models/`.
 - **The emblem:** `emblem.film` is one tower that wears a crown and weeps blood. Built with Bloodshot it gives `icon.png`
   (`EMBLEM_LOOK=0`), the emblem alone (`1`) and its mask (`2`); `icon-dark.png` and `icon-tinted.png` are made of those two.
   The picture that stands while the game loads, `launch.png` and `launch.webp`, is `launch.html` taken with a browser.
-- **Sculptures and dead trees:** `sculpt.film` carves the weeping saint, the gargoyle, the hand, the drowned cathedral, the
-  basin of blood and three dead trees out of distance fields with bloodshot's own mesher and thins them; `sh carve.sh WORK
-  [NUMBER …]` writes them into `sculpts/*.glb` in half a minute, and `sculpt.py` lays the stuffs of the land on them. Then
-  `python3 solid.py WORK ../assets --only gloom,dead,hall` makes them shapes, alone (`gloom`, `dead`) and where they
-  sit on a building (`hall`). A new one is a function in `sculpt.film`, a line in its `PLANS` and one in `roster.py`.
+- **Sculptures and dead trees:** `sculpt.film`, in Blood too, carves the weeping saint, the gargoyle, the hand, the drowned cathedral, the
+  basin of blood and three dead trees out of distance fields with Bloodshot's own mesher and thins them. In a checkout of Bloodshot at 2d430d9:
+  copy it to `src/examples/flagship/sculpt.blood`, `./scripts/bloodshot build sculpt`, and for each of its `PLANS` and each step from near to far
+  `LEVEL=0 SCULPT=5 ./target/sculpt --export-glb sculpts/dead_0.0.glb --at f0`. `models/sculpt.blood` lays the stuffs of the land on them, and
+  `solids FOLDER gloom` (or `dead`, `hall`) makes them shapes. A new one is a function in `sculpt.film` and a line in its `PLANS`.
 - **The music:** `music/` has its notes and its players, see "Music" in `../README.md`.
-- **The mood:** `solid.py` blackens stone with soot (`SOOT`) and leans and draws up the small houses (`CROOKED`), `gothic.py`
+- **The mood:** `bake.blood` blackens stone with soot and leans the small houses, `models/gothic.blood`
   makes needles of the spires (`NEEDLE`), and `ground.blood` has the colours of the ashen ground.
-- **The banners:** `banners.py` makes the banner of a company as a shape: pole, cloth in the town's colour, the sign sewn on it.
-- **The fire before the hall:** `hearth.py` makes its stones and charred logs and the trunks round it. How high one sits there is `SEAT`,
+- **The banners:** `models/banners.blood` makes the banner of a company as a shape: pole, cloth in the town's colour, the sign sewn on it.
+- **The fire before the hall:** `models/hearth.blood` makes its stones and charred logs and the trunks round it. How high one sits there is `SEAT`,
   which the pose for it in `../scene/doing.blood` goes with: change both together.
-- **Small things of the wild:** `undergrowth.py` makes grass, tufts, flowers, heather and reeds of single blades, each in four files
-  from near to far, and stumps, pits and fish. `python3 solid.py WORK ../assets --only grass,stump` makes them anew.
-- **The castle:** `castle.py` is the town's hall in three steps, timber hall, stone hall and keep, in limestone (on the
-  map), red sandstone or basalt. `interior.py` is the rooms inside, cut open for the lens: floor, the two far walls,
-  furniture, and where the king lies or sits. A room is lit by its own hearth and candles, which a shot carries as lamps
-  (`job.Shot.lamp`). `rooms.py` draws them with those who stand in them into a sheet of their own,
-  `../assets/rooms.webp` with `../rooms.blood`. Where furniture stands is also written in `rules/court/rooms.blood`
-  (`Layout.furniture`), by cells: change both together.
-- **Gothic parts:** `gothic.py` has the pointed windows, doors, roses, spires, pinnacles and buttresses that the buildings
+- **Small things of the wild:** `models/undergrowth.blood` makes grass, tufts, flowers, heather and reeds of single blades, each in four files
+  from near to far, and stumps, pits and fish. `solids FOLDER grass` makes them anew.
+- **The castle:** `models/castle.blood` is the town's hall in three steps, timber hall, stone hall and keep, in limestone (on the
+  map), red sandstone or basalt.
+- **The rooms inside:** `models/rooms.blood` has the ten there are, cut open to look into: floor, the two far walls, furniture, where
+  the fires burn and where the king lies or sits. `solids FOLDER room` makes their shapes and `rooms ../show/house/rooms.gen.blood` tells the
+  game the rest. They are lit in the game itself, by their own hearths and candles (`show/house/lit.blood`). Where furniture stands is also
+  written in `rules/court/rooms.blood` (`Layout.furniture`), by cells: change both together.
+- **Gothic parts:** `models/gothic.blood` has the pointed windows, doors, roses, spires, pinnacles and buttresses that the buildings
   and rooms share.
 - **Pictures in the panels:** `pictures.blood` photographs what stands in the land from its own shape (a line in `SHOWN` for each), and
   casts the emblems of people, arms and buttons in metal from the strokes in `emblems.blood`. All of them take eight seconds.
@@ -66,7 +65,7 @@ to change a building, change `models/`.
 - **What everything is made of:** `stuffs FILE` paints `../assets/solids.webp`, a square for each of `STUFFS` (`stuffs.blood`), in
   ten seconds; `stuffs FILE 0 37` only those two. `paints.blood` has stone, plaster, wood, tiles and straw, `weaves.blood` cloth,
   leather, metal, leaves and coals. `squares.blood` says which is which, what colour each is on the whole (`TONES`: the town's mood
-  is kept there) and how much height it may use. The rooms still have those of `mats.py`.
+  is kept there) and how much height it may use.
 - **The continuous ground's textures:** `ground ../assets/ground.webp` paints ten textures (`ground.blood`), three to a row, each a square that repeats
   over 7 by 7 tiles, lit from its left. Alpha is not clearness: it says which parts show first where a layer fades in.
 - **Signs:** `signs.blood` paints what is meant to be flat, each piece one function of the place: the plates under a building that

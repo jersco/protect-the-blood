@@ -1,0 +1,96 @@
+/// Fits the shapes of buildings to their lots and tells each how it is lit when it is turned. A building fills the tiles it
+/// stands on, so that a row of them has no gaps, and may be turned by quarters. How high the sun must stand to reach a corner
+/// is worked out for all four; the three it is turned to are each one of six steps, together in the last byte: `quarter_sun` in
+/// life's shader reads them.
+namespace realm.art
+
+/// How many tiles wide the lot is of what may be turned: `Kind.cells`. None of what is not.
+fn lot_of(name: str) -> Option<f64> {
+    let (kind, n) = kind_of(name)
+    match kind {
+        "house" => .Some(2.0), "camp" => .Some(2.0), "quarry" => .Some(2.0), "store" => .Some(2.0), "smelter" => .Some(2.0), "smithy" => .Some(2.0)
+        "piggery" => .Some(2.0), "bakery" => .Some(2.0), "granary" => .Some(2.0), "armoury" => .Some(2.0), "sanctum" => .Some(2.0)
+        "barracks" => .Some(3.0), "stable" => .Some(3.0), "orchard" => .Some(3.0), "market" => .Some(3.0), "farm" => .Some(3.0)
+        "tower" => .Some(1.0), "stair" => .Some(1.0), "wall" => .Some(1.0), "site" => if n < 4 { .Some(n.to_f64()) } else { .None }, _ => .None
+    }
+}
+/// Those whose walls are stretched to the edge of the lot: the others are fields, or fill theirs already.
+const FITS: [str; 8] = ["house", "barracks", "stable", "store", "smithy", "bakery", "granary", "armoury"]
+const RIM: f64 = 0.05
+/// Six steps of how high the sun must stand, as tangents; the shader has them too.
+const SUN_STEPS: [f64; 6] = [0.0f64, 0.36, 0.65, 1.1, 1.8, 2.5]
+
+/// The number that this share of all is below.
+fn below(all: Vec<f64>, share: f64) -> f64 {
+    let sorted = all.clone()
+    std.perf.stats.sort_f64(mut sorted)
+    let at = share * (sorted.len() - 1u64).to_f64()
+    let i = at.floor().to_u64()
+    let (a, b) = (sorted[i], sorted[std.num.min(i + 1u64, sorted.len() - 1u64)])
+    let t = at - at.floor()
+    if t >= 0.5 { b - (b - a) * (1.0 - t) } else { a + (b - a) * t }
+}
+/// All levels of a shape moved to the middle of its lot and stretched to its edges, each way for itself.
+fn fitted(mut levels: Vec<life.craft.Baked>, wide: f64) {
+    // From where to where its walls stand, but for a pole or a barrel beside them.
+    let (xs, zs) = (Vec.new<f64>(), Vec.new<f64>())
+    for p in levels[0].places() {
+        if py(p) <= 0.12 { continue }
+        xs.push(px(p))
+        zs.push(pz(p))
+    }
+    let (x0, x1, z0, z1) = (below(xs, 0.02), below(xs, 0.98), below(zs, 0.02), below(zs, 0.98))
+    let gx = ((wide - 2.0 * RIM) / (x1 - x0)).clamp(0.8, 1.6)
+    let gz = ((wide - 2.0 * RIM) / (z1 - z0)).clamp(0.8, 1.6)
+    // Not out of all shape: a round tower stays nearly round.
+    let most = gx.min(gz) * 1.35
+    gx = gx.min(most)
+    gz = gz.min(most)
+    if (gx - 1.0).abs() < 0.02 && (gz - 1.0).abs() < 0.02 && (x0 + x1).abs() < 0.04 && (z0 + z1).abs() < 0.04 { return }
+    for k in 0u64..levels.len() {
+        for i in 0u64..levels[k].corners.len() {
+            let c = levels[k].corners[i]
+            let n = unit(v(c.n[0].to_f64() / 127.0 / gx, c.n[1].to_f64() / 127.0, c.n[2].to_f64() / 127.0 / gz))
+            c.p[0] = life.craft.whole16((c.p[0].to_f64() / 4096.0 - (x0 + x1) / 2.0) * gx * 4096.0)
+            c.p[2] = life.craft.whole16((c.p[2].to_f64() / 4096.0 - (z0 + z1) / 2.0) * gz * 4096.0)
+            c.n = [life.craft.whole8(px(n) * 127.0), life.craft.whole8(py(n) * 127.0), life.craft.whole8(pz(n) * 127.0), c.n[3]]
+            levels[k].corners[i] = c
+        }
+    }
+}
+/// As `turned_quarters` in life turns it.
+fn quartered(p: simd<f64, 4>, quarters: i64) -> simd<f64, 4> {
+    match quarters { 0 => p, 1 => v(pz(p), py(p), -px(p)), 2 => v(-px(p), py(p), -pz(p)), _ => v(-pz(p), py(p), px(p)) }
+}
+/// Writes how the sun reaches it at each quarter.
+fn quarter_lit(mut b: life.craft.Baked) {
+    let places = b.places().map({ p => v(px(p), py(p).max(0.0), pz(p)) })
+    let steps: Vec<u64> = Vec.filled(places.len(), 0u64)
+    for (q, times) in [(0i64, 0u64), (1, 1u64), (2, 6u64), (3, 36u64)] {
+        let at = places.map({ p => quartered(p, q) })
+        let light = life.craft.Light.over(at, b.tris, SUN, STEEP, 0)
+        for i in 0u64..at.len() {
+            let n = b.corners[i].n
+            let sun = light.steep(at[i], quartered(v(n[0].to_f64() / 127.0, n[1].to_f64() / 127.0, n[2].to_f64() / 127.0), q))
+            if q == 0 {
+                b.corners[i].b[1] = life.craft.part255(sun / 2.5)
+                continue
+            }
+            let best = 0u64
+            for k in 1u64..6u64 { if (sun - SUN_STEPS[k]).abs() < (sun - SUN_STEPS[best]).abs() { best = k } }
+            steps[i] += times * best
+        }
+    }
+    // A stalk keeps its own number there.
+    for i in 0u64..places.len() { if (b.corners[i].b[2] & 240u8) == 0u8 { b.corners[i].b[3] = steps[i].to_u8() } }
+}
+/// A shape at all its levels, on its lot.
+fn on_its_lot(name: str, move levels: Vec<life.craft.Baked>) -> Vec<life.craft.Baked> {
+    let levels = levels
+    if lot_of(name) is .Some(wide) {
+        let (kind, _) = kind_of(name)
+        if among(kind, FITS) { fitted(mut levels, wide) }
+        for k in 0u64..levels.len() { quarter_lit(mut levels[k]) }
+    }
+    levels
+}

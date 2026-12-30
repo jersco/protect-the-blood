@@ -30,6 +30,14 @@ seconds later the new one stands beside the old one, with what is different in n
 textures out of scale. "Before", "After" and "Both" turn between them. The game has it only after "Keep it". What does not compile leaves the last
 one standing and says where it is wrong. If Blood is not on the PATH, open the desk with `BLOOD=/where/blood/is`.
 
+**Textures:** each of the 71 on a slab and a ball. Save `art/squares.blood` or what it paints with and a second or three later the new one stands beside
+the old one; everything else in the room wears it too. "Keep it" paints all of them into the game (`realm.art.main -- squares`, six seconds). What each was when it was
+kept is in `art/squares.kept`: by that the studio knows a changed one.
+
+**Effects:** fire, frost, lightning, blood, dust and the rest, one by one, in `studio/effects.blood` with the sizes and colours of the game. Their time can be
+stopped, slowed and wound back like anybody's. Save `shader/flares.blood` or `shader/flames.blood` of Life and two seconds later the old and the new burn beside each
+other at the same moment; "Keep it" goes on from the new one, which is in the game as soon as it is saved.
+
 **All of a kind:** "The whole shelf" stands everything of a shelf beside each other on the same ground, each as large as it is in the game, drawn by the game
 itself; tap one to have it alone.
 

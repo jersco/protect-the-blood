@@ -19,7 +19,8 @@ stand, in the game's own light and with its own shaders. Drag to turn, pinch or 
 which one of its kind, and what it does, with its time on a slider. The room itself is Life's (`life.studio`); what stands in it is in
 `studio/models.blood`.
 
-**Changing one:** with the desk open, take a building, wall, tree or rock from the shelf and save its source in `art/models`. Two or three
+**Changing one:** with the desk open, take anything from the shelf and save its source: `art/models` for what stands in the land,
+`art/people`, `art/beasts`, and `art/figures` for those up close, their painted skins too. Two or three
 seconds later the new one stands beside the old one, with what is different in numbers: triangles, size, pieces that touch nothing, slivers,
 textures out of scale. "Before", "After" and "Both" turn between them. The game has it only after "Keep it". What does not compile leaves the last
 one standing and says where it is wrong. If Blood is not on the PATH, open the desk with `BLOOD=/where/blood/is`.

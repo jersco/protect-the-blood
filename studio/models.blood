@@ -3,7 +3,7 @@
 namespace realm.studio
 
 /// What a thing of the room is to the game.
-enum Is { Shape(life.Cut), Gate(u64), Stuff(life.Cut), Effect(Effect), Person, Struck(realm.rules.Unit, u32), Beast(realm.scene.Creature), Hero(realm.rules.Cast) }
+enum Is { Shape(life.Cut), Gate(u64), Stuff(life.Cut), Effect(Effect), Person, Struck(realm.rules.Unit, u32), Beast(realm.scene.Creature), Hero(realm.rules.Cast), Physics(PhysicsKind) }
 
 /// What it does, by the game's own numbers.
 @derive(Copy)
@@ -153,6 +153,25 @@ pub fn models() -> (Models, life.studio.Room) {
         what.push(.Effect(effect))
         does.push([.Stands])
     }
+    // The physics shelf (physics.blood): flights and falls laid from the time alone, and the falls already walked by a machine.
+    for (name, kind, size) in PHYSICS_STANDS {
+        things.push(life.studio.Thing { name: name.clone(), shelf: "Physics", size, acts: [act(physics_act_name(kind), physics_cycle(kind))] })
+        what.push(.Physics(kind))
+        does.push([.Stands])
+    }
+    things.push(life.studio.Thing { name: "Wall section falling".clone(), shelf: "Physics", size: 150.0, acts: [], machine: .Some(told_of(.Built)), many: true })
+    what.push(.Shape(realm.show.wall_cut(5u64)))
+    does.push([.Stands])
+    things.push(life.studio.Thing { name: "Gate falling".clone(), shelf: "Physics", size: 190.0, acts: [ act("Gate ${std.text.lower(h)}", 0.0) for h in realm.show.gate_harms() ], machine: .Some(told_of(.Doors)), many: true })
+    what.push(.Gate(12u64))
+    does.push([.Stands])
+    let house_cut = for (file, cut, _) in solids.listed() { if file.starts_with("solids/house.") { break cut } } else { realm.show.wall_cut(5u64) }
+    things.push(life.studio.Thing { name: "House coming down".clone(), shelf: "Physics", size: 230.0, acts: [], machine: .Some(told_of(.Built)), many: true })
+    what.push(.Shape(house_cut))
+    does.push([.Stands])
+    things.push(life.studio.Thing { name: "Man thrown down".clone(), shelf: "Physics", size: 110.0, acts: [ act(by, 0.0) for (by, _) in realm.show.BYS ], machine: .Some(told_of(.Body)), many: true })
+    what.push(.Struck(.Swordsman, 52u32))
+    does.push([.Stands])
     let packed = life.Packed.new(solids, realm.scene.walking(), realm.scene.herds())
     let stand = life.studio.Stand.new(realm.show.sheet(), packed, realm.scene.models(), realm.show.turf(SUMMER), 128.0)
     (Models { stand, what, does, names: [ t.name.clone() for t in things ] }, life.studio.Room.new(things, ["Noon", "Dawn", "Dusk", "Night"], METRE))
@@ -204,13 +223,15 @@ pub fn Models.land(m: Models, mut v: ui.View<life.studio.Msg>, all: Vec<life.stu
     let clock = first.secs + BEGAN
     let q = realm.show.quality_for(.High, true, v.width(), v.height())
     let light = realm.show.sky_at(HOURS[std.num.min<u64>(first.light, 3u64)], SUMMER)
-    m.stand.land(mut v, camera, set, life.Show { light, clock: .Some(clock), live: true, ..q.show() }, { mut piles, who, scale =>
+    let dents = m.physics_dents(all.clone())
+    m.stand.land(mut v, camera, set, life.Show { light, clock: .Some(clock), live: true, dents, ..q.show() }, { mut piles, who, scale =>
         // Which of them it is, is known by where it stands.
         for on in all {
             if on.x != who.x || on.y != who.y { continue }
             let seen = if on.level is .Some(n) { [3.0f32, 1.5, 0.5][std.num.min<u64>(n, 2u64)] } else { scale }
             let does = m.does_of(on)
             if m.what[on.thing] is .Beast(kind) { realm.scene.Led { x: who.x, y: who.y, ..led(kind, does, on.secs.to_f32(), seed_of(on.which)) }.put(mut piles) }
+            else if m.what[on.thing] is .Physics(.HorseFall) { realm.scene.put_posed(mut piles, who, seen, physics_horse_pose(on), false, clock) }
             else if does is .Moves(move_, _) { realm.scene.put_posed(mut piles, who, seen, realm.scene.doing(move_, on.secs.to_f32() % move_.secs()), false, clock) }
             else { realm.scene.put_person(mut piles, who, seen, clock) }
             break
@@ -295,6 +316,7 @@ priv fn Models.puts(m: Models, mut set: life.studio.Set, on: life.studio.Shown) 
             let cut = gate_cut(n, on.which)
             if m.played is .Some((thing, .Gate(g))) && thing == on.thing && on.walked is .Some(_) { g.stands(mut set.world, cut, WHITE) } else { set.world.sprites.push(life.Sprite { cut, x, y, tint: WHITE }) }
         }
+        .Physics(kind) => m.physics_puts(mut set, kind, on)
         .Effect(_) | .Struck(_, _) => {}
         .Person | .Beast(_) => {
             let kind: u32 = match does { .Kind(k) | .Moves(_, k) => k, _ => 12u32 }
@@ -338,6 +360,8 @@ pub fn Models.is_effect(m: Models, thing: u64) -> bool { m.what[thing] is .Effec
 
 /// How `realm.art.main` is told to make what the room calls so. Those of `art/keep` are made together, by `kept`.
 pub fn made_by(name: str) -> Vec<str> {
+    for (who, _, _) in PHYSICS_STANDS { if who == name { return [] } }
+    for who in ["Wall section falling", "Gate falling", "House coming down", "Man thrown down"] { if who == name { return [] } }
     for (who, cast) in HEROES { if who == name { return ["figures", "OUT/models", "OUT/.", realm.scene.model_name(realm.show.model_of(cast))] } }
     for (who, _) in BEASTS { if who == name { return ["beasts", "OUT/beasts", std.text.lower(name)] } }
     for (_, who, _, _) in EFFECTS { if who == name { return [] } }
@@ -373,6 +397,8 @@ pub fn Models.facts(m: Models, room: life.studio.Room) -> Vec<(str, str)> {
         .Struck(u, _) => out.push(("Life", "${realm.rules.Unit.whole(u)}"))
         .Beast(_) => out.push(("Its files", "assets/beasts"))
         .Hero(cast) => { out.push(("Its files", "assets/models")); if m.does[room.shown.thing][room.shown.act] is .Act(a, _) { out.push(("Act of the shader", "${a.to_u64()}")) } }
+        .Physics(kind) => { for f in move physics_facts(kind) { out.push(f) } }
     }
+    for f in move physics_facts_for(t.name.clone()) { out.push(f) }
     out
 }

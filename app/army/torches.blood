@@ -1,46 +1,204 @@
-/// Torches: in the dark tale (`Dev.look`) the first of every company of yours that is out carries one, and its light goes
-/// along with them over the stones.
+/// Torches: in the dark tale (`Dev.look`) up to four companies of yours that are out carry a light each, and it goes
+/// along with them over the stones. A light stays with its company: it floats over the middle of those seen of them,
+/// lagging softly behind their changes, and fades in and out rather than jumping when companies come and go.
 namespace realm
 
-/// A torch as it is carried: its foot on the map, how high that lies, and how far it goes in a second.
+/// A torch as it is carried: its foot on the map, how high that lies, how far it goes in a second, whose it is, how
+/// much of it is lit, and how far it bobs.
 @derive(Copy)
-struct Torch { x: f32, y: f32, lift: f32, goes_x: f32, goes_y: f32 }
+struct Torch {
+    x: f32, y: f32, lift: f32, goes_x: f32, goes_y: f32,
+    group: u64 = 0, on: f32 = 1.0, bob: f32 = 0.0, seed: f32 = 0.0,
+}
+
+/// Where a company's seen soldiers are now: the middle of them, how high it lies, and how fast they go in a second.
+@derive(Copy)
+struct TorchPlace {
+    group: u64, x: f32, y: f32, lift: f32, goes_x: f32, goes_y: f32, goes_lift: f32 = 0.0,
+}
+
+/// One company's light: where it floats, how fast, how much of it is lit, and its own seed for its bob.
+@derive(Copy)
+struct TorchLight {
+    group: u64, x: f32, y: f32, lift: f32,
+    vx: f32 = 0.0, vy: f32 = 0.0, vlift: f32 = 0.0, on: f32 = 0.0, seed: f32 = 0.0,
+}
+
+/// The torches out: at most four, in the order their companies took a light, until one of them goes.
+/// `at` is the seconds stepped so far, wrapped every whole bob.
+struct Torches {
+    lit: Vec<TorchLight> = [], at: f32 = 0.0,
+}
 
 /// How many are lit at once: with the fire that is thrown (`Field.fire_lamps`) no more lamps can be carried.
 priv const TORCHES: u64 = 4u64
 /// How high over their feet they hold it.
 priv const HELD: f32 = 21.0
+/// How stiffly a torch floats with its company: a spring that settles in about a third of a second, without
+/// going past. Its stiffness is one over that lag of 0.35 seconds.
+priv const SPRING: f32 = 2.86
+/// Seconds a light takes to come on, and to go out.
+priv const FADE: f32 = 0.5
+/// How far a torch bobs up and down, and how slowly: under a point and a half, over a few seconds.
+priv const BOB: f32 = 1.2
+priv const BOB_W: f32 = 2.3
+/// One whole bob in seconds (two pi over `BOB_W`), for wrapping the bob's clock.
+priv const BOB_TURN: f32 = 2.73182
 
-/// Those there are at a moment of the engine's clock.
-fn App.torches(s: App, clock: f64) -> Vec<Torch> {
+/// Moves every light on by `secs` of real time toward where its company now is in `places`, and takes in and lets
+/// go of companies. A light already out keeps its place until its company is gone or unseen, however the places
+/// are ordered; a company that comes after that takes the freed place, fading in.
+fn Torches.step(mut s: Torches, places: Vec<TorchPlace>, secs: f32) {
+    if secs <= 0.0 { return }
+    s.at = std.f32.rem_euclid(s.at + secs, BOB_TURN)
+    for i in 0..s.lit.len() {
+        let there = torch_place_at(places, s.lit[i].group)
+        if there is .Some(p) {
+            let (nx, nvx) = torch_followed(s.lit[i].x, s.lit[i].vx, p.x, p.goes_x, secs)
+            s.lit[i].x = nx
+            s.lit[i].vx = nvx
+            let (ny, nvy) = torch_followed(s.lit[i].y, s.lit[i].vy, p.y, p.goes_y, secs)
+            s.lit[i].y = ny
+            s.lit[i].vy = nvy
+            let (nl, nvl) = torch_followed(s.lit[i].lift, s.lit[i].vlift, p.lift, p.goes_lift, secs)
+            s.lit[i].lift = nl
+            s.lit[i].vlift = nvl
+            s.lit[i].on = std.num.min<f32>(s.lit[i].on + secs / FADE, 1.0)
+        } else {
+            // Its company is gone or unseen: the light goes out, floating on a little way and slowing.
+            let damp = std.f32.exp(0.0 - SPRING * secs)
+            s.lit[i].x += s.lit[i].vx * secs
+            s.lit[i].y += s.lit[i].vy * secs
+            s.lit[i].lift += s.lit[i].vlift * secs
+            s.lit[i].vx *= damp
+            s.lit[i].vy *= damp
+            s.lit[i].vlift *= damp
+            s.lit[i].on -= secs / FADE
+        }
+    }
+    let i = s.lit.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.lit[i].on <= 0.0 { let _ = (try s.lit.remove(i)).ok() }
+    }
+    for p in places {
+        if s.lit.len() >= TORCHES { break }
+        let known = for l in s.lit { if l.group == p.group { break true } } else { false }
+        if known { continue }
+        s.lit.push(TorchLight { group: p.group, x: p.x, y: p.y, lift: p.lift, vx: p.goes_x, vy: p.goes_y, vlift: p.goes_lift, seed: torch_phase(p.group) })
+    }
+}
+
+/// The torches as they float now, with how much of each is lit and how far it bobs on its own seed.
+fn Torches.out(s: Torches) -> Vec<Torch> {
     let out: Vec<Torch> = []
-    if !s.dev.look || show.dark_at(s.hour()) <= 0.0 { return out }
-    let (files, soon) = (s.map.files_at(clock), s.map.files_at(clock + 0.25))
-    let me = s.world().me
-    let had: Vec<u64> = []
-    for i in 0..files.men.len() {
-        let one = files.men[i]
-        if out.len() >= TORCHES { break }
-        if one.town != me || one.group == 0u64 || one.unit == .King || one.unit == .Assassin || had.contains(one.group) { continue }
-        had.push(one.group)
-        let next = soon.men[i]
-        out.push(Torch { x: one.x, y: one.y, lift: one.lift, goes_x: (next.x - one.x) * 4.0, goes_y: (next.y - one.y) * 4.0 })
+    for l in s.lit {
+        if l.on <= 0.0 { continue }
+        out.push(Torch { x: l.x, y: l.y, lift: l.lift, goes_x: l.vx, goes_y: l.vy, group: l.group, on: l.on, bob: std.f32.sin(s.at * BOB_W + l.seed) * BOB * l.on, seed: l.seed })
     }
     out
 }
 
-/// The light they throw, before all other lamps.
-fn App.torch_lamps(s: App) -> Vec<life.Lamp> {
-    [life.Lamp { x: t.x, y: t.y, lift: t.lift, reach: 200.0, strong: 0.9, goes_x: t.goes_x, goes_y: t.goes_y, from: s.beat, secs: 2.0 } for t in s.torches(s.beat)]
+/// One coordinate a moment later, following `to` which goes at `goes`: the way `life.trailed` goes, which is the
+/// same however the seconds are cut, held at `to` rather than past it if the step would take it there.
+priv fn torch_followed(at: f32, rate: f32, to: f32, goes: f32, secs: f32) -> (f32, f32) {
+    let (p, v) = life.trailed(at, rate, to, goes, SPRING, secs)
+    if (at - to) * (p - to) < 0.0 { return (to, goes) }
+    (p, v)
 }
 
-/// Their flames, put in place in every frame.
+/// Where company `group` is in `places`, if it is there.
+priv fn torch_place_at(places: Vec<TorchPlace>, group: u64) -> Option<TorchPlace> {
+    for p in places { if p.group == group { return .Some(p) } }
+    .None
+}
+
+/// Where in its bob a company's torch starts, by its number, so that no two bob altogether.
+priv fn torch_phase(group: u64) -> f32 { (rules.mix(group, 17u64, 3u64) % 628u64).to_f32() / 100.0 }
+
+/// Moves the torches on by the real seconds since the last picture, toward their companies now.
+fn App.torch_step(mut s: App, secs: f64) {
+    if secs <= 0.0 { return }
+    s.torch_lights.step(s.torch_places(s.beat), secs.to_f32())
+}
+
+/// The torches floating now, as they were stepped this picture.
+fn App.torches(s: App) -> Vec<Torch> { s.torch_lights.out() }
+
+/// Where every company of yours that is out now is: the middle of its living soldiers who are seen, from the
+/// field for those in it and from the map for the others, and how fast that middle goes.
+fn App.torch_places(s: App, clock: f64) -> Vec<TorchPlace> {
+    let out: Vec<TorchPlace> = []
+    if !s.dev.look || show.dark_at(s.hour()) <= 0.0 { return out }
+    let (files, soon) = (s.map.files_at(clock), s.map.files_at(clock + 0.25))
+    let me = s.world().me
+    let f = s.map.frame
+    let ground = s.map.under.surface
+    let many: Vec<u64> = []
+    for i in 0..files.men.len() {
+        let one = files.men[i]
+        if one.town != me || one.group == 0u64 || one.unit == .King || one.unit == .Assassin || one.hidden { continue }
+        let next = soon.men[i]
+        let (x, y, lift, gx, gy, gl) = (one.x, one.y, one.lift, (next.x - one.x) * 4.0, (next.y - one.y) * 4.0, (next.lift - one.lift) * 4.0)
+        let in_field = s.field.has(one.who)
+        // Not counted among the living once the field has felled him.
+        if in_field is .Some(fi) && s.field.gone_down(one.who) { continue }
+        if in_field is .Some(fi) && !s.field.all[fi].is.led {
+            // Where the fight has him, in tiles turned into points, and how fast that is.
+            let b = s.field.bodies[fi]
+            let (px, py) = f.place(b.x, b.y)
+            let (qx, qy) = f.place(b.x + b.vx, b.y + b.vy)
+            let (rx, ry) = f.place(b.x + b.vx * 0.25, b.y + b.vy * 0.25)
+            let base = ground.lift_at(f, px, py)
+            x = px
+            y = py
+            lift = base + std.num.max<f32>(s.field.all[fi].is.lift, 0.0)
+            gx = qx - px
+            gy = qy - py
+            gl = (ground.lift_at(f, rx, ry) - base) * 4.0
+        } else if x == 0.0 && y == 0.0 { continue }
+        let at = for k in 0..out.len() { if out[k].group == one.group { break k } } else { out.len() }
+        if at == out.len() {
+            out.push(TorchPlace { group: one.group, x, y, lift, goes_x: gx, goes_y: gy, goes_lift: gl })
+            many.push(1u64)
+        } else {
+            out[at].x += x
+            out[at].y += y
+            out[at].lift += lift
+            out[at].goes_x += gx
+            out[at].goes_y += gy
+            out[at].goes_lift += gl
+            many[at] += 1u64
+        }
+    }
+    for k in 0..out.len() {
+        let c = many[k].to_f32()
+        out[k].x /= c
+        out[k].y /= c
+        out[k].lift /= c
+        out[k].goes_x /= c
+        out[k].goes_y /= c
+        out[k].goes_lift /= c
+    }
+    out
+}
+
+/// The light they throw, before all other lamps: as much of it as is lit, and how fast the torch itself goes.
+fn App.torch_lamps(s: App) -> Vec<life.Lamp> {
+    let out: Vec<life.Lamp> = []
+    for t in s.torches() {
+        if t.on <= 0.02 { continue }
+        out.push(life.Lamp { x: t.x, y: t.y, lift: t.lift, reach: 200.0 * t.on, strong: 0.9 * t.on, goes_x: t.goes_x, goes_y: t.goes_y, from: s.beat, secs: 2.0 })
+    }
+    out
+}
+
+/// Their flames, put in place in every frame: as large and bright as they are lit, bobbing on their own seed.
 fn App.torch_flares(s: App, mut out: Vec<life.Flare>) {
-    let k = 0.0f32
-    for t in s.torches(s.beat) {
-        k += 0.23
-        let (x, lift) = (t.x + 5.0, t.lift + HELD)
-        out.push(life.Flare { glare: .Orb, x, y: t.y, lift, size: 3.4, from: 0.0, secs: 3600.0, seed: k, tint: ui.Color { r: 1.0, g: 0.62, b: 0.22, a: 1.0 } })
-        out.push(life.Flare { glare: .Embers, x, y: t.y, lift, size: 26.0, from: 0.0, every: 3600.0, secs: 3600.0, seed: k, tint: ui.Color { r: 1.0, g: 0.40, b: 0.10, a: 1.0 } })
+    for t in s.torches() {
+        if t.on <= 0.02 { continue }
+        let (x, lift) = (t.x + 5.0, t.lift + HELD + t.bob)
+        out.push(life.Flare { glare: .Orb, x, y: t.y, lift, size: 3.4 * t.on, from: 0.0, secs: 3600.0, seed: t.seed, tint: ui.Color { r: t.on, g: 0.62 * t.on, b: 0.22 * t.on, a: t.on } })
+        out.push(life.Flare { glare: .Embers, x, y: t.y, lift, size: 26.0 * t.on, from: 0.0, every: 3600.0, secs: 3600.0, seed: t.seed, tint: ui.Color { r: t.on, g: 0.40 * t.on, b: 0.10 * t.on, a: t.on } })
     }
 }

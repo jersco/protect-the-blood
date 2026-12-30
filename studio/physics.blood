@@ -1,0 +1,457 @@
+/// The physics shelf of the model room: every kind of flight and fall the game has, thrown several at once from one place by the
+/// game's own flight sums (`realm.show.flight_at`, `shot_secs`, `catapult_secs`, `fireball_secs`), so that arrows, bolts, axes,
+/// catapult stones and fireballs can be watched together: their real ways as thin lines, where they strike, and their numbers.
+/// A stone striking a wall, a horse falling, and the things that already stand on machines (a wall, a gate, a house, a man) are
+/// here too. Everything is laid from the stand's time alone, so that pausing, slowing and winding back work.
+namespace realm.studio
+
+/// What flies.
+@derive(Copy, Eq)
+pub enum FlightKind { Arrow, Bolt, Axe, Stone, Fireball }
+
+/// What kind of physics stands on the shelf.
+@derive(Copy, Eq)
+pub enum PhysicsKind { Flights(FlightKind), WallStrike, HorseFall }
+
+/// The stands drawn from the time alone, with how much ground each has: name, kind, size in points.
+pub const PHYSICS_STANDS: [(str, PhysicsKind, f32); 7] = [
+    ("Arrow flights", .Flights(.Arrow), 360.0), ("Crossbow bolt flights", .Flights(.Bolt), 300.0), ("Thrown axe flights", .Flights(.Axe), 220.0)
+    ("Catapult stone flights", .Flights(.Stone), 340.0), ("Fireball flights", .Flights(.Fireball), 400.0), ("Stone striking a wall", .WallStrike, 340.0)
+    ("Horse falling", .HorseFall, 180.0)
+]
+
+/// One throw: from how high, to a mark how far, how long, how high, how fast it strikes, how far out it lands, and what is worst
+/// in it picture by picture at sixty a second.
+@derive(Copy)
+pub struct Throw {
+    pub kind: FlightKind
+    /// 0 to 6 near to far on flat ground, 7 uphill, 8 from a wall's height.
+    pub which: u64
+    pub range_tiles: f32
+    pub secs: f32
+    pub from_z: f32
+    pub mark_z: f32
+    pub apex_m: f32
+    pub strike_m_s: f32
+    pub miss_tiles: f32
+    /// The longest step between two pictures, in tiles; the biggest jump of speed between two, as a share of it.
+    pub step_tiles: f32
+    pub jump: f32
+    /// How far the nose is from the way it goes, in degrees, worst in the flight; below 0 where there is no nose.
+    pub nose_deg: f32
+    pub under: bool
+}
+
+/// Two places, always with a point.
+pub fn hundredths2(x: f32) -> str {
+    let n = (x * 100.0 + 0.5).to_u64()
+    "${n / 100u64}.${n % 100u64 / 10u64}${n % 10u64}"
+}
+/// What a kind is called.
+pub fn flight_name(kind: FlightKind) -> str {
+    match kind { .Arrow => "Arrow", .Bolt => "Crossbow bolt", .Axe => "Thrown axe", .Stone => "Catapult stone", .Fireball => "Fireball" }
+}
+/// One word for a kind, for whoever asks by words.
+pub fn flight_key(kind: FlightKind) -> str {
+    match kind { .Arrow => "arrow", .Bolt => "bolt", .Axe => "axe", .Stone => "stone", .Fireball => "fireball" }
+}
+/// What one throw is: how far, uphill, or from a wall.
+pub fn throw_label(t: Throw) -> str {
+    if t.which == 7u64 { "uphill".clone() } else if t.which == 8u64 { "from a wall".clone() } else { "${tenths(t.range_tiles.to_f64())} tiles" }
+}
+
+/// The seven flat ranges, near to far, in tiles: a bow's full range, a crossbow's on the ground, how far an axe flies, where a
+/// catapult stops, and how far fire is thrown at the thickest of the foe.
+fn distances_of(kind: FlightKind) -> [f32; 7] {
+    match kind {
+        .Arrow => [2.0, 3.0, 4.0, 5.0, 6.0, 7.5, 9.0]
+        .Bolt => [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]
+        .Axe => [1.0, 1.6, 2.2, 2.8, 3.4, 4.0, realm.show.AXE_FLIES]
+        .Stone => [3.0, 4.0, 5.0, 6.0, 7.0, 7.8, 8.4]
+        .Fireball => [2.0, 3.5, 5.0, 6.5, 8.0, 9.5, 11.0]
+    }
+}
+/// How high over the ground each kind is let go, in metres, as the game lets it go.
+fn base_from(kind: FlightKind) -> f32 {
+    match kind { .Arrow | .Bolt | .Axe => realm.show.BOW_HIGH, .Stone => realm.show.LEAVES, .Fireball => realm.show.FIRE_FROM }
+}
+/// Seconds in the air, by the game's own sums for that kind.
+fn secs_of(kind: FlightKind, range_tiles: f32) -> f32 {
+    match kind {
+        .Arrow | .Axe => realm.show.shot_secs(false, range_tiles)
+        .Bolt => realm.show.shot_secs(true, range_tiles)
+        .Stone => realm.show.catapult_secs(range_tiles)
+        .Fireball => realm.show.fireball_secs(range_tiles)
+    }
+}
+/// How high the ground is `x` metres out: flat, or a ramp up to the uphill mark.
+fn ground_at(which: u64, mark_z: f32, range_m: f32, x_m: f32) -> f32 {
+    if which == 7u64 && range_m > 0.0 { mark_z * std.num.clamp<f32>(x_m / range_m, 0.0, 1.0) } else { 0.0 }
+}
+/// One throw, measured all along its way by `realm.show.flight_at`.
+fn make_throw(kind: FlightKind, which: u64, range_tiles: f32, from_z: f32, mark_z: f32) -> Throw {
+    let secs = secs_of(kind, range_tiles)
+    let range_m = range_tiles * realm.show.TILE_M
+    let apex = 0.0f32
+    for i in 0..=120u64 {
+        let s = realm.show.flight_at(0.0, 0.0, from_z, range_m, 0.0, mark_z, secs, secs * i.to_f32() / 120.0, true)
+        if s.2 > apex { apex = s.2 }
+    }
+    let end = realm.show.flight_at(0.0, 0.0, from_z, range_m, 0.0, mark_z, secs, secs, true)
+    let strike = std.f32.sqrt(end.3 * end.3 + end.4 * end.4 + end.5 * end.5)
+    // Where it first meets the ground, flown on past its mark.
+    let (strike_x, under) = (range_m, false)
+    let (px, pz, pg) = (0.0f32, from_z, 0.0f32)
+    let found = false
+    for i in 1..=600u64 {
+        let t = secs * i.to_f32() / 600.0
+        let s = realm.show.flight_at(0.0, 0.0, from_z, range_m, 0.0, mark_z, secs, t, true)
+        let gz = ground_at(which, mark_z, range_m, s.0)
+        if t < secs && s.2 < gz - 0.01 { under = true }
+        if !found && s.2 <= gz + 0.0001 {
+            let (d0, d1) = (pz - pg, s.2 - gz)
+            let k = if d0 - d1 > 0.000001 { std.num.clamp<f32>(d0 / (d0 - d1), 0.0, 1.0) } else { 1.0 }
+            strike_x = px + (s.0 - px) * k
+            found = true
+        }
+        px = s.0
+        pz = s.2
+        pg = gz
+    }
+    // Picture by picture at sixty a second: longest step, biggest jump of speed, nose worst off its way.
+    let (step_worst, jump_worst, nose_worst) = (0.0f32, 0.0f32, 0.0f32)
+    if kind is .Stone | .Fireball { nose_worst = -1.0 }
+    let dt = 1.0 / 60.0
+    let n = (secs * 60.0 + 0.999).to_u64()
+    let (have, qx, qy, qz, qs) = (false, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for i in 0..=n {
+        let t = std.num.min<f32>(i.to_f32() * dt, secs)
+        let s = realm.show.flight_at(0.0, 0.0, from_z, range_m, 0.0, mark_z, secs, t, true)
+        if t < secs && s.2 < ground_at(which, mark_z, range_m, s.0) - 0.01 { under = true }
+        let speed = std.f32.sqrt(s.3 * s.3 + s.4 * s.4 + s.5 * s.5)
+        if have {
+            let step = std.f32.sqrt((s.0 - qx) * (s.0 - qx) + (s.1 - qy) * (s.1 - qy) + (s.2 - qz) * (s.2 - qz)) / realm.show.TILE_M
+            if step > step_worst { step_worst = step }
+            if qs > 0.01 {
+                let jump = std.f32.abs(speed - qs) / qs
+                if jump > jump_worst { jump_worst = jump }
+            }
+            // An arrow's shaft is drawn along its speed (`put_shaft`), a bolt's likewise; an axe tumbles by `axe_head_dir`.
+            if kind is .Axe && speed > 0.01 {
+                let h = realm.show.axe_head_dir(s.3, s.4, s.5, t)
+                let (ux, uy, uz) = (s.3 / speed, s.4 / speed, s.5 / speed)
+                let (cx, cy, cz) = (h.1 * uz - h.2 * uy, h.2 * ux - h.0 * uz, h.0 * uy - h.1 * ux)
+                let ang = std.f32.atan2(std.f32.sqrt(cx * cx + cy * cy + cz * cz), h.0 * ux + h.1 * uy + h.2 * uz) * 57.29578
+                if ang > nose_worst { nose_worst = ang }
+            }
+        }
+        have = true
+        qx = s.0
+        qy = s.1
+        qz = s.2
+        qs = speed
+    }
+    Throw { kind, which, range_tiles, secs, from_z, mark_z, apex_m: apex, strike_m_s: strike, miss_tiles: std.f32.abs(strike_x - range_m) / realm.show.TILE_M, step_tiles: step_worst, jump: jump_worst, nose_deg: nose_worst, under }
+}
+
+/// All nine throws of a kind: seven on flat ground near to far, one uphill, one from a wall's height.
+pub fn throws_of(kind: FlightKind) -> Vec<Throw> {
+    let out: Vec<Throw> = []
+    let ds = distances_of(kind)
+    for i in 0..7u64 { out.push(make_throw(kind, i, ds[i], base_from(kind), 0.0)) }
+    out.push(make_throw(kind, 7u64, ds[3u64], base_from(kind), realm.show.TILE_M))
+    out.push(make_throw(kind, 8u64, ds[3u64], base_from(kind) + realm.show.wall_walk_m(), 0.0))
+    out
+}
+/// Every throw of every kind.
+pub fn all_throws() -> Vec<Throw> {
+    let out: Vec<Throw> = []
+    for kind in [FlightKind.Arrow, FlightKind.Bolt, FlightKind.Axe, FlightKind.Stone, FlightKind.Fireball] {
+        for t in throws_of(kind) { out.push(t) }
+    }
+    out
+}
+/// What cannot be right in a throw: out by more than 0.3 tiles, under the ground, a step of more than 1.5 tiles between pictures
+/// at sixty a second (stones and bolts 3), a jump of speed of more than 30 %, or a nose more than 20 degrees off its way.
+pub fn throw_faults(t: Throw) -> Vec<str> {
+    let out: Vec<str> = []
+    let limit = if t.kind is .Bolt | .Stone { 3.0 } else { 1.5 }
+    if t.miss_tiles > 0.3 { out.push("lands ${hundredths2(t.miss_tiles)} tiles from its mark") }
+    if t.under { out.push("goes under the ground") }
+    if t.step_tiles > limit { out.push("steps ${hundredths2(t.step_tiles)} tiles in one picture") }
+    if t.jump > 0.30 { out.push("speed jumps ${std.f32.round(t.jump * 100.0).to_u64()} % in one picture") }
+    if t.nose_deg > 20.0 { out.push("nose ${tenths(t.nose_deg.to_f64())} degrees off the way it goes") }
+    out
+}
+/// How long one round of a stand takes, in seconds.
+pub fn physics_cycle(kind: PhysicsKind) -> f32 {
+    match kind {
+        .Flights(fk) => {
+            let most = 0.0f32
+            for t in throws_of(fk) { if t.secs > most { most = t.secs } }
+            most + 1.2
+        }
+        .WallStrike => wall_strike_secs() + 4.5
+        .HorseFall => 6.0
+    }
+}
+/// What its one act is called.
+pub fn physics_act_name(kind: PhysicsKind) -> str {
+    match kind { .Flights(_) => "Flies and lands".clone(), .WallStrike => "Stone strikes a wall".clone(), .HorseFall => "Horse falls".clone() }
+}
+
+/// A stone is thrown at a wall from eight tiles out, at six tenths and a bit of a stone wall's walk (`Field.throws_stone`).
+fn wall_strike_secs() -> f32 { realm.show.catapult_secs(8.0) }
+fn wall_target_z() -> f32 { realm.show.wall_walk_m() * 0.64 }
+/// One stone off a wall of the second level: how much of it is gone, how much stands, in points and in a hundred.
+fn wall_strike_share() -> (f32, f32, u64, u64) {
+    let (_, _, _, feels) = realm.show.boulder_answer(true)
+    let whole = realm.rules.wall_health(2u64)
+    let felt = realm.rules.STONE * feels / 100u64
+    let gone = felt.to_f32() / whole.to_f32()
+    (realm.show.wall_look(gone), (1.0 - gone) * 100.0, whole, felt)
+}
+/// Where the stone, the wall and the dents are, and when: the wall's place, the stone's flight time, the target height, and how
+/// far into the round the stand is.
+fn wall_strike_layout(on: life.studio.Shown) -> (f32, f32, f32, f32, f32) {
+    let secs = wall_strike_secs()
+    let wall_x = on.x + 60.0
+    (wall_x - 8.0 * realm.show.TILE_M * METRE, wall_x, secs, wall_target_z(), (on.secs % (secs + 4.5).to_f64()).to_f32())
+}
+/// The dents a stone striking a wall has made by now, for every such stand among `all`.
+pub fn Models.physics_dents(m: Models, all: Vec<life.studio.Shown>) -> Vec<life.Dent> {
+    let out: Vec<life.Dent> = []
+    for on in all {
+        if !(m.what[on.thing] is .Physics(.WallStrike)) { continue }
+        let (_, wall_x, secs, target_z, t) = wall_strike_layout(on)
+        if t < secs { continue }
+        let (dent, _, _, _) = realm.show.boulder_answer(true)
+        out.push(realm.show.dent_at(wall_x, on.y, target_z, dent))
+    }
+    out
+}
+/// Where a falling horse is in its round, and how far its legs have gone: it gallops, is struck, and is down in `HORSE_DOWN` seconds.
+fn horse_local(on: life.studio.Shown) -> (f32, f32) {
+    let t = (on.secs % 6.0).to_f32()
+    ((t), (0.2 + std.num.min<f32>(t, realm.scene.HORSE_DOWN) * 0.85) % 1.0)
+}
+/// How a horse that is struck down goes, by `realm.scene.horse_falling`: galloping at gait two, over to its side.
+pub fn physics_horse_pose(on: life.studio.Shown) -> realm.scene.Pose {
+    let (t, steps) = horse_local(on)
+    realm.scene.horse_falling(t, 1.0, 2.0, steps, ((on.which % 97u64) + 1u64).to_f32() / 97.0, on.secs + realm.show.STAGED_AT)
+}
+
+/// The numbers under a flight stand: one row a throw.
+fn flight_facts(kind: FlightKind) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for t in throws_of(kind) {
+        out.push((throw_label(t), "${tenths(t.secs.to_f64())} s, top ${tenths(t.apex_m.to_f64())} m, strikes ${tenths(t.strike_m_s.to_f64())} m/s, out ${hundredths2(t.miss_tiles)} tiles"))
+    }
+    out
+}
+/// The numbers under a stand that goes by the time alone.
+pub fn physics_facts(kind: PhysicsKind) -> Vec<(str, str)> {
+    match kind {
+        .Flights(fk) => flight_facts(fk)
+        .WallStrike => {
+            let (dent, blocks, chips, _) = realm.show.boulder_answer(true)
+            let (share, stands, whole, felt) = wall_strike_share()
+            [("Stone", "${tenths(wall_strike_secs().to_f64())} s from 8 tiles out"), ("Dent", "${hundredths2(dent)} tiles wide"), ("Blocks out", "$blocks"), ("Chips", "$chips")
+             ("Wall stands", "${tenths(stands.to_f64())} % after $felt of $whole points"), ("Seen gone", "${tenths(share.to_f64())} by `wall_look`")]
+        }
+        .HorseFall => [("Down in", "${tenths(realm.scene.HORSE_DOWN.to_f64())} s"), ("Pose by", "realm.scene.horse_falling"), ("Gait", "gallop, 2")]
+    }
+}
+/// The numbers under a falling thing that stands on a machine of the game, by its name on this shelf; empty for others.
+pub fn physics_facts_for(name: str) -> Vec<(str, str)> {
+    if name == "House coming down" || name == "Wall section falling" || name == "Gate falling" {
+        let out: Vec<(str, str)> = []
+        for (is, _, _, gone) in realm.show.stands_looks() { out.push((is.clone(), gone.clone())) }
+        return out
+    }
+    if name == "Man thrown down" {
+        let bodies = ""
+        for b in [realm.show.Body.Reels, .Thrown, .GetsUp, .Frozen, .Dies, .Falls, .Lies, .Bones, .Gone] {
+            if bodies != "" { bodies.push(", ") }
+            bodies.push(realm.show.body_word(b))
+        }
+        return [("Bodies", bodies)]
+    }
+    []
+}
+
+priv const PAPER: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+/// A place in metres on a stand: origin and ground line in points, up in points.
+fn stand_pts(origin_x: f32, ground_y: f32, x_m: f32, y_m: f32, z_m: f32) -> (f32, f32, f32) {
+    (origin_x + x_m * METRE, ground_y + y_m * METRE, z_m * METRE)
+}
+/// One thin straight piece of a way, a shaft from one place to another in points.
+fn shaft_line(mut set: life.studio.Set, x: f32, y: f32, lift: f32, tx: f32, ty: f32, tlift: f32, tint: ui.Color, spread: f32, clock: f64) {
+    let len = std.f32.sqrt((x - tx) * (x - tx) + (y - ty) * (y - ty) + (lift - tlift) * (lift - tlift))
+    if len < 0.5 { return }
+    set.flares.push(life.Flare { glare: .Shaft, x, y, lift, to_x: tx, to_y: ty, to_lift: tlift, size: len, from: clock - 0.02, secs: 2.0, spread, tint })
+}
+/// The colour of a kind's way.
+fn way_tint(kind: FlightKind) -> ui.Color {
+    match kind {
+        .Arrow => ui.Color { r: 0.85, g: 0.9, b: 1.0, a: 1.0 }
+        .Bolt => ui.Color { r: 0.75, g: 0.95, b: 1.0, a: 1.0 }
+        .Axe => ui.Color { r: 1.0, g: 0.85, b: 0.6, a: 1.0 }
+        .Stone => ui.Color { r: 0.9, g: 0.9, b: 0.9, a: 1.0 }
+        .Fireball => ui.Color { r: 1.0, g: 0.75, b: 0.45, a: 1.0 }
+    }
+}
+
+/// Draws one of the stands that go by the time alone.
+pub fn Models.physics_puts(m: Models, mut set: life.studio.Set, kind: PhysicsKind, on: life.studio.Shown) {
+    match kind {
+        .Flights(fk) => m.put_flights(mut set, fk, on)
+        .WallStrike => m.put_wall_strike(mut set, on)
+        .HorseFall => put_horse_fall(mut set, on)
+    }
+}
+/// Seven throws and two more from one place, their ways as thin lines, their marks ringed, and each thing itself in flight or struck.
+fn Models.put_flights(m: Models, mut set: life.studio.Set, kind: FlightKind, on: life.studio.Shown) {
+    let all = throws_of(kind)
+    let top_m = 0.0f32
+    for t in all { let r = t.range_tiles * realm.show.TILE_M; if r > top_m { top_m = r } }
+    let origin_x = on.x - top_m * METRE * 0.55
+    let ground_y = on.y
+    let clock = on.secs + realm.show.STAGED_AT
+    let tint = way_tint(kind)
+    let px = m.stand.sheet.px
+    // The ground, the hill the uphill throw goes up, and the perch the throw from a wall goes from.
+    shaft_line(mut set, origin_x - 12.0, ground_y, 0.0, origin_x + top_m * METRE + 12.0, ground_y, 0.0, ui.Color { r: 0.35, g: 0.37, b: 0.4, a: 1.0 }, 0.0, clock)
+    for t in all {
+        if t.which == 7u64 {
+            let (ax, ay, az) = stand_pts(origin_x, ground_y, 0.0, 0.0, 0.0)
+            let (bx, by, bz) = stand_pts(origin_x, ground_y, t.range_tiles * realm.show.TILE_M, 0.0, t.mark_z)
+            shaft_line(mut set, ax, ay, az, bx, by, bz, realm.show.EARTH, 0.0, clock)
+        }
+        if t.which == 8u64 {
+            shaft_line(mut set, origin_x, ground_y, 0.0, origin_x, ground_y, t.from_z * METRE, ui.Color { r: 0.55, g: 0.55, b: 0.58, a: 1.0 }, 0.0, clock)
+        }
+    }
+    set.world.sprites.push(life.mark(.RingFlat, px, origin_x, ground_y, 0.0, 16.0, PAPER))
+    let cycle = physics_cycle(.Flights(kind))
+    let t = (on.secs % cycle.to_f64()).to_f32()
+    for thr in all {
+        let range_m = thr.range_tiles * realm.show.TILE_M
+        let (mx, my, mz) = stand_pts(origin_x, ground_y, range_m, 0.0, thr.mark_z)
+        set.world.sprites.push(life.mark(.RingFlat, px, mx, my, mz, 15.0, PAPER))
+        // Its real way, piece by piece.
+        for i in 0..20u64 {
+            let (t0, t1) = (thr.secs * i.to_f32() / 20.0, thr.secs * (i.to_f32() + 1.0) / 20.0)
+            let a = realm.show.flight_at(0.0, 0.0, thr.from_z, range_m, 0.0, thr.mark_z, thr.secs, t0, false)
+            let b = realm.show.flight_at(0.0, 0.0, thr.from_z, range_m, 0.0, thr.mark_z, thr.secs, t1, false)
+            let (ax, ay, az) = stand_pts(origin_x, ground_y, a.0, a.1, a.2)
+            let (bx, by, bz) = stand_pts(origin_x, ground_y, b.0, b.1, b.2)
+            shaft_line(mut set, bx, by, bz, ax, ay, az, tint, 0.45, clock)
+        }
+        put_projectile(mut set, thr, t, origin_x, ground_y, clock)
+    }
+}
+/// The thing itself: in flight, or struck and staying where it struck.
+fn put_projectile(mut set: life.studio.Set, thr: Throw, t: f32, origin_x: f32, ground_y: f32, clock: f64) {
+    let range_m = thr.range_tiles * realm.show.TILE_M
+    let flying = t <= thr.secs
+    let at = if flying { t } else { thr.secs }
+    let s = realm.show.flight_at(0.0, 0.0, thr.from_z, range_m, 0.0, thr.mark_z, thr.secs, at, false)
+    let (x, y, lift) = stand_pts(origin_x, ground_y, s.0, s.1, s.2)
+    let speed = std.f32.sqrt(s.3 * s.3 + s.4 * s.4 + s.5 * s.5)
+    match thr.kind {
+        .Arrow | .Bolt => {
+            // Along its speed, as `put_shaft` draws it; stuck, along the speed it struck with.
+            let (dx, dy, dz) = if speed > 0.01 { (s.3 / speed, s.4 / speed, s.5 / speed) } else { (1.0f32, 0.0f32, 0.0f32) }
+            let len = realm.show.SHAFT_M * METRE
+            let tint = if thr.kind is .Bolt { ui.Color { r: 0.9, g: 0.95, b: 1.0, a: 1.0 } } else { ui.Color { r: 1.0, g: 0.95, b: 0.9, a: 1.0 } }
+            shaft_line(mut set, x, y, lift, x - dx * len, y - dy * len, lift - dz * len, tint, if flying { 2.4 } else { 0.0 }, clock)
+        }
+        .Axe => {
+            // Head over haft as it tumbles (`axe_head_dir`); stuck, as it struck.
+            let h = realm.show.axe_head_dir(s.3, s.4, s.5, at)
+            let half = 9.0
+            shaft_line(mut set, x + h.0 * half, y + h.1 * half, lift + h.2 * half, x - h.0 * half, y - h.1 * half, lift - h.2 * half, ui.Color { r: 0.55, g: 0.4, b: 0.25, a: 1.0 }, 0.5, clock)
+        }
+        .Stone => {
+            let was = realm.show.flight_at(0.0, 0.0, thr.from_z, range_m, 0.0, thr.mark_z, thr.secs, std.num.max<f32>(at - 0.05, 0.0), false)
+            let (bx, by, bz) = stand_pts(origin_x, ground_y, was.0, was.1, was.2)
+            set.flares.push(life.Flare { glare: .Drop, x, y, lift, to_x: bx, to_y: by, to_lift: bz, size: 9.0, from: clock - 0.02, secs: 2.0, tint: ui.Color { r: 0.42, g: 0.4, b: 0.38, a: 1.0 } })
+        }
+        .Fireball => {
+            if flying {
+                let was = realm.show.flight_at(0.0, 0.0, thr.from_z, range_m, 0.0, thr.mark_z, thr.secs, std.num.max<f32>(at - 0.05, 0.0), false)
+                let (bx, by, bz) = stand_pts(origin_x, ground_y, was.0, was.1, was.2)
+                set.flares.push(life.Flare { glare: .Comet, x, y, lift, to_x: bx, to_y: by, to_lift: bz, size: 11.0, from: clock - 0.02, secs: 2.0, spread: std.num.clamp<f32>(at * 6.0, 0.0, 1.0), tint: realm.show.craft_light(.Pyromancer) })
+                let gz = ground_at(thr.which, thr.mark_z, range_m, s.0) * METRE
+                set.flares.push(life.Flare { glare: .Flash, x, y, lift: gz, size: 46.0, from: clock - 0.06, secs: 2.0, tint: ui.Color { r: realm.show.FIRELIGHT.r * 0.5, g: realm.show.FIRELIGHT.g * 0.5, b: realm.show.FIRELIGHT.b * 0.5, a: 1.0 } })
+            } else {
+                let age = t - thr.secs
+                if age < 1.4 {
+                    set.flares.push(life.Flare { glare: .Blaze, x, y, lift, size: 55.0, from: clock - age.to_f64(), secs: 2.9, tint: realm.show.FIRELIGHT })
+                    set.flares.push(life.Flare { glare: .Flash, x, y, lift, size: 100.0, from: clock - age.to_f64(), secs: 0.9, tint: realm.show.FIRELIGHT })
+                }
+            }
+        }
+    }
+}
+/// A catapult stone at a wall: the flight, the strike, the dent and chips, and how much of the wall is seen gone after.
+fn Models.put_wall_strike(m: Models, mut set: life.studio.Set, on: life.studio.Shown) {
+    let (origin_x, wall_x, secs, target_z, t) = wall_strike_layout(on)
+    let ground_y = on.y
+    let clock = on.secs + realm.show.STAGED_AT
+    let px = m.stand.sheet.px
+    let range_m = 8.0 * realm.show.TILE_M
+    shaft_line(mut set, origin_x - 12.0, ground_y, 0.0, wall_x + 30.0, ground_y, 0.0, ui.Color { r: 0.35, g: 0.37, b: 0.4, a: 1.0 }, 0.0, clock)
+    set.world.sprites.push(life.mark(.RingFlat, px, origin_x, ground_y, 0.0, 16.0, PAPER))
+    for i in 0..20u64 {
+        let (t0, t1) = (secs * i.to_f32() / 20.0, secs * (i.to_f32() + 1.0) / 20.0)
+        let a = realm.show.flight_at(0.0, 0.0, realm.show.LEAVES, range_m, 0.0, target_z, secs, t0, false)
+        let b = realm.show.flight_at(0.0, 0.0, realm.show.LEAVES, range_m, 0.0, target_z, secs, t1, false)
+        let (ax, ay, az) = stand_pts(origin_x, ground_y, a.0, a.1, a.2)
+        let (bx, by, bz) = stand_pts(origin_x, ground_y, b.0, b.1, b.2)
+        shaft_line(mut set, bx, by, bz, ax, ay, az, way_tint(.Stone), 0.45, clock)
+    }
+    let wall = life.Sprite { cut: realm.show.wall_cut(5u64), x: wall_x, y: ground_y, tint: PAPER }
+    if t < secs {
+        let s = realm.show.flight_at(0.0, 0.0, realm.show.LEAVES, range_m, 0.0, target_z, secs, t, false)
+        let (x, y, lift) = stand_pts(origin_x, ground_y, s.0, s.1, s.2)
+        let was = realm.show.flight_at(0.0, 0.0, realm.show.LEAVES, range_m, 0.0, target_z, secs, std.num.max<f32>(t - 0.05, 0.0), false)
+        let (bx, by, bz) = stand_pts(origin_x, ground_y, was.0, was.1, was.2)
+        set.flares.push(life.Flare { glare: .Drop, x, y, lift, to_x: bx, to_y: by, to_lift: bz, size: 9.0, from: clock - 0.02, secs: 2.0, tint: ui.Color { r: 0.42, g: 0.4, b: 0.38, a: 1.0 } })
+        set.world.sprites.push(wall)
+        return
+    }
+    let age = t - secs
+    let (share, _, _, _) = wall_strike_share()
+    let wall = life.Sprite { begun: (realm.show.STAGED_AT + secs.to_f64()).to_f32(), spread: realm.show.GIVES_IN, answers: .Breaks(0.0, share, realm.show.WALL_HIGH[5u64]), ..wall }
+    set.world.sprites.push(wall)
+    // The stone springs back off the wall and lies before it.
+    let k = std.num.clamp<f32>(age / 0.3, 0.0, 1.0)
+    let sx = wall_x - 12.0 * k
+    let sz = target_z * METRE * (1.0 - k) * (1.0 - k) + std.f32.sin(k * 3.14159) * 8.0 * k + 5.0 * k
+    set.flares.push(life.Flare { glare: .Drop, x: sx, y: ground_y, lift: sz, to_x: sx, to_y: ground_y, to_lift: sz, size: 9.0, from: clock - 0.02, secs: 2.0, tint: ui.Color { r: 0.42, g: 0.4, b: 0.38, a: 1.0 } })
+    // Chips and dust from the strike, laid by how long ago it was.
+    if age < 1.3 {
+        for i in 0..10u64 {
+            let a = i.to_f32() * 2.399963 + 0.9
+            let (vx, vy, vz) = (-(0.8 + (i % 3u64).to_f32() * 0.5), std.f32.sin(a) * 1.2, 1.0 + (i % 4u64).to_f32() * 0.6)
+            let (cx, cy, cz) = (range_m + vx * age, vy * age, target_z + vz * age - 4.905 * age * age)
+            if cz < 0.05 { continue }
+            let (x, y, lift) = stand_pts(origin_x, ground_y, cx, cy, cz)
+            let sp = std.f32.sqrt(vx * vx + vy * vy + vz * vz)
+            shaft_line(mut set, x, y, lift, x - vx / sp * 5.0, y - vy / sp * 5.0, lift - vz / sp * 5.0, ui.Color { r: 0.8, g: 0.78, b: 0.72, a: 1.0 }, 0.4, clock)
+        }
+    }
+    if age < 2.0 {
+        set.flares.push(life.Flare { glare: .Puff, x: wall_x, y: ground_y, lift: target_z * METRE, to_x: wall_x - 8.0, to_y: ground_y, to_lift: target_z * METRE + 14.0, size: 30.0, from: clock - age.to_f64(), secs: 1.6, tint: realm.show.EARTH })
+    }
+    if age < 0.9 {
+        set.flares.push(life.Flare { glare: .Shock, x: wall_x, y: ground_y, size: 40.0, from: clock - age.to_f64(), secs: 0.8, tint: ui.Color { r: 0.9, g: 0.75, b: 0.55, a: 1.0 } })
+    }
+}
+/// A horse galloping, struck, and down on its side: the sprite whose pose the room's drawing poses (`physics_horse_pose`).
+fn put_horse_fall(mut set: life.studio.Set, on: life.studio.Shown) {
+    let (_, steps) = horse_local(on)
+    set.world.sprites.push(life.Sprite { cut: life.person(10u8, 0.25, steps), x: on.x, y: on.y, seed: on.which.to_u16(), tint: realm.show.colour(on.which % 8u64), was: realm.scene.alone(.Horse, 0.5) })
+}

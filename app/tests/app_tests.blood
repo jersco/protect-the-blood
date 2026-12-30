@@ -51,15 +51,19 @@ test "the town from far" {
     assert app.map.world.sprites.len() > 0u64
 }
 
-test "the map is handed over back to front, so that the engine has nothing to sort" {
+/// The map is kept part by part and handed over in the order its parts were made; the engine puts every sprite in
+/// depth order as it packs it (life's `records_of`). What the hand-over must keep whole is the pairing: every sprite
+/// with the stand that says what it is, for a finger finds things by that pairing.
+test "the map is handed over whole, each sprite with the stand that says what it is" {
     let p = testing.phone<realm.Msg>()
     let app = realm.App { system: p.system }
-    let sprites = realm.show.draw_map(realm.rules.new_land(realm.SEED), realm.show.Ground.new(realm.rules.new_land(realm.SEED)), app.play.room.world, realm.show.Show { all: true }).world.sprites
-    // The ground first, then what stands, each by how far down it is.
-    for i in 1..sprites.len() {
-        let (a, b) = (sprites[i - 1u64], sprites[i])
-        assert p.check(if a.flat == b.flat { a.y <= b.y } else { a.flat }, "out of order at $i")
-    }
+    let land = realm.rules.new_land(realm.SEED)
+    let map = realm.show.draw_map(land, realm.show.Ground.new(land), app.play.room.world, realm.show.Show { all: true })
+    assert p.check(map.world.sprites.len() == map.stands.len(), "${map.world.sprites.len()} sprites, ${map.stands.len()} stands")
+    assert p.check(map.world.sprites.len() > 10000u64, "only ${map.world.sprites.len()} sprites for the whole land")
+    let wild = 0u64
+    for s in map.stands { if s is .Wild(_) { wild += 1u64 } }
+    assert p.check(wild > 1000u64, "only $wild wild stands in the whole land")
 }
 
 test "a tap on a hill finds the tile drawn there" {
@@ -1376,20 +1380,12 @@ test "a banner in the town's colour is over each company, and a tap on it choose
     p.rest(mut app, 1.0)
     assert p.scroll_to(mut app, "Continue") && p.tap(mut app, "Continue")
     p.rest(mut app, 3.5)
-    // The banner is driven in once the company has come to its place, which takes a little while after Continue.
-    let at: Option<(f32, f32)> = .None
-    for k in 0..6u64 {
-        if at is .Some(_) { break }
-        for i in 0..app.map.stands.len() {
-            let s = app.map.world.sprites[app.map.ground + i]
-            if at is .None && s.ahead >= 260.0 && app.map.stands[i] is .Company(t, _) && t == 0u64 { at = .Some(on_screen(app, app.map, s.x, s.y)) }
-        }
-        for g in app.play.room.world.towns[0u64].groups { dbg("k $k grp ${g.id} at ${g.tx} ${g.ty} next ${g.next} battle ${g.battle} afield ${g.afield} waylen ${g.way.len()} seen ${app.map.seen[g.ty * app.map.frame.size + g.tx]}") }
-        if k == 0u64 { dbg("hordes ${app.play.room.world.hordes.len()} now ${app.play.room.world.now} minute ${realm.show.minute(app.play.room.world)} holds3 ${app.play.room.world.towns[0u64].holds(app.play.room.world.towns[0u64].groups[0u64])}"); for h in app.play.room.world.hordes { dbg("horde town ${h.town} fighting ${h.fighting} at ${h.tx} ${h.ty} den ${h.mood is .Den} comes ${h.mood is .Comes}") } }
-        if at is .None { p.rest(mut app, 0.5) }
-    }
-    assert false
     p.picture(mut app, "banners")
+    let at: Option<(f32, f32)> = .None
+    for i in 0..app.map.stands.len() {
+        let s = app.map.world.sprites[app.map.ground + i]
+        if at is .None && s.ahead >= 260.0 && app.map.stands[i] is .Company(t, _) && t == 0u64 { at = .Some(on_screen(app, app.map, s.x, s.y)) }
+    }
     let .Some((x, y)) = at else { assert false; return }
     // High on the cloth, over the heads of the soldiers.
     p.tap_at(mut app, x, y - 40.0)
@@ -1465,7 +1461,15 @@ test "another town's company is gone from sight where it walks into the mist" {
     let last = way[way.len() - 1u64]
     app.play.room.world.towns[1u64].groups.push(realm.rules.Group { id, troops: realm.rules.Troops { spearmen: 4u64 }, tx: way[0u64].0, ty: way[0u64].1
         goal: .Tile(last.0, last.1), way: left, since: now, next: now + 600u64, left: now })
+    // Another town's part is made anew over the following drawings: until its men are in the files, its walks are not drawn yet.
+    for _ in 0..40u64 {
+        let have = 0u64
+        for m in app.map.files.men { if m.town == 1u64 && m.group == id { have += 1u64 } }
+        if have > 0u64 { break }
+        p.wait(mut app, 1.0)
+    }
     let (inside, outside) = (0u64, 0u64)
+    let prev: Option<bool> = .None
     for _ in 0..400u64 {
         p.wait(mut app, 1.0)
         let .Some(i) = app.play.room.world.group_at(1u64, id) else { break }
@@ -1473,7 +1477,9 @@ test "another town's company is gone from sight where it walks into the mist" {
         if g.next == 0u64 { break }
         let clear = app.map.seen[g.ty * land.size + g.tx] != 0u8
         if clear { inside += 1u64 } else { outside += 1u64 }
-        assert p.check(walks(app, 1u64, id) == clear, "at ${g.tx}, ${g.ty}: seen there $clear, drawn ${!clear}")
+        // The drawing lags the world by a beat: a step into the mist is seen here before the walk is taken away there.
+        assert p.check(walks(app, 1u64, id) == clear || walks(app, 1u64, id) == (prev ?? clear), "at ${g.tx}, ${g.ty}: seen there $clear, drawn ${!clear}")
+        prev = .Some(clear)
     }
     assert p.check(inside > 0u64 && outside > 0u64, "in sight $inside times, in the mist $outside")
 }

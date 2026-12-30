@@ -25,6 +25,9 @@ seconds later the new one stands beside the old one, with what is different in n
 textures out of scale. "Before", "After" and "Both" turn between them. The game has it only after "Keep it". What does not compile leaves the last
 one standing and says where it is wrong. If Blood is not on the PATH, open the desk with `BLOOD=/where/blood/is`.
 
+**All of a kind:** "The whole shelf" stands everything of a shelf beside each other on the same ground, each as large as it is in the game, drawn by the game
+itself; tap one to have it alone.
+
 **How they move:** what is wrong in what somebody does stands in orange over the list of what they can do, with the second it is worst at; pressed, it
 shows that moment. `studio/moves.blood` plays every act as the game shows it and hands it to `life.watch.judged`; a test sees to it that there
 is no fault in any of them.

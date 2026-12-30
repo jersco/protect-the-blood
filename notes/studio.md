@@ -28,6 +28,10 @@ which one of its kind, and what it does, with its time on a slider. The room its
 The ways that lead on from where it is stand above it; press one and it goes there, broken by the same code as in the town, with its stones, its
 dust and its fire. The time can be stopped, slowed and wound back. `show/war/staged.blood` is what plays it. Beasts show theirs the same way.
 
+**The wooden gate and the stone gate** (among the walls) have their doors in them, and are walked through what those can be at: shut, opens,
+open, shuts, in a gate that is whole, scarred, holed, ruined or comes down on them. Every second one of its kind lies the other way.
+`show/war/hinged.blood` hangs them with the code of `show/war/gates.blood`.
+
 **Struck:** a soldier of each kind, walked through what blows do to a body: reels, thrown down, gets up, held by ice, dies on his feet, falls, lies dead, bones.
 On the right stands with what: sword, great blow, spear, arrow, bolt, club, fire, lightning, ice. `show/war/struck.blood` plays it with the fight's own code, and
 "Another" is another man, whom the same blow takes another way.
@@ -66,6 +70,7 @@ The window is an app like any other, so `vein do` and `vein mcp` use it:
     vein do open_address "/?model=Swordsman:cut:45:550:3:2"   a model: what it does, from which side in degrees, how far into it in
                                                      thousandths of a second, which one, and the light (0 noon, 1 dawn, 2 dusk, 3 night)
     vein do open_address "/?model=wall.5:holed>falls:45:700"   a building or wall in a state, or on the way from one to another
+    vein do open_address "/?model=Stone-gate:gate-whole>shut>opens:-20:900"      a gate, its doors 0.9 s on their way
     vein do open_address "/?model=Swordsman-struck:arrow>stands>falls:45:350:3"   a fighter struck: by what, from what, to what
     vein do picture --out FILE.png
 

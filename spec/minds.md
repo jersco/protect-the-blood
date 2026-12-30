@@ -384,3 +384,83 @@ They are no machine: what they are at follows from how the world stands just now
 | Nothing of that | Stand by the fire |
 
 <!-- end -->
+
+## The body of a fighter
+
+What blows do to him, whatever he has a mind to. Nothing goes by this table: it is read off what the blows have done (`show/war/bodies.blood`), and a fighter who comes to something by no line of it is a fault that the studio shows. The dead never stand again: when somebody falls, the files of his company strike off just him (`Files.strike`).
+
+<!-- table body-picture -->
+
+```mermaid
+stateDiagram-v2
+    s0: Stands
+    s1: Reels
+    s2: Thrown down
+    s3: Held by ice
+    s4: Dies on his feet
+    s5: Falls
+    s6: Gets up
+    s7: Lies dead
+    s8: Bones
+    s9: Gone
+    [*] --> s0
+    s0 --> s1: A blow gets through
+    s0 --> s2: A blow or a burst throws him
+    s0 --> s3: Ice breaks out under him
+    s0 --> s4: The last blow, and he has a moment more
+    s0 --> s5: The last blow
+    s1 --> s2: A blow or a burst throws him
+    s1 --> s3: Ice breaks out under him
+    s1 --> s0: He has his feet again
+    s1 --> s4: The last blow, and he has a moment more
+    s1 --> s5: The last blow
+    s2 --> s6: He has come to rest
+    s2 --> s5: The last blow
+    s6 --> s1: A blow gets through
+    s6 --> s2: A blow or a burst throws him
+    s6 --> s3: Ice breaks out under him
+    s6 --> s0: He is up
+    s6 --> s4: The last blow, and he has a moment more
+    s6 --> s5: The last blow
+    s3 --> s0: The ice lets go
+    s3 --> s5: The last blow
+    s2 --> s7: The last blow, where he lies
+    s4 --> s5: Nothing holds him up
+    s5 --> s7: He has come to rest
+    s7 --> s8: Long after
+    s8 --> s9: The wind has them
+```
+
+<!-- end -->
+
+<!-- table body-shifts -->
+
+| It is | What happens | Then it is |
+|---|---|---|
+| Stands | A blow gets through | Reels |
+| Stands | A blow or a burst throws him | Thrown down |
+| Stands | Ice breaks out under him | Held by ice |
+| Stands | The last blow, and he has a moment more | Dies on his feet |
+| Stands | The last blow | Falls |
+| Reels | A blow or a burst throws him | Thrown down |
+| Reels | Ice breaks out under him | Held by ice |
+| Reels | He has his feet again | Stands |
+| Reels | The last blow, and he has a moment more | Dies on his feet |
+| Reels | The last blow | Falls |
+| Thrown down | He has come to rest | Gets up |
+| Thrown down | The last blow | Falls |
+| Gets up | A blow gets through | Reels |
+| Gets up | A blow or a burst throws him | Thrown down |
+| Gets up | Ice breaks out under him | Held by ice |
+| Gets up | He is up | Stands |
+| Gets up | The last blow, and he has a moment more | Dies on his feet |
+| Gets up | The last blow | Falls |
+| Held by ice | The ice lets go | Stands |
+| Held by ice | The last blow | Falls |
+| Thrown down | The last blow, where he lies | Lies dead |
+| Dies on his feet | Nothing holds him up | Falls |
+| Falls | He has come to rest | Lies dead |
+| Lies dead | Long after | Bones |
+| Bones | The wind has them | Gone |
+
+<!-- end -->

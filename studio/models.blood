@@ -3,7 +3,7 @@
 namespace realm.studio
 
 /// What a thing of the room is to the game.
-enum Is { Shape(life.Cut), Stuff(life.Cut), Effect(Effect), Person, Beast(realm.scene.Creature), Hero(realm.rules.Cast) }
+enum Is { Shape(life.Cut), Stuff(life.Cut), Effect(Effect), Person, Struck(realm.rules.Unit, u32), Beast(realm.scene.Creature), Hero(realm.rules.Cast) }
 
 /// What it does, by the game's own numbers.
 @derive(Copy)
@@ -28,9 +28,10 @@ pub struct Models {
     new: Option<(u64, Option<life.Cut>)> = .None
     /// The stuff whose picture was changed last, and the cut that shows what it was.
     old: Option<(u64, life.Cut)> = .None
-    /// The building or the wall on the stand, as its machine has it.
-    staged: Option<(u64, realm.show.Staged)> = .None
+    /// What is walked through its states on the stand, as the game's own code plays it.
+    played: Option<(u64, Played)> = .None
 }
+enum Played { Built(realm.show.Staged), Struck(realm.show.Struck, u64) }
 
 /// Where each kind of shape belongs, and how large it is in tiles.
 priv const SHELVES: [(str, str, f32); 54] = [
@@ -69,6 +70,10 @@ priv const PEOPLE: [(str, bool, [(str, u32); 5]); 21] = [
     ("Catapult", false, [("Goes", 90u32), ("Stands", 91u32), ("", 0u32), ("", 0u32), ("", 0u32)])
 ]
 
+/// Those who are struck, thrown and felled in the room, dressed as that kind of the people goes.
+priv const STRUCK: [(str, realm.rules.Unit, u32); 9] = [("Spearman struck", .Spearman, 5u32), ("Archer struck", .Archer, 7u32), ("Pikeman struck", .Pikeman, 44u32), ("Crossbowman struck", .Crossbowman, 48u32), ("Swordsman struck", .Swordsman, 52u32)
+    ("Knight struck", .Knight, 56u32), ("Rider struck", .Rider, 9u32), ("Mender struck", .Mender, 25u32), ("Pyromancer struck", .Pyromancer, 28u32)]
+
 priv const MOVES: [(str, realm.scene.Move); 19] = [("Cut", .Cut), ("Back cut", .Back), ("Thrust", .Thrust), ("Bash", .Bash), ("Jab", .Jab), ("Stab", .Stab), ("Push", .Push), ("Chop", .Chop), ("Kick", .Kick), ("Over", .Over)
     ("Shoot", .Shoot), ("Block", .Block), ("Parry", .Parry), ("Hit", .Hit), ("Jolt", .Jolt), ("Falls", .Fallen), ("Sinks", .Sunk), ("Doubles up", .Doubled), ("Cheers", .Cheer)]
 
@@ -104,6 +109,11 @@ pub fn models() -> (Models, life.studio.Room) {
         things.push(life.studio.Thing { name: name.clone(), shelf: "People", acts, size, levels: 3u64, many: true })
         what.push(.Person)
         does.push(own)
+    }
+    for (name, unit, kind) in STRUCK {
+        things.push(life.studio.Thing { name: name.clone(), shelf: "Struck", size: 56.0, acts: [ act(by, 0.0) for (by, _) in realm.show.BYS ], machine: .Some(told_of(.Body)), many: true })
+        what.push(.Struck(unit, kind))
+        does.push([.Stands])
     }
     for (name, kind) in BEASTS {
         things.push(life.studio.Thing { name: name.clone(), shelf: "Beasts", size: 26.0, machine: .Some(told_of(.Herd)), many: true })
@@ -206,17 +216,30 @@ priv fn Models.does_of(m: Models, on: life.studio.Shown) -> Does {
 /// Brings what is on the stand to where its machine has it by now. Once a frame.
 pub fn Models.goes(mut m: Models, room: life.studio.Room) {
     let on = room.shown
-    let .Shape(cut) = m.what[on.thing] else { m.staged = .None; return }
-    let .Some(w) = on.walked else { m.staged = .None; return }
-    let was = m.staged.take()
-    let it: Option<realm.show.Staged> = if was is .Some((thing, s)) && thing == on.thing { .Some(s) } else { realm.show.Staged.of(cut) }
-    let .Some(s) = it else { return }
-    let (s, all) = (s, told_of(.Built).states())
-    s.goes(all[w.from], all[w.to], on.secs)
-    m.staged = .Some((on.thing, s))
+    let was = m.played.take()
+    let .Some(w) = on.walked else { return }
+    let same: Option<Played> = if was is .Some((thing, p)) && thing == on.thing { .Some(p) } else { .None }
+    match m.what[on.thing] {
+        .Shape(cut) => {
+            let it: Option<realm.show.Staged> = if same is .Some(.Built(s)) { .Some(s) } else { realm.show.Staged.of(cut) }
+            let .Some(s) = it else { return }
+            let (s, all) = (s, told_of(.Built).states())
+            s.goes(all[w.from], all[w.to], on.secs)
+            m.played = .Some((on.thing, .Built(s)))
+        }
+        .Struck(unit, kind) => {
+            let it: Option<realm.show.Struck> = if same is .Some(.Struck(s, which)) && which == on.which { .Some(s) } else { .None }
+            let (s, all) = (it ?? realm.show.Struck.of(unit, kind, on.which, realm.show.colour(on.which % 8u64)), told_of(.Body).states())
+            s.goes(realm.show.BYS[on.act].1, all[w.from], all[w.to], on.secs)
+            m.played = .Some((on.thing, .Struck(s, on.which)))
+        }
+        _ => {}
+    }
 }
+/// What its own code says it is at, where that does not go by the clock alone.
+pub fn Models.is(m: Models) -> Option<str> { if m.played is .Some((_, .Struck(s, _))) { .Some(s.is()) } else { .None } }
 /// What has come off it, for `life.frame_live`.
-pub fn Models.put(m: Models, mut live: life.Live) { if m.staged is .Some((_, s)) { s.put(mut live) } }
+pub fn Models.put(m: Models, mut live: life.Live) { match m.played { .Some((_, .Built(s))) => s.put(mut live), .Some((_, .Struck(s, _))) => s.put(mut live), .None => () } }
 
 /// Lays one of them on the ground.
 priv fn Models.puts(m: Models, mut set: life.studio.Set, on: life.studio.Shown) {
@@ -240,7 +263,7 @@ priv fn Models.puts(m: Models, mut set: life.studio.Set, on: life.studio.Shown) 
             let tint = if green { realm.show.leaves(on.which * 7919u64, SUMMER, 1.0) } else { WHITE }
             let new = if m.new is .Some((_, .Some(made))) { made } else { cut }
             let seen = if changed { new } else { cut }
-            if on.walked is .Some(_) && m.staged is .Some((thing, s)) && thing == on.thing { s.stands(mut set.world, seen, x, y) }
+            if on.walked is .Some(_) && m.played is .Some((thing, .Built(s))) && thing == on.thing { s.stands(mut set.world, seen, x, y) }
             else { set.world.sprites.push(life.Sprite { cut: seen, x, y, tint, sways: green }) }
             // What is cloth on it is in the colour of whoever has it.
             if !green { set.world.sprites.push(life.Sprite { cut: realm.show.banner_own_cut(), x, y, tint: coat }) }
@@ -250,7 +273,7 @@ priv fn Models.puts(m: Models, mut set: life.studio.Set, on: life.studio.Shown) 
             let before = !on.changed && m.stand.wears_new() && m.old is .Some((thing, _)) && thing == on.thing
             set.world.sprites.push(life.Sprite { cut: if before && m.old is .Some((_, old)) { old } else { cut }, x, y, tint: WHITE })
         }
-        .Effect(_) => {}
+        .Effect(_) | .Struck(_, _) => {}
         .Person | .Beast(_) => {
             let kind: u32 = match does { .Kind(k) | .Moves(_, k) => k, _ => 12u32 }
             let round = round_of(kind)
@@ -298,6 +321,7 @@ pub fn made_by(name: str) -> Vec<str> {
     for (_, who, _, _) in EFFECTS { if who == name { return [] } }
     for (who, _) in realm.stuffs.STUFFS { if who == name { return ["stuff", name.clone(), "OUT/."] } }
     for (who, _, _) in PEOPLE { if who == name { return ["people", "OUT/folk"] } }
+    for (who, _, _) in STRUCK { if who == name { return ["people", "OUT/folk"] } }
     if name.starts_with("kept.") { [] } else { ["solids", "OUT/solids", "$name."] }
 }
 
@@ -322,6 +346,7 @@ pub fn Models.facts(m: Models, room: life.studio.Room) -> Vec<(str, str)> {
         .Stuff(_) => { out.push(("Its square", "${realm.stuffs.number_of(t.name)} of assets/solids.webp")); out.push(("Repeats on a tile", "${tenths(realm.stuffs.STUFFS[realm.stuffs.number_of(t.name)].1)}")) }
         .Effect(_) => out.push(("Painted by", "shader/flares.blood, shader/flames.blood of Life"))
         .Person => { if m.does[room.shown.thing][room.shown.act] is .Kind(k) { out.push(("Number of what they do", "$k")) } }
+        .Struck(u, _) => out.push(("Life", "${realm.rules.Unit.whole(u)}"))
         .Beast(_) => out.push(("Its files", "assets/beasts"))
         .Hero(cast) => { out.push(("Its files", "assets/models")); if m.does[room.shown.thing][room.shown.act] is .Act(a, _) { out.push(("Act of the shader", "${a.to_u64()}")) } }
     }

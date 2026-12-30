@@ -170,3 +170,66 @@ test "engines out of a fallen gate go home in single file" { provide { std.sys.H
     }
     assert stats[0u64] >= 1.1 && stats[1u64] <= 1.6 && stats[2u64] <= 1.2
 } }
+
+/// Where every soldier of a company is seen at `clock`.
+priv fn seen_at(m: realm.show.Map, clock: f64, town: u64, group: u64) -> Vec<(u64, f32, f32)> {
+    let out: Vec<(u64, f32, f32)> = []
+    for man in m.files.men {
+        if man.town != town || man.group != group { continue }
+        if man.walk is .Some(k) { let at = life.walker(m.world.walks[k], m.world, 0.0, clock); out.push((man.who, at.x, at.y)) }
+    }
+    out
+}
+
+/// Sends a company to `to` and looks for `secs` how far anybody is ever farther from there than when the order came, and how
+/// fast anybody goes, in tiles and tiles a second.
+priv fn sent(mut w: realm.rules.World, l: realm.rules.Land, mut map: realm.show.Map, gid: u64, to: (u64, u64), mut clock: f64, secs: f64) -> (f32, f32) {
+    let me = w.me
+    assert w.order(l, me, .Send(.Group(gid), realm.rules.Troops { swordsmen: 24u64 }, .Tile(to.0, to.1))) is .None
+    let goal = map.frame.place(to.0.to_f32(), to.1.to_f32())
+    let (back, fast) = (0.0f32, 0.0f32)
+    let first = seen_at(map, clock, me, gid)
+    let was = first.clone()
+    let until = clock + secs
+    while clock < until {
+        clock += 0.25
+        w.advance(l, w.now + 15u64)
+        let rounds = 0u64
+        loop { map.next(l, w, realm.show.Show { speed: 60u64, clock }, 120u64); rounds += 1u64; if !map.pending() || rounds >= 600u64 { break } }
+        let now = seen_at(map, clock, me, gid)
+        for (who, x, y) in now {
+            for (one, fx, fy) in first { if one == who { back = std.num.max<f32>(back, (ground_pts((x, y), goal) - ground_pts((fx, fy), goal)) / 33.94) } }
+            for (one, px, py) in was { if one == who { fast = std.num.max<f32>(fast, ground_pts((x, y), (px, py)) / 33.94 / 0.25) } }
+        }
+        was = now
+    }
+    (back, fast)
+}
+
+test "nobody of a company that is sent somewhere goes back first, nor when it is turned round on its way" { provide { std.sys.Host } {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    let me = w.me
+    // Open ground, seven tiles each way.
+    let (hx, hy) = (w.towns[me].tx, w.towns[me].ty)
+    let at: Option<(u64, u64)> = .None
+    for r in 12u64..40u64 {
+        for (x, y) in [(hx + r, hy), (hx - r, hy), (hx, hy + r), (hx, hy - r), (hx + r, hy + r), (hx - r, hy - r)] {
+            if x < 20u64 || y < 20u64 || x + 20u64 > l.size || y + 20u64 > l.size { continue }
+            let open = for dx in 0u64..15u64 { if !(for dy in 0u64..15u64 { if !l.walkable(x + dx - 7u64, y + dy - 7u64) { break false } } else { true }) { break false } } else { true }
+            if open && at is .None { at = .Some((x, y)) }
+        }
+    }
+    let .Some((x, y)) = at else { assert false; return }
+    w.groups_made += 1u64
+    let gid = w.groups_made
+    w.towns[me].groups.push(realm.rules.Group { id: gid, troops: realm.rules.Troops { swordsmen: 24u64 }, tx: x, ty: y, goal: .Tile(x, y) })
+    let clock = 1000.0
+    let map = realm.show.draw_map(l, realm.show.Ground.new(l), w, realm.show.Show { speed: 60u64, clock })
+    let said = ""
+    for (tx, ty, secs) in [(x + 6u64, y, 9.0f64), (x, y, 9.0), (x, y - 6u64, 9.0), (x, y + 6u64, 3.0), (x, y - 6u64, 3.0), (x + 6u64, y, 12.0)] {
+        let (back, fast) = sent(mut w, l, mut map, gid, (tx, ty), mut clock, secs)
+        said = "${said} ${back}/${fast}"
+        if back > 0.32 || fast > 2.4 { assert said == "" }
+    }
+} }

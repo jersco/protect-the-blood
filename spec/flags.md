@@ -32,6 +32,8 @@ One of these at a time (`CompanyState`):
 | Combat | A foe is within the stance's sight, or strikes them | The foe is dead or gone, or the leash is at its end | Return |
 | Return | The fight is over | It is back at its place | Idle; with flags left it goes on to the next one instead |
 
+Whoever is sent sets out from where he stands. He joins the column ahead of him, at a brisk or an easy step, and the ranks form on the way. Nobody goes back first, and a company that is turned round turns where it is. Engines alone keep to the road in single file, for they need room to turn.
+
 In a fight that is seen, each company then goes through steps of its own: March, Ready, Advance, Melee, Reform, Withdraw, Broken ([fighting.md](fighting.md)).
 
 ## The banner of a company

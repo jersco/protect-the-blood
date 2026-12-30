@@ -67,6 +67,8 @@ Outlaws, on a night without a full moon, against a town that has not been easy p
 7. Whoever runs is a quarter faster than they came. Soldiers told to hunt run after them, as far as their leash; the others let them go. Whoever is caught turns and fights. Riders catch outlaws; nobody catches a wolf.
 8. At cockcrow they go back.
 
+One outlaw in four throws axes, over 4.6 tiles at most and with the harm of an arrow. The others fight by hand. A thrown axe turns over in the air, sticks in the ground or in wood, and glances off stone.
+
 ## What the townsfolk do
 
 | When | They |

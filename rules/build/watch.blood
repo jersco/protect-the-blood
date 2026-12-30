@@ -1,0 +1,85 @@
+/// The watch on the towers. A tower by itself only sees far: what shoots from it are the archers its ruler has put on its roof,
+/// a company like any other with that tower for its post. They reach a little farther than from the wall beside it.
+namespace realm.rules
+
+/// Who stands on the roof of that tower or is on the way up to it.
+pub fn Town.watch_on(t: Town, tx: u64, ty: u64) -> Troops {
+    let all = Troops {}
+    for g in t.groups { if g.goal == .Wall(tx, ty) && !g.beaten { all = all.and(g.troops) } }
+    all
+}
+
+/// How many more find room up there: none on a tower that is not finished.
+pub fn Town.watch_lacks(t: Town, tx: u64, ty: u64) -> u64 { if t.watched(tx, ty) { ROOF_PLACES.saturating_sub(t.watch_on(tx, ty).total()) } else { 0u64 } }
+
+/// The towers that have nobody with a bow, in the order they were built.
+pub fn Town.towers_unmanned(t: Town) -> Vec<(u64, u64)> { [(b.tx, b.ty) for b in t.buildings if b.kind == .Tower && b.ready == 0u64 && t.watch_on(b.tx, b.ty).bows() == 0u64] }
+
+/// Whether a company at home has bows and no post on the wall or a tower that it would leave.
+priv fn Town.spares_bows(t: Town, g: Group) -> bool { t.holds(g) && !(g.goal is .Wall(_, _)) && g.troops.bows() > 0u64 }
+/// The bows at home that have no post up there yet.
+pub fn Town.free_bows(t: Town) -> u64 { let n = 0u64; for g in t.groups { if t.spares_bows(g) { n += g.troops.bows() } }; n }
+
+/// The order that fills a tower with bows from the company at home that has the most to spare, one that waits for orders before
+/// one that was given a place; none when it is full or nobody is free.
+pub fn Town.posts_watch(t: Town, tx: u64, ty: u64) -> Option<Order> {
+    let lacks = t.watch_lacks(tx, ty)
+    if lacks == 0u64 { return .None }
+    let best: Option<(u64, u64)> = .None
+    for i in 0..t.groups.len() {
+        let g = t.groups[i]
+        if !t.spares_bows(g) { continue }
+        let worth = std.num.min<u64>(g.troops.bows(), lacks) * 2u64 + (if g.goal == .Home { 1u64 } else { 0u64 })
+        if best is .None || best is .Some((_, w)) && worth > w { best = .Some((i, worth)) }
+    }
+    let (i, _) = best?
+    let g = t.groups[i]
+    .Some(.Send(.Group(g.id), g.troops.shooters().taken(lacks), .Wall(tx, ty)))
+}
+
+/// How many bows shoot from the roofs of a town's towers.
+pub fn Town.bows(t: Town) -> u64 {
+    let n = 0u64
+    for g in t.groups { if g.is_up() && g.goal is .Wall(x, y) && t.watched(x, y) { n += std.num.min<u64>(g.troops.bows(), ROOF_PLACES) } }
+    n
+}
+
+/// How far a company up there shoots, and the tile its arrows come from.
+fn Town.reach_up(t: Town, g: Group) -> u64 { if g.goal is .Wall(x, y) && t.watched(x, y) { TOWER_REACH } else { WALL_REACH } }
+pub fn Town.shoots_from(t: Town, g: Group) -> (u64, u64) { if g.is_up() && g.goal is .Wall(x, y) && t.watched(x, y) { (x, y) } else { (g.tx, g.ty) } }
+
+/// A town of the computer's fills its towers before anything else of its wall, one at a time, and keeps some bows at home.
+fn World.man_the_towers(mut w: World, land: Land, town: u64) {
+    if w.towns[town].free_bows() < ROOF_PLACES + 2u64 { return }
+    for (x, y) in w.towns[town].towers_unmanned() {
+        if w.towns[town].posts_watch(x, y) is .Some(order) { if w.order(land, town, order) is .None { return } }
+    }
+}
+
+/// Whether a tower stands in a wall: one can walk out of it onto the wall on one side at least.
+pub fn Town.in_wall(t: Town, tx: u64, ty: u64) -> bool { t.walk_doors(tx, ty).len() > 0u64 }
+/// Which ways one goes out of a tower onto the wall beside it.
+pub fn Town.walk_doors(t: Town, tx: u64, ty: u64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    if t.has_walk(tx + 1u64, ty) { out.push((1i64, 0i64)) }
+    if tx > 0u64 && t.has_walk(tx - 1u64, ty) { out.push((-1i64, 0i64)) }
+    if t.has_walk(tx, ty + 1u64) { out.push((0i64, 1i64)) }
+    if ty > 0u64 && t.has_walk(tx, ty - 1u64) { out.push((0i64, -1i64)) }
+    out
+}
+
+/// The door of a tower in a wall is on the side of the town, never on that of the enemy.
+fn World.towers_face_home(mut w: World) {
+    for i in 0..w.towns.len() {
+        for k in 0..w.towns[i].buildings.len() {
+            let (kind, tx, ty) = (w.towns[i].buildings[k].kind, w.towns[i].buildings[k].tx, w.towns[i].buildings[k].ty)
+            if kind != .Tower { continue }
+            let doors = w.towns[i].walk_doors(tx, ty)
+            // At a corner both its sides towards the town are taken by the wall: there it stays as it is.
+            if doors.len() == 0u64 || doors.any({ d => (d.0 != 0i64) != (doors[0u64].0 != 0i64) }) { continue }
+            let along_x = doors[0u64].0 != 0i64
+            let (hx, hy) = (w.towns[i].tx, w.towns[i].ty)
+            w.towns[i].buildings[k].turn = if along_x { if ty > hy { 2u64 } else { 0u64 } } else { if tx > hx { 3u64 } else { 1u64 } }
+        }
+    }
+}

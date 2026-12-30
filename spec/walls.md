@@ -76,7 +76,7 @@ It does no harm to anybody close by, so it needs soldiers with it.
 |---|---|---|
 | Open ground, in a fight that is seen | 9.00 tiles | 7.50 tiles |
 | A wall | 9 tiles | 9 tiles |
-| A tower by itself | 10 tiles | - |
+| The roof of a tower | 10 tiles | 10 tiles |
 | High ground makes it | x1.33 | x1.33 |
 | Shot up at a wall it does only | 30 % | 30 % |
 

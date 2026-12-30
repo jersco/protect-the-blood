@@ -1,0 +1,89 @@
+/// What `sculpt.film` modelled with Bloodshot, as models of the game: `sculpts/NAME.LEVEL.glb`, level 0 for near by and
+/// every further one with fewer triangles. A stuff lies on each face along the axis it faces most.
+namespace realm.art
+
+/// What stands in the land: the name, the stuff of its first material, and how far it is turned toward whoever looks.
+const STANDING: [(str, str, f64); 5] = [("saint", "rock", 45.0), ("gargoyle", "rock", 45.0), ("hand", "rock", 38.0), ("ruin", "ashlar", 40.0), ("basin", "rock", 45.0)]
+
+/// By the number in a material's red, in sixteenths.
+fn stuff_of(number: i64, first: str) -> str {
+    match number { 1 => "ashlar", 2 => "iron", 3 => "blood", 4 => "blood", 5 => "timber_dark", 6 => "tiles_dark", 7 => "daub", _ => first.clone() }
+}
+
+fn sculpture(name: str, level: i64) -> (Vec<bgpu.mesh.Mesh>, Vec<bgpu.mesh.PbrMaterial>) needs { std.sys.Fs } {
+    let (meshes, stuffs, _, _) = bgpu.mesh.load_glb(std.sys.Fs.read("art/sculpts/$name.$level.glb") ?? [])
+    (meshes, stuffs)
+}
+
+/// Adds a mesh in `stuff`: moved, turned, made larger and put at `at`.
+fn sculpted(mut m: life.craft.Shape, stuff: str, mesh: bgpu.mesh.StaticMesh, moved: simd<f64, 4>, turn: f64, size: f64, at: simd<f64, 4>) {
+    let own: Vec<simd<f64, 4>> = []
+    let ways: Vec<simd<f64, 4>> = []
+    for c in mesh.verts {
+        own.push(life.craft.turned(v(c.pos.x.to_f64(), c.pos.y.to_f64(), c.pos.z.to_f64()) - moved, turn) * size + at)
+        ways.push(life.craft.turned(v(c.normal.x.to_f64(), c.normal.y.to_f64(), c.normal.z.to_f64()), turn))
+    }
+    // The faces that look along x lie by z and y, those along y by x and z, those along z by x and y.
+    for axis in 0i64..3 {
+        let back: Vec<i64> = Vec.filled(own.len(), -1)
+        let tris: Vec<(u64, u64, u64)> = []
+        for t in 0u64..mesh.indices.len() / 3u64 {
+            let (a, b, c) = (mesh.indices[t * 3u64].to_u64(), mesh.indices[t * 3u64 + 1u64].to_u64(), mesh.indices[t * 3u64 + 2u64].to_u64())
+            let face = cross(own[b] - own[a], own[c] - own[a])
+            let (x, y, z) = (px(face).abs(), py(face).abs() * 0.8, pz(face).abs())
+            let faces = if x >= y && x >= z { 0i64 } else if y >= z { 1 } else { 2 }
+            if faces != axis { continue }
+            tris.push((a, b, c))
+            for k in [a, b, c] { back[k] = 0 }
+        }
+        if tris.is_empty() { continue }
+        let places: Vec<simd<f64, 4>> = []
+        let looks: Vec<simd<f64, 4>> = []
+        let uv: Vec<(f64, f64)> = []
+        for k in 0u64..own.len() {
+            if back[k] < 0 { continue }
+            back[k] = places.len().to_i64()
+            let p = own[k]
+            places.push(p)
+            looks.push(ways[k])
+            uv.push(match axis { 0 => (pz(p), py(p)), 1 => (px(p), pz(p)), _ => (px(p), py(p)) })
+        }
+        let new: Vec<(i64, i64, i64)> = []
+        for (a, b, c) in tris { new.push((back[a], back[b], back[c])) }
+        m.mesh(stuff, places, looks, uv, new)
+    }
+}
+
+/// A sculpture whose first material is `first`, turned by `turn` degrees. Every triangle of it is meant.
+fn sculpt_model(name: str, first: str, turn: f64, level: i64) -> life.craft.Shape needs { std.sys.Fs } {
+    let m = life.craft.Shape { whole: true }
+    let (meshes, stuffs) = sculpture(name, level)
+    for i in 0u64..meshes.len() {
+        let stuff = stuff_of((stuffs[i].base_color.lane(0u64) * 16.0).round().to_i64(), first)
+        // No blood is baked into the basin: wet stone only. The pool and its runs are shapes of their own.
+        if name == "basin" && stuff == "blood" { continue }
+        if meshes[i] is .Static(mesh) { sculpted(mut m, stuff, mesh, v(0.0, 0.0, 0.0), turn * PI / 180.0, 1.0, v(0.0, 0.0, 0.0)) }
+    }
+    m
+}
+fn standing(n: i64, level: i64) -> life.craft.Shape needs { std.sys.Fs } {
+    let (name, first, turn) = STANDING[n.to_u64()]
+    sculpt_model(name, first, turn, level)
+}
+/// The blood surface of the basin (`SCULPT` 8 in sculpt.film), turned like the basin it stands in.
+fn pool_model(level: i64) -> life.craft.Shape needs { std.sys.Fs } { sculpt_model("pool", "blood", 45.0, level) }
+/// A dead tree at each of the levels the trees have.
+fn dead(n: i64, level: i64) -> life.craft.Shape needs { std.sys.Fs } { sculpt_model("dead_$n", "bark", 0.0, level) }
+
+/// Sets the gargoyle without its pillar on a parapet or a corner of `m`, looking to +z turned by `turn` degrees.
+pub struct SculptBeastAs {
+    turn: f64 = 0.0
+    size: f64 = 0.5
+}
+fn sculpt_beast(mut m: life.craft.Shape, stuff: str, at: simd<f64, 4>, o: SculptBeastAs = SculptBeastAs {}) needs { std.sys.Fs } {
+    let (meshes, stuffs) = sculpture("beast", 1)
+    for i in 0u64..meshes.len() {
+        if (stuffs[i].base_color.lane(0u64) * 16.0).round() != 0.0 { continue }
+        if meshes[i] is .Static(mesh) { sculpted(mut m, stuff, mesh, v(0.0, 1.1, 0.0), o.turn * PI / 180.0, o.size, at) }
+    }
+}

@@ -1,0 +1,100 @@
+/// Reads something written down by another version even when a piece of it means nothing any more: that piece is left out,
+/// and everything else is read as it was. It knows nothing of realms, only what may not be left out, which its caller says.
+namespace realm.room
+
+/// What was read, and the places of what was left out, such as `room.world.news[]`.
+pub struct Salvage<T> { pub it: T, pub lost: Vec<str> }
+
+/// More pieces than this mean that it is something else altogether.
+priv const MOST_LOST: u64 = 300u64
+
+/// Reads `text`, leaving out the smallest pieces that cannot be read: a field goes back to what it is when nothing is
+/// written there, an entry of a list is gone. Fails when the text is no JSON at all, or when a piece that would have to go is `dear`.
+pub fn salvage<T: std.Json>(text: str, dear: fn(str) -> bool) -> Option<Salvage<T>> {
+    let rest = text.clone()
+    let lost: Vec<str> = []
+    loop {
+        match try std.json.decode<T>(rest) {
+            .Ok(it) => return .Some(Salvage { it: move it, lost: move lost })
+            .Err(bad) => {
+                if lost.len() >= MOST_LOST { return .None }
+                let .Some(piece) = piece_at(std.bytes.of_str(rest), bad.offset()) else { return .None }
+                if dear(piece.place) { return .None }
+                rest = std.text.concat(rest[0u64..piece.from], rest[piece.to..rest.len()])
+                lost.push(piece.place.clone())
+            }
+        }
+    }
+}
+
+/// A field with its name or an entry of a list, with the comma that goes with it, and where it is.
+priv struct Piece { place: str, from: u64, to: u64 }
+
+/// An object or a list that is open where one reads: its place, whether it is a list, where its piece at hand begins and is called.
+priv struct Open { place: str, list: bool, from: u64, name: str }
+
+/// The smallest piece the letter at `at` is in.
+priv fn piece_at(b: [u8], at: u64) -> Option<Piece> {
+    let open: Vec<Open> = []
+    let i = 0u64
+    // Whether the next word is the name of a field.
+    let names = false
+    while i < b.len() && i <= at {
+        let c = b[i]
+        if c == 123u8 || c == 91u8 {
+            if i == at { break }
+            let place = if open.len() == 0u64 { "" } else { here(open[open.len() - 1u64]) }
+            open.push(Open { place, list: c == 91u8, from: i + 1u64, name: "" })
+            names = c == 123u8
+            i += 1u64
+        } else if c == 125u8 || c == 93u8 {
+            let _ = open.pop() ?? Open { place: "", list: false, from: 0u64, name: "" }
+            names = false
+            i += 1u64
+        } else if c == 44u8 {
+            if open.len() == 0u64 { return .None }
+            let top = open.len() - 1u64
+            open[top].from = i + 1u64
+            names = !open[top].list
+            i += 1u64
+        } else if c == 34u8 {
+            let end = word_end(b, i)
+            if names && open.len() > 0u64 {
+                open[open.len() - 1u64].name = std.text.from_utf8_lossy(b[(i + 1u64)..end.saturating_sub(1u64)])
+                names = false
+            } else if at < end { break }
+            i = end
+        } else { i += 1u64 }
+    }
+    if open.len() == 0u64 { return .None }
+    let top = open[open.len() - 1u64].clone()
+    let to = value_end(b, i)
+    // The comma behind goes with it, or the one before when it is the last.
+    let from = top.from
+    if to < b.len() && b[to] == 44u8 { to += 1u64 } else if from > 0u64 && b[from - 1u64] == 44u8 { from -= 1u64 }
+    .Some(Piece { place: here(top), from, to })
+}
+
+priv fn here(o: Open) -> str { if o.list { "${o.place}[]" } else if o.place == "" { o.name.clone() } else { "${o.place}.${o.name}" } }
+
+/// Behind the closing quote of the word that begins at `i`.
+priv fn word_end(b: [u8], i: u64) -> u64 {
+    let k = i + 1u64
+    while k < b.len() && b[k] != 34u8 { k += if b[k] == 92u8 { 2u64 } else { 1u64 } }
+    std.num.min<u64>(k + 1u64, b.len())
+}
+
+/// Behind the value that `i` stands at or in: up to the comma or the bracket that ends it.
+priv fn value_end(b: [u8], i: u64) -> u64 {
+    let deep = 0u64
+    let k = i
+    while k < b.len() {
+        let c = b[k]
+        if c == 34u8 { k = word_end(b, k); continue }
+        if c == 123u8 || c == 91u8 { deep += 1u64 }
+        if c == 125u8 || c == 93u8 { if deep == 0u64 { return k }; deep -= 1u64 }
+        if c == 44u8 && deep == 0u64 { return k }
+        k += 1u64
+    }
+    k
+}

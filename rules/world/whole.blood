@@ -1,0 +1,100 @@
+/// Whether a world hangs together: everything in it that points at something else points at something that is there. Asked
+/// of worlds that were played on by dice, of saved ones that are opened again, and by whoever looks for what went wrong.
+namespace realm.rules
+
+/// What is wrong with a world, a line for each; empty when nothing is.
+pub fn World.faults(w: World, land: Land) -> Vec<str> {
+    let out = w.loose_ends(land)
+    for t in 0..w.towns.len() {
+        let town = w.towns[t].clone()
+        let busy = 0u64
+        for i in 0..std.num.min<u64>(town.work.len(), 4u64) { busy += town.work[i] }
+        if busy > town.villagers { out.push("town $t: $busy at work of ${town.villagers}") }
+        if town.people() > town.room() { out.push("town $t: ${town.people()} people, beds for ${town.room()}") }
+        if w.busy(t) > QUEUE { out.push("town $t: ${w.busy(t)} works at once") }
+        for r in resources() { if town.has(r, w.now) >= 1000000u64 { out.push("town $t: more than can be of a good") } }
+        // Carts counted as out are out, and the king's guard are set aside unless they are on the road with him.
+        let carting = 0u64
+        for p in w.parties { if p.town == t { carting += p.carts } }
+        if town.carting != carting { out.push("town $t: ${town.carting} carts counted on the road, $carting there") }
+        if t < w.kings.len() {
+            let guard = if w.kings[t].riding == 0u64 { w.kings[t].guard.len() } else { 0u64 }
+            if town.drafted != guard { out.push("town $t: ${town.drafted} set aside for the king, $guard with him") }
+        }
+        // The king, the assassin and hired men who arrive come on top: whoever leads or was paid for is never turned away.
+        let own: Vec<u64> = [g.id for g in town.groups if g.troops.heroes() == 0u64 && !g.been_out]
+        if own.len() > GROUPS + 1u64 || town.groups.len() > GROUPS + 6u64 { out.push("town $t: ${town.groups.len()} companies") }
+        for a in 0..town.buildings.len() {
+            for b in a + 1u64..town.buildings.len() {
+                if town.buildings[a].lot().meets(town.buildings[b].lot(), 0u64) { out.push("town $t: buildings $a and $b stand in each other at ${town.buildings[a].tx}, ${town.buildings[a].ty}") }
+            }
+        }
+    }
+    out
+}
+
+/// What points at nothing: another version may have left out what it could not read, or count something otherwise.
+priv fn World.loose_ends(w: World, land: Land) -> Vec<str> {
+    let out: Vec<str> = []
+    if w.kings.len() != w.towns.len() { out.push("${w.kings.len()} kings for ${w.towns.len()} towns") }
+    if w.me >= w.towns.len() { out.push("the player's town is none of them") }
+    for t in 0..w.towns.len() {
+        if !land.has(w.towns[t].tx, w.towns[t].ty) { out.push("town $t: its hall is off the land") }
+        for g in w.towns[t].groups {
+            if g.troops.total() == 0u64 && !g.afield { out.push("town $t: nobody in company ${g.id}") }
+            if g.battle != 0u64 && w.battle_at(g.battle) is .None { out.push("town $t: company ${g.id} in a fight that is not there") }
+            if g.next != 0u64 && (g.next < w.now || g.way.len() == 0u64) { out.push("town $t: company ${g.id} walks and gets nowhere") }
+            if !w.stands_for(g.goal) { out.push("town $t: company ${g.id} is after what is not there") }
+            if !land.has(g.tx, g.ty) { out.push("town $t: company ${g.id} is off the land") }
+        }
+        for b in w.towns[t].buildings { if !land.has(b.lot().x1, b.lot().y1) { out.push("town $t: a building off the land") } }
+    }
+    for b in w.battles { if b.attacker >= w.towns.len() || b.defender >= w.towns.len() { out.push("a fight of nobody") } }
+    for p in w.parties { if p.town >= w.towns.len() { out.push("carts of nobody") } }
+    for h in w.hordes { if h.town >= w.towns.len() || h.lair >= w.lairs.len() && w.lairs.len() > 0u64 { out.push("a horde from nowhere") } }
+    out
+}
+
+/// Whether what a goal names is there.
+priv fn World.stands_for(w: World, goal: Goal) -> bool {
+    match goal {
+        .Home | .Tile(_, _) | .Wall(_, _) => true
+        .Town(t) | .Raze(t, _, _) => t < w.towns.len()
+        .Shrine(k) => k < w.shrines.len()
+        .Group(t, id) => w.group_at(t, id) is .Some(_)
+        .Horde(id) => w.hordes.any({ h => h.id == id })
+    }
+}
+
+priv fn Land.has(l: Land, tx: u64, ty: u64) -> bool { tx < l.size && ty < l.size }
+
+/// Ties up the loose ends of a world another version wrote down, so that it can be played on: nobody waits for ever for a
+/// fight, a foe or a road that is not there.
+pub fn World.made_whole(mut w: World, land: Land) {
+    if w.me >= w.towns.len() { w.me = 0u64 }
+    let many = w.towns.len()
+    w.battles.retain({ b => b.attacker < many && b.defender < many })
+    w.parties.retain({ p => p.town < many })
+    let lairs = w.lairs.len()
+    w.hordes.retain({ h => h.town < many && (h.lair < lairs || lairs == 0u64) })
+    for t in 0..many {
+        for i in 0..w.towns[t].groups.len() {
+            let g = w.towns[t].groups[i].clone()
+            if g.battle != 0u64 && w.battle_at(g.battle) is .None { w.towns[t].groups[i].battle = 0u64 }
+            if g.troops.total() == 0u64 { w.towns[t].groups[i].battle = 0u64 }
+            if !w.stands_for(g.goal) { w.towns[t].groups[i].goal = .Tile(g.tx, g.ty); w.towns[t].groups[i].way = []; w.towns[t].groups[i].next = 0u64 }
+            else if g.next != 0u64 && g.way.len() == 0u64 { w.towns[t].groups[i].next = 0u64 }
+            else if g.next != 0u64 && g.next < w.now { w.towns[t].groups[i].next = w.now }
+        }
+        w.prune(t)
+        let carting = 0u64
+        for p in w.parties { if p.town == t { carting += p.carts } }
+        w.towns[t].carting = carting
+        // Whoever has no work that is known is free.
+        let busy = 0u64
+        for i in 0..w.towns[t].work.len() {
+            w.towns[t].work[i] = std.num.min<u64>(w.towns[t].work[i], w.towns[t].villagers - busy)
+            busy += w.towns[t].work[i]
+        }
+    }
+}

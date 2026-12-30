@@ -173,7 +173,7 @@ The rules keep the cells the people have trod (`Town.trod`).
 ## Kept to everywhere
 
 - Rules use whole numbers and the world's own dice, so a phone and a server come to the same end.
-- A saved world is carried on, never thrown away.
+- A saved world is carried on, never thrown away. `room/carried.blood` opens it, leaving out only what no version knows any more (`room/salvage.blood`), and `World.made_whole` ties up what is left loose. `saves/` holds a war as each version wrote it down, and every release opens them all.
 - What a player may not know is not sent to them (`World.seen_by`), and is a private field.
 - Physics is for the eye; rules decide.
 - Nothing in a fight is rolled: the same blow numbers serve the field and the rounds nobody sees, and a feat (behind, charge, braced, ambush, head, fifth) is earned by what is done, never by luck. `chance` is where a thing is seen to look, never who falls.

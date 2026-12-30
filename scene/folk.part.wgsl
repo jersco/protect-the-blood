@@ -303,6 +303,13 @@ fn borne(b: u32, p: vec3<f32>, n: vec3<f32>, loose: f32, kind: i32, t: f32, seed
             if (fore) { hoof = mix(hoof, hip + vec3<f32>(0.215 + 0.085 * paw, -0.300 + 0.090 * cos(clock * 11.0 + side * 1.3 + seed * 40.0), 0.0), smoothstep(0.0, 0.35, k.knee)); }
             else { hoof.x += 0.10 * k.knee; }
         }
+        if (k.tip > 0.0) {
+            // It holds itself up no longer: its legs fold under its breast, lie where they fall, and kick.
+            let beat = sin(clock * 8.5 + f32(i) * 1.9 + seed * 40.0) * k.yaw;
+            var lies = on_back(vec3<f32>(x + select(-0.10, 0.07, fore) + 0.13 * beat, 0.135 + 0.05 * beat, z), k);
+            lies.y = max(mix(lies.y, 0.03 + 0.05 * step(0.0, side * k.side), 0.6), 0.025);
+            hoof = mix(hoof, lies, smoothstep(0.05, 0.75, k.tip));
+        }
         let one = select(0.300, 0.330, fore);
         let knee = bent(hip, hoof, one, 0.660 - one, vec3<f32>(select(-1.0, 1.0, fore), 0.0, 0.0));
         if ((b - 23u) % 2u == 0u) { return on_bone(p, n, vec3<f32>(x, 0.660, z), one, hip, knee); }
@@ -532,7 +539,7 @@ fn vs(s: Person, shape: Corner) -> Varying {
     let ahead = vec2<f32>(cos(way), sin(way));
     let piece = shape.b.w;
     let lost = u32(s.was.x * 255.0 + 0.5);
-    if ((lost != 0u && (shape.b.x < 20u && !there(shape.b.x, lost) || shape.b.x == 255u && lost >= 128u || shape.b.x >= 20u && lost >= 128u && lost != HORSE_ALONE)) || (piece != ALWAYS && ((s.wears >> piece) & 1u) == 0u) || beside(on_screen(s.place.xy) - vec2<f32>(0.0, s.place.z * door.zoom), 5.0 * s.place.w)) {
+    if ((lost != 0u && (shape.b.x < 20u && !there(shape.b.x, lost) || shape.b.x == 255u && lost >= 128u && lost != HORSE_ALONE || shape.b.x >= 20u && lost >= 128u && lost != HORSE_ALONE)) || (piece != ALWAYS && ((s.wears >> piece) & 1u) == 0u) || beside(on_screen(s.place.xy) - vec2<f32>(0.0, s.place.z * door.zoom), 5.0 * s.place.w)) {
         out.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         return out;
     }
@@ -580,6 +587,8 @@ fn vs(s: Person, shape: Corner) -> Varying {
             let l = ahead * up.x + vec2<f32>(-ahead.y, ahead.x) * up.z;
             o = mix(o, l * (c.x * 0.50 + 0.06) + vec2<f32>(-l.y, l.x) * c.y * 0.20, down);
         } else if (down > 0.0) { o = mix(o, ahead * (k.hips.x + c.x * 0.60) + vec2<f32>(-ahead.y, ahead.x) * (k.hips.z + c.y * 0.24), down); }
+        // A horse on its side has it all along it, as far as its legs lie out.
+        if (lost == HORSE_ALONE && k.tip > 0.0) { o = mix(o, ahead * (c.x * 0.62 + 0.06) + vec2<f32>(-ahead.y, ahead.x) * (c.y * 0.36 - 0.12 * sign(k.side)), k.tip); }
         let g = s.place.xy + o * vec2<f32>(1.0, 0.5) * s.place.w;
         let screen = on_screen(g) - vec2<f32>(0.0, s.place.z * door.zoom);
         out.position = door_place(screen);

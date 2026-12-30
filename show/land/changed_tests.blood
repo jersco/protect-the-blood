@@ -1,0 +1,300 @@
+/// The land bears the same sprites from `bear`, whether what changed is found by hashing every square or by
+/// naming the squares that changed (changed.blood). The full hash is kept here as the oracle it is measured
+/// against: the same squares dirty, the same sprites in the same order.
+namespace realm.show.changed_tests
+
+/// The hash of every square, exactly as `bear` had it: taken and made anew, then every tile hashed. Kept only
+/// here, to say which squares are dirty and what stands in them.
+priv fn full_bear(mut b: realm.show.Before, l: realm.rules.Land, ground: realm.show.Surface, w: realm.rules.World, seen: Vec<u8>, f: realm.show.Frame, year: u64, clearing: Option<(u64, u64)>) {
+    if b.packed.plots.len() == 0u64 {
+        b.packed = life.Packed.new(realm.show.solids(), realm.scene.walking(), realm.scene.herds())
+        b.stays.square.clear()
+        b.stays.tiles.clear()
+        for _ in 0..life.SQUARES { b.stays.tiles.push([]) }
+        for tile in 0..l.size * l.size {
+            let (x, y) = f.place((tile % l.size).to_f32(), (tile / l.size).to_f32())
+            let at = life.square(f.wide, f.high, x, y)
+            b.stays.square.push(at.to_u8())
+            b.stays.tiles[at].push(tile.to_u32())
+        }
+    }
+    let taken: Vec<u8> = []
+    taken.resize_u8(l.size * l.size, 0u8)
+    // The time of year goes on in some squares before the others, so that no draw has all of it to do.
+    let made: Vec<u64> = [realm.rules.mix(l.seed, (year + k % 10u64) / 10u64, if clearing is .Some((x, y)) { x * 4096u64 + y + 1u64 } else { 0u64 }) for k in 0..life.SQUARES]
+    for t in w.towns {
+        if t.wall > 0u64 { for (x, y) in t.line() { let tile = y * l.size + x; taken[tile] = taken[tile] | realm.show.WALLED } }
+        for p in t.pieces { let tile = p.ty * l.size + p.tx; taken[tile] = taken[tile] | realm.show.WALLED }
+        for b in t.buildings {
+            let lot = b.lot()
+            for y in lot.y0.saturating_sub(1u64)..std.num.min<u64>(lot.y1 + 2u64, l.size) { for x in lot.x0.saturating_sub(1u64)..std.num.min<u64>(lot.x1 + 2u64, l.size) { taken[y * l.size + x] = taken[y * l.size + x] | realm.show.BUILT } }
+        }
+    }
+    // Nor in a street, or on the place round the fire.
+    for k in 0..taken.len() { if b.ways.ground[k] == 1u8 { taken[k] = taken[k] | realm.show.BUILT } }
+    for t in w.towns { let (fx, fy) = t.fire(); for y in fy - 2u64..fy + 3u64 { for x in fx - 2u64..fx + 3u64 { taken[y * l.size + x] = taken[y * l.size + x] | realm.show.BUILT } } }
+    for q in w.lairs {
+        for y in q.ty.saturating_sub(2u64)..std.num.min<u64>(q.ty + 3u64, l.size) { for x in q.tx.saturating_sub(2u64)..std.num.min<u64>(q.tx + 3u64, l.size) { taken[y * l.size + x] = taken[y * l.size + x] | realm.show.BROKEN } }
+    }
+    // Nothing grows in a fairy ring.
+    for r in w.rings {
+        for y in r.ty - 4u64..r.ty + 5u64 { for x in r.tx - 4u64..r.tx + 5u64 { let far = realm.rules.far_sq(x, y, r.tx, r.ty); if far <= 18u64 { taken[y * l.size + x] = taken[y * l.size + x] | realm.show.BUILT; if far <= 13u64 { taken[y * l.size + x] = taken[y * l.size + x] | realm.show.WALLED } } } }
+    }
+    for p in w.patches {
+        let at = b.stays.square[p.tile].to_u64()
+        let stage: u64 = match p.stage { .Stands => 1u64, .Spent => 2u64, .Young => 3u64, .Pit => 4u64, .Bare => 5u64 }
+        // How far a tree or rock there is worked, as `bear` had it.
+        made[at] = realm.rules.mix(made[at], p.tile, stage * 16u64 + realm.show.grow_step(l, w, p.tile, p))
+    }
+    for t in w.towns {
+        for d in t.digs {
+            if d.tile == realm.rules.NOWHERE { continue }
+            let .Some(item) = l.item_at(d.tile % l.size, d.tile / l.size) else { continue }
+            let at = b.stays.square[d.tile].to_u64()
+            made[at] = realm.rules.mix(made[at], d.tile, realm.show.grow_step(l, w, d.tile, realm.rules.Patch { tile: d.tile, what: l.items[item].what, stage: .Stands, left: d.left }) + 7u64)
+        }
+    }
+    let dirty: Vec<bool> = []
+    let any = false
+    for k in 0..life.SQUARES {
+        let n = made[k]
+        for tile in b.stays.tiles[k] {
+            n = (n ^ ((std.num.min<u8>(seen[tile.to_u64()], 2u8) * 8u8 + taken[tile.to_u64()]).to_u64())).wrapping_mul(1099511628211u64)
+        }
+        made[k] = n | 1u64
+        dirty.push(b.packed.plots[k].key != made[k])
+        if dirty[k] { any = true }
+    }
+    if !any { b.sprites.truncate(b.stays.grown); b.stands.truncate(b.stays.grown); return }
+    let worn = realm.show.paths(w, seen, l.size, b.ways.streets)
+    let sprites: Vec<life.Sprite> = Vec.with_capacity<life.Sprite>(b.sprites.len() + 1024u64)
+    let stands: Vec<realm.show.Stand> = Vec.with_capacity<realm.show.Stand>(b.stands.len() + 1024u64)
+    let from: Vec<u64> = []
+    for k in 0..life.SQUARES {
+        from.push(sprites.len())
+        if !dirty[k] {
+            let (a, n) = (b.packed.plots[k].from.to_u64(), b.packed.plots[k].many.to_u64())
+            for i in a..a + n { sprites.push(b.sprites[i]); stands.push(b.stands[i]) }
+            continue
+        }
+        let all: Vec<realm.show.Standing> = []
+        let when = (year + k % 10u64) / 10u64 * 10u64
+        let (x0, y0, x1, y1) = (1.0e9f32, 1.0e9f32, 0.0f32, 0.0f32)
+        for tile in b.stays.tiles[k] {
+            let (x, y) = ((tile.to_u64() % l.size).to_f32(), (tile.to_u64() / l.size).to_f32())
+            x0 = std.num.min<f32>(x0, x); y0 = std.num.min<f32>(y0, y); x1 = std.num.max<f32>(x1, x); y1 = std.num.max<f32>(y1, y)
+        }
+        let worn: Vec<realm.show.Worn> = [p for p in worn if std.num.max<f32>(p.ax, p.bx) + p.far + 1.0 > x0 && std.num.min<f32>(p.ax, p.bx) - p.far - 1.0 < x1 && std.num.max<f32>(p.ay, p.by) + p.far + 1.0 > y0 && std.num.min<f32>(p.ay, p.by) - p.far - 1.0 < y1]
+        for tile in b.stays.tiles[k] {
+            realm.show.growth(mut all, l, ground, tile.to_u64(), taken[tile.to_u64()], seen, f, when, worn)
+            realm.show.wild(mut all, l, w, tile.to_u64(), taken[tile.to_u64()], seen, f, when, clearing)
+        }
+        for s in all { sprites.push(ground.stood(f, s.sprite)); stands.push(s.what) }
+    }
+    b.stays.grown = sprites.len()
+    b.sprites = move sprites
+    b.stands = move stands
+    let world = life.World { wide: f.wide, high: f.high, sprites: std.mem.replace(mut b.sprites, []) }
+    for k in 0..life.SQUARES {
+        let many = (if k + 1u64 < life.SQUARES { from[k + 1u64] } else { b.stays.grown }) - from[k]
+        if !dirty[k] { b.packed.plots[k].from = from[k].to_u32(); continue }
+        b.packed.grown(k, made[k], from[k], many, realm.scene.homes(realm.show.wildlife(l, ground, w, seen, f, b.stays.tiles[k], b.stays.square, k)))
+    }
+    b.sprites = std.mem.replace(mut world.sprites, [])
+}
+
+/// One number for a list of sprites: cuts, places, sizes and tints, as they stand in them.
+priv fn sprites_hash(all: Vec<life.Sprite>) -> u64 {
+    let n = 1469598103934665603u64
+    for s in all {
+        n = realm.rules.mix(n, s.cut.x.to_u64() ^ s.cut.y.to_u64() << 16u64 ^ s.cut.w.to_u64() << 32u64 ^ s.cut.h.to_u64() << 48u64, s.cut.foot_x.to_i64().to_u64() ^ s.cut.foot_y.to_i64().to_u64() << 32u64)
+        n = realm.rules.mix(n, f32.to_bits(s.x).to_u64() ^ f32.to_bits(s.y).to_u64() << 32u64, f32.to_bits(s.lift).to_u64() ^ f32.to_bits(s.ahead).to_u64() ^ f32.to_bits(s.size).to_u64() << 32u64)
+        n = realm.rules.mix(n, f32.to_bits(s.turn).to_u64() ^ s.seed.to_u64() << 32u64, f32.to_bits(s.tint.r).to_u64() ^ f32.to_bits(s.tint.g).to_u64() << 32u64)
+        n = realm.rules.mix(n, f32.to_bits(s.tint.b).to_u64() ^ f32.to_bits(s.tint.a).to_u64() << 32u64, (if s.flat { 1u64 } else { 0u64 }) ^ (if s.glows { 2u64 } else { 0u64 }) ^ (if s.shadow { 4u64 } else { 0u64 }) ^ (if s.late { 8u64 } else { 0u64 }) ^ (if s.sways { 16u64 } else { 0u64 }) ^ f32.to_bits(s.begun).to_u64() << 32u64)
+    }
+    n
+}
+
+/// One number for what each sprite is, in their order.
+priv fn stands_hash(all: Vec<realm.show.Stand>) -> u64 {
+    let n = 1469598103934665603u64
+    for st in all {
+        let code: u64 = match st {
+            .Air => 1u64, .Wild(t) => 1000u64 + t, .Building(a, b) => 2000u64 + a * 65536u64 + b,
+            .Company(a, b) => 3000u64 + a * 65536u64 + b, .Wall(a) => 4000u64 + a,
+            .Shrine(a) => 5000u64 + a, .Fountain(a) => 6000u64 + a,
+        }
+        n = realm.rules.mix(n, code, 7u64)
+    }
+    n
+}
+
+/// A grown town, a few days in, with its steward to have built and worked meanwhile.
+priv fn grown_world(days: u64) -> (realm.rules.Land, realm.rules.World) {
+    let l = realm.rules.new_land(realm.rules.SEED)
+    let w = realm.rules.new_world(l)
+    w.towns[w.me].bot = true
+    w.advance(l, days * realm.rules.DAY)
+    w.towns[w.me].bot = false
+    let _ = w.order(l, w.me, .Work(.Wood, 3u64))
+    let _ = w.order(l, w.me, .Work(.Food, 2u64))
+    (l, w)
+}
+
+/// The ways for one drawing of `l` and `w`, as `redraw` lays them: streets where the fog shows the towns.
+priv fn ways_for(l: realm.rules.Land, w: realm.rules.World, sight: Vec<u8>) -> realm.show.Ways {
+    let ways = realm.show.Ways {}
+    ways.ready(l, w, realm.show.off_limits(l, w, w.walls()), sight)
+    ways
+}
+
+test "what grows is drawn the same by naming changed squares as by hashing all" {
+    let (l, w) = grown_world(2u64)
+    let f = realm.show.whole_frame(l.size)
+    let fog = realm.show.Fog {}
+    let nb = realm.show.Before {}
+    let ob = realm.show.Before {}
+    let bad = ""
+    for step in 0..30u64 {
+        if step == 3u64 { let _ = w.order(l, w.me, .Work(.Food, 3u64)) }
+        if step == 8u64 {
+            if w.best_plot(l, w.me, .House) is .Some((hx, hy)) { let _ = w.order(l, w.me, .Build(.House, hx, hy)) }
+        }
+        if step == 14u64 { let _ = w.order(l, w.me, .Wall) }
+        if step == 20u64 { let _ = w.order(l, w.me, .Work(.Stone, 2u64)) }
+        w.advance(l, w.now + 900u64)
+        let clock = w.now.to_f64() / 60.0
+        fog.sync(l, w, realm.show.Show { speed: 60u64, clock }, clock.to_f32(), f.tiles())
+        let seen = fog.grown()
+        let ways = ways_for(l, w, fog.seen())
+        let year = (w.now % realm.rules.SEASON) * 1000u64 / realm.rules.SEASON
+        // The new bearing and the full hash are handed what the drawing is handed, not what the last one was.
+        nb.ways = ways.clone()
+        ob.ways = ways.clone()
+        realm.show.bear(mut nb, l, realm.show.Ground.new(l).surface, w, seen.clone(), f, year, .None, fog.stamp)
+        full_bear(mut ob, l, realm.show.Ground.new(l).surface, w, seen.clone(), f, year, .None)
+        bad.push(check_same(nb, ob, "step $step"))
+        if step == 5u64 || step == 12u64 || step == 20u64 {
+            // The clearing of a fight shown, set and unset again.
+            let t = w.towns[w.me]
+            nb.ways = ways.clone()
+            ob.ways = ways.clone()
+            realm.show.bear(mut nb, l, realm.show.Ground.new(l).surface, w, seen.clone(), f, year, .Some((t.tx, t.ty)), fog.stamp)
+            full_bear(mut ob, l, realm.show.Ground.new(l).surface, w, seen.clone(), f, year, .Some((t.tx, t.ty)))
+            bad.push(check_same(nb, ob, "clearing set $step"))
+            nb.ways = ways.clone()
+            ob.ways = ways.clone()
+            realm.show.bear(mut nb, l, realm.show.Ground.new(l).surface, w, seen.clone(), f, year, .None, fog.stamp)
+            full_bear(mut ob, l, realm.show.Ground.new(l).surface, w, seen.clone(), f, year, .None)
+            bad.push(check_same(nb, ob, "clearing unset $step"))
+        }
+        if step == 9u64 {
+            // The seasons turning, in steps of the squares' own settling.
+            for y in [0u64, 50u64, 99u64, 100u64, 101u64, 555u64, 990u64, 999u64] {
+                nb.ways = ways.clone()
+                ob.ways = ways.clone()
+                realm.show.bear(mut nb, l, realm.show.Ground.new(l).surface, w, seen.clone(), f, y, .None, fog.stamp)
+                full_bear(mut ob, l, realm.show.Ground.new(l).surface, w, seen.clone(), f, y, .None)
+                bad.push(check_same(nb, ob, "year $y"))
+            }
+            // The fog moving: a watcher come to a new place. The sight handed in is not the fog's, so its
+            // stamp is told afresh each time, as a fog that moved would tell it.
+            let fake = fog.stamp + 1000000u64
+            let moved = seen.clone()
+            let t = w.towns[w.me]
+            for y in t.ty.saturating_sub(6u64)..t.ty + 7u64 { for x in t.tx.saturating_sub(6u64)..t.tx + 7u64 { if x < l.size && y < l.size { moved[y * l.size + x] = 4u8 } } }
+            nb.ways = ways.clone()
+            ob.ways = ways.clone()
+            realm.show.bear(mut nb, l, realm.show.Ground.new(l).surface, w, moved.clone(), f, year, .None, fake + 1u64)
+            full_bear(mut ob, l, realm.show.Ground.new(l).surface, w, moved.clone(), f, year, .None)
+            bad.push(check_same(nb, ob, "fog moved"))
+            let dim = seen.clone()
+            for y in t.ty.saturating_sub(6u64)..t.ty + 7u64 { for x in t.tx.saturating_sub(6u64)..t.tx + 7u64 { if x < l.size && y < l.size { dim[y * l.size + x] = 2u8 } } }
+            nb.ways = ways.clone()
+            ob.ways = ways.clone()
+            realm.show.bear(mut nb, l, realm.show.Ground.new(l).surface, w, dim.clone(), f, year, .None, fake + 2u64)
+            full_bear(mut ob, l, realm.show.Ground.new(l).surface, w, dim.clone(), f, year, .None)
+            bad.push(check_same(nb, ob, "fog dimmed"))
+        }
+    }
+    // A world opened from a save: written down and read again, drawn from nothing by both ways.
+    let words = std.json.encode<realm.rules.World>(w)
+    let read: Option<realm.rules.World> = try std.json.decode<realm.rules.World>(words)
+    let w2 = match read { .Some(v) => v, .None => w.clone() }
+    let l2 = w2.ground()
+    let f2 = realm.show.whole_frame(l2.size)
+    let fog2 = realm.show.Fog {}
+    let nb2 = realm.show.Before {}
+    let ob2 = realm.show.Before {}
+    for step in 0..6u64 {
+        w2.advance(l2, w2.now + 600u64)
+        let clock = w2.now.to_f64() / 60.0
+        fog2.sync(l2, w2, realm.show.Show { speed: 60u64, clock }, clock.to_f32(), f2.tiles())
+        let seen = fog2.grown()
+        let ways = ways_for(l2, w2, fog2.seen())
+        let year = (w2.now % realm.rules.SEASON) * 1000u64 / realm.rules.SEASON
+        nb2.ways = ways.clone()
+        ob2.ways = ways.clone()
+        realm.show.bear(mut nb2, l2, realm.show.Ground.new(l2).surface, w2, seen.clone(), f2, year, .None, fog2.stamp)
+        full_bear(mut ob2, l2, realm.show.Ground.new(l2).surface, w2, seen.clone(), f2, year, .None)
+        bad.push(check_same(nb2, ob2, "from a save $step"))
+    }
+    // Another land, smaller: drawn from nothing by both ways.
+    let l3 = realm.rules.land_for(67u64, 4u64)
+    let w3 = realm.rules.new_world(l3)
+    w3.towns[w3.me].bot = true
+    w3.advance(l3, 6u64 * 3600u64)
+    w3.towns[w3.me].bot = false
+    let f3 = realm.show.whole_frame(l3.size)
+    let fog3 = realm.show.Fog {}
+    let nb3 = realm.show.Before {}
+    let ob3 = realm.show.Before {}
+    for step in 0..5u64 {
+        w3.advance(l3, w3.now + 900u64)
+        let clock = w3.now.to_f64() / 60.0
+        fog3.sync(l3, w3, realm.show.Show { speed: 60u64, clock }, clock.to_f32(), f3.tiles())
+        let seen = fog3.grown()
+        let ways = ways_for(l3, w3, fog3.seen())
+        nb3.ways = ways.clone()
+        ob3.ways = ways.clone()
+        realm.show.bear(mut nb3, l3, realm.show.Ground.new(l3).surface, w3, seen.clone(), f3, 300u64, .None, fog3.stamp)
+        full_bear(mut ob3, l3, realm.show.Ground.new(l3).surface, w3, seen.clone(), f3, 300u64, .None)
+        bad.push(check_same(nb3, ob3, "another land $step"))
+    }
+    // The same keeping handed another land of the same size: everything in it may differ, and both ways must
+    // draw it whole again.
+    let l4 = realm.rules.new_land(67u64)
+    let w4 = realm.rules.new_world(l4)
+    w4.towns[w4.me].bot = true
+    w4.advance(l4, 3600u64)
+    w4.towns[w4.me].bot = false
+    let f4 = realm.show.whole_frame(l4.size)
+    let fog4 = realm.show.Fog {}
+    for step in 0..3u64 {
+        w4.advance(l4, w4.now + 900u64)
+        let clock = w4.now.to_f64() / 60.0
+        fog4.sync(l4, w4, realm.show.Show { speed: 60u64, clock }, clock.to_f32(), f4.tiles())
+        let seen = fog4.grown()
+        let ways = ways_for(l4, w4, fog4.seen())
+        nb.ways = ways.clone()
+        ob.ways = ways.clone()
+        realm.show.bear(mut nb, l4, realm.show.Ground.new(l4).surface, w4, seen.clone(), f4, 300u64, .None, fog4.stamp)
+        full_bear(mut ob, l4, realm.show.Ground.new(l4).surface, w4, seen.clone(), f4, 300u64, .None)
+        bad.push(check_same(nb, ob, "switched land $step"))
+    }
+    let _ = dbg(bad.clone())
+    assert bad == ""
+}
+
+/// What differs between the two drawings, in words; nothing when they are the same picture.
+priv fn check_same(a: realm.show.Before, b: realm.show.Before, label: str) -> str {
+    let bad = if a.sprites.len() != b.sprites.len() { "sprites ${a.sprites.len()} against ${b.sprites.len()}" } else if sprites_hash(a.sprites.clone()) != sprites_hash(b.sprites.clone()) { "the sprites differ" } else if a.stands.len() != b.stands.len() || stands_hash(a.stands.clone()) != stands_hash(b.stands.clone()) { "what stands differs" } else if a.stays.grown != b.stays.grown { "grown ${a.stays.grown} against ${b.stays.grown}" } else { "" }
+    if bad != "" { return "$label: $bad\n" }
+    for k in 0..life.SQUARES {
+        let (ak, bk, af, bf, am, bm) = (a.packed.plots[k].key, b.packed.plots[k].key, a.packed.plots[k].from, b.packed.plots[k].from, a.packed.plots[k].many, b.packed.plots[k].many)
+        if ak != bk { return "$label: square $k key $ak against $bk\n" }
+        if af != bf || am != bm { return "$label: square $k stands at $af+$am against $bf+$bm\n" }
+    }
+    ""
+}
+

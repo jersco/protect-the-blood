@@ -224,6 +224,8 @@ struct Stays {
     worn: u64 = 0
     /// How many of the map's sprites are the land's own.
     grown: u64 = 0
+    /// What `bear` was last told of the land, source by source: see land/changed.blood.
+    bear_seen: BearSeen = BearSeen {}
     /// What each town keeps clear for something, and by what that was found.
     grounds: Vec<Grounds> = []
     /// What is carved on all of the land, and by which grounds of the towns that was found.
@@ -291,7 +293,7 @@ fn town_shows(seen: Vec<u8>, n: u64, t: realm.rules.Town) -> bool {
 }
 
 /// What the next drawing takes over from a map: what is still so, and where everybody was at that moment.
-priv struct Before {
+struct Before {
     pub frame: Option<Frame> = .None
     pub sprites: Vec<life.Sprite> = []
     pub stands: Vec<Stand> = []
@@ -330,109 +332,7 @@ priv fn Map.hand_over(mut m: Map, clock: f64, move stood: Whereabouts) -> Before
     }
 }
 
-/// What the land itself bears, in the squares where something of it changed: the sprites of all of them, first in the
-/// map's, and who lives there.
-priv fn bear(mut b: Before, l: realm.rules.Land, ground: Surface, w: realm.rules.World, seen: Vec<u8>, f: Frame, year: u64, clearing: Option<(u64, u64)>) {
-    if b.packed.plots.len() == 0u64 {
-        b.packed = life.Packed.new(solids(), realm.scene.walking(), realm.scene.herds())
-        b.stays.square.clear()
-        b.stays.tiles.clear()
-        for _ in 0..life.SQUARES { b.stays.tiles.push([]) }
-        for tile in 0..l.size * l.size {
-            let (x, y) = f.place((tile % l.size).to_f32(), (tile / l.size).to_f32())
-            let at = life.square(f.wide, f.high, x, y)
-            b.stays.square.push(at.to_u8())
-            b.stays.tiles[at].push(tile.to_u32())
-        }
-    }
-    let taken: Vec<u8> = []
-    taken.resize_u8(l.size * l.size, 0u8)
-    // The time of year goes on in some squares before the others, so that no draw has all of it to do.
-    let made: Vec<u64> = [realm.rules.mix(l.seed, (year + k % 10u64) / 10u64, if clearing is .Some((x, y)) { x * 4096u64 + y + 1u64 } else { 0u64 }) for k in 0..life.SQUARES]
-    for t in w.towns {
-        if t.wall > 0u64 { for (x, y) in t.line() { let tile = y * l.size + x; taken[tile] = taken[tile] | WALLED } }
-        for p in t.pieces { let tile = p.ty * l.size + p.tx; taken[tile] = taken[tile] | WALLED }
-        for b in t.buildings {
-            let lot = b.lot()
-            for y in lot.y0.saturating_sub(1u64)..std.num.min<u64>(lot.y1 + 2u64, l.size) { for x in lot.x0.saturating_sub(1u64)..std.num.min<u64>(lot.x1 + 2u64, l.size) { taken[y * l.size + x] = taken[y * l.size + x] | BUILT } }
-        }
-    }
-    // Nor in a street, or on the place round the fire.
-    for k in 0..taken.len() { if b.ways.ground[k] == 1u8 { taken[k] = taken[k] | BUILT } }
-    for t in w.towns { let (fx, fy) = t.fire(); for y in fy - 2u64..fy + 3u64 { for x in fx - 2u64..fx + 3u64 { taken[y * l.size + x] = taken[y * l.size + x] | BUILT } } }
-    for q in w.lairs {
-        for y in q.ty.saturating_sub(2u64)..std.num.min<u64>(q.ty + 3u64, l.size) { for x in q.tx.saturating_sub(2u64)..std.num.min<u64>(q.tx + 3u64, l.size) { taken[y * l.size + x] = taken[y * l.size + x] | BROKEN } }
-    }
-    // Nothing grows in a fairy ring.
-    for r in w.rings {
-        for y in r.ty - 4u64..r.ty + 5u64 { for x in r.tx - 4u64..r.tx + 5u64 { let far = realm.rules.far_sq(x, y, r.tx, r.ty); if far <= 18u64 { taken[y * l.size + x] = taken[y * l.size + x] | BUILT; if far <= 13u64 { taken[y * l.size + x] = taken[y * l.size + x] | WALLED } } } }
-    }
-    for p in w.patches {
-        let at = b.stays.square[p.tile].to_u64()
-        let stage: u64 = match p.stage { .Stands => 1u64, .Spent => 2u64, .Young => 3u64, .Pit => 4u64, .Bare => 5u64 }
-        // How far a tree or rock there is worked: its undergrowth thins and the rock shrinks by it.
-        made[at] = realm.rules.mix(made[at], p.tile, stage * 16u64 + grow_step(l, w, p.tile, p))
-    }
-    for t in w.towns {
-        for d in t.digs {
-            if d.tile == realm.rules.NOWHERE { continue }
-            let .Some(item) = l.item_at(d.tile % l.size, d.tile / l.size) else { continue }
-            let at = b.stays.square[d.tile].to_u64()
-            made[at] = realm.rules.mix(made[at], d.tile, grow_step(l, w, d.tile, realm.rules.Patch { tile: d.tile, what: l.items[item].what, stage: .Stands, left: d.left }) + 7u64)
-        }
-    }
-    let dirty: Vec<bool> = []
-    let any = false
-    for k in 0..life.SQUARES {
-        // Seen dimly or well, there is no more to a tree than that.
-        let n = made[k]
-        for tile in b.stays.tiles[k] {
-            n = (n ^ ((std.num.min<u8>(seen[tile.to_u64()], 2u8) * 8u8 + taken[tile.to_u64()]).to_u64())).wrapping_mul(1099511628211u64)
-        }
-        made[k] = n | 1u64
-        dirty.push(b.packed.plots[k].key != made[k])
-        if dirty[k] { any = true }
-    }
-    if !any { b.sprites.truncate(b.stays.grown); b.stands.truncate(b.stays.grown); return }
-    let worn = paths(w, seen, l.size, b.ways.streets)
-    let sprites: Vec<life.Sprite> = Vec.with_capacity<life.Sprite>(b.sprites.len() + 1024u64)
-    let stands: Vec<Stand> = Vec.with_capacity<Stand>(b.stands.len() + 1024u64)
-    let from: Vec<u64> = []
-    for k in 0..life.SQUARES {
-        from.push(sprites.len())
-        if !dirty[k] {
-            let (a, n) = (b.packed.plots[k].from.to_u64(), b.packed.plots[k].many.to_u64())
-            for i in a..a + n { sprites.push(b.sprites[i]); stands.push(b.stands[i]) }
-            continue
-        }
-        let all: Vec<Standing> = []
-        let when = (year + k % 10u64) / 10u64 * 10u64
-        // Only what is worn hereabouts is asked for every tuft.
-        let (x0, y0, x1, y1) = (1.0e9f32, 1.0e9f32, 0.0f32, 0.0f32)
-        for tile in b.stays.tiles[k] {
-            let (x, y) = ((tile.to_u64() % l.size).to_f32(), (tile.to_u64() / l.size).to_f32())
-            x0 = std.num.min<f32>(x0, x); y0 = std.num.min<f32>(y0, y); x1 = std.num.max<f32>(x1, x); y1 = std.num.max<f32>(y1, y)
-        }
-        let worn: Vec<Worn> = [p for p in worn if std.num.max<f32>(p.ax, p.bx) + p.far + 1.0 > x0 && std.num.min<f32>(p.ax, p.bx) - p.far - 1.0 < x1 && std.num.max<f32>(p.ay, p.by) + p.far + 1.0 > y0 && std.num.min<f32>(p.ay, p.by) - p.far - 1.0 < y1]
-        for tile in b.stays.tiles[k] {
-            growth(mut all, l, ground, tile.to_u64(), taken[tile.to_u64()], seen, f, when, worn)
-            wild(mut all, l, w, tile.to_u64(), taken[tile.to_u64()], seen, f, when, clearing)
-        }
-    
-        for s in all { sprites.push(ground.stood(f, s.sprite)); stands.push(s.what) }
-    }
-    b.stays.grown = sprites.len()
-    b.sprites = move sprites
-    b.stands = move stands
-    // Those that were made anew are packed anew; the others only begin elsewhere.
-    let world = life.World { wide: f.wide, high: f.high, sprites: std.mem.replace(mut b.sprites, []) }
-    for k in 0..life.SQUARES {
-        let many = (if k + 1u64 < life.SQUARES { from[k + 1u64] } else { b.stays.grown }) - from[k]
-        if !dirty[k] { b.packed.plots[k].from = from[k].to_u32(); continue }
-        b.packed.grown(k, made[k], from[k], many, realm.scene.homes(wildlife(l, ground, w, seen, f, b.stays.tiles[k], b.stays.square, k)))
-    }
-    b.sprites = std.mem.replace(mut world.sprites, [])
-}
+// What the land itself bears is in land/bearing.blood (`bear`), and what of it changed in land/changed.blood.
 
 /// How the map is to be shown: how lit the windows are, 0 to 1; with the fog lifted; how fast time goes; and the fight
 /// being watched.
@@ -623,7 +523,7 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     // What grows is made anew every round, outside the budget: its stamp held the fog of the whole land, so a
     // watcher far off asked for it while parts that could show were queued behind it. Making it asks only of
     // the squares whose growth changed, which it finds itself.
-    bear(mut old, l, under.surface, w, grown, f, year, clearing)
+    bear(mut old, l, under.surface, w, grown, f, year, clearing, fog_stamp)
     keep.bear_stamp = bear_s
     // What was put off last time goes first this time, or a part changed anew every round would starve
     // the rest past any change of their own.

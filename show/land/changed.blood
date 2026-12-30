@@ -1,0 +1,287 @@
+/// Which squares of the land may have changed since the last drawing, named by what changed in them, so that
+/// `bear` (bearing.blood) hashes only those squares instead of every tile of every square. A square not named
+/// here is taken to be as it was: that holds only while every source below is told or compared here. A writer
+/// who adds something that `growth`, `wild` or `wildlife` reads must add its source here, or count it changed.
+///
+/// The sources are, each with the small stamp that says whether it moved:
+/// - the towns: wall line, wall pieces, the lots of their buildings and the place round the fire, all that
+///   `taken` marks for them;
+/// - the streets: the ground `Ways` laid out, told by the stamp each town's streets were laid out by;
+/// - the fairy rings and the lairs, by their places;
+/// - the patches: tile, kind, stage and how far grown they are worked, from the patch itself;
+/// - the digs: tile and how far worked, as `bear` reckons it, which goes on with the clock while they work;
+/// - what is seen of each tile, capped at 2 as the hash caps it, told by the fog's stamp;
+/// - the decade of the year each square is on, and where a watched fight clears a view.
+///
+/// The land itself and the surface over it never change for a seed and size, and the worn ground along the
+/// streets never dirties a square by itself, exactly as the full hash had it: it is only read when a square
+/// is made anew for one of the reasons above. When in doubt a source counts as changed, and the square is
+/// hashed all the same, so nothing but time is lost.
+namespace realm.show
+
+/// What the last drawing was told of the land, source by source, and the taken list and capped sight it made.
+struct BearSeen {
+    seed: u64 = 0
+    size: u64 = 0
+    /// The fog's stamp, and the capped sight, as they were when the grown land was last handed in.
+    fog_stamp: u64 = 0
+    seen2: Vec<u8> = []
+    /// The decade of the year of each of the ten settlings, as last handed in.
+    decades: Vec<u64> = []
+    clearing: Option<(u64, u64)> = .None
+    /// Each town's stamp, and the tiles it marks in `taken`, as they were.
+    towns: Vec<u64> = []
+    town_tiles: Vec<Vec<u32>> = []
+    /// The streets' stamp, and the ground they laid out, as they were.
+    streets_stamp: u64 = 0
+    street_ground: Vec<u8> = []
+    /// The rings and lairs, by their places, as they were.
+    rings: Vec<(u64, u64)> = []
+    lairs: Vec<(u64, u64)> = []
+    /// Each patch's stamp and tile, in the order the patches stand.
+    patches: Vec<u64> = []
+    patch_tiles: Vec<u64> = []
+    /// Each town's digs stamp, and the tiles its digs are on, as they were.
+    digs: Vec<u64> = []
+    dig_tiles: Vec<Vec<u64>> = []
+    /// The taken list as it was made from the sources above; made anew when one of them moves.
+    taken: Vec<u8> = []
+}
+
+/// All that marks tiles taken in `taken_of`, exactly as the full hash had it, from the ground the streets laid out.
+fn taken_of(l: realm.rules.Land, w: realm.rules.World, ground: Vec<u8>) -> Vec<u8> {
+    let taken: Vec<u8> = []
+    taken.resize_u8(l.size * l.size, 0u8)
+    for t in w.towns {
+        if t.wall > 0u64 { for (x, y) in t.line() { let tile = y * l.size + x; taken[tile] = taken[tile] | WALLED } }
+        for p in t.pieces { let tile = p.ty * l.size + p.tx; taken[tile] = taken[tile] | WALLED }
+        for b in t.buildings {
+            let lot = b.lot()
+            for y in lot.y0.saturating_sub(1u64)..std.num.min<u64>(lot.y1 + 2u64, l.size) { for x in lot.x0.saturating_sub(1u64)..std.num.min<u64>(lot.x1 + 2u64, l.size) { taken[y * l.size + x] = taken[y * l.size + x] | BUILT } }
+        }
+    }
+    // Nor in a street, or on the place round the fire.
+    for k in 0..taken.len() { if ground[k] == 1u8 { taken[k] = taken[k] | BUILT } }
+    for t in w.towns { let (fx, fy) = t.fire(); for y in fy - 2u64..fy + 3u64 { for x in fx - 2u64..fx + 3u64 { taken[y * l.size + x] = taken[y * l.size + x] | BUILT } } }
+    for q in w.lairs {
+        for y in q.ty.saturating_sub(2u64)..std.num.min<u64>(q.ty + 3u64, l.size) { for x in q.tx.saturating_sub(2u64)..std.num.min<u64>(q.tx + 3u64, l.size) { taken[y * l.size + x] = taken[y * l.size + x] | BROKEN } }
+    }
+    // Nothing grows in a fairy ring.
+    for r in w.rings {
+        for y in r.ty - 4u64..r.ty + 5u64 { for x in r.tx - 4u64..r.tx + 5u64 { let far = realm.rules.far_sq(x, y, r.tx, r.ty); if far <= 18u64 { taken[y * l.size + x] = taken[y * l.size + x] | BUILT; if far <= 13u64 { taken[y * l.size + x] = taken[y * l.size + x] | WALLED } } } }
+    }
+    taken
+}
+
+/// What a town marks taken, all together: its wall line and pieces, the lots of its buildings with a tile
+/// round them, and the place round its fire. Only where those tiles are in is asked, not what marks them.
+fn town_tiles(t: realm.rules.Town, size: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if t.wall > 0u64 { for (x, y) in t.line() { out.push((y * size + x).to_u32()) } }
+    for p in t.pieces { out.push((p.ty * size + p.tx).to_u32()) }
+    for b in t.buildings {
+        let lot = b.lot()
+        for y in lot.y0.saturating_sub(1u64)..std.num.min<u64>(lot.y1 + 2u64, size) { for x in lot.x0.saturating_sub(1u64)..std.num.min<u64>(lot.x1 + 2u64, size) { out.push((y * size + x).to_u32()) } }
+    }
+    let (fx, fy) = t.fire()
+    for y in fy - 2u64..fy + 3u64 { for x in fx - 2u64..fx + 3u64 { out.push((y * size + x).to_u32()) } }
+    out
+}
+
+/// All that decides where a town marks tiles taken: where it stands and how far its wall runs, its pieces,
+/// its buildings' lots and its fire. The line the wall runs on follows from the first two, so it is not walked.
+fn town_stamp(t: realm.rules.Town) -> u64 {
+    let n = realm.rules.mix(1469598103934665603u64, t.tx * 65536u64 + t.ty, t.ring() * 17u64 + t.wall * 131u64 + t.land * 7u64 + t.pieces.len() * 3u64 + t.buildings.len() * 5u64)
+    for b in t.buildings { let lot = b.lot(); n = realm.rules.mix(n, b.kind.index() * 1000003u64 + b.tx * 65536u64 + b.ty, lot.x0 * 1000003u64 + lot.y0 * 4096u64 + lot.x1 * 64u64 + lot.y1) }
+    for p in t.pieces { n = realm.rules.mix(n, p.tx * 65536u64 + p.ty, 2u64) }
+    let (fx, fy) = t.fire()
+    realm.rules.mix(n, fx * 65536u64 + fy, 7u64)
+}
+
+/// How far a patch is worked, as the hash reckons it, from the patch itself: where a dig works the same tile
+/// the dig's own stamp below says when it moves, and the square is hashed all the same.
+fn patch_grow(l: realm.rules.Land, w: realm.rules.World, p: realm.rules.Patch) -> u64 {
+    if p.what == .Tree && p.stage == .Young { return std.num.min<u64>(w.now.saturating_sub(p.since) * 3u64 / realm.rules.YOUNG_SECS, 2u64) }
+    if (p.what == .Tree || p.what == .Stone || p.what == .Gold) && p.stage == .Stands {
+        let full = l.holds(p.what, p.tile) * realm.rules.PART
+        if full == 0u64 { return 0u64 }
+        let quarters = std.num.min<u64>(p.left * 4u64 / full, 4u64)
+        return if quarters >= 4u64 { 0u64 } else { std.num.min<u64>(4u64 - quarters, 3u64) }
+    }
+    0u64
+}
+
+/// One patch as the hash has it: its tile, its kind, its stage, and how far it is worked.
+fn patch_stamp(l: realm.rules.Land, w: realm.rules.World, p: realm.rules.Patch) -> u64 {
+    let stage: u64 = match p.stage { .Stands => 1u64, .Spent => 2u64, .Young => 3u64, .Pit => 4u64, .Bare => 5u64 }
+    let kind: u64 = match p.what { .Tree => 1u64, .Stone => 2u64, .Gold => 3u64, .Berries => 4u64, .Game => 5u64, .Fish => 6u64 }
+    realm.rules.mix(p.tile, kind * 4096u64 + stage * 16u64, patch_grow(l, w, p))
+}
+
+/// One town's digs as the hash has them: each dig's tile and how far what is there is worked, which goes on
+/// with the clock while the dig lasts. A dig with nowhere to work counts for nothing, as it does there.
+fn digs_stamp(l: realm.rules.Land, w: realm.rules.World, t: realm.rules.Town) -> u64 {
+    let n = 1469598103934665603u64
+    for d in t.digs {
+        if d.tile == realm.rules.NOWHERE { continue }
+        let .Some(item) = l.item_at(d.tile % l.size, d.tile / l.size) else { continue }
+        // Only a tree, stone or gold shows how far it is worked; the rest stand at 0, as `grow_step` has it.
+        let worked = match l.items[item].what { .Tree | .Stone | .Gold => grow_step(l, w, d.tile, realm.rules.Patch { tile: d.tile, what: l.items[item].what, stage: .Stands, left: d.left }), _ => 0u64 }
+        n = realm.rules.mix(n, d.tile, worked + 7u64)
+    }
+    n
+}
+
+/// The tiles a town's digs are on, skipping nowhere, in their order.
+fn dig_tiles_of(t: realm.rules.Town) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for d in t.digs { if d.tile != realm.rules.NOWHERE { out.push(d.tile) } }
+    out
+}
+
+/// The squares that may have changed since the last drawing, and whether the taken list must be made anew.
+/// `fog_stamp` must be the fog's stamp as `seen` was taken from it (`Fog.grown`): while it stands, nothing
+/// known or watched moved, so `seen` is as it was. Everything else is compared here, source by source.
+fn Before.changed(mut b: Before, l: realm.rules.Land, w: realm.rules.World, seen: Vec<u8>, year: u64, clearing: Option<(u64, u64)>, fog_stamp: u64) -> (Vec<bool>, bool) {
+    let s = std.mem.replace(mut b.stays.bear_seen, BearSeen {})
+    let cand: Vec<bool> = Vec.filled<bool>(life.SQUARES, false)
+    let square = b.stays.square
+    let taken_moved = false
+    let first = s.size != l.size || s.seed != l.seed || s.seen2.len() != l.size * l.size
+    if first {
+        // The first drawing through this keeping, or another land than the last: nothing is known to stand.
+        s.seed = l.seed
+        s.size = l.size
+        s.taken = []
+        s.towns = []
+        s.town_tiles = []
+        s.digs = []
+        s.dig_tiles = []
+        s.patches = []
+        s.patch_tiles = []
+        s.rings = []
+        s.lairs = []
+        s.street_ground = []
+        s.decades = []
+        s.fog_stamp = 0u64
+        s.seen2 = []
+        taken_moved = true
+        for k in 0..life.SQUARES { cand[k] = true }
+    }
+    // The year goes on in some squares before the others, as the hash has it.
+    while s.decades.len() < 10u64 { s.decades.push(0u64) }
+    for r in 0..10u64 {
+        let decade = (year + r) / 10u64
+        if first || decade != s.decades[r] {
+            for k in 0..life.SQUARES { if k % 10u64 == r { cand[k] = true } }
+        }
+        s.decades[r] = decade
+    }
+    // A clearing is hashed into every square, so setting or lifting it may change them all.
+    let clearing_moved = match (clearing, s.clearing) { (.None, .None) => false, (.Some((ax, ay)), .Some((bx, by))) => ax != bx || ay != by, _ => true }
+    if first || clearing_moved {
+        for k in 0..life.SQUARES { cand[k] = true }
+    }
+    s.clearing = clearing
+    // What is seen of each tile, capped as the hash caps it. The fog's stamp says whether it moved at all;
+    // only then is the land gone over, tile by tile, for the squares it touches.
+    if first {
+        s.seen2.resize_u8(l.size * l.size, 0u8)
+        for tile in 0..l.size * l.size { s.seen2[tile] = std.num.min<u8>(seen[tile], 2u8) }
+        s.fog_stamp = fog_stamp
+    } else if fog_stamp != s.fog_stamp {
+        for tile in 0..l.size * l.size {
+            let now = std.num.min<u8>(seen[tile], 2u8)
+            if now != s.seen2[tile] { cand[square[tile].to_u64()] = true; s.seen2[tile] = now }
+        }
+        s.fog_stamp = fog_stamp
+    }
+    // The towns, one by one: where a town moved, the squares of the tiles it marked before and marks now.
+    if s.towns.len() > w.towns.len() {
+        for i in w.towns.len()..s.towns.len() { for tile in s.town_tiles[i] { cand[square[tile.to_u64()].to_u64()] = true } }
+        s.towns.truncate(w.towns.len())
+        s.town_tiles.truncate(w.towns.len())
+    }
+    while s.towns.len() < w.towns.len() { s.towns.push(0u64); s.town_tiles.push([]) }
+    for i in 0..w.towns.len() {
+        let stamp = town_stamp(w.towns[i])
+        if first || stamp != s.towns[i] {
+            taken_moved = true
+            for tile in s.town_tiles[i] { cand[square[tile.to_u64()].to_u64()] = true }
+            let now = town_tiles(w.towns[i], l.size)
+            for tile in now.clone() { cand[square[tile.to_u64()].to_u64()] = true }
+            s.town_tiles[i] = move now
+            s.towns[i] = stamp
+        }
+    }
+    // The streets: told by the stamp each town's streets were laid out by. Where that moved, the ground is
+    // gone over against what it was, for the tiles that are streets now or were.
+    let streets_stamp = realm.rules.mix(6001u64, b.ways.streets.len(), b.ways.streets.len())
+    for i in 0..b.ways.streets.len() { streets_stamp = realm.rules.mix(streets_stamp, b.ways.streets[i].made, b.ways.streets[i].tiles.len()) }
+    if first || streets_stamp != s.streets_stamp {
+        taken_moved = true
+        if s.street_ground.len() == l.size * l.size {
+            for tile in 0..l.size * l.size { if (b.ways.ground[tile] == 1u8) != (s.street_ground[tile] == 1u8) { cand[square[tile].to_u64()] = true } }
+        } else {
+            for k in 0..life.SQUARES { cand[k] = true }
+        }
+        s.street_ground = b.ways.ground.clone()
+        s.streets_stamp = streets_stamp
+    }
+    // The fairy rings: where one stood and where one stands, the nine tiles about it.
+    let rings_now: Vec<(u64, u64)> = [(r.tx, r.ty) for r in w.rings]
+    let rings_moved = first || rings_now.len() != s.rings.len() || (for k in 0..rings_now.len() { if rings_now[k] != s.rings[k] { break true } } else { false })
+    if rings_moved {
+        taken_moved = true
+        for (cx, cy) in s.rings.clone() { for y in cy - 4u64..cy + 5u64 { for x in cx - 4u64..cx + 5u64 { cand[square[y * l.size + x].to_u64()] = true } } }
+        for (cx, cy) in rings_now.clone() { for y in cy - 4u64..cy + 5u64 { for x in cx - 4u64..cx + 5u64 { cand[square[y * l.size + x].to_u64()] = true } } }
+        s.rings = move rings_now
+    }
+    // The lairs: the five tiles about each, before and now.
+    let lairs_now: Vec<(u64, u64)> = [(q.tx, q.ty) for q in w.lairs]
+    let lairs_moved = first || lairs_now.len() != s.lairs.len() || (for k in 0..lairs_now.len() { if lairs_now[k] != s.lairs[k] { break true } } else { false })
+    if lairs_moved {
+        taken_moved = true
+        for (cx, cy) in s.lairs.clone() { for y in cy.saturating_sub(2u64)..std.num.min<u64>(cy + 3u64, l.size) { for x in cx.saturating_sub(2u64)..std.num.min<u64>(cx + 3u64, l.size) { cand[square[y * l.size + x].to_u64()] = true } } }
+        for (cx, cy) in lairs_now.clone() { for y in cy.saturating_sub(2u64)..std.num.min<u64>(cy + 3u64, l.size) { for x in cx.saturating_sub(2u64)..std.num.min<u64>(cx + 3u64, l.size) { cand[square[y * l.size + x].to_u64()] = true } } }
+        s.lairs = move lairs_now
+    }
+    // The patches, in their order: where one is new, gone or otherwise than it was, its square and the
+    // square of what stood there before. The patches are kept in the order of their tiles, so one more
+    // early marks the squares of all that follow it until the next drawing: hashed, and found unchanged.
+    if s.patches.len() > w.patches.len() {
+        for i in w.patches.len()..s.patches.len() { cand[square[s.patch_tiles[i]].to_u64()] = true }
+        s.patches.truncate(w.patches.len())
+        s.patch_tiles.truncate(w.patches.len())
+    }
+    while s.patches.len() < w.patches.len() { s.patches.push(0u64); s.patch_tiles.push(0u64) }
+    for i in 0..w.patches.len() {
+        let p = w.patches[i]
+        let stamp = patch_stamp(l, w, p)
+        if first || stamp != s.patches[i] {
+            cand[square[p.tile].to_u64()] = true
+            cand[square[s.patch_tiles[i]].to_u64()] = true
+            s.patches[i] = stamp
+            s.patch_tiles[i] = p.tile
+        }
+    }
+    // The digs of each town, as the hash has them.
+    if s.digs.len() > w.towns.len() {
+        for i in w.towns.len()..s.digs.len() { for tile in s.dig_tiles[i] { cand[square[tile].to_u64()] = true } }
+        s.digs.truncate(w.towns.len())
+        s.dig_tiles.truncate(w.towns.len())
+    }
+    while s.digs.len() < w.towns.len() { s.digs.push(0u64); s.dig_tiles.push([]) }
+    for i in 0..w.towns.len() {
+        let stamp = digs_stamp(l, w, w.towns[i])
+        if first || stamp != s.digs[i] {
+            for tile in s.dig_tiles[i].clone() { cand[square[tile].to_u64()] = true }
+            let now = dig_tiles_of(w.towns[i])
+            for tile in now.clone() { cand[square[tile].to_u64()] = true }
+            s.dig_tiles[i] = move now
+            s.digs[i] = stamp
+        }
+    }
+    b.stays.bear_seen = move s
+    (cand, taken_moved)
+}

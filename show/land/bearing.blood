@@ -1,0 +1,100 @@
+/// What the land itself bears on the map: the sprites of the squares where something of it changed, and who lives
+/// there. Which squares those are is named in changed.blood, source by source; only they are hashed here, by
+/// exactly the hash the full drawing had, so the same squares are dirty and the same sprites stand in the same
+/// order. `fog_stamp` must be the fog's stamp as `seen` was taken from it: see `Before.changed`.
+namespace realm.show
+
+/// What the land itself bears, in the squares where something of it changed: the sprites of all of them, first in the
+/// map's, and who lives there.
+fn bear(mut b: Before, l: realm.rules.Land, ground: Surface, w: realm.rules.World, seen: Vec<u8>, f: Frame, year: u64, clearing: Option<(u64, u64)>, fog_stamp: u64) {
+    if b.packed.plots.len() == 0u64 || b.stays.bear_seen.size != l.size {
+        b.packed = life.Packed.new(solids(), realm.scene.walking(), realm.scene.herds())
+        b.stays.square.clear()
+        b.stays.tiles.clear()
+        for _ in 0..life.SQUARES { b.stays.tiles.push([]) }
+        for tile in 0..l.size * l.size {
+            let (x, y) = f.place((tile % l.size).to_f32(), (tile / l.size).to_f32())
+            let at = life.square(f.wide, f.high, x, y)
+            b.stays.square.push(at.to_u8())
+            b.stays.tiles[at].push(tile.to_u32())
+        }
+        b.stays.bear_seen = BearSeen {}
+    }
+    let (candidates, taken_moved) = b.changed(l, w, seen, year, clearing, fog_stamp)
+    if !candidates.contains(true) { b.sprites.truncate(b.stays.grown); b.stands.truncate(b.stays.grown); return }
+    if taken_moved || b.stays.bear_seen.taken.len() != l.size * l.size { b.stays.bear_seen.taken = taken_of(l, w, b.ways.ground.clone()) }
+    let taken = b.stays.bear_seen.taken.clone()
+    // The hash of a named square, exactly as the full drawing had it: its decade and clearing first, then its
+    // patches and digs in their order, then every tile of it.
+    let made: Vec<u64> = Vec.filled<u64>(life.SQUARES, 0u64)
+    for k in 0..life.SQUARES {
+        if candidates[k] { made[k] = realm.rules.mix(l.seed, (year + k % 10u64) / 10u64, if clearing is .Some((x, y)) { x * 4096u64 + y + 1u64 } else { 0u64 }) }
+    }
+    for p in w.patches {
+        let at = b.stays.square[p.tile].to_u64()
+        if !candidates[at] { continue }
+        let stage: u64 = match p.stage { .Stands => 1u64, .Spent => 2u64, .Young => 3u64, .Pit => 4u64, .Bare => 5u64 }
+        // How far a tree or rock there is worked: its undergrowth thins and the rock shrinks by it.
+        made[at] = realm.rules.mix(made[at], p.tile, stage * 16u64 + grow_step(l, w, p.tile, p))
+    }
+    for t in w.towns {
+        for d in t.digs {
+            if d.tile == realm.rules.NOWHERE { continue }
+            let .Some(item) = l.item_at(d.tile % l.size, d.tile / l.size) else { continue }
+            let at = b.stays.square[d.tile].to_u64()
+            if !candidates[at] { continue }
+            made[at] = realm.rules.mix(made[at], d.tile, grow_step(l, w, d.tile, realm.rules.Patch { tile: d.tile, what: l.items[item].what, stage: .Stands, left: d.left }) + 7u64)
+        }
+    }
+    let dirty: Vec<bool> = Vec.filled<bool>(life.SQUARES, false)
+    let any = false
+    for k in 0..life.SQUARES {
+        if !candidates[k] { continue }
+        // Seen dimly or well, there is no more to a tree than that.
+        let n = made[k]
+        for tile in b.stays.tiles[k] {
+            n = (n ^ ((std.num.min<u8>(seen[tile.to_u64()], 2u8) * 8u8 + taken[tile.to_u64()]).to_u64())).wrapping_mul(1099511628211u64)
+        }
+        made[k] = n | 1u64
+        dirty[k] = b.packed.plots[k].key != made[k]
+        if dirty[k] { any = true }
+    }
+    if !any { b.sprites.truncate(b.stays.grown); b.stands.truncate(b.stays.grown); return }
+    let worn = paths(w, seen, l.size, b.ways.streets)
+    let sprites: Vec<life.Sprite> = Vec.with_capacity<life.Sprite>(b.sprites.len() + 1024u64)
+    let stands: Vec<Stand> = Vec.with_capacity<Stand>(b.stands.len() + 1024u64)
+    let from: Vec<u64> = []
+    for k in 0..life.SQUARES {
+        from.push(sprites.len())
+        if !dirty[k] {
+            let (a, n) = (b.packed.plots[k].from.to_u64(), b.packed.plots[k].many.to_u64())
+            for i in a..a + n { sprites.push(b.sprites[i]); stands.push(b.stands[i]) }
+            continue
+        }
+        let all: Vec<Standing> = []
+        let when = (year + k % 10u64) / 10u64 * 10u64
+        // Only what is worn hereabouts is asked for every tuft.
+        let (x0, y0, x1, y1) = (1.0e9f32, 1.0e9f32, 0.0f32, 0.0f32)
+        for tile in b.stays.tiles[k] {
+            let (x, y) = ((tile.to_u64() % l.size).to_f32(), (tile.to_u64() / l.size).to_f32())
+            x0 = std.num.min<f32>(x0, x); y0 = std.num.min<f32>(y0, y); x1 = std.num.max<f32>(x1, x); y1 = std.num.max<f32>(y1, y)
+        }
+        let worn: Vec<Worn> = [p for p in worn if std.num.max<f32>(p.ax, p.bx) + p.far + 1.0 > x0 && std.num.min<f32>(p.ax, p.bx) - p.far - 1.0 < x1 && std.num.max<f32>(p.ay, p.by) + p.far + 1.0 > y0 && std.num.min<f32>(p.ay, p.by) - p.far - 1.0 < y1]
+        for tile in b.stays.tiles[k] {
+            growth(mut all, l, ground, tile.to_u64(), taken[tile.to_u64()], seen, f, when, worn)
+            wild(mut all, l, w, tile.to_u64(), taken[tile.to_u64()], seen, f, when, clearing)
+        }
+        for s in all { sprites.push(ground.stood(f, s.sprite)); stands.push(s.what) }
+    }
+    b.stays.grown = sprites.len()
+    b.sprites = move sprites
+    b.stands = move stands
+    // Those that were made anew are packed anew; the others only begin elsewhere.
+    let world = life.World { wide: f.wide, high: f.high, sprites: std.mem.replace(mut b.sprites, []) }
+    for k in 0..life.SQUARES {
+        let many = (if k + 1u64 < life.SQUARES { from[k + 1u64] } else { b.stays.grown }) - from[k]
+        if !dirty[k] { b.packed.plots[k].from = from[k].to_u32(); continue }
+        b.packed.grown(k, made[k], from[k], many, realm.scene.homes(wildlife(l, ground, w, seen, f, b.stays.tiles[k], b.stays.square, k)))
+    }
+    b.sprites = std.mem.replace(mut world.sprites, [])
+}

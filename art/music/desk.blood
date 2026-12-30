@@ -1,0 +1,360 @@
+/// The composer's desk: a small way to write notes down, chords that lead their voices by themselves, and the players.
+/// `songs.blood` and `cues.blood` write with it, `score.blood` has bloodshot play what they wrote.
+///
+/// Notes are written as in "d4:3 f4 | e4:2 a3:2 | . d3+a3": a name and octave, `:` and how many units it is held (one
+/// unless said), `.` for a rest, `+` for notes together, `-` to hold on what was. Bars are only for the eye.
+namespace realm.art.music
+
+/// The note number of names `c` to `b`, within an octave.
+fn note_name(c: str) -> i64 {
+    match c { "c" => 0, "d" => 2, "e" => 4, "f" => 5, "g" => 7, "a" => 9, "b" => 11, _ => 0 }
+}
+
+/// The number of a note, 60 for middle c.
+pub fn key(name: str) -> i64 {
+    let at = 1u64
+    let adj = 0i64
+    if name.len() > 1u64 {
+        let c = name[1u64..2u64].clone()
+        if c == "#" { adj = 1; at = 2u64 } else if c == "b" { adj = -1; at = 2u64 }
+    }
+    let octave: i64 = std.text.parse_i64(name[at..name.len()].clone()) ?? 0
+    note_name(name[0u64..1u64].clone()) + adj + (octave + 1) * 12
+}
+
+pub fn hz(k: f64) -> f64 { 440.0 * std.f64.pow(2.0, (k - 69.0) / 12.0) }
+
+/// The remainder of `k` by 12, never below zero.
+fn imod12(k: i64) -> i64 { let r = k % 12; if r < 0 { r + 12 } else { r } }
+
+/// `x` rounded as the old tools rounded it: halves go up.
+fn js_round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+/// What is given, or the `fallback` when it was not given (left `NaN` in a `How`).
+fn given(x: f64, fallback: f64) -> f64 { if std.f64.is_nan(x) { fallback } else { x } }
+
+/// A number as it is printed in the notes: four decimals, no trailing zeros, `-0` as `0`.
+fn js4(x: f64) -> str {
+    let s = ""
+    std.text.push_f64_trimmed(mut s, x, 4u8)
+    if s == "-0" { "0" } else { s }
+}
+
+/// A number as the old tools printed it whole: no `.0` at the end.
+fn js_num(x: f64) -> str {
+    let s = "$x"
+    if s.ends_with(".0") { let t = s[0u64..s.len() - 2u64].clone(); if t == "-0" { "0" } else { t } } else { s }
+}
+
+/// Fixed decimals, as `toFixed` printed them.
+fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed(x, decimals) }
+
+fn pad_end(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+fn pad_start(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out = " $out" }
+    out
+}
+
+fn told(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(what) }
+
+/// Who plays a note, as the player in `score.film` is told it.
+@derive(Copy, Eq)
+pub enum Player { Pluck, Bow, Pipe, Horn, Sing, Bell, Drum, Wood, Skin, Iron, Wind, Gong, Glass, Bronze }
+
+/// The word of a player, as it stands in the notes.
+fn Player.word(p: Player) -> str {
+    match p {
+        .Pluck => "pluck", .Bow => "bow", .Pipe => "pipe", .Horn => "horn", .Sing => "sing", .Bell => "bell",
+        .Drum => "drum", .Wood => "wood", .Skin => "skin", .Iron => "iron", .Wind => "wind", .Gong => "gong",
+        .Glass => "glass", .Bronze => "bronze"
+    }
+}
+
+/// Whether a number through `put` stays a number, and is not read as a key and turned into its `hz`.
+fn Player.keeps_number(p: Player) -> bool {
+    match p { .Drum | .Wood | .Skin | .Iron | .Wind | .Gong => true, _ => false }
+}
+
+/// How a note is played, and how a line, a pad, a bass or broken chords are laid out. What is not said is left `NaN`
+/// here and taken from the way that plays it: `db` how loud, `pan` where, `a` and `b` the two times of its coming and
+/// going, `rise` and `over` how much of its length it spends coming in and going out, `loose` how far its beginning may
+/// wander, `sway` how far its loudness may, `unit` beats to a unit of what is written, `by` half tones it is shifted,
+/// `bar` beats to a bar (the first note of a bar gets `lean` more), `roll` how far each note of a chord follows the one
+/// before, `voices`, `about`, `spread` and `wide` how a pad is spread about its middle note, `floor` the lowest key a
+/// bass or broken chord is built on.
+pub struct How {
+    pub db: f64 = std.f64.NAN, pub pan: f64 = std.f64.NAN, pub a: f64 = std.f64.NAN, pub b: f64 = std.f64.NAN,
+    pub rise: f64 = std.f64.NAN, pub over: f64 = std.f64.NAN, pub loose: f64 = std.f64.NAN, pub sway: f64 = std.f64.NAN,
+    pub unit: f64 = std.f64.NAN, pub by: f64 = std.f64.NAN, pub bar: f64 = std.f64.NAN, pub lean: f64 = std.f64.NAN,
+    pub roll: f64 = std.f64.NAN, pub voices: f64 = std.f64.NAN, pub about: f64 = std.f64.NAN, pub spread: f64 = std.f64.NAN,
+    pub wide: f64 = std.f64.NAN, pub floor: f64 = std.f64.NAN
+}
+
+/// `over` laid over `base`: what `over` says wins, the rest is `base`.
+fn merged(base: How, over: How) -> How {
+    How { db: given(over.db, base.db), pan: given(over.pan, base.pan), a: given(over.a, base.a), b: given(over.b, base.b),
+        rise: given(over.rise, base.rise), over: given(over.over, base.over), loose: given(over.loose, base.loose),
+        sway: given(over.sway, base.sway), unit: given(over.unit, base.unit), by: given(over.by, base.by),
+        bar: given(over.bar, base.bar), lean: given(over.lean, base.lean), roll: given(over.roll, base.roll),
+        voices: given(over.voices, base.voices), about: given(over.about, base.about), spread: given(over.spread, base.spread),
+        wide: given(over.wide, base.wide), floor: given(over.floor, base.floor) }
+}
+
+/// What is written, as when, how long and its keys, in units.
+struct ReadNote { when: f64, long: f64, keys: Vec<i64> }
+
+/// What is written, as [when, how long, keys], in units, and how many units there are.
+fn read(text: str) -> (Vec<ReadNote>, f64) {
+    let out: Vec<ReadNote> = []
+    let at = 0.0f64
+    for word in text.split_whitespace() {
+        if word == "|" { continue }
+        let parts = word.split(":")
+        let what = parts[0].clone()
+        let units: f64 = if parts.len() > 1u64 { std.num.parse_f64(parts[1].clone()) ?? 1.0 } else { 1.0 }
+        if what == "-" {
+            let top = out.len() - 1u64
+            let last = out[top].clone()
+            last.long = last.long + units
+            out[top] = last
+        } else if what != "." {
+            let keys: Vec<i64> = []
+            for part in what.split("+") { keys.push(key(part)) }
+            out.push(ReadNote { when: at, long: units, keys: keys })
+        }
+        at = at + units
+    }
+    (out, at)
+}
+
+/// A chord: its lowest note's number within an octave, and those of all its notes.
+struct Chord { low: i64, all: Vec<i64> }
+
+/// A chord by its name, "Dm" or "Bb/F": its lowest note's number within an octave, and those of all its notes.
+fn chord(name: str) -> Chord {
+    let parts = name.split("/")
+    let top = parts[0].clone()
+    let at = 1u64
+    if top.len() > 1u64 {
+        let c = top[1u64..2u64].clone()
+        if c == "#" || c == "b" { at = 2u64 }
+    }
+    let root_name = top[0u64..at].clone()
+    let suffix = top[at..top.len()].clone()
+    let root = imod12(key("${std.text.lower(root_name.clone())}4"))
+    let steps: Vec<i64> = match suffix {
+        "" => [0, 4, 7], "m" => [0, 3, 7], "5" => [0, 7], "sus" => [0, 5, 7], "dim" => [0, 3, 6],
+        "7" => [0, 4, 7, 10], "m7" => [0, 3, 7, 10], "maj7" => [0, 4, 7, 11], "add9" => [0, 4, 7, 14],
+        "m9" => [0, 3, 7, 14], "m6" => [0, 3, 7, 9], _ => []
+    }
+    let all: Vec<i64> = []
+    for i in steps { all.push(imod12(root + i)) }
+    let low = if parts.len() > 1u64 { imod12(key("${std.text.lower(parts[1].clone())}4")) } else { root }
+    Chord { low: low, all: all }
+}
+
+/// One change of chord: when, how long, and the chord.
+struct Change { when: f64, long: f64, tone: Chord }
+
+/// "Dm:4 Gm:2 A:2" as its changes, in beats, and how many beats there are.
+fn changes(text: str) -> (Vec<Change>, f64) {
+    let out: Vec<Change> = []
+    let at = 0.0f64
+    for word in text.split_whitespace() {
+        if word == "|" { continue }
+        let parts = word.split(":")
+        let name = parts[0].clone()
+        let long: f64 = if parts.len() > 1u64 { std.num.parse_f64(parts[1].clone()) ?? 4.0 } else { 4.0 }
+        out.push(Change { when: at, long: long, tone: chord(name) })
+        at = at + long
+    }
+    (out, at)
+}
+
+/// The note of the kinds `all` that is nearest to `to`, not one of `not`.
+fn nearest(all: Vec<i64>, to: i64, not: Vec<i64>) -> Option<i64> {
+    let best: Option<i64> = .None
+    for k in (to - 12)..=(to + 12) {
+        if all.contains(imod12(k)) && !not.contains(k) {
+            match best {
+                .None => best = .Some(k)
+                .Some(b) => if (k - to).abs() < (b - to).abs() { best = .Some(k) }
+            }
+        }
+    }
+    best
+}
+
+/// One note as it is played: who, when it begins, crests and ends, at what pitch and loudness, where, and its `a` and `b`.
+@derive(Copy)
+pub struct Note { pub who: Player, pub start: f64, pub crest: f64, pub end: f64, pub pitch: f64, pub db: f64, pub pan: f64, pub a: f64, pub b: f64 }
+
+/// What a piece is played at: `bpm` the pace, `hall0` and `hall1` how long the hall rings and how loud, `loud` in LUFS,
+/// and `tail` what silence is left after the last note.
+pub struct SongSpec { pub bpm: f64 = 72.0, pub hall0: f64 = 4.2, pub hall1: f64 = -9.0, pub loud: f64 = -18.0, pub tail: f64 = 0.0 }
+
+/// A piece being written: its notes, and its dice.
+pub struct Song {
+    pub name: str
+    /// Seconds to a beat.
+    pub beat: f64
+    pub hall0: f64, pub hall1: f64, pub loud: f64, pub tail: f64
+    pub notes: Vec<Note>
+    state: u32
+}
+
+fn Song.new(name: str, seed: i64, spec: SongSpec = SongSpec {}) -> Song {
+    let state = (seed * 7919 + name.len().to_i64() * 104729).to_u32()
+    if state == 0u32 { state = 1u32 }
+    Song { name: name.clone(), beat: 60.0 / spec.bpm, hall0: spec.hall0, hall1: spec.hall1, loud: spec.loud, tail: spec.tail, notes: [], state: state }
+}
+
+/// The next number of the dice, 0 to 1, never 1 itself.
+@overflow(wrap)
+fn Song.roll(mut s: Song) -> f64 {
+    s.state ^= s.state << 13u32
+    s.state ^= s.state >> 17u32
+    s.state ^= s.state << 5u32
+    s.state.to_f64() / 4294967296.0
+}
+
+fn Song.near(mut s: Song, much: f64) -> f64 { (s.roll() - 0.5) * 2.0 * much }
+
+/// One sound at a beat, held for so many beats.
+fn Song.put(mut s: Song, who: Player, at: f64, long: f64, k: f64, how: How = How {}) {
+    let start = std.f64.max(0.0, at * s.beat + s.near(given(how.loose, 0.008)))
+    let held = long * s.beat
+    let end = start + held + std.f64.min(held * given(how.over, 0.25), 1.4)
+    let crest = std.f64.min(start + std.f64.max(0.012, std.f64.min(held * given(how.rise, 0.3), 1.6)), end - 0.01)
+    let pitch = if k < 200.0 && !who.keeps_number() { hz(k) } else { k }
+    let db = given(how.db, -12.0) + s.near(given(how.sway, 1.2))
+    let pan = given(how.pan, 0.0) + s.near(0.04)
+    s.notes.push(Note { who: who, start: start, crest: crest, end: end, pitch: pitch, db: db, pan: pan, a: given(how.a, 0.0), b: given(how.b, 0.0) })
+}
+
+/// A line of notes from beat `at` on, `unit` beats to a unit. `by` shifts it in half tones, `lean` is what the first of a bar gets more.
+fn Song.line(mut s: Song, who: Player, at: f64, text: str, how: How = How {}) -> f64 {
+    let unit = given(how.unit, 1.0)
+    let by = given(how.by, 0.0)
+    let bar = given(how.bar, 4.0)
+    let lean = given(how.lean, 1.5)
+    let roll = given(how.roll, 0.0)
+    let base_db = given(how.db, -12.0)
+    let (all, units) = read(text.clone())
+    for n in all {
+        for j in 0u64..n.keys.len() {
+            let extra: f64 = if (n.when * unit) % bar == 0.0 { lean } else { 0.0 }
+            s.put(who, at + n.when * unit + j.to_f64() * roll / s.beat, n.long * unit, n.keys[j].to_f64() + by, How { db: base_db + extra, ..how })
+        }
+    }
+    at + units * unit
+}
+
+/// Chords held by so many voices about a middle note, each going to the nearest note of the next.
+fn Song.pad(mut s: Song, who: Player, at: f64, text: str, how: How = How {}) -> f64 {
+    let voices_f = given(how.voices, 3.0)
+    let voices = voices_f.to_i64()
+    let about = given(how.about, 60.0)
+    let spread = given(how.spread, 5.0)
+    let wide = given(how.wide, 0.6)
+    let was: Vec<i64> = []
+    for i in 0u64..voices_f.to_u64() { was.push(js_round(about + (i.to_f64() - (voices_f - 1.0) / 2.0) * spread).to_i64()) }
+    let (all, beats) = changes(text.clone())
+    for c in all {
+        let now: Vec<i64> = []
+        for k in was { now.push(nearest(c.tone.all, k, now) ?? k) }
+        // Every note of the chord is to be heard when there are voices for it.
+        let first = std.num.min(c.tone.all.len(), 3u64)
+        for q in 0u64..first {
+            let need = c.tone.all[q]
+            if voices < 3 { continue }
+            let heard = false
+            for k in now { if imod12(k) == need { heard = true } }
+            if heard { continue }
+            let twice: i64 = -1
+            for i in 0u64..now.len() {
+                let dup = false
+                for j in 0u64..now.len() { if j != i && imod12(now[j]) == imod12(now[i]) { dup = true } }
+                if dup { twice = i.to_i64(); break }
+            }
+            if twice >= 0 {
+                let one: Vec<i64> = [need]
+                let none: Vec<i64> = []
+                now[twice.to_u64()] = nearest(one, now[twice.to_u64()], none) ?? now[twice.to_u64()]
+            }
+        }
+        now.sort()
+        for i in 0u64..now.len() {
+            let shift: f64 = if voices > 1 { (i.to_f64() / (voices_f - 1.0) - 0.5) * wide } else { 0.0 }
+            s.put(who, at + c.when, c.long, now[i].to_f64(), How { rise: given(how.rise, 0.35), over: given(how.over, 0.35), pan: given(how.pan, 0.0) + shift, ..how })
+        }
+        was = now
+    }
+    at + beats
+}
+
+/// The lowest notes of chords, held.
+fn Song.bass(mut s: Song, who: Player, at: f64, text: str, how: How = How {}) -> f64 {
+    let floor = given(how.floor, 36.0).to_i64()
+    let (all, beats) = changes(text.clone())
+    for c in all {
+        let k = floor + imod12(c.tone.low - floor)
+        s.put(who, at + c.when, c.long, k.to_f64(), How { rise: given(how.rise, 0.25), over: given(how.over, 0.3), ..how })
+    }
+    at + beats
+}
+
+/// Chords broken into plucked notes: `way` says which of the chord's notes, low to high, on each `unit`; `.` is a rest.
+fn Song.broken(mut s: Song, who: Player, at: f64, text: str, way: str, how: How = How {}) -> f64 {
+    let unit = given(how.unit, 0.5)
+    let floor = given(how.floor, 50.0).to_i64()
+    let steps = way.split_whitespace()
+    let (all, beats) = changes(text.clone())
+    for c in all {
+        let ladder: Vec<i64> = []
+        let low = floor + imod12(c.tone.low - floor)
+        ladder.push(low)
+        let k = low + 1
+        while ladder.len() < 10u64 {
+            if c.tone.all.contains(imod12(k)) { ladder.push(k) }
+            k = k + 1
+        }
+        let i = 0u64
+        while i.to_f64() * unit < c.long - 0.000001 {
+            let step = steps[i % steps.len()].clone()
+            if step != "." {
+                let extra: f64 = if i % steps.len() == 0u64 { 2.0 } else { 0.0 }
+                let which: u64 = std.text.parse_u64(step) ?? 0u64
+                s.put(who, at + c.when + i.to_f64() * unit, unit, ladder[which].to_f64(), How { db: given(how.db, -14.0) + extra, ..how })
+            }
+            i = i + 1u64
+        }
+    }
+    at + beats
+}
+
+/// What is written, sorted by when it begins, as the player is handed it.
+fn Song.text(mut s: Song) -> str {
+    // A stable sort by beginning: what began together stays in the order it was written.
+    for i in 1u64..s.notes.len() {
+        let j = i
+        while j > 0u64 && s.notes[j - 1u64].start > s.notes[j].start { s.notes.swap(j - 1u64, j); j = j - 1u64 }
+    }
+    let last = std.f64.NEG_INFINITY
+    for n in s.notes {
+        let e = n.end + (if n.who is .Pluck { 1.5f64 } else { 0.0f64 })
+        if e > last { last = e }
+    }
+    let end = last + s.tail
+    let out = "${js4(end)} ${js_num(s.hall0)} ${js_num(s.hall1)} ${js_num(s.loud)} -1.5\n"
+    for n in s.notes {
+        out = "$out${n.who.word()} ${js4(n.start)} ${js4(n.crest)} ${js4(n.end)} ${js4(n.pitch)} ${js4(n.db)} ${js4(n.pan)} ${js4(n.a)} ${js4(n.b)}\n"
+    }
+    out
+}

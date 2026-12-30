@@ -43,10 +43,10 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 
 ## Music
 
-It is our own. The pieces are written as notes in `art/music/songs.mjs` (a piece for each thing the game is about) and
-`art/music/cues.mjs` (the short calls), and are played by the strings, choir, horns, drums, bells and lutes of
+It is our own. The pieces are written as notes in `art/music/songs.blood` (a piece for each thing the game is about) and
+`art/music/cues.blood` (the short calls), and are played by the strings, choir, horns, drums, bells and lutes of
 [bloodshot](https://github.com/anomalyco/bloodshot), which works every sound out and has no recordings. The one old tune in
-it is the "Dies irae", from the 13th century. `sh art/music/score.sh WORK [NAME …]` plays it into `assets/music` and
+it is the "Dies irae", from the 13th century. `blood run --release realm.art.main -- music WORK [NAME …]` plays it into `assets/music` and
 `assets/calls`; `app/sound/music.blood` says when a piece is played, `calls.blood` beside it when a call is.
 
 | Played | Pieces |
@@ -61,7 +61,7 @@ Each is heard once when that happens, and not again until it does; all else of t
 
 What is about a foe is Blood Vigil, made with Sinew like the sounds below: parts that go round together and are faded
 in and out of each other (`app/sound/vigil.blood`, played by the plugin in `layers/`, brought in by
-`node art/music/layers.mjs FOLDER CALM`). They are fetched when a foe is first seen.
+`blood run --release realm.art.main -- layers FOLDER CALM`). They are fetched when a foe is first seen.
 
 | Played | Parts |
 |---|---|
@@ -76,7 +76,7 @@ Fights, sorcery, sieges and the beds of a place are made with Sinew, our own phy
 tools do with bloodshot (`art/sounds/bodies`): no recordings. The small sounds of life — pigs, talk by the fire, a
 company's grunt, gear, marching feet, a tree coming down, the saw, the sickle and the millstone — are cut from the Red
 Library (USC Cinema, archive.org), all **CC0 1.0**; every recording used and what it became is named in
-[art/sounds/README.md](art/sounds/README.md). `node art/sounds/sounds.mjs PACK,PACK` makes `assets/sounds` out of the packs ([how](art/sounds/README.md)).
+[art/sounds/README.md](art/sounds/README.md). `blood run --release realm.art.main -- sounds PACK,PACK` makes `assets/sounds` out of the packs ([how](art/sounds/README.md)).
 
 The field says what makes a noise and where (`show/war/heard.blood`). `app/sound/noises.blood` plays the nearest and
 weightiest of it, louder the nearer the eye, and nothing from beyond what is seen. Small blows are heard one at a time and

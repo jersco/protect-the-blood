@@ -1,0 +1,170 @@
+/// The cutting of the sounds: filters, weighing by ear, and the cuts themselves. Samples are `f32`, as they were in the
+/// old typed arrays; the arithmetic on them is `f64`, and a value is rounded to `f32` only where it is put back.
+namespace realm.art.sounds
+
+const RATE: u64 = 44100u64
+
+/// `x` rounded as the old tools rounded it: halves go up.
+fn js_round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+/// dB of a loudness, and the loudness of dB.
+fn db_of(x: f64) -> f64 { 20.0 * std.f64.log10(std.f64.max(x, 0.000000001)) }
+fn amp_of(x: f64) -> f64 { std.f64.pow(10.0, x / 20.0) }
+
+/// One second-order filter over all of `x`: `b0, b1, b2, a1, a2`.
+@derive(Copy)
+struct Filter { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64 }
+
+fn applied(x: [f32], f: Filter) -> Vec<f32> {
+    let y = Vec.filled(x.len(), 0.0f32)
+    let p = 0.0f64
+    let q = 0.0f64
+    for i in 0u64..x.len() {
+        let v = x[i].to_f64()
+        let w = f.b0 * v + p
+        p = f.b1 * v - f.a1 * w + q
+        q = f.b2 * v - f.a2 * w
+        y[i] = w.to_f32()
+    }
+    y
+}
+
+fn highpass(hz: f64) -> Filter {
+    let w = 2.0 * std.f64.PI * hz / RATE.to_f64()
+    let c = std.f64.cos(w)
+    let a = std.f64.sin(w) / std.f64.sqrt(2.0)
+    let n = 1.0 + a
+    Filter { b0: (1.0 + c) / 2.0 / n, b1: -(1.0 + c) / n, b2: (1.0 + c) / 2.0 / n, a1: (-2.0 * c) / n, a2: (1.0 - a) / n }
+}
+
+fn lowpass(hz: f64) -> Filter {
+    let w = 2.0 * std.f64.PI * hz / RATE.to_f64()
+    let c = std.f64.cos(w)
+    let a = std.f64.sin(w) / std.f64.sqrt(2.0)
+    let n = 1.0 + a
+    Filter { b0: (1.0 - c) / 2.0 / n, b1: (1.0 - c) / n, b2: (1.0 - c) / 2.0 / n, a1: (-2.0 * c) / n, a2: (1.0 - a) / n }
+}
+
+/// As ears weigh it: the low end counts little, what is over 1.5 kHz a little more (after BS.1770).
+fn weighed(x: [f32]) -> Vec<f32> {
+    let low1 = applied(x, highpass(60.0))
+    let low = applied(low1.view_of(), highpass(150.0))
+    let high = applied(low.view_of(), highpass(1500.0))
+    let out = Vec.filled(low.len(), 0.0f32)
+    for i in 0u64..low.len() { out[i] = (low[i].to_f64() + 0.45 * high[i].to_f64()).to_f32() }
+    out
+}
+
+/// How loud the loudest sample is, in dB.
+fn peak_db(x: [f32]) -> f64 {
+    let m = 0.0f64
+    for v in x { let a = std.f64.abs(v.to_f64()); if a > m { m = a } }
+    db_of(m)
+}
+
+/// The strength of `x[from..to]`: the square root of the mean of its squares.
+fn strength(x: [f32], from: u64, to: u64) -> f64 {
+    let s = 0.0f64
+    for i in from..to { let v = x[i].to_f64(); s = s + v * v }
+    let span = to.to_i64() - from.to_i64()
+    let n: f64 = if span > 1i64 { span.to_f64() } else { 1.0 }
+    std.f64.sqrt(s / n)
+}
+
+/// The loudest `secs` of it; all of it when it is shorter.
+fn loudest(x: [f32], secs: f64) -> f64 {
+    let n = std.num.min(js_round(secs * RATE.to_f64()).to_u64(), x.len())
+    let step = n >> 3u64
+    if step == 0u64 { step = 1u64 }
+    let best = 0.0f64
+    let i = 0u64
+    while i + n <= x.len() {
+        let s = strength(x, i, i + n)
+        if s > best { best = s }
+        i = i + step
+    }
+    best
+}
+
+/// Cut to where it begins to be heard, `quiet` dB under its loudest, and where it no longer is.
+fn trimmed(x: [f32], secs: f64, quiet: f64) -> Vec<f32> {
+    let step = js_round(0.004 * RATE.to_f64()).to_u64()
+    let many = x.len() / step
+    if many == 0u64 { return [] }
+    let e = Vec.filled(many, 0.0f64)
+    for k in 0u64..many { e[k] = strength(x, k * step, (k + 1u64) * step) }
+    let top = 0.0f64
+    for v in e { if v > top { top = v } }
+    let heard = top * amp_of(quiet)
+    let first = 0u64
+    for k in 0u64..many {
+        if e[k] > heard { if k > 0u64 { first = k - 1u64 }; break }
+    }
+    let gone = top * amp_of(-42.0)
+    let last = many - 1u64
+    while last > first && e[last] < gone { last = last - 1u64 }
+    let from = first * step
+    let til = std.num.min((last + 1u64) * step, from + js_round(secs * RATE.to_f64()).to_u64())
+    let y = Vec.filled(til - from, 0.0f32)
+    for i in from..til { y[i - from] = x[i] }
+    let fadein: f64 = if til < (last + 1u64) * step { 0.35 } else { 0.1 }
+    let fade = std.num.min(js_round(fadein * y.len().to_f64()).to_u64(), js_round(0.6 * RATE.to_f64()).to_u64())
+    for i in 0u64..40u64 { y[i] = (y[i].to_f64() * (i.to_f64() / 40.0)).to_f32() }
+    for i in 0u64..fade {
+        let u = std.f64.sin((std.f64.PI / 2.0) * (i.to_f64() / fade.to_f64()))
+        let at = y.len() - 1u64 - i
+        y[at] = (y[at].to_f64() * u * u).to_f32()
+    }
+    y
+}
+
+/// The most even `secs` of something that goes on, faded so that the next one over its end is as loud as its middle.
+fn piece(x: [f32], secs: f64, over: f64) -> Vec<f32> {
+    let n = std.num.min(js_round(secs * RATE.to_f64()).to_u64(), x.len())
+    let f = js_round(over * RATE.to_f64()).to_u64()
+    let half = RATE >> 1u64
+    let best = 0u64
+    let least = std.f64.INFINITY
+    let from = 0u64
+    while from + n <= x.len() {
+        let e: Vec<f64> = []
+        let i = from
+        while i + half <= from + n { e.push(db_of(strength(x, i, i + half))); i = i + half }
+        if !e.is_empty() {
+            let mean = 0.0f64
+            for v in e { mean = mean + v }
+            mean = mean / e.len().to_f64()
+            let rough = 0.0f64
+            for v in e { rough = rough + (v - mean) * (v - mean) }
+            rough = rough / e.len().to_f64()
+            if rough < least { least = rough; best = from }
+        }
+        from = from + half
+    }
+    let y = Vec.filled(n, 0.0f32)
+    for i in 0u64..n { y[i] = x[best + i] }
+    for i in 0u64..f {
+        let u = std.f64.sin((std.f64.PI / 2.0) * (i.to_f64() / f.to_f64()))
+        y[i] = (y[i].to_f64() * u).to_f32()
+        let at = y.len() - 1u64 - i
+        y[at] = (y[at].to_f64() * u).to_f32()
+    }
+    y
+}
+
+/// Louder by `gain`; what would go over the `ceiling` (dB) is bent, not cut.
+fn louder(x: [f32], gain: f64, ceiling: f64) -> Vec<f32> {
+    let top = amp_of(ceiling)
+    let knee = top * 0.6
+    let out = Vec.filled(x.len(), 0.0f32)
+    for i in 0u64..x.len() {
+        let vg = x[i].to_f64() * gain
+        let a = std.f64.abs(vg)
+        let r: f64 = if a <= knee { vg } else {
+            let sgn: f64 = if vg >= 0.0 { 1.0 } else { -1.0 }
+            sgn * (knee + (top - knee) * std.f64.tanh((a - knee) / (top - knee)))
+        }
+        out[i] = r.to_f32()
+    }
+    out
+}

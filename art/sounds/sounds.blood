@@ -1,0 +1,307 @@
+/// The noise of the game's world out of its packs: `sounds PACK[,PACK…] [--out ROOT] [NAME …]`.
+/// PACK is a folder with a pack's `manifest.json` and its sounds: Sinew's, that of bodies/, and the cut sounds of life. The last
+/// pack that has a name gives it. Each line of `list.txt` is trimmed, made mono, brought to one loudness (or, made level and
+/// faded already, only brought up by the pack's one gain) and written as AAC into `ROOT/assets/sounds` (ROOT default ".");
+/// what was made and how long it is goes into `ROOT/app/sound/noises.gen.blood`, so that the game never asks for a file that is not
+/// there. Needs ffmpeg.
+namespace realm.art.sounds
+
+/// How loud the loudest tenth of a second is, how loud a bed is all through, how high a peak may go before it is coded
+/// and after: in dB. `KEEP` is the one gain added to the sounds that come cut and levelled by their own maker.
+const LOUD: f64 = -14.0
+const BED: f64 = -24.0
+const PEAK: f64 = -1.5
+const TOP: f64 = -0.5
+const KEEP: f64 = 11.0
+
+/// The way a sound of `list.txt` is cut.
+@derive(Copy, Eq)
+enum Way { Hit, Blow, Flow, Bed, Keep, Loop }
+
+/// One line of `list.txt`: what it is made of, how many, how long, how loud, how large, and how dull.
+struct Line { name: str, way: Way, from: Vec<str>, many: u64, secs: f64, loud: f64, kbps: u64, dull: f64 }
+
+@derive(std.Json)
+struct ManifestSound { name: str, files: Vec<str> }
+@derive(std.Json)
+struct Manifest { sounds: Vec<ManifestSound> }
+
+/// Seconds over which the next piece begins before the last one ends. `BED_OVER` and `FLOW_OVER` in noises.blood are the same.
+fn over_of(w: Way) -> f64 { match w { .Flow => 0.4, .Bed => 2.0, _ => 0.0 } }
+
+fn told(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(what) }
+
+fn pad_end(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+fn pad_start(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out = " $out" }
+    out
+}
+
+fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed(x, decimals) }
+
+fn path_exists(p: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(p) ?? false }
+
+fn stat_len(p: str) -> u64 needs { std.sys.Fs } {
+    let got: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
+    match got { .Some(st) => st.len, .None => 0u64 }
+}
+
+fn sound_tmp() -> str needs { std.sys.Env, std.sys.Process } {
+    let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let leaf = "realm-art-sounds-${std.sys.Process.pid()}.raw"
+    if base.ends_with("/") { "$base$leaf" } else { "$base/$leaf" }
+}
+
+/// Runs ffmpeg to its end, quietly, and says whether it made it.
+fn ffmpeg(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let c = std.sys.command(args[0].clone())
+    for i in 1u64..args.len() { std.sys.arg(mut c, args[i].clone()) }
+    try {
+        let o = std.sys.Process.run_status(c)?
+        if o.status is .Code(0) { true } else { told("ffmpeg: ${o.stderr}"); false }
+    } catch { std.sys.IoError { kind, .. } => { told("ffmpeg: ${kind.message()}"); false } }
+}
+
+/// Samples, four bytes little-endian to one, as they lie in a raw file.
+fn bytes_to_samples(bytes: [u8]) -> Vec<f32> {
+    let out = Vec.filled(bytes.len() / 4u64, 0.0f32)
+    for i in 0u64..out.len() { out[i] = std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4u64)) }
+    out
+}
+
+/// The samples of a file, made mono at the RATE, by way of a raw file in the temp folder.
+fn read_samples(file: str, raw: str) -> Vec<f32> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if !ffmpeg(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", file.clone(), "-ac", "1", "-ar", "$RATE", "-f", "f32le", raw.clone()]) { return [] }
+    bytes_to_samples((std.sys.Fs.read(raw.clone()) ?? []).view_of())
+}
+
+/// Writes samples as a raw file, and codes them as AAC into `to`.
+fn encode_samples(samples: [f32], to: str, kbps: u64, raw: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let bytes: Vec<u8> = []
+    for v in samples { bytes.push_u32_le(v.to_bits()) }
+    let _ = std.sys.Fs.write(raw.clone(), bytes) ?? ()
+    ffmpeg(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "f32le", "-ar", "$RATE", "-ac", "1", "-i", raw.clone(), "-c:a", "aac", "-b:a", "${kbps}k", "-movflags", "+faststart", "-map_metadata", "-1", "-fflags", "+bitexact", to.clone()])
+}
+
+/// The wav beside an ogg, where there is one; the file itself otherwise.
+fn wav_path(f: str) -> str needs { std.sys.Fs } {
+    if f.ends_with(".ogg") {
+        let w = "${f[0u64..f.len() - 4u64]}.wav"
+        if path_exists(w.clone()) { w } else { f.clone() }
+    } else { f.clone() }
+}
+
+/// `lo…hi` as the making of a line is told, to one decimal.
+fn span(a: Vec<f64>) -> str {
+    if a.is_empty() { return "" }
+    let lo = a[0]
+    let hi = a[0]
+    for v in a { if v < lo { lo = v }; if v > hi { hi = v } }
+    "${fixed(lo, 1u64)}…${fixed(hi, 1u64)}"
+}
+
+/// One line made: its files coded, its loudness and peak told, and how many bytes it was.
+fn make_line(l: Line, has: Map<str, Vec<str>>, mut told_map: Map<str, (u64, f64)>, out: str, raw: str) -> u64 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let from = ""
+    let have = false
+    for n in l.from {
+        if has.contains(n.clone()) { from = n.clone(); have = true; break }
+    }
+    for e in std.sys.Fs.list(out.clone()) ?? [] {
+        if e.name.starts_with("${l.name}-") { let _ = std.sys.Fs.remove(std.path.join(out.clone(), e.name.clone())) ?? () }
+    }
+    let _ = told_map.remove(l.name.clone())
+    if !have {
+        told("${pad_end(l.name.clone(), 13u64)} the pack has no ${std.text.join(l.from.clone(), " or ")} yet")
+        return 0u64
+    }
+    // The first file is the sound itself, those after it its variations.
+    let files = has.lookup(from.clone()) ?? []
+    if files.len() > l.many { files.truncate(l.many) }
+    let long = 0.0f64
+    let size = 0u64
+    let peaks: Vec<f64> = []
+    let louds: Vec<f64> = []
+    for k in 0u64..files.len() {
+        let decoded = read_samples(wav_path(files[k].clone()), raw.clone())
+        let full = applied(decoded.view_of(), highpass(38.0))
+        let raw_s: Vec<f32> = if l.dull != 0.0 {
+            let lp = lowpass(l.dull)
+            let once = applied(full.view_of(), lp)
+            applied(once.view_of(), lp)
+        } else { full }
+        let own = l.way is .Keep | .Loop
+        let fixed_n: u64 = if l.way is .Loop { js_round(l.secs * RATE.to_f64()).to_u64() } else { 0u64 }
+        let cut: Vec<f32> = match l.way {
+            .Hit => trimmed(raw_s.view_of(), l.secs, -32.0)
+            .Blow => trimmed(raw_s.view_of(), l.secs, -9.0)
+            .Flow => { let t = trimmed(raw_s.view_of(), l.secs + 1.0, -32.0); piece(t.view_of(), l.secs, over_of(l.way)) }
+            .Bed => piece(raw_s.view_of(), l.secs, over_of(l.way))
+            _ => raw_s.clone()
+        }
+        if fixed_n > 0u64 {
+            let y = Vec.filled(fixed_n, 0.0f32)
+            for i in 0u64..std.num.min(cut.len(), fixed_n) { y[i] = cut[i] }
+            cut = y
+        }
+        let weighed_cut = weighed(cut.view_of())
+        let now: f64 = if l.way is .Bed { strength(weighed_cut.view_of(), 0u64, weighed_cut.len()) } else { loudest(weighed_cut.view_of(), 0.1) }
+        let target: f64 = if l.way is .Bed { BED } else { LOUD }
+        let gain = if own { amp_of(KEEP + l.loud) } else { amp_of(target + l.loud) / std.f64.max(now, 0.000001) }
+        let to = "$out/${l.name}-${k + 1u64}.m4a"
+        // What comes out of the coder is not quite what went in: where it goes over the top it is made again under a lower ceiling.
+        let y: Vec<f32> = []
+        let peak = 0.0f64
+        let ceiling = PEAK
+        let tries = 0u64
+        while tries < 4u64 {
+            y = louder(cut.view_of(), gain, ceiling)
+            if !encode_samples(y.view_of(), to.clone(), l.kbps, raw.clone()) { break }
+            peak = peak_db(read_samples(to.clone(), raw.clone()).view_of())
+            if peak <= TOP { break }
+            ceiling = ceiling - (peak - TOP + 0.5)
+            tries = tries + 1u64
+        }
+        long = std.f64.max(long, y.len().to_f64() / RATE.to_f64())
+        size = size + stat_len(to.clone())
+        peaks.push(peak)
+        let weighed_y = weighed(y.view_of())
+        let loud_now: f64 = if l.way is .Bed { strength(weighed_y.view_of(), 0u64, weighed_y.len()) } else { loudest(weighed_y.view_of(), 0.1) }
+        louds.push(db_of(loud_now))
+    }
+    told_map.insert(l.name.clone(), (files.len(), long))
+    told("${pad_end(l.name.clone(), 13u64)} ${pad_end(from.clone(), 17u64)} ${files.len()} × ${pad_start(fixed(long, 2u64), 5u64)} s  ${pad_start(fixed(size.to_f64() / 1024.0, 0u64), 4u64)} KB  loud ${span(louds)}  peak ${span(peaks)}")
+    size
+}
+
+/// What was made before, as the table at `table` told it: name, how many, how long the longest is.
+fn parse_told(content: str) -> Map<str, (u64, f64)> {
+    let map: Map<str, (u64, f64)> = Map.new()
+    for line in content.lines() {
+        let name = ""
+        let tail = ""
+        let i = 0u64
+        while i < line.len() {
+            if line.byte(i) == 34u8 {
+                let j = i + 1u64
+                while j < line.len() && line.byte(j) != 34u8 { j = j + 1u64 }
+                if j < line.len() && j > i + 1u64 { name = line[(i + 1u64)..j].clone(); tail = line[(j + 1u64)..line.len()].clone() }
+                break
+            }
+            i = i + 1u64
+        }
+        if name == "" || !tail.starts_with(" => (") { continue }
+        let rest = tail[5u64..tail.len()].clone()
+        let found: Option<u64> = try rest.find("u64, ")
+        match found {
+            .Some(at) => {
+                let after = rest[(at + 5u64)..rest.len()].clone()
+                let closed: Option<u64> = try after.find(")")
+                match closed {
+                    .Some(clos) => {
+                        let n: u64 = std.text.parse_u64(rest[0u64..at].clone()) ?? 0u64
+                        let secs: f64 = std.num.parse_f64(after[0u64..clos].clone()) ?? 0.0
+                        map.insert(name.clone(), (n, secs))
+                    }
+                    .None => ()
+                }
+            }
+            .None => ()
+        }
+    }
+    map
+}
+
+/// The lines of `list.txt`: name, way, the pack names it may come from, and how it is cut and coded.
+fn read_lines() -> Vec<Line> needs { std.sys.Fs } {
+    let lines: Vec<Line> = []
+    for raw_line in (std.sys.Fs.read_text("art/sounds/list.txt") ?? "").lines() {
+        let t = raw_line.trim()
+        if t.is_empty() || raw_line.starts_with("#") { continue }
+        let parts = t.split_whitespace()
+        if parts.len() < 7u64 { continue }
+        let way: Way = match parts[1].clone() {
+            "hit" => .Hit, "blow" => .Blow, "flow" => .Flow, "bed" => .Bed, "keep" => .Keep, "loop" => .Loop, _ => .Keep
+        }
+        lines.push(Line {
+            name: parts[0].clone(), way: way, from: parts[2].split("|"),
+            many: std.text.parse_u64(parts[3].clone()) ?? 0u64,
+            secs: std.num.parse_f64(parts[4].clone()) ?? 0.0,
+            loud: std.num.parse_f64(parts[5].clone()) ?? 0.0,
+            kbps: std.text.parse_u64(parts[6].clone()) ?? 0u64,
+            dull: if parts.len() > 7u64 { std.num.parse_f64(parts[7].clone()) ?? 0.0 } else { 0.0 }
+        })
+    }
+    lines
+}
+
+/// The noises of the packs, into `ROOT/assets/sounds`, and what was made into `ROOT/app/sound/noises.gen.blood`.
+pub fn make_sounds(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    if args.is_empty() { told("sounds PACK[,PACK…] [--out ROOT] [NAME …]   PACK holds manifest.json"); return }
+    let packs = args[0].clone().split(",")
+    let rest = args.slice(1u64, args.len())
+    let root = "."
+    let names: Vec<str> = []
+    let i = 0u64
+    while i < rest.len() {
+        let a = rest[i].clone()
+        if a == "--out" {
+            if i + 1u64 < rest.len() { root = rest[i + 1u64].clone(); i = i + 2u64 } else { i = i + 1u64 }
+        } else if a.starts_with("--out=") { root = a[6u64..a.len()].clone(); i = i + 1u64 } else { names.push(a); i = i + 1u64 }
+    }
+    for p in packs.clone() {
+        if !path_exists(std.path.join(p.clone(), "manifest.json")) { told("sounds PACK[,PACK…] [--out ROOT] [NAME …]   PACK holds manifest.json"); return }
+    }
+    let has: Map<str, Vec<str>> = Map.new()
+    let pi = packs.len()
+    while pi > 0u64 {
+        pi = pi - 1u64
+        let pack = packs[pi].clone()
+        let text = std.sys.Fs.read_text(std.path.join(pack.clone(), "manifest.json")) ?? ""
+        let decoded: Option<Manifest> = try std.json.decode<Manifest>(text.clone())
+        let manifest = match decoded { .Some(m) => m, .None => Manifest { sounds: [] } }
+        for sound in manifest.sounds {
+            let files: Vec<str> = []
+            for f in sound.files { files.push(std.path.join(pack.clone(), f.clone())) }
+            has.insert(sound.name.clone(), files)
+        }
+    }
+    let lines = read_lines()
+    let out = std.path.join(root.clone(), "assets/sounds")
+    let table = std.path.join(root.clone(), "app/sound/noises.gen.blood")
+    let _ = std.sys.Fs.make_dir_all(out.clone()) ?? ()
+    let _ = std.sys.Fs.make_dir_all(std.path.join(root.clone(), "app/sound")) ?? ()
+    let raw = sound_tmp()
+    // What was made before and is not asked for now stays as it was told.
+    let told_map: Map<str, (u64, f64)> = Map.new()
+    if !names.is_empty() && path_exists(table.clone()) { told_map = parse_told((std.sys.Fs.read_text(table.clone()) ?? "").clone()) }
+    let bytes = 0u64
+    for li in 0u64..lines.len() {
+        let l = lines[li].clone()
+        if !names.is_empty() && !names.contains(l.name.clone()) { continue }
+        bytes = bytes + make_line(l, has, mut told_map, out.clone(), raw.clone())
+    }
+    let rows = ""
+    for li in 0u64..lines.len() {
+        let l = lines[li].clone()
+        match told_map.lookup(l.name.clone()) {
+            .Some(pair) => {
+                if rows != "" { rows = "$rows\n" }
+                rows = "$rows        \"${l.name}\" => (${pair.0}u64, ${fixed(pair.1, 2u64)})"
+            }
+            .None => ()
+        }
+    }
+    let content = "/// Which noises there are in assets/sounds: made by art/sounds/sounds.blood, not by hand.\nnamespace realm\n\n/// How many variations of a noise there are, and how many seconds the longest is; none of what is not made yet.\nfn noise_made(name: str) -> (u64, f64) {\n    match name {\n$rows\n        _ => (0u64, 0.0)\n    }\n}\n"
+    let _ = std.sys.Fs.write(table.clone(), std.bytes.of_str(content)) ?? ()
+    let total = 0u64
+    for e in std.sys.Fs.list(out.clone()) ?? [] { total = total + stat_len(std.path.join(out.clone(), e.name.clone())) }
+    told("${fixed(bytes.to_f64() / 1024.0, 0u64)} KB made; ${fixed(total.to_f64() / 1024.0, 0u64)} KB in assets/sounds")
+    let _ = std.sys.Fs.remove(raw.clone()) ?? ()
+}

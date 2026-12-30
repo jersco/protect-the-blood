@@ -7,7 +7,7 @@ fire, a soldier's grunt, marching feet, gear, a tree coming down, the saw, the s
 recordings of the Red Library (USC Cinema, archive.org), all **CC0 1.0** (public domain). Nothing else is a recording.
 This folder brings all of it into the game.
 
-    node art/sounds/sounds.mjs PACK[,PACK…] [NAME …]
+    blood run --release realm.art.main -- sounds PACK[,PACK…] [NAME …]
 
 `PACK` is a folder with a `manifest.json` and its sounds: Sinew's, that of `bodies/`, and the sounds of life. The
 manifest names each sound and its files, as `{"sounds":[{"name":"pig","files":["pig-1.wav",…]},…]}`. Where two packs have
@@ -17,7 +17,7 @@ the same name the last pack given wins; give the sounds of life last. Needs node
   Of several names the first that the pack has is taken: softer sounds are asked for before they are there.
 - The files go into `assets/sounds`, mono AAC: cut to the moment they are heard, and all as loud as each other but for
   what the list adds. The sounds of life are already cut, faded and levelled by their maker, in the order they are to
-  keep; only one common gain (`KEEP` in `sounds.mjs`) is added to them.
+  keep; only one common gain (`KEEP` in `sounds.blood`) is added to them.
 - `app/sound/noises.gen.blood` is written with them: how many there are and how long. What the pack does not have yet is
   left out with a line, and the game is quiet there. Run it again when the pack has grown.
 - With names after the folder only those are made anew.

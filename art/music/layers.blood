@@ -1,0 +1,114 @@
+/// The music that is made with Sinew: `layers FOLDER CALM [OUT]`.
+/// First that of threat and battle, in layers, and the calm one of a threat far off, which goes round with them.
+/// FOLDER holds `loops.json` and a wav for each part ("battle-drums.wav"): all as long as each other, to go round without a
+/// gap. Each is made mono, louder by GAIN, all by the same, and written as AAC into OUT (default `assets/music`). A coder adds
+/// silence at both ends, so a file has LEAD seconds of its own end before the loop and of its beginning after it: wherever
+/// the loop came to lie, a stretch as long as the loop is whole (layers/layers.blood plays it).
+/// Then the calm pieces of the town, out of CALM: played once from end to end, for a long silence follows. Needs ffmpeg.
+namespace realm.art.music
+
+@derive(std.Json)
+struct LoopKind { parts: Vec<str> }
+@derive(std.Json)
+struct LoopsFile { seconds: f64, loops: Map<str, LoopKind> }
+
+/// `VIGIL_LEAD` in app/sound/vigil.blood is the same. The parts are quiet by themselves; the game turns many down.
+const LEAD: f64 = 0.3
+
+fn layer_tmp() -> str needs { std.sys.Env, std.sys.Process } {
+    let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let leaf = "realm-art-layers-${std.sys.Process.pid()}.raw"
+    if base.ends_with("/") { "$base$leaf" } else { "$base/$leaf" }
+}
+
+fn ffmpeg(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let full: Vec<str> = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    for a in args { full.push(a.clone()) }
+    run_in(full, "", false)
+}
+
+/// Samples, four bytes little-endian to one, as they lie in a raw file.
+fn raw_samples(bytes: Vec<u8>) -> Vec<f32> {
+    let out = Vec.filled(bytes.len() / 4u64, 0.0f32)
+    for i in 0u64..out.len() { out[i] = std.f32.from_bits(std.bytes.load_u32_le(bytes.view_of(), i * 4u64)) }
+    out
+}
+
+fn sample_bytes(samples: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in samples { out.push_u32_le(v.to_bits()) }
+    out
+}
+
+/// The samples of `file`, made mono with `af` if given, at 44100.
+fn samples_of(file: str, af: str, raw: str) -> Vec<f32> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args: Vec<str> = ["-i", file.clone()]
+    if af != "" { args.push("-af".clone()); args.push(af.clone()) }
+    args.push("-ar".clone()); args.push("44100".clone()); args.push("-f".clone()); args.push("f32le".clone()); args.push(raw.clone())
+    if !ffmpeg(args) { return [] }
+    raw_samples(std.sys.Fs.read(raw.clone()) ?? [])
+}
+
+fn encode_file(samples: [f32], to: str, kbps: u64, raw: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let _ = std.sys.Fs.write(raw.clone(), sample_bytes(samples)) ?? ()
+    ffmpeg(["-f", "f32le", "-ar", "44100", "-ac", "1", "-i", raw.clone(), "-c:a", "aac", "-b:a", "${kbps}k", "-movflags", "+faststart", "-map_metadata", "-1", "-fflags", "+bitexact", to.clone()])
+}
+
+fn peak_db(samples: [f32]) -> f64 {
+    let m = 1.0e-9f64
+    for v in samples { let a = std.f64.abs(v.to_f64()); if a > m { m = a } }
+    20.0 * std.f64.log10(m)
+}
+
+fn told_size(name: str, to: str, raw: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    told("${pad_end(name.clone(), 22u64)} ${fixed(stat_len(to.clone()).to_f64() / 1024.0, 0u64)} KB  peak ${fixed(peak_db(samples_of(to.clone(), "", raw.clone()).view_of()), 1u64)} dB")
+}
+
+/// One part, out of the wav `from`.
+fn layer(name: str, from: str, seconds: f64, out: str, raw: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let to = "$out/$name.m4a"
+    let many = js_round(seconds * 44100.0).to_u64()
+    let lead = js_round(LEAD * 44100.0).to_u64()
+    let x = samples_of(from.clone(), "pan=mono|c0=0.5*c0+0.5*c1,volume=8dB", raw.clone())
+    if (x.len().to_i64() - many.to_i64()).abs() > 2i64 { told("$name is ${js_num(x.len().to_f64() / 44100.0)} s long, not ${js_num(seconds)}"); return }
+    let y = Vec.filled(many + 2u64 * lead, 0.0f32)
+    for i in 0u64..y.len() { y[i] = x[(i + many - lead) % many] }
+    if !encode_file(y.view_of(), to.clone(), 40u64, raw.clone()) { return }
+    told_size(name, to, raw)
+}
+
+/// A whole piece, out of the wav `from`: a loop begins and ends in the middle of its sound, so both ends are faded.
+fn piece(name: str, from: str, secs: f64, out: str, raw: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let to = "$out/$name.m4a"
+    let af = "volume=2dB,afade=t=in:d=1.5,afade=t=out:st=${js_num(secs - 5.0)}:d=5"
+    if !ffmpeg(["-i", from.clone(), "-af", af, "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", "-map_metadata", "-1", "-fflags", "+bitexact", to.clone()]) { return }
+    told_size(name, to, raw)
+}
+
+/// The layers of Sinew, and then the calm pieces of the town.
+pub fn make_layers(folder: str, calm: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    if folder == "" || calm == "" || !path_exists(std.path.join(folder.clone(), "loops.json")) {
+        told("layers FOLDER CALM [OUT]   FOLDER holds loops.json, CALM threat_calm.wav")
+        return
+    }
+    let text = std.sys.Fs.read_text(std.path.join(folder.clone(), "loops.json")) ?? ""
+    let got: Option<LoopsFile> = try std.json.decode<LoopsFile>(text.clone())
+    match got {
+        .Some(data) => {
+            let _ = std.sys.Fs.make_dir_all(out.clone()) ?? ()
+            let raw = layer_tmp()
+            // Not taken: the strings and brass of a threat, for a threat is to be quiet.
+            for (kind, lk) in data.loops.entries() {
+                for part in lk.parts {
+                    let name = "$kind-$part"
+                    if name != "threat-strings_brass" { layer(name.clone(), std.path.join(folder.clone(), "$name.wav"), data.seconds, out.clone(), raw.clone()) }
+                }
+            }
+            layer("threat-calm", std.path.join(calm.clone(), "threat_calm.wav"), data.seconds, out.clone(), raw.clone())
+            piece("town-calm", std.path.join(calm.clone(), "town_calm.wav"), 106.67, out.clone(), raw.clone())
+            piece("night-calm", std.path.join(calm.clone(), "night_calm.wav"), 96.0, out.clone(), raw.clone())
+            let _ = std.sys.Fs.remove(raw.clone()) ?? ()
+        }
+        .None => told("loops.json could not be read")
+    }
+}

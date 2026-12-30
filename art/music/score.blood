@@ -1,0 +1,103 @@
+/// Plays the music and the short calls of the game into its assets, and writes just their notes.
+/// Building the player is `score.sh` in Blood: a clone of bloodshot at the same rev into `WORK/sculptor`, `score.film`
+/// copied in as its example, setup, build. Needs git, ffmpeg and a Mac or Linux.
+namespace realm.art.music
+
+fn path_exists(p: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(p) ?? false }
+
+/// Runs a program to its end in `dir` (or here), quietly unless `inherit` puts its words on the terminal.
+fn run_in(args: Vec<str>, dir: str, inherit: bool) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let c = std.sys.command(args[0].clone())
+    for i in 1u64..args.len() { std.sys.arg(mut c, args[i].clone()) }
+    if dir != "" { std.sys.in_dir(mut c, dir.clone()) }
+    if inherit { c.stdout = .Inherit; c.stderr = .Inherit }
+    try {
+        let o = std.sys.Process.run_status(c)?
+        if o.status is .Code(0) { true } else { told("${args[0]}: ${o.stderr}"); false }
+    } catch { std.sys.IoError { kind, .. } => { told("${args[0]}: ${kind.message()}"); false } }
+}
+
+fn wanted(name: str, patterns: Vec<str>) -> bool {
+    if patterns.is_empty() { return true }
+    for p in patterns {
+        if p.ends_with("*") {
+            if name.starts_with(p[0u64..p.len() - 1u64].clone()) { return true }
+        } else if p == name { return true }
+    }
+    false
+}
+
+/// One piece to play: where it goes, its notes as written, and how many notes are in them.
+struct Job { kind: str, name: str, text: str, count: u64 }
+
+fn jobs_of(kind: str, pieces: Vec<Song>, names: Vec<str>) -> Vec<Job> {
+    let out: Vec<Job> = []
+    for i in 0u64..pieces.len() {
+        let s = pieces[i].clone()
+        if !wanted(s.name.clone(), names.clone()) { continue }
+        let text = s.text()
+        out.push(Job { kind: kind.clone(), name: s.name.clone(), text: text, count: s.notes.len() })
+    }
+    out
+}
+
+/// Writes just the notes of each piece as `FOLDER/NAME.notes`: what the player is handed.
+pub fn make_notes(folder: str, names: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } {
+    let _ = std.sys.Fs.make_dir_all(folder.clone()) ?? ()
+    for job in jobs_of("music", songs(), names.clone()) {
+        let _ = std.sys.Fs.write("$folder/${job.name}.notes", std.bytes.of_str(job.text.clone())) ?? ()
+    }
+    for job in jobs_of("calls", cues(), names) {
+        let _ = std.sys.Fs.write("$folder/${job.name}.notes", std.bytes.of_str(job.text.clone())) ?? ()
+    }
+}
+
+fn stat_len(p: str) -> u64 needs { std.sys.Fs } {
+    let got: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
+    match got { .Some(st) => st.len, .None => 0u64 }
+}
+
+fn play_one(player: str, work: str, assets: str, job: Job) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let notes = "$work/${job.name}.notes"
+    let wav = "$work/${job.name}.wav"
+    let out = "$assets/${job.kind}/${job.name}.m4a"
+    let _ = std.sys.Fs.make_dir_all("$assets/${job.kind}") ?? ()
+    let _ = std.sys.Fs.write(notes.clone(), std.bytes.of_str(job.text.clone())) ?? ()
+    let since = std.sys.Clock.now()
+    if !run_in([player.clone(), notes.clone(), wav.clone()], "", false) { told("${job.name} was not played"); return false }
+    // The silence after the last of the hall is cut.
+    let kb: str = if job.kind == "music" { "88k" } else { "96k" }
+    let args: Vec<str> = ["ffmpeg", "-y", "-loglevel", "error", "-i", wav.clone(), "-af", "areverse,silenceremove=start_periods=1:start_threshold=-62dB,areverse", "-c:a", "aac", "-b:a", kb, "-movflags", "+faststart", "-map_metadata", "-1", out.clone()]
+    if !run_in(args, "", false) { return false }
+    let secs = (std.sys.Clock.now() - since).to_f64() / 1000000000.0
+    told("${pad_end(job.name.clone(), 12u64)} ${job.count} notes, ${fixed(secs, 1u64)} s, ${fixed(stat_len(out.clone()).to_f64() / 1024.0, 0u64)} KB")
+    true
+}
+
+/// Plays the songs and the calls, all or those named (`NAME` may end in `*` for all that begin so), into
+/// `assets/music` and `assets/calls` (`OUT` in the environment says where `assets` is).
+/// The player is built first, in `WORK`; the pieces are then played one by one in `WORK/score`.
+pub fn make_music(work: str, names: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let _ = std.sys.Fs.make_dir_all(work.clone()) ?? ()
+    let work = std.path.resolve(work.clone()) ?? work.clone()
+    let sculptor = "$work/sculptor"
+    if !path_exists(sculptor.clone()) {
+        if !run_in(["git", "clone", "-q", "https://github.com/anomalyco/bloodshot", sculptor.clone()], "", true) { return }
+        if !run_in(["git", "-C", sculptor.clone(), "checkout", "-q", "2d430d9"], "", true) { return }
+    }
+    let flagship = "$sculptor/src/examples/flagship"
+    let _ = std.sys.Fs.make_dir_all(flagship.clone()) ?? ()
+    let _ = std.sys.Fs.copy_file("art/music/score.film", "$flagship/score.blood") ?? 0u64
+    if !path_exists("$sculptor/.toolchain") {
+        if !run_in(["./scripts/bloodshot", "setup"], sculptor.clone(), true) { return }
+    }
+    if !run_in(["./scripts/bloodshot", "build", "score"], sculptor.clone(), true) { return }
+    let player = "$sculptor/target/score"
+    let pwork = "$work/score"
+    let _ = std.sys.Fs.make_dir_all(pwork.clone()) ?? ()
+    let assets = std.sys.Env.var("OUT") ?? "assets"
+    let jobs = jobs_of("music", songs(), names.clone())
+    let jobs2 = jobs_of("calls", cues(), names)
+    for job in jobs { if !play_one(player.clone(), pwork.clone(), assets.clone(), job) { return } }
+    for job in jobs2 { if !play_one(player.clone(), pwork.clone(), assets.clone(), job) { return } }
+}

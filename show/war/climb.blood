@@ -39,13 +39,30 @@ priv struct Route { t: realm.rules.Town, c: realm.rules.Climb, f: Frame, walk: r
 
 /// Which of the two builds: 0 for stone, 1 for wood.
 priv fn build_of(t: realm.rules.Town, x: u64, y: u64) -> u64 { if t.stone_walk(x, y) { 0u64 } else { 1u64 } }
-/// How high the walk of a piece is.
-/// How high the walk over a great gate stands: over the arch.
+/// How high the walk of a piece is; that over a great gate goes over its arch, and through a tower it goes on as it came.
 fn walk_height(t: realm.rules.Town, x: u64, y: u64) -> f32 {
     let gate = t.gatehouse_at(x, y) is .Some(_) || (t.piece_at(x, y) is .Some(k) && t.pieces[k].gate)
     if gate { if t.stone_walk(x, y) { STONE_BRIDGE } else { WOOD_BRIDGE } } else { beside_it(t, x, y) }
 }
-priv fn beside_it(t: realm.rules.Town, x: u64, y: u64) -> f32 { if t.stone_walk(x, y) { STONE_WALK } else { WOOD_WALK } }
+priv fn beside_it(t: realm.rules.Town, x: u64, y: u64) -> f32 {
+    if t.tower_at(x, y) {
+        // One of wood that stands alone has nothing inside: its ladder goes right up to the lookout.
+        if timbered(t, x, y) && !t.in_wall(x, y) { return deck_of(0u64) }
+        return if stone_beside(t, x, y) { STONE_WALK } else { WOOD_WALK }
+    }
+    if t.stone_walk(x, y) { STONE_WALK } else { WOOD_WALK }
+}
+/// Whether that is a tower of posts, with a ladder and no door.
+priv fn timbered(t: realm.rules.Town, x: u64, y: u64) -> bool { t.watched(x, y) && tower_age(t, x, y) == 0u64 }
+/// The side on which the door or the ladder of a tower is.
+fn door_side(t: realm.rules.Town, x: u64, y: u64) -> (i64, i64) {
+    for b in t.buildings { if b.kind == .Tower && b.tx == x && b.ty == y { return match b.turn % 4u64 { 1u64 => (1i64, 0i64), 2u64 => (0i64, -1i64), 3u64 => (-1i64, 0i64), _ => (0i64, 1i64) } } }
+    (0i64, 1i64)
+}
+/// How far from the middle its ladder leans at a height, in tiles.
+priv fn ladder_at(lift: f32) -> f32 { 0.52 - 0.15 * lift / deck_of(0u64) }
+/// How high its floor is behind the step before its door, in points.
+priv const THRESHOLD: f32 = 3.5
 
 /// A point so many tiles from the middle of a piece: `a` along `d`, and `b` along `i`.
 priv fn from_piece(f: Frame, x: u64, y: u64, d: (i64, i64), a: f32, i: (i64, i64), b: f32, lift: f32) -> (f32, f32, f32) {
@@ -60,6 +77,13 @@ priv fn lane_at(t: realm.rules.Town, f: Frame, x: u64, y: u64, along: f32) -> (f
     from_piece(f, x, y, if i.0 == 0i64 { (1i64, 0i64) } else { (0i64, 1i64) }, along, i, off, walk_height(t, x, y))
 }
 
+/// Up or down in a tower between its walk and its lookout: by the ladder, or round and round inside.
+priv fn in_tower(mut out: Vec<(f32, f32, f32)>, t: realm.rules.Town, f: Frame, at: (u64, u64), from: f32, to: f32) {
+    if std.f32.abs(to - from) < 1.0 { return }
+    if !timbered(t, at.0, at.1) { winding(mut out, f, at.0.to_f32(), at.1.to_f32(), from, to); return }
+    let d = door_side(t, at.0, at.1)
+    for lift in [from, to] { out.push(from_piece(f, at.0, at.1, d, ladder_at(lift), d, 0.0, lift)) }
+}
 /// Round and round inside a tower, from one height to another.
 priv fn winding(mut out: Vec<(f32, f32, f32)>, f: Frame, x: f32, y: f32, from: f32, to: f32) {
     let n = std.num.max<u64>(std.f32.ceil(std.f32.abs(to - from) / 9.0).to_u64(), 1u64)
@@ -85,8 +109,18 @@ priv fn steps_of(t: realm.rules.Town, f: Frame, flights: Vec<realm.rules.Stair>,
     // In at the side they came to.
     let i = (c.fx.to_i64() - c.ax.to_i64(), c.fy.to_i64() - c.ay.to_i64())
     if t.watched(c.ax, c.ay) {
-        out.push(from_piece(f, c.ax, c.ay, i, 0.25, i, 0.0, 0.0))
-        winding(mut out, f, c.ax.to_f32(), c.ay.to_f32(), 0.0, high)
+        // Round to its door, if that is on another side, and in over the threshold.
+        let d = door_side(t, c.ax, c.ay)
+        if d == (0i64 - i.0, 0i64 - i.1) { for far in [0.0f32, 0.68] { out.push(from_piece(f, c.ax, c.ay, d, far, (i.1, i.0), 0.68, 0.0)) } }
+        out.push(from_piece(f, c.ax, c.ay, d, 0.66, d, 0.0, 0.0))
+        if timbered(t, c.ax, c.ay) {
+            for lift in [0.0f32, high] { out.push(from_piece(f, c.ax, c.ay, d, ladder_at(lift), d, 0.0, lift)) }
+            if high < deck_of(0u64) - 1.0 { out.push(from_piece(f, c.ax, c.ay, d, 0.0, d, 0.0, high)) }
+            return out
+        }
+        out.push(from_piece(f, c.ax, c.ay, d, 0.40, d, 0.0, THRESHOLD))
+        out.push(from_piece(f, c.ax, c.ay, d, 0.12, d, 0.0, THRESHOLD))
+        winding(mut out, f, c.ax.to_f32(), c.ay.to_f32(), THRESHOLD, high)
         return out
     }
     if t.has_walk(c.ax, c.ay) { return [(gx, gy, 0.0), from_piece(f, c.ax, c.ay, i, 0.45, i, 0.0, high)] }
@@ -153,19 +187,19 @@ priv fn Route.finds(r: Route, x: f32, y: f32, lift: f32) -> Where {
 /// From where somebody is up on the walk to the middle of the lane, down from a roof if they are on one.
 priv fn Route.leaves(r: Route, mut out: Vec<(f32, f32, f32)>, at: (f32, f32, f32), tile: (u64, u64)) {
     let high = walk_height(r.t, tile.0, tile.1)
-    if r.t.watched(tile.0, tile.1) { if at.2 > high + 2.0 { winding(mut out, r.f, tile.0.to_f32(), tile.1.to_f32(), at.2, high) }; return }
+    if r.t.watched(tile.0, tile.1) { if at.2 > high + 2.0 { in_tower(mut out, r.t, r.f, tile, at.2, high) }; return }
     if r.t.has_walk(tile.0, tile.1) { out.push(lane_at(r.t, r.f, tile.0, tile.1, std.num.clamp<f32>(r.beside(at.0, at.1, tile), -0.5, 0.5))) }
 }
 
 /// Along the lane over these tiles, but for the first and the last. From the walk up to the bridge over a gate it goes inside
-/// its tower, where nobody sees it.
+/// its tower, up the steps there.
 priv fn Route.passes(r: Route, mut out: Vec<(f32, f32, f32)>, tiles: Vec<(u64, u64)>) {
     for k in 1..tiles.len() {
         let (a, b) = (tiles[k - 1u64], tiles[k])
         let (from, to) = (walk_height(r.t, a.0, a.1), walk_height(r.t, b.0, b.1))
         if std.f32.abs(from - to) > 2.0 && r.t.has_walk(a.0, a.1) && r.t.has_walk(b.0, b.1) {
             let (low, high) = if from < to { (a, b) } else { (b, a) }
-            out.push(lane_at(r.t, r.f, low.0, low.1, if high.0 > low.0 || high.1 > low.1 { 0.62 } else { -0.62 }))
+            out.push(lane_at(r.t, r.f, low.0, low.1, if high.0 > low.0 || high.1 > low.1 { 0.54 } else { -0.54 }))
         }
         if k + 1u64 < tiles.len() { out.push(lane_at(r.t, r.f, b.0, b.1, 0.0)) }
     }
@@ -182,7 +216,7 @@ priv fn Route.up(r: Route, at: (f32, f32, f32), perch: Perch) -> Vec<(f32, f32, 
         .Walk(x, y) => { from = (x, y); if from != end || r.t.watched(x, y) { r.leaves(mut out, at, from) } }
     }
     r.passes(mut out, r.along(from, end))
-    if r.t.watched(end.0, end.1) { if at.2 < perch.lift - 2.0 || from != end { winding(mut out, r.f, end.0.to_f32(), end.1.to_f32(), walk_height(r.t, end.0, end.1), perch.lift) } }
+    if r.t.watched(end.0, end.1) { if at.2 < perch.lift - 2.0 || from != end { in_tower(mut out, r.t, r.f, end, walk_height(r.t, end.0, end.1), perch.lift) } }
     else { out.push(lane_at(r.t, r.f, end.0, end.1, std.num.clamp<f32>(r.beside(perch.x, perch.y, end), -0.5, 0.5))) }
     out.push((perch.x, perch.y, perch.lift))
     out

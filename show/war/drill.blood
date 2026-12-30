@@ -205,9 +205,24 @@ priv fn Field.face_mean(s: Field, members: Vec<u64>) -> (f32, f32) {
 /// Where somebody's place is: so far to the right of the anchor and behind its first rank.
 fn Field.slot_pos(s: Field, i: u64) -> (f32, f32) {
     let me = s.all[i]
+    if me.place is .Some(at) { return at }
     let .Some(ci) = s.my_company(i) else { return (me.is.post_x, me.is.post_y) }
-    let c = s.companies[ci]
+    s.companies[ci].place_of(me)
+}
+priv fn Company.place_of(c: Company, me: Fighter) -> (f32, f32) {
     (c.ax - c.dy * me.slot_aside - c.dx * me.slot_back, c.ay + c.dx * me.slot_aside - c.dy * me.slot_back)
+}
+
+/// Everybody's place in the ranks for this step. One that lies in a house, or behind a wall as the company stands, is on the
+/// company's side of it: so a broad line draws together before a gate, and nobody runs against a wall to dress.
+fn Field.places_go(mut s: Field) {
+    for i in 0..s.all.len() {
+        s.all[i].place = if s.my_company(i) is .Some(ci) {
+            let c = s.companies[ci]
+            let (x, y) = c.place_of(s.all[i])
+            .Some(if s.around(c.fight) is .Some(b) { s.blocks[b].1.as_far(c.ax, c.ay, x, y, s.bodies[i].wide) } else { (x, y) })
+        } else { .None }
+    }
 }
 
 /// Neighbours through tile squares: squares of two tiles, hashed into four thousand and ninety six buckets,
@@ -498,6 +513,16 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
             // and on the way in it waits for them, or comes after them.
             if (drill == .Melee || drill == .Advance) && s.strayed(all_members[ci], if drill == .Melee { 1.0 } else { 1.5 }) is .Some((ex, ey)) { (c.ax + ex, c.ay + ey, gofx, gofy, 1.1f32) } else { (gox, goy, gofx, gofy, pacek) }
         }
+        // Round what stands between, as everybody in it goes.
+        let (gox, goy) = if s.around(c.fight) is .Some(b) && far2(c.ax, c.ay, gox, goy) > 0.05 {
+            let known = c.leads is .Some((_, _, tx, ty)) && far2(tx, ty, gox, goy) < 0.4 && clock < c.leads_till
+            if !known {
+                let (vx, vy) = s.blocks[b].1.toward(c.ax, c.ay, gox, goy, 0.3)
+                s.companies[ci].leads = if vx == gox && vy == goy { .None } else { .Some((vx, vy, gox, goy)) }
+                s.companies[ci].leads_till = clock + 0.3
+            }
+            if s.companies[ci].leads is .Some((vx, vy, _, _)) { (vx, vy) } else { (gox, goy) }
+        } else { (gox, goy) }
         let step = c.pace * pacek * secs
         let d = far2(c.ax, c.ay, gox, goy)
         if d > 0.001 && step > 0.0 {
@@ -519,17 +544,6 @@ fn Field.dressed(s: Field, ci: u64, members: Vec<u64>) -> bool {
         if far2(s.bodies[idx].x, s.bodies[idx].y, x, y) > 0.5 { return false }
     }
     true
-}
-
-/// The way there goes round what stands between, as in minds.blood.
-fn Field.finds_way(mut s: Field, i: u64, tx: f32, ty: f32, clock: f64) {
-    let me = s.all[i]
-    if me.is.lift >= 8.0 { return }
-    let .Some(b) = s.around(me.is.fight) else { return }
-    let (x, y, wide) = (s.bodies[i].x, s.bodies[i].y, s.bodies[i].wide)
-    // At a wall that is stormed the engines stand in the way as well.
-    let (vx, vy) = if s.siege_at(me.is.fight) is .Some(_) { s.rams_and_towers(me.is.fight).toward(x, y, tx, ty, wide) } else { s.blocks[b].1.toward(x, y, tx, ty, wide) }
-    if vx != tx || vy != ty { s.all[i].via = .Some((vx, vy)); s.all[i].thinks = std.f64.min(s.all[i].thinks, clock + 0.25) }
 }
 
 /// So far from its post a company on guard goes to meet somebody, and then all the way; whoever stays farther off it lets
@@ -584,12 +598,14 @@ fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
     // Hands with nobody to fight are at their place; whom they fight they choose themselves (mind.blood).
     let foe: Option<u64> = if me.hands() && !me.rides() { .None } else { s.has(me.foe) }
     let far = if foe is .Some(k) { s.off(i, k) } else { 99.0f32 }
+    // Struck, he finds his feet before he runs.
+    if c.drill.is == .Broken && me.does is .At(.Hit | .Jolt) { return (0.0, 0.0) }
     if c.drill.is == .Broken { return s.bound(i, sx, sy, 0.0, me.pace() * 1.25) }
     if c.drill.is == .Withdraw {
         if foe is .Some(k) && far < me.reach() + 0.7 && me.is.lift <= 8.0 {
             if busy { return (0.0, 0.0) }
             let (dx, dy) = unit_of(x - s.bodies[k].x, y - s.bodies[k].y)
-            return (dx * me.pace() * 0.8, dy * me.pace() * 0.8)
+            return (dx * CAREFUL, dy * CAREFUL)
         }
         return s.bound(i, sx, sy, 0.0, me.pace() * 0.9)
     }

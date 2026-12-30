@@ -25,6 +25,8 @@ The desk needs no window for these:
 
     blood run --release realm.studio.desk.main -- judge              all trials, about a minute and a half
     blood run --release realm.studio.desk.main -- judge field ram faults
+    blood run --release realm.studio.desk.main -- path stir 1 26 28      one person, picture by picture, and why they do it
+    blood run --release realm.studio.desk.main -- at wall 40             where everybody is at that moment, and why
     blood run --release realm.studio.desk.main -- pairs knight       everybody against knights at a fair price
     blood run --release realm.studio.desk.main -- sheet FILE.png hour:dawn hour:noon "hour:night;turn:90"    (with the window open)
 

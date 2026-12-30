@@ -60,13 +60,7 @@ priv fn Front.aside(f: Front, x: f32, y: f32) -> f32 { (y - f.y) * f.dx - (x - f
 fn Field.thinks(mut s: Field, i: u64, clock: f64) {
     // A beast against a drilled line, and a soldier of a company, look about differently (drill.blood).
     if s.beast_line_thinks(i, clock) { return }
-    if s.my_company(i) is .Some(_) {
-        let to = s.all[i].heads
-        s.drilled_thinks(i, clock)
-        // Whoever has a place at a wall that is stormed keeps to the way there, whomever he has his eye on.
-        if to is .Some((tx, ty)) && s.all[i].is.lift < 8.0 && s.siege_at(s.all[i].is.fight) is .Some(_) { s.all[i].via = .None; s.finds_way(i, tx, ty, clock) }
-        return
-    }
+    if s.my_company(i) is .Some(_) { s.drilled_thinks(i, clock); return }
     let me = s.all[i]
     let (x, y) = (s.bodies[i].x, s.bodies[i].y)
     s.all[i].thinks = clock + (if me.closes() { 0.30 + ((i * 37u64) % 10u64).to_f64() * 0.025 } else { 0.5 + ((i * 53u64) % 10u64).to_f64() * 0.04 })
@@ -109,12 +103,6 @@ fn Field.thinks(mut s: Field, i: u64, clock: f64) {
         pick.weighs(o.is.key, taste.much(life.Choice { far, aside, taken, signs }))
     }
     s.all[i].foe = pick.who ?? 0u64
-    // Round what stands between.
-    s.all[i].via = .None
-    if ways is .Some(_) {
-        let (tx, ty) = if me.heads is .Some(to) { to } else if me.is.stays { (me.is.post_x, me.is.post_y) } else if s.waits(me, clock) { s.stand(i) } else if s.has(s.all[i].foe) is .Some(k) { (s.bodies[k].x, s.bodies[k].y) } else { (me.is.post_x, me.is.post_y) }
-        s.finds_way(i, tx, ty, clock)
-    }
 }
 
 /// Whether two are as good as on one level: nobody strikes with what he holds at who is up on a wall over him, or under it.
@@ -130,13 +118,13 @@ fn Field.heeds(s: Field, i: u64, k: u64) -> bool {
 }
 
 /// How one of a horde on its way goes: with their place in it, as fast as that goes on, and after it when they are behind.
-priv fn Field.strides(s: Field, i: u64, clock: f64) -> (f32, f32) {
+priv fn Field.strides(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
     let me = s.all[i]
     let on = std.num.clamp<f32>((clock - me.is.told).to_f32(), 0.0, 1.0)
     let (dx, dy) = (me.is.post_x + me.is.vx * on - s.bodies[i].x, me.is.post_y + me.is.vy * on - s.bodies[i].y)
     let far = std.f32.sqrt(dx * dx + dy * dy)
     let pace = std.f32.sqrt(me.is.vx * me.is.vx + me.is.vy * me.is.vy)
-    if far > 1.4 && me.via is .Some(_) { return s.bound(i, me.is.post_x, me.is.post_y, 0.0, std.num.max<f32>(pace * 1.35, me.pace())) }
+    if far > 1.4 && s.turn_for(i, me.is.post_x, me.is.post_y) is .Some(_) { return s.bound(i, me.is.post_x, me.is.post_y, 0.0, std.num.max<f32>(pace * 1.35, me.pace())) }
     if pace < 0.05 { return if far < 0.12 { (0.0, 0.0) } else { s.bound(i, me.is.post_x, me.is.post_y, 0.0, me.pace()) } }
     let (wx, wy) = (me.is.vx + dx * 1.2, me.is.vy + dy * 1.2)
     let much = std.f32.sqrt(wx * wx + wy * wy)
@@ -144,15 +132,36 @@ priv fn Field.strides(s: Field, i: u64, clock: f64) -> (f32, f32) {
     if much > most { (wx / much * most, wy / much * most) } else { (wx, wy) }
 }
 
-/// How somebody goes to a place, `stop` before it, at such a pace: softly at the end of the way.
-fn Field.bound(s: Field, i: u64, tx: f32, ty: f32, stop: f32, pace: f32) -> (f32, f32) {
-    let (gx, gy, near) = if s.all[i].via is .Some((vx, vy)) { (vx, vy, false) } else { (tx, ty, true) }
+/// How somebody goes to a place, `stop` before it, at such a pace: round whatever stands between, and softly at the end of
+/// the way. Whoever goes anywhere goes by this, so the way is always the one to where they are bound.
+fn Field.bound(mut s: Field, i: u64, tx: f32, ty: f32, stop: f32, pace: f32) -> (f32, f32) {
+    let (gx, gy, near) = if s.turn_for(i, tx, ty) is .Some((vx, vy)) { (vx, vy, false) } else { (tx, ty, true) }
     let (dx, dy) = (gx - s.bodies[i].x, gy - s.bodies[i].y)
     let far = std.f32.sqrt(dx * dx + dy * dy)
     if far < 0.03 { return (0.0, 0.0) }
     let much = if near { std.num.clamp<f32>((far - stop) * 2.4, 0.0, 1.0) } else { 1.0 } * pace
     if much < 0.10 { return (0.0, 0.0) }
     (dx / far * much, dy / far * much)
+}
+
+/// Whoever is bound for somewhere looks after so many seconds whether the way is still the same, and at once when the place
+/// is so far, in tiles, from where it was, or the turn is reached.
+priv const WAY_HOLDS: f64 = 0.25
+priv const ELSEWHERE_NOW: f32 = 0.6
+/// Where the way to a place turns next; none where it leads straight there.
+fn Field.turn_for(mut s: Field, i: u64, tx: f32, ty: f32) -> Option<(f32, f32)> {
+    let me = s.all[i]
+    if me.is.lift >= 8.0 { s.all[i].via = .None; return .None }
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let there = me.via is .Some((vx, vy)) && far2(x, y, vx, vy) < 0.2
+    if s.at < me.way_till && !there && me.way_to is .Some((ox, oy)) && far2(ox, oy, tx, ty) < ELSEWHERE_NOW { return me.via }
+    s.all[i].way_to = .Some((tx, ty))
+    s.all[i].way_till = s.at + (if there { NEXT_TURN } else { WAY_HOLDS + ((i * 37u64) % 10u64).to_f64() * 0.012 })
+    let .Some(b) = s.around(me.is.fight) else { s.all[i].via = .None; return .None }
+    // At a wall that is stormed the engines stand in the way as well.
+    let (vx, vy) = if s.siege_at(me.is.fight) is .Some(_) { s.rams_and_towers(me.is.fight).toward(x, y, tx, ty, s.bodies[i].wide) } else { s.blocks[b].1.toward(x, y, tx, ty, s.bodies[i].wide) }
+    s.all[i].via = if vx == tx && vy == ty { .None } else { .Some((vx, vy)) }
+    s.all[i].via
 }
 
 /// Where somebody wants to go now, and how fast; and whether they strike.
@@ -396,8 +405,27 @@ fn Field.rides_back(mut s: Field, i: u64, clock: f64) {
     s.all[i].passes = clock + 3.2
 }
 
-/// Which way they turn: to whom they fight, on a longer way ahead of them, in the line where the foe will come from.
+/// Faster than this, in tiles a second, nobody goes any way but forward: a careful step back or aside, and no more.
+const CAREFUL: f32 = 0.55
+/// Which way they turn. Whoever wants to get on looks where they go; else as `looks_to` has it.
 fn Field.faces(s: Field, i: u64, clock: f64) -> f32 {
+    let me = s.all[i]
+    let to = s.looks_to(i, clock)
+    if me.rides() || me.up != .Ground && me.up != .Aloft || clock < me.passes { return to }
+    if me.eyes is .Some(way) && me.goes() < CAREFUL { return way }
+    let want = std.f32.sqrt(me.wants_x * me.wants_x + me.wants_y * me.wants_y)
+    if want > CAREFUL * 1.1 && me.wants_x * std.f32.cos(to) + me.wants_y * std.f32.sin(to) < want * 0.1 { std.f32.atan2(me.wants_y, me.wants_x) } else { to }
+}
+/// Nobody runs backward: how much of the pace they want they get, by how far they have turned to where they go.
+fn Fighter.turned_pace(f: Fighter, x: f32, y: f32, clock: f64) -> f32 {
+    let want = std.f32.sqrt(x * x + y * y)
+    if want <= CAREFUL || f.rides() || clock < f.passes { return 1.0 }
+    let along = (x * std.f32.cos(f.way) + y * std.f32.sin(f.way)) / want
+    let k = std.num.clamp<f32>((along + 0.4) / 0.6, 0.0, 1.0)
+    (CAREFUL + (want - CAREFUL) * k) / want
+}
+/// To whom they fight, on a longer way ahead of them, in the line where the foe will come from.
+priv fn Field.looks_to(s: Field, i: u64, clock: f64) -> f32 {
     let me = s.all[i]
     let (x, y) = (s.bodies[i].x, s.bodies[i].y)
     if me.up is .Climbs(_, _) { return std.f32.atan2(me.is.dy, me.is.dx) }

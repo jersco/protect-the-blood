@@ -79,7 +79,7 @@ There is none in a fight, and nobody carries one on the way there: see [flags.md
 
 ## Round what stands in the way
 
-In the code: `life.Blocks.toward` (A*), asked by `Field.finds_way`.
+In the code: `life.Blocks.toward` (A*), asked by `Field.turn_for`, the one place for it.
 
 | What | What each man does |
 |---|---|
@@ -88,3 +88,9 @@ In the code: `life.Blocks.toward` (A*), asked by `Field.finds_way`.
 | He comes to a turn of that way | He looks again at once where it goes on |
 | Where he is bound for lies in something | He goes to the nearest open place beside it and stays |
 | He is on his way home after the fight | The same |
+| Where he is bound for lies behind him | He turns first and then runs. Backwards he only steps, at 0.55 tiles a second at most, with his face to the foe (`CAREFUL`) |
+| His company's banner goes round a house | It takes the same way round as a man would, and its ranks follow |
+| His place in the ranks lies in or behind a wall | His place is on this side of it, as near as is open |
+
+A company that storms goes for the piece of wall it was sent to while that stands. When it is down, it goes up to the hall and
+stops before it.

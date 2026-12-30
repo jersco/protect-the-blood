@@ -21,28 +21,20 @@ returns. Pictures go to `.vein/studio`.
     took(12, "again")   ride(3, ways, 60)   profile(act)  # what it costs
     keep()   forget()                                    # write the numbers into the source, or put them back
 
-## The forge
+## Other houses, other clothes
 
-`http://127.0.0.1:8410/studio/forge`: a wall of adaptions of one building or one kind of person, drawn by the game's own
-shaders in its own light. It needs only `node workshop/studio.mjs`, not the running game. (Models are exported by
-`art/raw.py` when they are first asked for, which needs Python with numpy.)
+`blood run --release realm.art.main -- wall smithy.2 5 FILE.png` throws twelve new smithies in one picture, in three seconds, and
+prints the recipe of each: walls, roof, lean, sag and wear, other stuffs, and pieces put on, such as spires, turrets, wings,
+gargoyles or a dead tree in the yard (`art/keep/kit.blood`). Another number throws others. They are not mirrored or turned, since
+people know where the door is. Copy the one you like into `art/keep/recipes.blood`, give it the next `id`, change what you want by
+hand, and
 
-- **Roll again** (R) throws new ones, **More like this** (M) others like the chosen one. A house is made in 0.15 s, a wall
-  of twelve in under one; a slider answers with a draft in about 0.04 s and finishes when it rests.
-- **Buildings**: walls, roof, lean, sag and wear by slider, other stuffs, and pieces put on: spires, turrets, wings,
-  gargoyles, a dead tree in the yard. They are not mirrored or turned by the dice, since people know where the door is.
-- **People**: what they wear, dyes, build and how many in a hundred wear it; and the shape of any one piece of armour.
-- **Keep in the game** (K) writes the recipe to `art/adaptions.json` and makes from it `assets/solids/kept.*`,
-  `kept.gen.blood` and `scene/outfits.gen.blood`. The next build has it. Take out removes it again.
-- A model that is saved in `art/*.py` is made anew on the wall.
+    blood run --release realm.art.main -- kept
 
-`node workshop/forge/store.mjs` makes everything kept again after `art/` was changed, and `--check` says whether it
-belongs together. For scripts the page has `forge.show("smithy.2")`, `forge.seed(7)`, `await forge.again()`,
-`forge.choose(3)`, `forge.change({ tall: 1.3 })`, `await forge.keep()` and `forge.picture()`.
+makes all that are kept in five seconds, tells the game of them (`kept.gen.blood`) and measures how high they stand. The same makes
+them again after a model or a stuff was changed. After `solids` run `measures`, which only measures.
 
-`adapt.mjs` changes buildings, `bake.mjs` finds light and leaves out what is not seen (as `art/bake.blood` does, checked by
-`bake_check.mjs`), `people.mjs` and `pieces.mjs` dress people, `view.mjs` draws, `store.mjs` keeps. The king, the assassin
-and the beasts are other figures and are not in it.
+What a few in a hundred of the people wear is written in `scene/outfits.blood`.
 
 ## Shaping the land
 

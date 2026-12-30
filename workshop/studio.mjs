@@ -2,7 +2,6 @@
 //
 //   vein dev web --no-wait          the game, built again at each save
 //   node workshop/studio.mjs          http://127.0.0.1:8410/studio
-//                                     http://127.0.0.1:8410/studio/forge, where buildings and outfits are adapted
 //   node workshop/ask.mjs 'CODE'      runs CODE in that page and prints what it gives (page.js has the words)
 //
 // It stands in front of `vein dev`, hands everything on, and adds three things. A file of scene/shader that is saved is translated
@@ -14,7 +13,6 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { createServer, request } from 'node:http'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { forge, page, sources } from './forge/serve.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), realm = join(here, '..'), scene = join(realm, 'scene'), shading = join(scene, 'shader')
 // The Vein whose folder lies beside this one, or else the one that is installed.
@@ -109,8 +107,6 @@ const newer = (files) => {
 setInterval(() => {
     if (newer(shaderFiles().map((f) => join(shading, f)))) { const began = Date.now(); busy = busy.then(async () => { await shaders(began); newer(shaderFiles().map((f) => join(shading, f))) }) }
     if (newer(readdirSync(here).filter((f) => /^page\.(js|html)$/.test(f)).map((f) => join(here, f)))) tell('page', null)
-    if (newer(sources())) tell('art', null)
-    if (newer(page())) tell('forge', null)
 }, 100)
 
 // ---- The server.
@@ -130,7 +126,6 @@ createServer(async (q, a) => {
     }
     if (q.method === 'POST' && q.headers['x-studio'] !== '1') return give(a, 'no', 'text/plain', 403)
     try {
-        if (url.pathname.startsWith('/studio/forge')) { const said = await forge(url.pathname.slice(13), url, () => body(q), codes); return said ? give(a, ...said) : give(a, 'nothing here', 'text/plain', 404) }
         switch (url.pathname) {
             case '/studio': return give(a, readFileSync(join(here, 'page.html')), 'text/html; charset=utf-8')
             case '/studio/page.js': return give(a, readFileSync(join(here, 'page.js')), 'text/javascript')

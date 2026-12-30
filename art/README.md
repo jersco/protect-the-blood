@@ -5,6 +5,9 @@ Everything seen in the game is modelled and painted by the code in this folder. 
 **In Blood**, all of it with one program and in seconds. The tools under it (shapes, dice, noise, paint, WebP) are `life.craft`, for any game:
 
     blood run --release realm.art.main -- solids FOLDER [KIND]     # the shapes of all that stands in the land: roster.blood, models/
+    blood run --release realm.art.main -- kept                     # the houses made otherwise, of keep/recipes.blood
+    blood run --release realm.art.main -- wall OF SEED FILE        # twelve new ones to choose from
+    blood run --release realm.art.main -- measures                 # how high all of them stand: after `solids`
     blood run --release realm.art.main -- stuffs FILE [NUMBER …]   # what they are made of: ../assets/solids.webp
     blood run --release realm.art.main -- ground FILE              # the ground: ../assets/ground.webp
     blood run --release realm.art.main -- spots FILE               # lamplight, dust and ash on the ground: ../assets/spots.webp
@@ -15,8 +18,6 @@ Everything seen in the game is modelled and painted by the code in this folder. 
     blood run --release realm.art.main -- beasts FOLDER [NAME]     # the wild animals: ../assets/beasts
     blood run --release realm.art.main -- figures FOLDER PICTURES [NAME]   # those seen up close: ../assets/models, their skins in ../assets
     blood run --release realm.art.main -- moves FILE               # how people move: ../scene/moves.gen.blood
-
-**Not in Blood yet:** the older Python models of buildings, which only the forge still reads (`raw.py`); to change a building, change `models/`.
 
 - **No shadows are painted.** Whatever stands throws its own, from its shape (`life.Show.casts`). People and beasts bring a simple one along.
 - **People:** `people/` makes the townsfolk, soldiers, sorcerers and horses, the siege engines and what is left of somebody, all on the
@@ -33,8 +34,6 @@ Everything seen in the game is modelled and painted by the code in this folder. 
   middle of their line (`hhea` and `OS/2`), and figures are as tall as capitals (`cmap` leads to those of `lnum`).
 - **Moves:** how people walk, stand on guard, strike and fall is written in `moves/` (`gaits.blood`, `fights.blood`, on the body of
   `body.blood`); `realm.art.main -- moves scene/moves.gen.blood` tells them to the game.
-- **The people's corners:** after a change in `people/` the forge's copies must follow: make them, copy `../assets/folk/*.v` to `bodies/` and run
-  `node workshop/forge/store.mjs` (see Adaptions below).
 - **The emblem:** `emblem.film` is one tower that wears a crown and weeps blood. Built with Bloodshot it gives `icon.png`
   (`EMBLEM_LOOK=0`), the emblem alone (`1`) and its mask (`2`); `icon-dark.png` and `icon-tinted.png` are made of those two.
   The picture that stands while the game loads, `launch.png` and `launch.webp`, is `launch.html` taken with a browser.
@@ -70,6 +69,5 @@ Everything seen in the game is modelled and painted by the code in this folder. 
   over 7 by 7 tiles, lit from its left. Alpha is not clearness: it says which parts show first where a layer fades in.
 - **Signs:** `signs.blood` paints what is meant to be flat, each piece one function of the place: the plates under a building that
   is being placed, the bars, numbers and words over a fight, arcs, sights and arrows. It writes the code that knows where each lies.
-- **Adaptions:** `raw.py` hands models and single pieces to the forge (`notes/workshop.md`); `adaptions.json` has the recipes
-  kept there, `bodies/` the corners of the people as `people/` made them, `sheet.json` the stuffs of `solids.webp` in their
-  order. `solid.py --only` paints that sheet anew only with `--stuffs`. After a change: `node workshop/forge/store.mjs`.
+- **Houses made otherwise:** `keep/recipes.blood` says how each of the kept ones differs from its model, `keep/adapt.blood` bends
+  it, `keep/kit.blood` has the pieces that may be put to one, and `keep/roll.blood` throws new ones (`../notes/workshop.md`).

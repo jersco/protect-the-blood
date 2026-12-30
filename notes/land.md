@@ -11,7 +11,6 @@
 - What lives where (`rules/roam/roam.blood`, `lairs`): none within `DOORSTEP` of a hall; one wolf by every town; two outlaws by its
   outer gold; the dead by shrines; trolls and four outlaws on the rich veins; the wilds by their ground, worse the
   farther out. No lair shuts a pass (`Land.shuts`). `RULES` 14.
-- `land-tool/run.sh WORKTREE OUTFOLDER` draws 16 lands with all that lies on them and judges them (`notes/land-tool/judge.py`).
 
 ## Since 2026-12-26, evening (what is below is older; where they differ this holds)
 - 280 x 280 tiles, 10 towns: a little more than twice the land of before. `RULES` 10: older saves start anew.

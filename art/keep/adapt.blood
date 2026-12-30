@@ -1,0 +1,204 @@
+/// Adaptions of buildings: a recipe says how one differs from the model it is made of, and `adapted` makes it. The same recipe
+/// always gives the same building. None is mirrored or turned: people know where the door is.
+namespace realm.art
+
+pub struct Recipe {
+    /// What it is kept as; 0 for one that is only tried.
+    id: u64 = 0
+    of: str
+    /// How large it is beside its model: its walls across, deep and up, and how steep its roof.
+    wide: f64 = 1.0
+    deep: f64 = 1.0
+    tall: f64 = 1.0
+    roof: f64 = 1.0
+    /// How far its ridge has sunk and leans, in tiles; whither it leans and how far it is twisted, in degrees.
+    sag: f64 = 0.0
+    lean: f64 = 0.0
+    way: f64 = 0.0
+    twist: f64 = 0.0
+    /// How much narrower it is at the top, and how worn, 0 to 1.
+    taper: f64 = 0.0
+    wear: f64 = 0.0
+    /// What is made of another stuff, and of which.
+    stuffs: Vec<(str, str)> = []
+    puts: Vec<Put> = []
+}
+/// A piece of `KIT` put to it.
+pub struct Put {
+    what: str
+    /// Where on the ground, for what stands on a roof or in the yard.
+    x: f64 = 0.0
+    z: f64 = 0.0
+    /// At which of its four sides or corners, how far along from the middle and how high up.
+    side: u64 = 0
+    u: f64 = 0.0
+    y: f64 = 0.5
+    size: f64 = 1.0
+    turn: f64 = 0.0
+}
+
+/// What of a building may be made of something else: each is changed only for another of its row.
+const ROWS: [(str, [str; 10]); 4] = [
+    ("walls", ["plaster", "plaster_ochre", "plaster_rose", "plaster_white", "daub", "fieldstone", "fieldstone_dark", "ashlar", "limestone", "planks_dark"])
+    ("stone", ["fieldstone", "fieldstone_dark", "ashlar", "limestone", "rock_pale", "rock_brown", "rock", "", "", ""])
+    ("roof", ["tiles", "tiles_dark", "slate", "shingles", "thatch", "thatch_old", "lead", "", "", ""])
+    ("wood", ["timber", "timber_dark", "timber_pale", "planks", "planks_dark", "planks_pale", "", "", "", ""])
+]
+/// The row a stuff is in, or none for what stays what it is: glass, fire, iron, the town's cloth.
+fn row_of(stuff: str) -> str {
+    if among(stuff, ROWS[0].1[0u64..5u64]) { return "walls" }
+    if stuff == "" || stuff == "lead" { return "" }
+    for (name, all) in [ROWS[2], ROWS[3], ROWS[1]] { if among(stuff, all) { return name.clone() } }
+    ""
+}
+
+/// The four sides a building has, as ways out of it and the way along each, and how far each is turned.
+const OUT: [(f64, f64); 4] = [(0.0f64, 1.0f64), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)]
+const ALONG: [(f64, f64); 4] = [(1.0f64, 0.0f64), (0.0, -1.0), (-1.0, 0.0), (0.0, 1.0)]
+const QUARTER: [f64; 4] = [0.0f64, PI / 2.0, PI, -PI / 2.0]
+
+/// What a model is like: how far it reaches, where its walls end and its roof begins, how far out each of its walls stands,
+/// and where their corners are.
+struct Built { low: simd<f64, 4>, high: simd<f64, 4>, eave: f64, box: Vec<f64>, corners: Vec<(f64, f64)> }
+
+fn built(s: life.craft.Skin) -> Built {
+    let (low, high) = life.craft.bounds(s.places)
+    let rows = Vec.from_fn(STUFFS.len(), { k => row_of(STUFFS[k].0) })
+    let roofs: Vec<f64> = []
+    for i in 0u64..s.places.len() { if rows[s.own[i][0].to_u64()] == "roof" && py(s.places[i]) > 0.25 { roofs.push(py(s.places[i])) } }
+    std.perf.stats.sort_f64(mut roofs)
+    let eave = if roofs.is_empty() { py(high) * 0.6 } else { roofs[(roofs.len().to_f64() * 0.06).floor().to_u64()] }
+    // The walls: what is of stone or plaster above the fences and under the eaves, or whatever is there.
+    let (walling, some) = (Vec.new<simd<f64, 4>>(), Vec.new<simd<f64, 4>>())
+    for i in 0u64..s.places.len() {
+        let p = s.places[i]
+        if py(p) < (eave * 0.6).min(0.45) || py(p) > eave * 0.95 { continue }
+        some.push(p)
+        let row = rows[s.own[i][0].to_u64()]
+        if row == "walls" || row == "stone" { walling.push(p) }
+    }
+    let of = if walling.len() > 40u64 { walling } else { some }
+    let box = Vec.from_fn(4u64, { k => farthest(of, OUT[k].0, OUT[k].1).0 })
+    let corners: Vec<(f64, f64)> = []
+    for (x, z) in [(1.0f64, 1.0f64), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)] {
+        let (_, cx, cz) = farthest(of, x, z)
+        corners.push((cx, cz))
+    }
+    Built { low, high, eave, box, corners }
+}
+/// The place that lies farthest that way, and how far.
+fn farthest(all: [simd<f64, 4>], x: f64, z: f64) -> (f64, f64, f64) {
+    let out = (0.2f64, 0.2 * x, 0.2 * z)
+    for p in all {
+        let far = px(p) * x + pz(p) * z
+        if far > out.0 { out = (far, px(p), pz(p)) }
+    }
+    out
+}
+
+fn eased_in(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+/// Between a half below and a half above nothing, the same for a place for ever.
+fn jitter(x: f64, y: f64, z: f64) -> f64 {
+    let s = (x * 127.1 + y * 311.7 + z * 74.7).sin() * 43758.5453
+    s - s.floor() - 0.5
+}
+/// How high what was at `y` comes to be: the walls grow by themselves, and the roof over them by itself.
+fn risen(y: f64, eave: f64, r: Recipe) -> f64 {
+    let foot = 0.02
+    if y <= foot { return y }
+    if y < eave { foot + (y - foot) * r.tall } else { foot + (eave - foot) * r.tall + (y - eave) * r.roof }
+}
+/// Gives a model the shape of a recipe.
+fn bent(mut s: life.craft.Skin, r: Recipe) {
+    let b = built(s)
+    let top = risen(py(b.high).max(0.1), b.eave, r)
+    let (mx, mz) = ((px(b.low) + px(b.high)) / 2.0, (pz(b.low) + pz(b.high)) / 2.0)
+    let half = (px(b.high) - px(b.low)).max(pz(b.high) - pz(b.low)) / 2.0
+    let way = r.way * PI / 180.0
+    let to: Vec<simd<f64, 4>> = []
+    for p in s.places {
+        let (dx, dz, y) = (px(p) * r.wide - mx, pz(p) * r.deep - mz, risen(py(p), b.eave, r))
+        let share = (y / top).clamp(0.0, 1.0)
+        // Its middle has sunk where nothing holds it.
+        if r.sag > 0.0 && y > b.eave * 0.6 { y -= r.sag * eased_in(b.eave * 0.6, top, y) * (1.0 - (dx.hypot(dz) / half).pow(2.0)).max(0.0) }
+        let (sn, cs) = (r.twist * PI / 180.0 * share).sin_cos()
+        let small = 1.0 - r.taper * share
+        let off = r.lean * share.pow(1.8)
+        let q = v(mx + (dx * cs - dz * sn) * small + off * way.cos(), y, mz + (dx * sn + dz * cs) * small + off * way.sin())
+        if r.wear > 0.0 {
+            // Corners at one place go one way.
+            let (a, h, c) = ((px(p) * 400.0).round() / 400.0, (py(p) * 400.0).round() / 400.0, (pz(p) * 400.0).round() / 400.0)
+            q += v(jitter(a, h, c), jitter(h + 3.0, c, a), jitter(c + 7.0, a, h)) * (0.035 * r.wear * eased_in(0.02, 0.2, y))
+        }
+        to.push(q)
+    }
+    s.moved(to)
+}
+/// Other stuffs in the place of some; each repeats as closely as it does everywhere.
+fn restuffed(mut s: life.craft.Skin, swaps: [(str, str)]) {
+    for (was, now) in swaps {
+        // What is swapped once is not swapped again: a swap knows only what the model had.
+        let (from, sort) = (stuff_number(was).to_u16(), stuff_sort(was))
+        let (into, new) = (stuff_number(now).to_u16() | 32768u16, stuff_sort(now))
+        let by = STUFFS[stuff_number(now)].1 / STUFFS[stuff_number(was)].1
+        for i in 0u64..s.own.len() {
+            let own = s.own[i]
+            if own[0] != from || (own[1] | SWAYS) != (sort | SWAYS) { continue }
+            s.own[i] = [into, new | (own[1] & SWAYS), own[2], own[3]]
+            s.uv[i] = (s.uv[i].0 * by, s.uv[i].1 * by)
+        }
+    }
+    for i in 0u64..s.own.len() { s.own[i] = [s.own[i][0] & 32767u16, s.own[i][1], s.own[i][2], s.own[i][3]] }
+}
+/// A building without what stands about it: its walls and what is over them.
+fn core_of(s: life.craft.Skin) -> life.craft.Skin {
+    let box = built(s).box
+    let out = s.places.map({ p => pz(p) > box[0] + 0.13 || px(p) > box[1] + 0.13 || -pz(p) > box[2] + 0.13 || -px(p) > box[3] + 0.13 })
+    let tris: Vec<[u32; 3]> = []
+    for t in s.tris { if !t.any({ i => out[i.to_u64()] }) { tris.push(t) } }
+    s.of(tris)
+}
+/// Where a piece goes on the building as it is now, and which way it looks; nowhere if nothing is there to hold it.
+fn seated(s: life.craft.Skin, b: Built, p: Put) -> Option<(simd<f64, 4>, f64)> {
+    let turn = p.turn * PI / 180.0
+    let (ox, oz) = OUT[p.side]
+    let (ax, az) = ALONG[p.side]
+    let hold = hold_of(p.what)
+    match hold {
+        .Top => match s.met(v(p.x, 20.0, p.z), v(0.0, -1.0, 0.0)) { .Some(hit) => if py(hit.at) > 0.3 { .Some((hit.at, turn)) } else { .None }, .None => .None }
+        .Yard => .Some((v(p.x, 0.0, p.z), turn))
+        .Corner => .Some((v(b.corners[p.side].0 * 0.97, 0.0, b.corners[p.side].1 * 0.97), turn))
+        .Wing => {
+            let out = b.box[p.side] + 0.1 * p.size
+            .Some((v(ox * out + ax * p.u, 0.0, oz * out + az * p.u), QUARTER[p.side] + turn))
+        }
+        .Wall | .Foot => {
+            let foot = hold == .Foot
+            let .Some(hit) = s.met(v(ax * p.u + ox * 5.0, if foot { 0.14 } else { p.y }, az * p.u + oz * 5.0), v(-ox, 0.0, -oz)) else { return .None }
+            // Only on what faces that way and is a wall, no fence far out before it.
+            if (px(hit.way) * ox + pz(hit.way) * oz).abs() < 0.7 || 5.0 - hit.near > b.box[p.side] + 0.25 { return .None }
+            .Some((v(px(hit.at), if foot { 0.0 } else { py(hit.at) }, pz(hit.at)), QUARTER[p.side] + turn))
+        }
+    }
+}
+
+/// The building a recipe describes, out of its model as `gathered` has it.
+fn adapted(model: life.craft.Skin, r: Recipe) -> life.craft.Skin needs { std.sys.Fs } {
+    let out = model.clone()
+    restuffed(mut out, r.stuffs)
+    bent(mut out, r)
+    if r.puts.is_empty() { return out }
+    let body = out.clone()
+    let b = built(body)
+    for p in r.puts {
+        if seated(body, b, p) is .Some((at, yaw)) {
+            let piece = if p.what == "wing" { core_of(model) } else { gathered("kit.${p.what}", kit_piece(p.what)) }
+            restuffed(mut piece, r.stuffs)
+            out.join(piece, at, yaw, p.size)
+        }
+    }
+    out
+}

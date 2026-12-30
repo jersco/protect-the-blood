@@ -1,0 +1,107 @@
+/// What the game knows of the shapes in `assets/solids` without opening them: how high each stands square by square, for
+/// fingers, and how high each kind of building is, for what breaks. Read from the files as they are.
+namespace realm.art
+
+/// Squares each way.
+const SQUARES: u64 = 12u64
+/// The kinds in the order `BUILT_HIGH` has them.
+const BUILDINGS: [str; 18] = ["hall", "house", "farm", "camp", "quarry", "store", "barracks", "stable", "tower", "smelter", "smithy", "orchard", "piggery", "bakery",
+    "granary", "market", "armoury", "sanctum"]
+/// Each is turned another way where it stands, and its crown stands on a thin trunk.
+const CROWNED: [str; 5] = ["tree", "dead", "bush", "berry", "berry_picked"]
+
+fn tile_at(b: [u8], k: u64) -> f64 { std.bytes.load_i16_le(b, k).to_f64() / 4096.0 }
+/// The nearest shape of a file: its places and triangles.
+fn shape_read(name: str) -> Option<(Vec<simd<f64, 4>>, Vec<[u32; 3]>)> needs { std.sys.Fs } {
+    try {
+        let v0 = std.sys.Fs.read("assets/solids/$name.0.v")?
+        let i0 = std.sys.Fs.read("assets/solids/$name.0.i")?
+        let places = Vec.from_fn(v0.len() / 20u64, { k => v(tile_at(v0, k * 20u64), tile_at(v0, k * 20u64 + 2u64), tile_at(v0, k * 20u64 + 4u64)) })
+        let tris = Vec.from_fn(i0.len() / 6u64, { k => [std.bytes.load_u16_le(i0, k * 6u64).to_u32(), std.bytes.load_u16_le(i0, k * 6u64 + 2u64).to_u32(), std.bytes.load_u16_le(i0, k * 6u64 + 4u64).to_u32()] })
+        .Some((places, tris))
+    } catch { _ => .None }
+}
+fn decimals(x: f64, many: u64) -> str {
+    let one = 1u64
+    for _ in 0u64..many { one *= 10u64 }
+    let n = (x.abs() * one.to_f64()).round().to_u64()
+    let rest = "${n % one + one}"
+    "${if x < 0.0 && n > 0u64 { "0.0 - " } else { "" }}${n / one}.${rest[1u64..rest.len()]}"
+}
+
+struct Measured { name: str, top: f64, over: life.craft.Covered }
+fn measured(name: str) -> Option<Measured> needs { std.sys.Fs } {
+    let .Some((places, tris)) = shape_read(name) else { return .None }
+    let over = life.craft.covered(places, tris, SQUARES, among(kind_of(name).0, CROWNED))
+    .Some(Measured { name: name.clone(), top: py(life.craft.bounds(places).1), over })
+}
+
+fn make_measures() needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    // Nobody taps a room from over the land.
+    let all = names().filter({ n => !n.starts_with("room.") })
+    for r in kept_recipes() { all.push("kept.${r.id}") }
+    all.sort()
+    let made = std.tasks.par_map_dynamic(all, 1u64, { name => measured(name) })
+    let (squares, covers) = ("", "")
+    let many = 0u64
+    let high: Map<str, f64> = Map.new()
+    for one in made {
+        let .Some(Measured { name, top, over: c }) = one else { continue }
+        many += 1u64
+        high.insert(name.clone(), top)
+        squares = "$squares    [${std.text.join(c.squares.map({ b => "$b" }), ", ")}],\n"
+        covers = "$covers    (\"solids/$name\", ${decimals(c.x, 3u64)}, ${decimals(c.z, 3u64)}, ${decimals(c.wide, 3u64)}, ${decimals(c.deep, 3u64)}),\n"
+    }
+    let _ = std.sys.Fs.write("show/pieces/outlines.gen.blood", std.bytes.of_str(outlines_told(many, squares, covers)).clone()) ?? ()
+    let _ = std.sys.Fs.write("show/pieces/heights.gen.blood", std.bytes.of_str(heights_told(high)).clone()) ?? ()
+    told("$many outlines")
+}
+fn outlines_told(many: u64, squares: str, covers: str) -> str {
+    """
+/// Made by `realm.art.main -- measures` from `assets/solids`: change it there, not here.
+namespace realm.show
+
+/// How tall each shape is, square by square, $SQUARES each way, two bytes to a square.
+priv const SQUARES: [[u8; ${SQUARES * SQUARES * 2u64}]; $many] = [
+$squares]
+/// Which shape each is, and the ground it covers: from where, and how far each way.
+const COVERS: [(str, f32, f32, f32, f32); $many] = [
+$covers]
+/// Tells the painter's fingers of them.
+fn outlines(mut s: life.Shapes) {
+    for i in 0..COVERS.len() {
+        let (file, x, z, wide, deep) = COVERS[i]
+        s.outline(file, life.Outline { x, z, wide, deep, across: ${SQUARES}u32, squares: SQUARES[i].to_vec() })
+    }
+}
+
+"""
+}
+fn heights_told(high: Map<str, f64>) -> str {
+    let kept: Vec<str> = []
+    for r in 1u64..kept_recipes().len() + 1u64 { kept.push(decimals(high.lookup("kept.$r") ?? 0.0, 2u64)) }
+    let rows = ""
+    for kind in BUILDINGS {
+        let ages: Vec<str> = []
+        for age in 1u64..4u64 {
+            let top = high.lookup("$kind.$age") ?? 0.0
+            // A house is as high as the highest of its age, a farm as its tallest grain.
+            for n in 0u64..4u64 {
+                if kind == "house" { top = top.max(high.lookup("house.$age.$n") ?? 0.0) }
+                if kind == "farm" { top = top.max(high.lookup("farm.$n") ?? 0.0) }
+            }
+            ages.push(decimals(top, 2u64))
+        }
+        rows = "$rows    [${std.text.join(ages, ", ")}], // $kind\n"
+    }
+    """
+/// Made by `realm.art.main -- measures`: how high each kind of building is as its shape has it, in tiles, for its three ages.
+namespace realm.show
+
+/// The shapes that are kept over the looks of an age (KEPT), by their number in the file's name.
+pub const KEPT_HIGH: [f32; ${kept.len()}] = [${std.text.join(kept, ", ")}]
+pub const BUILT_HIGH: [[f32; 3]; ${BUILDINGS.len()}] = [
+$rows]
+
+"""
+}

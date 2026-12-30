@@ -144,8 +144,10 @@ The seams, each of which can be used without the others:
   stands in another, is stuck. It knows places and times, nothing of a game.
 - `app/bench/inside.blood` is all an app needs that has the game inside; `App.watched` says who is where, `trials` what is tried.
 - `studio/` is the window: trials, faults with a plan of where that one went, numbers of the source on sliders, hours and seasons. It has no rights.
-- `studio/desk/` is the program that has the machine: it judges the trials without a screen, reads and writes the numbers of the source for the
-  window (`studio/wire.blood`, over `realm.line`), and lays pictures side by side.
+- `life.studio` (Life) is the model room, and `life.studio.desk` its other half with the machine: it reads and writes the numbers of the source for
+  the window, and makes a model anew whenever its source changes. Neither knows this game; `studio/models.blood` says what there is, and `desk()`
+  in `studio/desk/main.blood` what makes it.
+- `studio/desk/` is that desk for this game; it also judges the trials without a screen and lays pictures side by side.
 
 How to use it: [notes/studio.md](notes/studio.md). `arena/` is a practice ground without the game, for the field alone and for what it costs.
 

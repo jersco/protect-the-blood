@@ -1,7 +1,7 @@
 # The studio: seeing a change at once
 
     vein dev realm.studio mac                        the window: the whole game, with the tools over it
-    blood run --release realm.studio.desk.main       the desk beside it, for the numbers of the source
+    blood run --release realm.studio.desk.main       the desk beside it: numbers of the source, and models made anew
 
 - A saved `.blood` file is in the running game in two to four seconds, shaders too, with the fight going on.
 - **Trials:** a tap plays one. Pause, slowly, again. Everybody in it is watched.
@@ -18,6 +18,11 @@ At the top: Game or Models. There everything the game has stands on shelves, peo
 stand, in the game's own light and with its own shaders. Drag to turn, pinch or wheel to come nearer. On the right: how fine, which light,
 which one of its kind, and what it does, with its time on a slider. The room itself is Life's (`life.studio`); what stands in it is in
 `studio/models.blood`.
+
+**Changing one:** with the desk open, take a building, wall, tree or rock from the shelf and save its source in `art/models`. Two or three
+seconds later the new one stands beside the old one, with what is different in numbers: triangles, size, pieces that touch nothing, slivers,
+textures out of scale. "Before", "After" and "Both" turn between them. The game has it only after "Keep it". What does not compile leaves the last
+one standing and says where it is wrong. If Blood is not on the PATH, open the desk with `BLOOD=/where/blood/is`.
 
 ## By words
 
@@ -36,6 +41,7 @@ The desk needs no window for these:
     blood run --release realm.studio.desk.main -- judge field ram faults
     blood run --release realm.studio.desk.main -- path stir 1 26 28      one person, picture by picture, and why they do it
     blood run --release realm.studio.desk.main -- at wall 40             where everybody is at that moment, and why
+    blood run --release realm.studio.desk.main -- facts hall wall    the models in numbers, to find what is wrong without looking
     blood run --release realm.studio.desk.main -- pairs knight       everybody against knights at a fair price
     blood run --release realm.studio.desk.main -- sheet FILE.png hour:dawn hour:noon "hour:night;turn:90"    (with the window open)
 

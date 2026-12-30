@@ -65,9 +65,11 @@ pub struct App {
 
     /// The line to the desk.
     desk: u64 = 0
+    /// Ticks until the desk is tried again, while it is closed.
+    calls: u64 = 0
     /// The numbers as the source has them, what each was when the studio was opened, and one that is being moved.
-    pub numbers: Vec<Number> = []
-    first: Vec<Number> = []
+    pub numbers: Vec<life.studio.Number> = []
+    first: Vec<life.studio.Number> = []
     moved: Option<(u64, f32)> = .None
     rests: bool = false
     under: str = ""
@@ -77,6 +79,8 @@ pub struct App {
 /// How often what is beside the game is drawn, and how long before a fault a replay goes slowly.
 priv const TICK: std.time.Duration = std.time.millis(250)
 priv const BEFORE: f64 = 2.0
+/// How many ticks after the desk was closed it is called again.
+priv const AGAIN: u64 = 12u64
 /// The world's speed as it is played, and slowly.
 priv const PACE: u64 = 60u64
 priv const SLOW: u64 = 15u64
@@ -108,17 +112,22 @@ impl ui.App<Msg> for App {
 fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Game(m) => s.sends(m, mut cmds)
-        .Mode(to) => s.opens(to)
-        .Models(m) => { s.room.on(m); if s.models is .Some(_) { let k = s.models.take(); if k is .Some(all) { let all = all; all.at_level(s.room.shown.level); s.models = .Some(all) } } }
-        .Show(words) => s.shows(words)
+        .Mode(to) => s.opens(to, mut cmds)
+        .Models(m) => {
+            if s.room.on(m) is .Some(a) { s.asks(a, mut cmds) }
+            let k = s.models.take()
+            if k is .Some(all) { let all = all; all.at_level(s.room.shown.level); s.models = .Some(all) }
+        }
+        .Show(words) => s.shows(words, mut cmds)
         .Tick => {
             if !s.begun {
                 s.begun = true
                 // The studio has a meter of its own.
                 s.says("meter:0", mut cmds)
                 s.sounds(false, mut cmds)
-                s.desk = http.socket(mut cmds, "ws://127.0.0.1:$PORT/")
+                s.calls = 1u64
             }
+            if s.calls > 0u64 { s.calls -= 1u64; if s.calls == 0u64 { s.desk = http.socket(mut cmds, "ws://127.0.0.1:${life.studio.PORT}/") } }
             if s.until is .Some(at) && s.at() >= at { s.until = .None; s.goes_slowly(true, mut cmds) }
             if s.moved is .Some((i, to)) { if s.rests { s.moved = .None; s.writes(i, to, mut cmds) } else { s.rests = true } }
             cmds.after(TICK, .Tick)
@@ -141,35 +150,46 @@ fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Folded(on) => s.folded = on
         .Loud(on) => s.sounds(on, mut cmds)
         .Desk(e) => match e {
-            .Opened => s.asks(.Numbers, mut cmds)
+            .Opened => { s.asks(.Numbers, mut cmds); if s.room.asks() is .Some(a) { s.asks(a, mut cmds) } }
             .Message(words) => {
-                let heard: Option<Answer> = try std.json.decode<Answer>(words)
-                if heard is .Some(a) {
-                    if s.first.len() == 0u64 { s.first = a.numbers.clone(); if a.numbers.len() > 0u64 { s.under = a.numbers[0u64].under.clone() } }
-                    s.numbers = a.numbers.clone()
+                let heard: Option<life.studio.Answer> = try std.json.decode<life.studio.Answer>(words)
+                let .Some(a) = heard else { return }
+                if a.numbers is .Some(numbers) {
+                    if s.first.len() == 0u64 { s.first = numbers.clone(); if numbers.len() > 0u64 { s.under = numbers[0u64].under.clone() } }
+                    s.numbers = numbers.clone()
                     s.said = a.note.clone()
+                } else {
+                    let files = s.room.hears(a)
+                    let k = s.models.take()
+                    if k is .Some(all) { let all = all; all.takes(s.room.shown.thing, files); s.models = .Some(all) }
                 }
             }
-            .Closed | .Failed(_) => { s.numbers = []; s.said = "" }
+            .Closed | .Failed(_) => { s.numbers = []; s.said = ""; s.calls = AGAIN }
             _ => {}
         }
     }
 }
 
-fn App.opens(mut s: App, to: Mode) {
+fn App.opens(mut s: App, to: Mode, mut cmds: ui.Cmds<Msg>) {
     s.mode = to
-    if to == .Models && s.models is .None { let (all, room) = models(); s.models = .Some(all); s.room = room }
+    if to == .Models && s.models is .None {
+        let (all, room) = models()
+        s.models = .Some(all)
+        s.room = room
+        if s.room.asks() is .Some(a) { s.asks(a, mut cmds) }
+    }
 }
 
 /// `hall.2`, `Swordsman:cut:90:400:3:2`.
-priv fn App.shows(mut s: App, words: str) {
-    s.opens(.Models)
+priv fn App.shows(mut s: App, words: str, mut cmds: ui.Cmds<Msg>) {
+    s.opens(.Models, mut cmds)
     let w: Vec<str> = [ p.clone() for p in std.text.split(words, ":") ]
     if !s.room.take(w[0u64], if w.len() > 1u64 { w[1u64].clone() } else { "" }) { return }
-    if number(w, 2u64) is .Some(turn) { s.room.on(.Side(turn)) }
-    if number(w, 3u64) is .Some(ms) { s.room.on(.To(ms / 1000.0)) }
-    if number(w, 4u64) is .Some(k) { s.room.on(.Which(k.to_i64())) }
-    if number(w, 5u64) is .Some(k) { s.room.on(.Light(k.to_u64())) }
+    if s.room.asks() is .Some(a) { s.asks(a, mut cmds) }
+    if number(w, 2u64) is .Some(turn) { let _ = s.room.on(.Side(turn)) }
+    if number(w, 3u64) is .Some(ms) { let _ = s.room.on(.To(ms / 1000.0)) }
+    if number(w, 4u64) is .Some(k) { let _ = s.room.on(.Which(k.to_i64())) }
+    if number(w, 5u64) is .Some(k) { let _ = s.room.on(.Light(k.to_u64())) }
 }
 priv fn number(w: Vec<str>, k: u64) -> Option<f32> { if k < w.len() && w[k] != "" { .Some((std.num.parse_f64(w[k]) ?? 0.0).to_f32()) } else { .None } }
 
@@ -211,7 +231,7 @@ priv fn App.writes(mut s: App, i: u64, to: f32, mut cmds: ui.Cmds<Msg>) {
     if i >= s.numbers.len() { return }
     s.asks(.Write { number: s.numbers[i].clone(), to }, mut cmds)
 }
-priv fn App.asks(mut s: App, a: Ask, mut cmds: ui.Cmds<Msg>) { http.write(mut cmds, s.desk, std.json.encode(a)) }
+priv fn App.asks(mut s: App, a: life.studio.Ask, mut cmds: ui.Cmds<Msg>) { http.write(mut cmds, s.desk, std.json.encode(a)) }
 /// What number `i` was when the studio was opened, if it is another now.
 fn App.first_of(s: App, i: u64) -> Option<f32> {
     if i >= s.numbers.len() { return .None }

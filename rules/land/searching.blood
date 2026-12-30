@@ -1,0 +1,317 @@
+/// Ways over the land, found without making new lists each time: a pool of working lists for one land, kept
+/// between the searches of one journey and marked by the number of the search, so that a search writes only the
+/// tiles it touches. The pool holds the closed tiles too, and the living trees when they are asked for. A pool is
+/// made by the caller that wants ways (`path`, `stroll`, `tiles_for` and the loops in passage.blood), lives only
+/// as long as that caller, and is never saved: two pools, and two searches at once, never share a list.
+namespace realm.rules
+
+/// The eight ways a step goes, straight ones first, and each one's opposite two or six further on.
+pub const SEARCH_WAYS: [(i64, i64); 8] = [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64), (1i64, 1i64), (-1i64, 1i64), (-1i64, -1i64), (1i64, -1i64)]
+priv const UNPAID: u32 = 0xFFFFFFFFu32
+/// What `find` keeps of a tile in `mark`: the way it was come to by, plus one, or that it is done with.
+priv const DONE: u8 = 64u8
+/// On a street, or on a field: only asked where somebody strolls (`stroll`), from the `ground` list itself.
+priv const PAVED: u8 = 1u8
+priv const CORN: u8 = 2u8
+/// What a step costs more beside the streets, and across a field.
+priv const OFF_PAVING: u64 = 6u64
+priv const THROUGH_CORN: u64 = 16u64
+/// More than a step can cost together with what it can take off the guess of what is left, and a power of two.
+priv const SHELVES: u64 = 128u64
+/// After how many tiles it is asked whether the goal is walled in, and how many tiles round it are looked at for that.
+priv const LONG: u64 = 3000u64
+priv const ENCLOSED: u64 = 700u64
+
+/// Working lists for searching one land, kept between searches and marked by the number of the search: `stamp`
+/// says whether what `paid` and `mark` hold of a tile belongs to the search now running, and `seen_at` does the
+/// same for the walled-in look in `find`. `shut` is the map of closed tiles the searches ask, made by the caller;
+/// `trees` is the living trees, made when engines or thick woods ask for them. Nothing here is saved.
+pub struct Searching {
+    size: u64 = 0u64
+    stamp: Vec<u8> = []
+    paid: Vec<u32> = []
+    mark: Vec<u8> = []
+    seen_at: Vec<u8> = []
+    shut: Vec<u8> = []
+    trees: Vec<u8> = []
+    tree_list: Vec<u64> = []
+    trees_ready: bool = false
+    todo: Vec<u64> = []
+    tiles: Vec<u32> = []
+    behind: Vec<u32> = []
+    shelves: Vec<u32> = []
+    epoch: u8 = 0u8
+    seen_epoch: u8 = 0u8
+}
+
+/// A pool for a land of `size` a side, its lists empty of any search: the first search marks what it touches.
+fn Searching.new(size: u64) -> Searching {
+    let n = size * size
+    Searching { size, stamp: Vec.filled<u8>(n, 0u8), paid: Vec.filled<u32>(n, 0u32), mark: Vec.filled<u8>(n, 0u8), shut: Vec.filled<u8>(n, 0u8), shelves: Vec.filled<u32>(SHELVES, UNPAID), tiles: Vec.with_capacity<u32>(1024u64), behind: Vec.with_capacity<u32>(1024u64) }
+}
+
+/// The number of the next search, which is stamped on the tiles it touches; when the numbers run out the stamps
+/// are cleared and numbering starts again, which no search can tell from a fresh pool.
+priv fn Searching.begin(mut s: Searching) -> u8 {
+    if s.epoch >= 254u8 {
+        for i in 0..s.stamp.len() { s.stamp[i] = 0u8 }
+        s.epoch = 1u8
+    } else { s.epoch += 1u8 }
+    s.epoch
+}
+
+/// The number of the next walled-in look, stamped likewise, its list made on first use.
+priv fn Searching.begin_seen(mut s: Searching) -> u8 {
+    if s.seen_at.len() == 0u64 { s.seen_at = Vec.filled<u8>(s.size * s.size, 0u8) }
+    if s.seen_epoch >= 254u8 {
+        for i in 0..s.seen_at.len() { s.seen_at[i] = 0u8 }
+        s.seen_epoch = 1u8
+    } else { s.seen_epoch += 1u8 }
+    s.seen_epoch
+}
+
+/// Marks every tile of `walls` closed, in bounds only, as `path` has always taken them.
+fn Searching.walls_into(mut s: Searching, walls: Vec<(u64, u64)>) {
+    s.shut_zero()
+    let size = s.size
+    for (x, y) in walls { if x < size && y < size { s.shut[y * size + x] = 1u8 } }
+}
+
+/// Closes one tile, if it is on the land.
+fn Searching.shut_set(mut s: Searching, tile: u64) { if tile < s.shut.len() { s.shut[tile] = 1u8 } }
+
+/// Opens one tile, if it is on the land: the ends of a way are opened before it is looked for.
+fn Searching.shut_open(mut s: Searching, tile: u64) { if tile < s.shut.len() { s.shut[tile] = 0u8 } }
+
+/// Opens every tile, and forgets the trees: a new map of closed tiles is being made.
+fn Searching.shut_zero(mut s: Searching) {
+    for i in 0..s.shut.len() { s.shut[i] = 0u8 }
+    s.trees_ready = false
+}
+
+/// Closes the tiles of a rectangle that lie on the land.
+fn Searching.shut_rect(mut s: Searching, lot: Lot) {
+    if s.size == 0u64 { return }
+    let size = s.size
+    let yb = std.num.min<u64>(lot.y1, size - 1u64)
+    let xb = std.num.min<u64>(lot.x1, size - 1u64)
+    for y in lot.y0..=yb {
+        for x in lot.x0..=xb { s.shut[y * size + x] = 1u8 }
+    }
+}
+
+/// Opens the tiles of a rectangle that lie on the land: a hall a way starts or ends in is walked through.
+fn Searching.shut_clear_rect(mut s: Searching, lot: Lot) {
+    if s.size == 0u64 { return }
+    let size = s.size
+    let yb = std.num.min<u64>(lot.y1, size - 1u64)
+    let xb = std.num.min<u64>(lot.x1, size - 1u64)
+    for y in lot.y0..=yb {
+        for x in lot.x0..=xb { s.shut[y * size + x] = 0u8 }
+    }
+}
+
+/// Empties the living trees, to be filled anew: the map of them is only as fresh as the world it was filled from.
+fn Searching.trees_begin(mut s: Searching) {
+    if s.trees.len() == 0u64 { s.trees = Vec.filled<u8>(s.size * s.size, 0u8) }
+    for i in 0..s.trees.len() { s.trees[i] = 0u8 }
+    s.tree_list.truncate(0u64)
+    s.trees_ready = false
+}
+
+/// Puts one living tree on the map, once.
+fn Searching.tree_set(mut s: Searching, tile: u64) {
+    if tile < s.trees.len() && s.trees[tile] == 0u8 { s.trees[tile] = 1u8; s.tree_list.push(tile) }
+}
+
+/// Whether a tile is in thick woods by the living trees on the map: a tree on it, and living trees on most of the
+/// eight tiles round it (four or more), which is what `World.in_woods` asks of the world itself.
+@budget(max_heap_allocs: 0)
+fn Searching.thick(s: Searching, tile: u64) -> bool {
+    if tile >= s.trees.len() || s.trees[tile] == 0u8 { return false }
+    let size = s.size.to_i64()
+    let (tx, ty) = ((tile % s.size).to_i64(), (tile / s.size).to_i64())
+    let n = 0u64
+    for dy in -1i64..=1i64 {
+        for dx in -1i64..=1i64 {
+            if dx == 0i64 && dy == 0i64 { continue }
+            let (x, y) = (tx + dx, ty + dy)
+            if x < 0i64 || y < 0i64 || x >= size || y >= size { continue }
+            if s.trees[(y * size + x).to_u64()] == 1u8 { n += 1u64 }
+        }
+    }
+    n >= 4u64
+}
+
+/// The step that undoes a step.
+pub fn search_back(d: u64) -> u64 { if d < 4u64 { (d + 2u64) % 4u64 } else { 4u64 + (d + 2u64) % 4u64 } }
+
+/// How far along the numbers of the tiles each step goes.
+priv fn search_strides(size: u64) -> [i64; 8] {
+    let s = size.to_i64()
+    [1i64, s, -1i64, 0i64 - s, s + 1i64, s - 1i64, -1i64 - s, 1i64 - s]
+}
+
+/// The least a way from one tile to another can cost.
+priv fn search_at_least(x: u64, y: u64, gx: u64, gy: u64) -> u64 {
+    let (ex, ey) = (apart(x, gx), apart(y, gy))
+    10u64 * std.num.max<u64>(ex, ey) + 4u64 * std.num.min<u64>(ex, ey)
+}
+
+/// The tiles from `goal` back to `start` by the easiest way, or nothing. The closed tiles of `shut` are already
+/// made, with `start` and `goal` among the open ones; `ground`, only asked where somebody strolls, says of every
+/// tile whether it is a street (1) or a field (2).
+///
+/// It is A*, made for these costs: they are small whole numbers and the guess never promises too much, so those
+/// still to be looked at stand on `SHELVES` shelves by what they promise, the newest in front, and the next is
+/// found without sorting.
+fn Searching.find(mut s: Searching, land: Land, start: u64, goal: u64, ground: Vec<u8>, strolls: bool) -> Vec<u64> {
+    if start == goal { return [goal] }
+    if land.parts[start] != land.parts[goal] || land.parts[goal] == 0u32 { return [] }
+    let epoch = s.begin()
+    let size = land.size
+    let (gx, gy) = (goal % size, goal / size)
+    let along = search_strides(size)
+    for i in 0..s.shelves.len() { s.shelves[i] = UNPAID }
+    s.tiles.truncate(0u64)
+    s.behind.truncate(0u64)
+    s.tiles.push(start.to_u32())
+    s.behind.push(UNPAID)
+    let level = search_at_least(start % size, start / size, gx, gy)
+    s.shelves[level % SHELVES] = 0u32
+    s.paid[start] = 0u32
+    s.mark[start] = 0u8
+    s.stamp[start] = epoch
+    let (waiting, done) = (1u64, 0u64)
+    loop {
+        while s.shelves[level % SHELVES] == UNPAID {
+            if waiting == 0u64 { return [] }
+            level += 1u64
+        }
+        let first = s.shelves[level % SHELVES].to_u64()
+        s.shelves[level % SHELVES] = s.behind[first]
+        waiting -= 1u64
+        let at = s.tiles[first].to_u64()
+        if s.stamp[at] == epoch && s.mark[at] & DONE != 0u8 { continue }
+        if at == goal { break }
+        s.mark[at] = s.mark[at] | DONE
+        done += 1u64
+        // A long look round for something near may mean that it is walled in: that is soon seen from its own side.
+        if done == LONG && s.shut_in(land, goal, start) { return [] }
+        let (word, mine) = (land.steps[at], s.paid[at].to_u64())
+        for d in 0..8u64 {
+            if (word >> d.to_u32()) & 1u32 == 0u32 { continue }
+            let next = (at.to_i64() + along[d]).to_u64()
+            if s.stamp[next] == epoch && s.mark[next] & DONE != 0u8 { continue }
+            if s.shut[next] == 1u8 { continue }
+            // Nobody squeezes past the corner of a house.
+            if d >= 4u64 && (s.shut[(at.to_i64() + SEARCH_WAYS[d].0).to_u64()] == 1u8 || s.shut[(at.to_i64() + SEARCH_WAYS[d].1 * size.to_i64()).to_u64()] == 1u8) { continue }
+            let total = mine + (if d < 4u64 { 10u64 } else { 14u64 }) + (if (word >> (d.to_u32() + 8u32)) & 1u32 == 1u32 { 8u64 } else { 0u64 }) + (land.steps[next] >> 16u32).to_u64()
+            if strolls { total += if ground[next] == PAVED { 0u64 } else if ground[next] == CORN { THROUGH_CORN } else { OFF_PAVING } }
+            let known = if s.stamp[next] == epoch { s.paid[next].to_u64() } else { UNPAID.to_u64() }
+            if total >= known { continue }
+            s.paid[next] = total.to_u32()
+            s.mark[next] = d.to_u8() + 1u8
+            s.stamp[next] = epoch
+            let shelf = (total + search_at_least(next % size, next / size, gx, gy)) % SHELVES
+            s.behind.push(s.shelves[shelf])
+            s.shelves[shelf] = s.tiles.len().to_u32()
+            s.tiles.push(next.to_u32())
+            waiting += 1u64
+        }
+    }
+    let steps: Vec<u64> = [goal]
+    let at = goal
+    while at != start {
+        at = (at.to_i64() - along[((s.mark[at] & 15u8) - 1u8).to_u64()]).to_u64()
+        steps.push(at)
+    }
+    steps
+}
+
+/// Whether nobody gets from outside to `goal`, for what is closed close round it.
+priv fn Searching.shut_in(mut s: Searching, land: Land, goal: u64, start: u64) -> bool {
+    let epoch = s.begin_seen()
+    let along = search_strides(land.size)
+    let size = land.size.to_i64()
+    s.todo.truncate(0u64)
+    s.todo.push(goal)
+    s.seen_at[goal] = epoch
+    let i = 0u64
+    while i < s.todo.len() {
+        if s.todo.len() > ENCLOSED { return false }
+        let at = s.todo[i]
+        i += 1u64
+        let (x, y) = ((at % land.size).to_i64(), (at / land.size).to_i64())
+        for d in 0..8u64 {
+            let (nx, ny) = (x + SEARCH_WAYS[d].0, y + SEARCH_WAYS[d].1)
+            if nx < 0i64 || ny < 0i64 || nx >= size || ny >= size { continue }
+            let from = (at.to_i64() + along[d]).to_u64()
+            if s.seen_at[from] == epoch || s.shut[from] == 1u8 || (land.steps[from] >> search_back(d).to_u32()) & 1u32 == 0u32 { continue }
+            if d >= 4u64 && (s.shut[(at.to_i64() + SEARCH_WAYS[d].0).to_u64()] == 1u8 || s.shut[(at.to_i64() + SEARCH_WAYS[d].1 * size).to_u64()] == 1u8) { continue }
+            if from == start { return false }
+            s.seen_at[from] = epoch
+            s.todo.push(from)
+        }
+    }
+    true
+}
+
+/// Whether the straight line between two tiles stays on tiles that are walked, never up or down a cliff, and keeps
+/// off the edges of what is closed; who strolls keeps to the streets and off the fields, as `clear` always did.
+@budget(max_heap_allocs: 0)
+fn Searching.clear(s: Searching, land: Land, a: u64, b: u64, ground: Vec<u8>, strolls: bool) -> bool {
+    // Who strolls cuts no corner off a street, nor through a field.
+    let (paved, corn) = (false, false)
+    if strolls { paved = ground[a] == PAVED && ground[b] == PAVED; corn = ground[a] != CORN && ground[b] != CORN }
+    let size = land.size
+    let (ax, ay) = ((a % size).to_i64(), (a / size).to_i64())
+    let (bx, by) = ((b % size).to_i64(), (b / size).to_i64())
+    let dx = if bx > ax { bx - ax } else { ax - bx }
+    let dy = if by > ay { by - ay } else { ay - by }
+    let n = std.num.max<i64>(std.num.max<i64>(dx, dy) * 4i64, 1i64)
+    let was = land.tread(ax.to_u64(), ay.to_u64())
+    for k in 0..=n {
+        // Sixteenths of a tile, so that a quarter of a tile to each side is checked too.
+        let px = ax * 16i64 + (bx - ax) * 16i64 * k / n
+        let py = ay * 16i64 + (by - ay) * 16i64 * k / n
+        let (mx, my) = (((px + 8i64) / 16i64).to_u64(), ((py + 8i64) / 16i64).to_u64())
+        let now = land.tread(mx, my)
+        if apart(now, was) > 1u64 || s.shut[my * size + mx] == 1u8 || !land.walkable(mx, my) { return false }
+        if paved && ground[my * size + mx] != PAVED { return false }
+        if corn && ground[my * size + mx] == CORN { return false }
+        was = now
+        for (ox, oy) in [(-4i64, -4i64), (4i64, -4i64), (-4i64, 4i64), (4i64, 4i64)] {
+            let tx = ((px + ox + 8i64) / 16i64).to_u64()
+            let ty = ((py + oy + 8i64) / 16i64).to_u64()
+            // Mostly it is the tile itself.
+            if tx == mx && ty == my { continue }
+            if tx >= size || ty >= size || s.shut[ty * size + tx] == 1u8 || !land.walkable(tx, ty) { return false }
+            if apart(land.tread(tx, ty), now) > 1u64 { return false }
+        }
+    }
+    true
+}
+
+/// A way tile by tile, from its end back, as the tiles where it turns.
+fn Searching.legs(s: Searching, land: Land, steps: Vec<u64>, ground: Vec<u8>, strolls: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let size = land.size
+    if steps.len() == 0u64 { return out }
+    // From the start, as far ahead in one straight leg as the line is clear: twice as far each time while it is, then by
+    // halves to where it ends.
+    let here = steps.len() - 1u64
+    out.push((steps[here] % size, steps[here] / size))
+    while here > 0u64 {
+        let (good, reach) = (1u64, 2u64)
+        while reach <= here && s.clear(land, steps[here], steps[here - reach], ground, strolls) { good = reach; reach *= 2u64 }
+        let bad = std.num.min<u64>(reach, here + 1u64)
+        while bad > good + 1u64 {
+            let mid = (good + bad) / 2u64
+            if s.clear(land, steps[here], steps[here - mid], ground, strolls) { good = mid } else { bad = mid }
+        }
+        here -= good
+        out.push((steps[here] % size, steps[here] / size))
+    }
+    out
+}

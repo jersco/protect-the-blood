@@ -88,7 +88,7 @@ priv fn World.open_front(w: World, land: Land, at: (u64, u64)) -> bool {
 /// Open ground at the edge of the wood a company at (`tx`, `ty`) can run out to, toward (`fx`, `fy`): nearest
 /// the foe first, so the clash is in the open beside the wood, not under its crowns; none when the wood stands
 /// in water or walls.
-priv fn World.edge_open(w: World, land: Land, town: u64, tx: u64, ty: u64, fx: u64, fy: u64) -> Option<(u64, u64)> {
+priv fn World.edge_open(w: World, land: Land, mut pool: Searching, town: u64, tx: u64, ty: u64, fx: u64, fy: u64) -> Option<(u64, u64)> {
     let best: Option<(u64, u64)> = .None
     let least = 0xFFFFFFFFFFFFFFFFu64
     for d in 1..=8u64 {
@@ -100,7 +100,7 @@ priv fn World.edge_open(w: World, land: Land, town: u64, tx: u64, ty: u64, fx: u
                 if x < 1i64 || y < 1i64 || x + 1i64 >= land.size.to_i64() || y + 1i64 >= land.size.to_i64() { continue }
                 let at = (x.to_u64(), y.to_u64())
                 if !w.passage_standable(land, town, .Foot, at.0, at.1) || !w.open_front(land, at) { continue }
-                if w.tiles_for(land, .Some(town), .Foot, .None, (tx, ty), at) is .None { continue }
+                if pool.tiles(w, land, .Some(town), .Foot, .None, (tx, ty), at) is .None { continue }
                 let score = d * 4u64 + steps_apart(at.0, at.1, fx, fy) * 10u64
                 if score < least { least = score; best = .Some(at) }
             }
@@ -125,11 +125,12 @@ fn World.spring_check(mut w: World, land: Land, town: u64, id: u64) {
             if w.group_hidden(land, g) { quarry.push((ht, g.id)) }
         }
     }
+    let pool = Searching.new(land.size)
     for (ht, hid) in quarry {
         let .Some(j) = w.group_at(ht, hid) else { continue }
         let at = (w.towns[ht].groups[j].tx, w.towns[ht].groups[j].ty)
         w.towns[ht].groups[j].sprang = true
-        match w.edge_open(land, ht, at.0, at.1, fx, fy) {
+        match w.edge_open(land, mut pool, ht, at.0, at.1, fx, fy) {
             .Some(open) => {
                 w.head(land, ht, hid, .Tile(open.0, open.1))
                 if w.group_at(ht, hid) is .Some(k) { w.towns[ht].groups[k].ambush_go = .Some(.Group(town, id)) }
@@ -218,51 +219,106 @@ pub fn World.passage_walls(w: World, land: Land, mover_town: Option<u64>, mover:
     out
 }
 
-/// Whether a tile is in one of these lots.
-priv fn passage_in_lots(lots: Vec<Lot>, at: (u64, u64)) -> bool {
-    for l in lots { if l.holds(at.0, at.1) { return true } }
-    false
-}
-
 /// The tiles from `from` to `to` for this mover of this town, the next one last; none when there is no way, or the
 /// end itself is shut to them. For a storming foe the way stops at the first tile of the town's ring: there the
 /// fight at the wall begins, and nobody walks through a shut gate. An engine goes round woods where there is a way
 /// round, and where there is none it is brought along the footpath between the trees: nobody is shut in by a wood. It never ends under a tree.
 pub fn World.tiles_for(w: World, land: Land, town: Option<u64>, mover: Mover, storm: Option<u64>, from: (u64, u64), to: (u64, u64)) -> Option<Vec<u64>> {
-    let round = w.tiles_by(land, town, mover, storm, from, to)
-    if round is .None && mover == .Engine && !w.wooded(land, to.0, to.1) { return w.tiles_by(land, town, .Foot, storm, from, to) }
+    if from == to { return .Some([]) }
+    if from.0 >= land.size || from.1 >= land.size || to.0 >= land.size || to.1 >= land.size { return .None }
+    let pool = Searching.new(land.size)
+    let round = pool.tiles(w, land, town, mover, storm, from, to)
+    if round is .None && mover == .Engine && !w.wooded(land, to.0, to.1) { return pool.tiles(w, land, town, .Foot, storm, from, to) }
     round
 }
 
-priv fn World.tiles_by(w: World, land: Land, town: Option<u64>, mover: Mover, storm: Option<u64>, from: (u64, u64), to: (u64, u64)) -> Option<Vec<u64>> {
+/// Puts one living tree on the pool's map, and closes it too when `into_shut`, as engines must go round woods.
+priv fn Searching.tree_put(mut s: Searching, tile: u64, into_shut: bool) {
+    s.tree_set(tile)
+    if into_shut { s.shut_set(tile) }
+}
+
+/// Fills the pool's living trees from the world as it stands: the trees that have become of tiles, and the land's
+/// own trees that still stand there. The map is forgotten next time `shut_from` is called, so it is never stale.
+priv fn Searching.trees_from(mut s: Searching, w: World, land: Land, into_shut: bool) {
+    s.trees_begin()
+    for p in w.patches { if p.what == .Tree && (p.stage == .Stands || p.stage == .Young) { s.tree_put(p.tile, into_shut) } }
+    for it in land.items { if it.what == .Tree && w.wooded(land, it.tx, it.ty) { s.tree_put(it.ty * land.size + it.tx, into_shut) } }
+    s.trees_ready = true
+}
+
+/// Closes one tile of a town's wall line, if it stands whole and is not open to this mover.
+priv fn Searching.wall_tile(mut s: Searching, t: Town, own_gate: bool, x: i64, y: i64, size: u64) {
+    if x < 0i64 || y < 0i64 || x >= size.to_i64() || y >= size.to_i64() { return }
+    let (ux, uy) = (x.to_u64(), y.to_u64())
+    if t.breached(ux, uy) { return }
+    if t.gate(ux, uy) && own_gate { return }
+    s.shut_set(uy * size + ux)
+}
+
+/// Makes the pool's map of the tiles nobody of this mover passes over, the same tiles `passage_walls` lists,
+/// set straight into the map instead of into a list made anew for each search.
+priv fn Searching.shut_from(mut s: Searching, w: World, land: Land, mover_town: Option<u64>, mover: Mover, storm: Option<u64>) {
+    s.shut_zero()
+    for sh in w.shrines { s.shut_rect(sh.lot()) }
+    for i in 0..w.towns.len() {
+        let t = w.towns[i]
+        let own_gate = match mover_town { .Some(m) => m == i, .None => false } || match storm { .Some(st) => st == i, .None => false }
+        for b in t.buildings {
+            if b.kind == .Farm {
+                if match mover_town { .Some(m) => m == i, .None => false } { s.shut_rect(b.lot()) }
+                continue
+            }
+            if b.kind.walked_on() { continue }
+            s.shut_rect(b.lot())
+        }
+        for p in t.pieces { if p.stands() && (!p.gate || !own_gate) { s.shut_set(p.ty * land.size + p.tx) } }
+        if t.wall > 0u64 {
+            let (tx0, ty0, r) = (t.tx.to_i64(), t.ty.to_i64(), t.ring().to_i64())
+            for k in 0..=(r * 2i64) {
+                s.wall_tile(t, own_gate, tx0 + k - r, ty0 - r, land.size)
+                s.wall_tile(t, own_gate, tx0 + k - r, ty0 + r, land.size)
+            }
+            for k in 1..(r * 2i64) {
+                s.wall_tile(t, own_gate, tx0 - r, ty0 + k - r, land.size)
+                s.wall_tile(t, own_gate, tx0 + r, ty0 + k - r, land.size)
+            }
+        }
+    }
+    if mover == .Engine { s.trees_from(w, land, true) }
+}
+
+/// The tiles from `from` to `to` for this mover of this town, in the pool kept between searches, the next one
+/// last; none when there is no way, or the end itself is shut to them. As `tiles_for` says of the ways, and the
+/// storming stop at the ring.
+priv fn Searching.tiles(mut s: Searching, w: World, land: Land, town: Option<u64>, mover: Mover, storm: Option<u64>, from: (u64, u64), to: (u64, u64)) -> Option<Vec<u64>> {
     if from == to { return .Some([]) }
     if from.0 >= land.size || from.1 >= land.size || to.0 >= land.size || to.1 >= land.size { return .None }
+    s.shut_from(w, land, town, mover, storm)
     // A hall the way starts or ends in is walked through, as in `World.tiles`.
-    let halls: Vec<Lot> = [t.hall() for t in w.towns if t.hall().holds(from.0, from.1) || t.hall().holds(to.0, to.1)]
-    let all = w.passage_walls(land, town, mover, storm)
-    let walls: Vec<(u64, u64)> = if halls.len() > 0u64 { [at for at in all if !passage_in_lots(halls, at)] } else { all }
-    if among(walls, to) { return .None }
-    let turns = path(land, walls, from, to)
+    for t in w.towns { let h = t.hall(); if h.holds(from.0, from.1) || h.holds(to.0, to.1) { s.shut_clear_rect(h) } }
+    let size = land.size
+    let (start, goal) = (from.1 * size + from.0, to.1 * size + to.0)
+    if s.shut[goal] == 1u8 { return .None }
+    s.shut_open(start)
+    s.shut_open(goal)
+    let steps = s.find(land, start, goal, [], false)
+    let turns = s.legs(land, steps, [], false)
     if turns.len() < 2u64 { return .None }
     let tiles = path_tiles(land, turns)
     if tiles.len() == 0u64 { return .None }
     // Nobody marches through the thick of a wood when a way round costs less than about a third more; whoever is
     // sent into it (its end or its start in woods) goes in. Only asked when the direct way goes through thick woods.
     if mover != .Engine && storm is .None && !w.in_woods(land, from.0, from.1) && !w.in_woods(land, to.0, to.1) {
+        if !s.trees_ready { s.trees_from(w, land, false) }
         let through = false
-        for tile in tiles {
-            if w.in_woods(land, tile % land.size, tile / land.size) { through = true }
-        }
+        for tile in tiles { if s.thick(tile) { through = true } }
         if through {
-            let blocked = walls.clone()
-            for it in land.items { if it.what == .Tree && w.in_woods(land, it.tx, it.ty) { blocked.push((it.tx, it.ty)) } }
-            for p in w.patches {
-                if p.what == .Tree && (p.stage == .Stands || p.stage == .Young) {
-                    let at = (p.tile % land.size, p.tile / land.size)
-                    if w.in_woods(land, at.0, at.1) { blocked.push(at) }
-                }
-            }
-            let around = path(land, blocked, from, to)
+            for k in 0..s.tree_list.len() { let tile = s.tree_list[k]; if s.thick(tile) { s.shut_set(tile) } }
+            s.shut_open(start)
+            s.shut_open(goal)
+            let around_steps = s.find(land, start, goal, [], false)
+            let around = s.legs(land, around_steps, [], false)
             if around.len() >= 2u64 {
                 let alt = path_tiles(land, around)
                 if alt.len() > 0u64 && alt.len() * 3u64 <= tiles.len() * 4u64 { tiles = alt }
@@ -273,7 +329,6 @@ priv fn World.tiles_by(w: World, land: Land, town: Option<u64>, mover: Mover, st
     let tt = w.towns[st]
     if !(tt.steps(from.0, from.1) > tt.ring() && tt.steps(to.0, to.1) <= tt.ring()) { return .Some(tiles) }
     // Back to the order of walking, stop at the ring, and turn it round again.
-    let size = land.size
     let out: Vec<u64> = []
     for k in 0..tiles.len() {
         let tile = tiles[tiles.len() - 1u64 - k]
@@ -286,9 +341,30 @@ priv fn World.tiles_by(w: World, land: Land, town: Option<u64>, mover: Mover, st
     .Some(stopped)
 }
 
+/// Whether passage shuts this one tile to this mover, the same tiles `passage_walls` lists, asked of the tile
+/// itself so that asking many tiles in a row makes no list at all.
+priv fn World.passage_shut(w: World, land: Land, mover_town: Option<u64>, mover: Mover, storm: Option<u64>, tx: u64, ty: u64) -> bool {
+    for sh in w.shrines { if sh.lot().holds(tx, ty) { return true } }
+    for i in 0..w.towns.len() {
+        let t = w.towns[i]
+        let own_gate = match mover_town { .Some(m) => m == i, .None => false } || match storm { .Some(st) => st == i, .None => false }
+        for b in t.buildings {
+            if b.kind == .Farm {
+                if match mover_town { .Some(m) => m == i, .None => false } && b.lot().holds(tx, ty) { return true }
+                continue
+            }
+            if b.kind.walked_on() { continue }
+            if b.lot().holds(tx, ty) { return true }
+        }
+        for p in t.pieces { if p.tx == tx && p.ty == ty && p.stands() && (!p.gate || !own_gate) { return true } }
+        if t.wall > 0u64 && t.steps(tx, ty) == t.ring() && !t.breached(tx, ty) && (!t.gate(tx, ty) || !own_gate) { return true }
+    }
+    mover == .Engine && w.wooded(land, tx, ty)
+}
+
 /// Whether such a mover of this town may stand on a tile: walkable ground that passage does not shut.
 pub fn World.passage_standable(w: World, land: Land, town: u64, mover: Mover, tx: u64, ty: u64) -> bool {
-    land.walkable(tx, ty) && !among(w.passage_walls(land, .Some(town), mover, .None), (tx, ty))
+    land.walkable(tx, ty) && !w.passage_shut(land, .Some(town), mover, .None, tx, ty)
 }
 
 /// Whether open ground stands just down-screen of a tile - east and south together, straight down the picture -
@@ -357,6 +433,7 @@ pub fn World.woods_now(mut w: World, land: Land, many: u64) -> Option<(u64, u64)
     // the foe coming from `span` tiles right along it to `span` tiles left.
     let spot: Option<(u64, u64)> = .None
     let road: Option<((u64, u64), (u64, u64))> = .None
+    let pool = Searching.new(land.size)
     for cand in spots {
         if road is .Some(_) { break }
         for k in [4i64, 3i64, 2i64] {
@@ -377,7 +454,7 @@ pub fn World.woods_now(mut w: World, land: Land, many: u64) -> Option<(u64, u64)
                 let finish = (fx.to_u64(), fy.to_u64())
                 if !w.passage_standable(land, 1u64, .Foot, start.0, start.1) || w.in_woods(land, start.0, start.1) || !w.open_front(land, start) { continue }
                 if !w.passage_standable(land, 1u64, .Foot, finish.0, finish.1) || w.in_woods(land, finish.0, finish.1) || !w.open_front(land, finish) { continue }
-                let .Some(way) = w.tiles_for(land, .Some(1u64), .Foot, .None, start, finish) else { continue }
+                let .Some(way) = pool.tiles(w, land, .Some(1u64), .Foot, .None, start, finish) else { continue }
                 let clear = true
                 // The way is walked from its last tile (the next one last): the ambush must spring only when
                 // the foe first comes within reach beside the road's middle, not on some bend at the start.
@@ -393,7 +470,7 @@ pub fn World.woods_now(mut w: World, land: Land, many: u64) -> Option<(u64, u64)
                 }
                 if !clear || !triggered { continue }
                 // The ground sprung out to, come from here toward the road's middle, must stand open near it.
-                let clash_ok = match w.edge_open(land, 0u64, cand.0, cand.1, centre.0, centre.1) {
+                let clash_ok = match w.edge_open(land, mut pool, 0u64, cand.0, cand.1, centre.0, centre.1) {
                     .Some(o) => w.open_front(land, o) && steps_apart(o.0, o.1, centre.0, centre.1) <= 4u64,
                     .None => false,
                 }

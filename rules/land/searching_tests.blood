@@ -1,0 +1,117 @@
+/// Searching in a kept pool: many searches one after another, each stamped with its own number, give the same
+/// ways as the same searches each in a fresh pool, ties included; and asking one tile at a time whether passage
+/// shuts it gives the same answer as the list of shut tiles.
+namespace realm.rules.rules_tests
+
+/// The turns of one search in this pool, with the ends open though their tiles be among the walls.
+priv fn searching_turns(mut pool: realm.rules.Searching, l: realm.rules.Land, walls: Vec<(u64, u64)>, from: (u64, u64), to: (u64, u64), ground: Vec<u8>, strolls: bool) -> Vec<(u64, u64)> {
+    pool.walls_into(walls)
+    let size = l.size
+    let (start, goal) = (from.1 * size + from.0, to.1 * size + to.0)
+    pool.shut_open(start)
+    pool.shut_open(goal)
+    let steps = pool.find(l, start, goal, ground, strolls)
+    pool.legs(l, steps, ground, strolls)
+}
+
+/// That the pooled search and a fresh-pool search turn at the same tiles.
+priv fn searching_same(mut pool: realm.rules.Searching, l: realm.rules.Land, walls: Vec<(u64, u64)>, from: (u64, u64), to: (u64, u64), ground: Vec<u8>, strolls: bool) {
+    let fresh = realm.rules.Searching.new(l.size)
+    let want = searching_turns(mut fresh, l, walls.clone(), from, to, ground.clone(), strolls)
+    let got = searching_turns(mut pool, l, walls, from, to, ground, strolls)
+    assert got.len() == want.len()
+    for k in 0..want.len() { assert got[k] == want[k] }
+}
+
+/// A tile of the land, the numbers kept in bounds.
+priv fn searching_on(l: realm.rules.Land, x: u64, y: u64) -> (u64, u64) {
+    (std.num.min<u64>(x, l.size - 1u64), std.num.min<u64>(y, l.size - 1u64))
+}
+
+test "many searches in one pool give the same ways as each with fresh lists" {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    let t0 = w.towns[0u64].clone()
+    let t1 = w.towns[1u64].clone()
+    // A house and a market inside the first town, its bought wall standing whole, as in passage_tests.
+    let .Some((hx, hy)) = w.free_plot(l, 0u64, .House) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .House, tx: hx, ty: hy })
+    let .Some((mx, my)) = w.free_plot(l, 0u64, .Market) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .Market, tx: mx, ty: my })
+    w.towns[0u64].wall = 1u64
+    let door = realm.rules.door(l, w.walls(), t0.hall())
+    let walls_foe = w.passage_walls(l, .Some(1u64), .Foot, .None)
+    let walls_engine = w.passage_walls(l, .Some(1u64), .Engine, .None)
+    let walls_own = w.passage_walls(l, .Some(0u64), .Foot, .None)
+    // Streets along the first town's row and a field by the second, for strolling.
+    let ground: Vec<u8> = []
+    for _ in 0..(l.size * l.size) { ground.push(0u8) }
+    for x in 0..l.size { ground[t0.ty * l.size + x] = 1u8 }
+    for y in t1.ty.saturating_sub(3u64)..=std.num.min<u64>(t1.ty + 3u64, l.size - 1u64) {
+        for x in t1.tx.saturating_sub(3u64)..=std.num.min<u64>(t1.tx + 3u64, l.size - 1u64) { ground[y * l.size + x] = 2u8 }
+    }
+    // The second town's hall boxed in: a long search, asked from its own side whether anybody gets in.
+    let boxed = walls_foe.clone()
+    for dy in -2i64..=2i64 {
+        for dx in -2i64..=2i64 {
+            let (ax, ay) = (if dx < 0i64 { (0i64 - dx).to_u64() } else { dx.to_u64() }, if dy < 0i64 { (0i64 - dy).to_u64() } else { dy.to_u64() })
+            if std.num.max<u64>(ax, ay) != 2u64 { continue }
+            let (x, y) = (t1.tx.to_i64() + dx, t1.ty.to_i64() + dy)
+            if x < 0i64 || y < 0i64 || x >= l.size.to_i64() || y >= l.size.to_i64() { continue }
+            boxed.push((x.to_u64(), y.to_u64()))
+        }
+    }
+    let pool = realm.rules.Searching.new(l.size)
+    let none: Vec<u8> = []
+    // Twice over the same searches in the one pool: the second round reads only stamps from the first.
+    for _ in 0..2u64 {
+        searching_same(mut pool, l, walls_foe.clone(), (t0.tx, t0.ty), (t1.tx, t1.ty), none.clone(), false)
+        searching_same(mut pool, l, walls_foe.clone(), door, (t0.tx, t0.ty), none.clone(), false)
+        searching_same(mut pool, l, walls_own.clone(), (t1.tx, t1.ty), door, none.clone(), false)
+        searching_same(mut pool, l, walls_engine.clone(), (t0.tx, t0.ty), (t1.tx, t1.ty), none.clone(), false)
+        searching_same(mut pool, l, boxed.clone(), (t0.tx, t0.ty), (t1.tx, t1.ty), none.clone(), false)
+        searching_same(mut pool, l, walls_own.clone(), searching_on(l, t0.tx.saturating_sub(20u64), t0.ty), searching_on(l, t0.tx + 20u64, t0.ty), ground.clone(), true)
+        searching_same(mut pool, l, walls_foe.clone(), searching_on(l, t0.tx, t0.ty.saturating_sub(15u64)), searching_on(l, t1.tx, t1.ty), ground.clone(), true)
+    }
+    // More searches than the stamp numbers run to, so the numbering starts over in the pool.
+    for k in 0..300u64 {
+        let from = searching_on(l, t0.tx.saturating_sub(9u64) + k % 7u64, t0.ty.saturating_sub(9u64) + k % 5u64)
+        let to = searching_on(l, t0.tx.saturating_sub(4u64) + k % 3u64, t0.ty + 6u64)
+        searching_same(mut pool, l, walls_own.clone(), from, to, none.clone(), false)
+    }
+}
+
+test "passage_standable asks the same tiles as the walls list" {
+    let l = realm.rules.new_land(66u64)
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    let t0 = w.towns[0u64].clone()
+    let .Some((hx, hy)) = w.free_plot(l, 0u64, .House) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .House, tx: hx, ty: hy })
+    let .Some((mx, my)) = w.free_plot(l, 0u64, .Market) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .Market, tx: mx, ty: my })
+    let .Some((fx, fy)) = w.free_plot(l, 0u64, .Farm) else { assert false; return }
+    w.towns[0u64].buildings.push(realm.rules.Building { kind: .Farm, tx: fx, ty: fy })
+    w.towns[0u64].wall = 1u64
+    w.towns[0u64].pieces.push(realm.rules.Piece { tx: t0.tx + 2u64, ty: t0.ty - t0.ring(), gate: true, up: true })
+    let ring = t0.ring()
+    // A living tree to ask engines about, with its neighbours.
+    let tree: Option<(u64, u64)> = .None
+    for it in l.items { if tree is .None && it.what == .Tree && w.wooded(l, it.tx, it.ty) { tree = .Some((it.tx, it.ty)) } }
+    for mover in [realm.rules.Mover.Foot, realm.rules.Mover.Rider, realm.rules.Mover.Engine] {
+        for town in [0u64, 1u64] {
+            let walls = w.passage_walls(l, .Some(town), mover, .None)
+            let (x0, y0) = (t0.tx.saturating_sub(ring + 8u64), t0.ty.saturating_sub(ring + 8u64))
+            let (x1, y1) = (std.num.min<u64>(t0.tx + ring + 8u64, l.size - 1u64), std.num.min<u64>(t0.ty + ring + 8u64, l.size - 1u64))
+            for ty in y0..=y1 {
+                for tx in x0..=x1 { assert w.passage_standable(l, town, mover, tx, ty) == (l.walkable(tx, ty) && !realm.rules.among(walls, (tx, ty))) }
+            }
+            if tree is .Some((gx, gy)) {
+                for ty in gy.saturating_sub(3u64)..=std.num.min<u64>(gy + 3u64, l.size - 1u64) {
+                    for tx in gx.saturating_sub(3u64)..=std.num.min<u64>(gx + 3u64, l.size - 1u64) { assert w.passage_standable(l, town, mover, tx, ty) == (l.walkable(tx, ty) && !realm.rules.among(walls, (tx, ty))) }
+                }
+            }
+        }
+    }
+}

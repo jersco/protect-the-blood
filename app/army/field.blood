@@ -52,48 +52,16 @@ priv fn App.enters(s: App, k: u64, key: u64) -> show.Enters {
         rise: s.map.under.surface.lift_at(f, gx, gy), lift: if up > 2.0 { up } else { 0.0 }, post_lift: if up > 2.0 { up } else { 0.0 }, kind: s.map.world.cuts[walk.first.to_u64()].figure.to_u32().saturating_sub(1u32), seed: walk.sprite.seed, tint: walk.sprite.tint }
 }
 
-/// What nobody goes through about a fight at `x`, `y`: houses, walls, water, rock and the fire.
-priv fn App.in_the_way(s: App, x: u64, y: u64, walls: Vec<(u64, u64)>) -> life.Blocks {
-    let wide = WINDOW * 2u64 + 1u64
-    let (left, top) = (x.to_i64() - WINDOW.to_i64(), y.to_i64() - WINDOW.to_i64())
-    let solid: Vec<bool> = [false for _ in 0..wide * wide]
-    for j in 0..wide {
-        for i in 0..wide {
-            let (tx, ty) = (left + i.to_i64(), top + j.to_i64())
-            solid[j * wide + i] = tx < 0i64 || ty < 0i64 || !s.play.land.walkable(tx.to_u64(), ty.to_u64())
-        }
-    }
-    for (tx, ty) in walls {
-        let (i, j) = (tx.to_i64() - left, ty.to_i64() - top)
-        if i >= 0i64 && j >= 0i64 && i < wide.to_i64() && j < wide.to_i64() { solid[j.to_u64() * wide + i.to_u64()] = true }
-    }
-    // Trees and rocks, where they are seen to stand.
-    let posts: Vec<(f32, f32, f32)> = []
-    for i in 0..std.num.min<u64>(s.map.stands.len(), s.map.world.sprites.len()) {
-        let .Wild(tile) = s.map.stands[i] else { continue }
-        let (tx, ty) = (tile % s.map.frame.size, tile / s.map.frame.size)
-        if tx.to_i64() < left || ty.to_i64() < top || tx.to_i64() >= left + wide.to_i64() || ty.to_i64() >= top + wide.to_i64() { continue }
-        let p = s.map.world.sprites[i]
-        if p.flat { continue }
-        let (px, py) = s.map.frame.at(p.x, p.y)
-        // A living tree's trunk is solid: bodies step round it, and a company keeps loose among trees.
-        posts.push((px, py, if s.world().wooded(s.play.land, tx, ty) { 0.30 } else if s.play.land.item_at(tx, ty) is .Some(n) && s.play.land.items[n].what is .Gold | .Stone { 0.42 } else { 0.16 }))
-    }
-    // Sculptures, ruins and graves stand in the way as rocks do.
-    for j in 0..wide {
-        for i in 0..wide {
-            let (tx, ty) = (left + i.to_i64(), top + j.to_i64())
-            if tx < 0i64 || ty < 0i64 || s.play.land.item_at(tx.to_u64(), ty.to_u64()) is .Some(_) { continue }
-            if s.map.solid.post_on(tx.to_u64(), ty.to_u64()) is .Some(p) { posts.push((p.x, p.y, p.thick)) }
-        }
-    }
-    for p in s.map.solid.lows { if p.x >= left.to_f32() && p.y >= top.to_f32() && p.x < (left + wide.to_i64()).to_f32() && p.y < (top + wide.to_i64()).to_f32() { posts.push((p.x, p.y, p.thick)) } }
+/// What nobody goes through about a fight at `x`, `y`: all that is solid there, whoever fights (show/land/solid.blood).
+priv fn App.in_the_way(s: App, x: u64, y: u64) -> life.Blocks {
+    let out = s.map.solid.blocks(x, y, WINDOW, false)
     // And nobody fights in the fire: about it the ground is kept to two tiles off, so bodies go round it.
     for t in s.play.room.world.towns {
         let (tx, ty) = t.fire()
-        if tx.to_i64() >= left && ty.to_i64() >= top && tx.to_i64() < left + wide.to_i64() && ty.to_i64() < top + wide.to_i64() { posts.push((tx.to_f32(), ty.to_f32(), 1.85)) }
+        let far = WINDOW + 2u64
+        if tx + far >= x && ty + far >= y && tx <= x + far && ty <= y + far { out.posts.push((tx.to_f32(), ty.to_f32(), 1.85)) }
     }
-    life.Blocks { left, top, wide, solid, posts }
+    out
 }
 
 /// The field's clock goes on as the world's does, in steps no longer than this many seconds of it however fast it plays.
@@ -222,7 +190,7 @@ fn App.company_draws_in(s: App, town: u64, i: u64, seen: bool) -> bool {
     for k in 0..w.hordes.len() {
         let h = w.hordes[k]
         if h.town != town || h.many == 0u64 || w.gets_away(h) || !s.in_reach(g, (h.tx, h.ty), seen) || rules.steps_apart(g.tx, g.ty, h.tx, h.ty) > MEETS_HORDE && !h.afield { continue }
-        if h.afield || g.auto || w.stands_to(k, g) { return true }
+        if (h.afield || g.auto || w.stands_to(k, g)) && s.can_reach((h.tx, h.ty), (g.tx, g.ty)) { return true }
     }
     false
 }
@@ -230,7 +198,13 @@ fn App.company_draws_in(s: App, town: u64, i: u64, seen: bool) -> bool {
 /// Whether what is at a tile is near enough to a company to draw it in; with `seen`, only where the player sees it.
 priv fn App.in_reach(s: App, g: rules.Group, at: (u64, u64), seen: bool) -> bool { rules.steps_apart(g.tx, g.ty, at.0, at.1) <= DRAWN_IN && (!seen || s.sees_tile(at.0, at.1)) }
 
-/// Whether a horde has a foe it may fight within twelve tiles, or was already fighting.
+/// Whether anybody can walk from one place to another near by, as the walls and gates stand now.
+priv fn App.can_reach(s: App, from: (u64, u64), to: (u64, u64)) -> bool {
+    let about = s.map.solid.blocks(from.0, from.1, WINDOW)
+    about.ways(from.0.to_f32(), from.1.to_f32()).long(about, to.0.to_f32(), to.1.to_f32()) is .Some(_)
+}
+
+/// Whether a horde has a foe within twelve tiles whom it can come to. Whoever is behind a shut gate is none: the gate is first.
 fn App.horde_has_mark(s: App, k: u64) -> bool {
     let w = s.world()
     let h = w.hordes[k]
@@ -238,6 +212,7 @@ fn App.horde_has_mark(s: App, k: u64) -> bool {
     for g in w.towns[h.town].groups {
         if g.beaten || g.troops.total() == 0u64 || g.battle != 0u64 { continue }
         if rules.steps_apart(g.tx, g.ty, h.tx, h.ty) > (if h.afield { DRAWN_IN } else { MEETS_HORDE }) { continue }
+        if !s.can_reach((h.tx, h.ty), (g.tx, g.ty)) { continue }
         if g.goal == .Horde(h.id) || g.auto || g.afield || w.stands_to(k, g) { return true }
         if h.mood == .Den && g.goal == .Tile(h.tx, h.ty) { return true }
     }
@@ -540,30 +515,6 @@ fn fights_in_the_field(w: rules.World, town: u64, g: rules.Group, map: show.Map)
     false
 }
 
-/// What is in the way about a fight, kept while it is the same fight.
-fn App.block_for(s: App, id: u64, tx: u64, ty: u64, walls: Vec<(u64, u64)>) -> (u64, life.Blocks) {
-    for (fid, b) in s.field.blocks { if fid == id { return (id, b.clone()) } }
-    (id, s.in_the_way(tx, ty, walls))
-}
-
-/// The same about a fight of companies, made anew when they have moved on, or when the wall has `opened`.
-priv fn App.block_about(s: App, id: u64, x: u64, y: u64, walls: Vec<(u64, u64)>, opened: bool) -> (u64, life.Blocks) {
-    for (fid, b) in s.field.blocks {
-        if fid != id { continue }
-        let half = (b.wide / 2u64).to_i64()
-        let (mx, my) = (b.left + half, b.top + half)
-        let off = std.num.max<i64>(if mx > x.to_i64() { mx - x.to_i64() } else { x.to_i64() - mx }, if my > y.to_i64() { my - y.to_i64() } else { y.to_i64() - my })
-        // The gap itself says whether it was made before the wall gave way.
-        if off * 2i64 <= half && !(opened && s.wall_unsaid(b, walls)) { return (id, b.clone()) }
-    }
-    (id, s.in_the_way(x, y, walls))
-}
-/// Whether ground was looked at while the wall on it was left out.
-priv fn App.wall_unsaid(_s: App, b: life.Blocks, walls: Vec<(u64, u64)>) -> bool {
-    for (x, y) in walls { if x.to_i64() >= b.left && y.to_i64() >= b.top && x.to_i64() < b.left + b.wide.to_i64() && y.to_i64() < b.top + b.wide.to_i64() { return !b.at(x.to_i64(), y.to_i64()) } }
-    false
-}
-
 /// Tells the field who is there now. Whoever it has is hidden where the map would draw them.
 fn App.to_the_field(mut s: App) {
     // The places of those who break a building, and how many of each company have theirs.
@@ -583,6 +534,7 @@ fn App.to_the_field(mut s: App) {
 
 /// The same, with the places of those who break a building, and those everybody keeps.
 priv fn App.enter_all(mut s: App, houses: Vec<(u64, u64, Vec<(f32, f32, f32, f32)>, Option<(u64, u64, u64)>)>, mut kept: Places) {
+    s.map.opens_ways(s.beat)
     let w = s.world()
     let f = s.map.frame
     let any_afield = s.handed.companies.len() > 0u64 || s.handed.hordes.len() > 0u64
@@ -592,27 +544,18 @@ priv fn App.enter_all(mut s: App, houses: Vec<(u64, u64, Vec<(f32, f32, f32, f32
     let left: Vec<(u64, f32, f32)> = []
     let blocks: Vec<(u64, life.Blocks)> = []
     let away = s.played.roam is .Some(_) || s.played.fray is .Some(_)
-    let walls: Vec<(u64, u64)> = if away { [] } else { w.walls() }
-    for b in w.battles {
-        // At a wall that holds everybody keeps to their side of it by themselves (show/war/siege.blood).
-        if s.battle_seen(b) { blocks.push((show.battle_rounds(b.id), s.in_the_way(b.tx, b.ty, if b.assault && b.wall > 0u64 { [] } else { walls }))) }
-    }
-    for h in w.hordes {
-        if !s.horde_seen(h) || h.wall { continue }
-        blocks.push(s.block_about(fight_with(h), h.tx, h.ty, walls, false))
-    }
+    for b in w.battles { if s.battle_seen(b) { blocks.push((show.battle_rounds(b.id), s.in_the_way(b.tx, b.ty))) } }
+    for h in w.hordes { if s.horde_seen(h) { blocks.push((fight_with(h), s.in_the_way(h.tx, h.ty))) } }
     let sieges: Vec<show.Besieged> = if away { [] } else { s.walls_stormed() }
     if !away {
         for b in s.walls_afield() { sieges.push(b.clone()) }
-        // What stands about each fight of companies. A wall that is stormed is left out of it: there everybody keeps to
-        // their side by themselves, until there is a gap to go through.
+        // What stands about each fight of companies.
         for one in s.handed.fights {
             if for (id, _) in blocks { if id == one.fight { break true } } else { false } { continue }
             let .Some(i) = w.group_at(one.town, one.id) else { continue }
             let g = w.towns[one.town].groups[i]
-            let storm = s.storm_at(one.fight)
-            let (x, y) = if storm is .Some(o) { (o.x, o.y) } else { (g.tx, g.ty) }
-            blocks.push(s.block_about(one.fight, x, y, if storm is .Some(o) && !o.fallen { [] } else { walls }, storm is .Some(o) && o.fallen))
+            let (x, y) = if s.storm_at(one.fight) is .Some(o) { (o.x, o.y) } else { (g.tx, g.ty) }
+            blocks.push((one.fight, s.in_the_way(x, y)))
         }
     }
     let arms: Vec<rules.Arms> = [w.arms(t) for t in 0..w.towns.len()]

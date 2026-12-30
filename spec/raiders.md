@@ -59,7 +59,7 @@ Outlaws, on a night without a full moon, against a town that has not been easy p
 ## How a raid goes
 
 1. They come out of their lair at dusk and walk to the town as a loose band.
-2. Outlaws and trolls gather 9 tiles before the wall for 15 seconds, out of reach of the bows, and then come all at once. Wolves and the dead do not wait.
+2. Outlaws and trolls gather 9 tiles before the wall for 15 seconds, out of reach of the bows, and then come all at once. Wolves and the dead do not wait. A wall and a shut gate are solid for everybody, so whoever comes breaks the gate down first and goes for the soldiers behind it once there is a way in.
 3. Those who can be frightened come in where the fewest soldiers and bows are.
 4. They go for a house, or the people at the fire, by their temper. When it is down they turn to the next, or leave.
 5. Soldiers who come near enough are fought; farther off the raiders keep at the house.

@@ -12,7 +12,7 @@ where they stand) and draws it. It is not named `.blood`, as `vein` would take i
 picture compiles nothing.
 
 **In Blood, and more of it with every step:** `blood run --release realm.art.main -- solids FOLDER [KIND]` makes the shapes of all that
-stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]` paints what they are made of. The tools under them
+stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]` paints what they are made of, `ground FILE` the ground. The tools under them
 (shapes, dice, noise, paint, WebP) are `life.craft`, for any game. The rest of this folder is still Python and follows.
 
 - **What is drawn:** `roster.py` lists every picture and the room it needs. The models: `homes.py` (houses, hall,
@@ -51,7 +51,7 @@ stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]`
   stand wall to wall, and works out how the sun reaches them turned each way. It does nothing twice.
   After any `solid.py` run it, then `node ../workshop/forge/store.mjs` for the kept shapes and `node ../workshop/forge/outline.mjs` for the finger.
 - **The mood:** `solid.py` blackens stone with soot (`SOOT`) and leans and draws up the small houses (`CROOKED`), `gothic.py`
-  makes needles of the spires (`NEEDLE`), and `surface.py` has the colours of the ashen ground.
+  makes needles of the spires (`NEEDLE`), and `ground.blood` has the colours of the ashen ground.
 - **Only a shape:** the watchtower has no picture in the sheet. `portrait.py` draws the one its panels show from the shape,
   and how high its lookout stands is in `DECKS` in `homes.py` and `deck_of` in `../map.blood`: change both together.
 - **The banners:** `banners.py` makes the banner of a company as a shape: pole, cloth in the town's colour, the sign sewn on it.
@@ -95,8 +95,7 @@ stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]`
   ground, so that a piece has no rim; pieces overlap into ranges.
 - **Feet:** a building has a little earth and stone against its walls, and paving is ragged at its edge, so that
   neither sits on the ground like a block.
-- **The continuous ground's textures:** `python3 surface.py` paints nine textures in a square of three by three into
-  `../assets/ground.webp`, each a square that repeats
+- **The continuous ground's textures:** `ground ../assets/ground.webp` paints ten textures (`ground.blood`), three to a row, each a square that repeats
   over 7 by 7 tiles, lit from its left. Alpha is not clearness: it says which parts show first where a layer fades in.
 - **A building's foot** is the middle of its footprint; `<name>_cells()` in the table says how many tiles it covers.
 - **The placing board** (`../assets/board.png`) is drawn by `board.py`, apart from the rest: `python3 board.py ../assets/board.png`

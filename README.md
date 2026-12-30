@@ -38,7 +38,7 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 - `host/`, `line/`: the server for friends: [FRIENDS.md](FRIENDS.md)
 - `art/`: what makes every picture and every model, our own; and the sounds, with their sources in `art/sounds/README.md`
 - `trials/`: plays whole worlds by itself and tells day by day how they go: `notes/trials.md`; `raiding/` tells one town's nights in words
-- `workshop/`: a studio beside the running game, for its light, its shaders and its land: `notes/workshop.md`
+- `studio/`: the game inside an app that names what moves wrongly in it, and has its numbers on sliders: `notes/studio.md`
 - `notes/`: how each part works; `PLAN.md`, `KING.md` and `COURT.md` say what it was planned as
 
 ## Music

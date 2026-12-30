@@ -1,0 +1,51 @@
+# The studio: seeing a change at once
+
+    vein dev realm.studio mac                        the window: the whole game, with the tools over it
+    blood run --release realm.studio.desk.main       the desk beside it, for the numbers of the source
+
+- A saved `.blood` file is in the running game in two to four seconds, shaders too, with the fight going on.
+- **Trials:** a tap plays one. Pause, slowly, again. Everybody in it is watched.
+- **Faults:** what moved wrongly, the newest first. A tap on one shows it from above: who stood where, and in white where that one went. "Play it,
+  slowly at the end" begins the trial again and goes slowly from two seconds before.
+- **Numbers:** a slider for each number of the source that asks for one. It is written into the file as it comes to rest, and "Back to" undoes it. In
+  Blood: `const NAME: f32 = 0.62` under `/// 0..2 what it is`; or a table with `Studio:` in the comment above it, each line with
+  `// low..high what it is`, or without ranges, as for the light of the hours.
+- **Light:** hours, seasons, how near, and from which side.
+
+## By words
+
+The window is an app like any other, so `vein do` and `vein mcp` use it:
+
+    vein do tap "Field"
+    vein do state                                    what is on, and every fault of it
+    vein do open_address "/?do=settled:12;hour:dusk"   any step of app/bench/dev.blood
+    vein do picture --out FILE.png
+
+The desk needs no window for these:
+
+    blood run --release realm.studio.desk.main -- judge              all trials, about a minute and a half
+    blood run --release realm.studio.desk.main -- judge field ram faults
+    blood run --release realm.studio.desk.main -- pairs knight       everybody against knights at a fair price
+    blood run --release realm.studio.desk.main -- sheet FILE.png hour:dawn hour:noon "hour:night;turn:90"    (with the window open)
+
+## Other houses, other clothes
+
+`blood run --release realm.art.main -- wall smithy.2 5 FILE.png` throws twelve new smithies in one picture, in three seconds, and
+prints the recipe of each: walls, roof, lean, sag and wear, other stuffs, and pieces put on, such as spires, turrets, wings,
+gargoyles or a dead tree in the yard (`art/keep/kit.blood`). Another number throws others. They are not mirrored or turned, since
+people know where the door is. Copy the one you like into `art/keep/recipes.blood`, give it the next `id`, change what you want by
+hand, and
+
+    blood run --release realm.art.main -- kept
+
+makes all that are kept in five seconds, tells the game of them (`kept.gen.blood`) and measures how high they stand. The same makes
+them again after a model or a stuff was changed. After `solids` run `measures`, which only measures.
+
+What a few in a hundred of the people wear is written in `scene/outfits.blood`.
+
+## Shaping the land
+
+In the game: Dev, then Shape the land. By words: `dab:lake:102:143:7`, `line:mountain:112:150:122:160:5`, `undo`, `bare`;
+the brushes are mountain, level, lake, land, forest and glade. The land is made again from its seed and its strokes, so
+rivers and slopes fit themselves to what was done. Towns keep the land they live on. Strokes that the game is to come with
+are written in `by_hand` of `rules/land/hand.blood`.

@@ -135,8 +135,19 @@ their draws how it looks, and the light, the lamps and the bones come from `life
 map is given as bytes is declared in `scene/records.blood` and filled by field name (`life.Record.put`); a test holds it beside
 what the shader reads, so the two cannot come apart.
 
-`arena/` is a practice ground without the game: a few on each side, with walls and trees, run as fast as it goes.
-`workshop/arena.mjs` draws what it wrote and judges how they move: pressed, jerky, idle, too close.
+## The studio
+
+`studio/` is an app of its own that holds the whole game (`View.scope`, `Cmds.hand`) and lays its tools over it. The game knows nothing of it.
+The seams, each of which can be used without the others:
+
+- `life.watch` (Life) looks at bodies picture after picture and names what an eye would call wrong: goes backwards, jumps, snaps round,
+  stands in another, is stuck. It knows places and times, nothing of a game.
+- `app/bench/inside.blood` is all an app needs that has the game inside; `App.watched` says who is where, `trials` what is tried.
+- `studio/` is the window: trials, faults with a plan of where that one went, numbers of the source on sliders, hours and seasons. It has no rights.
+- `studio/desk/` is the program that has the machine: it judges the trials without a screen, reads and writes the numbers of the source for the
+  window (`studio/wire.blood`, over `realm.line`), and lays pictures side by side.
+
+How to use it: [notes/studio.md](notes/studio.md). `arena/` is a practice ground without the game, for the field alone and for what it costs.
 
 ## What is known of the land
 

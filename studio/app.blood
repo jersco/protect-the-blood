@@ -1,0 +1,204 @@
+/// The studio: the game, whole, with what helps to make it over it. It plays a trial, watches everybody in it and names
+/// what moves wrongly; a tap on a fault shows where that body went, and plays up to that moment slowly. The numbers of
+/// the source are on sliders.
+///
+///     vein dev studio mac          # opens it; a saved file is in it a moment later, with the fight going on
+///     vein do tap "Field"          # and the same by words, for whoever has no hand: tap, state, picture
+namespace realm.studio
+
+pub enum Msg {
+    Game(realm.Msg)
+    /// Every quarter of a second: what is beside the game is drawn anew.
+    Tick
+    Play(u64), Again, Leave
+    Slow(bool), Paused(bool)
+    Page(Page)
+    /// A fault is looked at, by its place among them; and the trial is played up to it, slowly at the end.
+    Look(u64), Replay
+    Step(str)
+    /// The numbers under a heading; one is moved, which is written into the source once it rests; one goes back to where it was.
+    Under(str), Moved(u64, f32), PutBack(u64)
+    Folded(bool)
+    /// Whether the game is heard.
+    Loud(bool)
+    /// The desk is there, has answered, or is not there.
+    Desk(http.Event)
+}
+
+@derive(Copy, Eq)
+pub enum Page { Faults, Numbers, Light }
+
+pub struct App {
+    pub system: vein.System = vein.System {}
+    pub game: realm.App = realm.game_in(vein.System {})
+    pub dirty: bool = false
+    begun: bool = false
+    page: Page = .Faults
+    folded: bool = false
+    loud: bool = false
+
+    /// Which trial is on, since when by the engine's clock, and everything seen of it so far.
+    pub trial: Option<u64> = .None
+    pub since: f64 = 0.0
+    time: f64 = 0.0
+    pub film: Film = Film { name: "", secs: 0.0, watch: life.watch.Watch {} }
+    kept: f64 = -1.0
+    slow: bool = false
+    paused: bool = false
+    pub looked: Option<life.watch.Fault> = .None
+    /// The moment at which a replay is to go slowly.
+    until: Option<f64> = .None
+
+    /// The last pictures, how long each took in thousandths of a second.
+    takes: Vec<f32> = []
+
+    /// The line to the desk.
+    desk: u64 = 0
+    /// The numbers as the source has them, what each was when the studio was opened, and one that is being moved.
+    pub numbers: Vec<Number> = []
+    first: Vec<Number> = []
+    moved: Option<(u64, f32)> = .None
+    rests: bool = false
+    under: str = ""
+    said: str = ""
+}
+
+/// How often what is beside the game is drawn, and how long before a fault a replay goes slowly.
+priv const TICK: std.time.Duration = std.time.millis(250)
+priv const BEFORE: f64 = 2.0
+/// The world's speed as it is played, and slowly.
+priv const PACE: u64 = 60u64
+priv const SLOW: u64 = 15u64
+const TAKES: u64 = 120u64
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn paint(s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { ui.App.paint(s.game, mut g, p) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn frame(mut s: Self, mut f: ui.Frame) {
+        let took = (f.time - s.time).to_f32() * 1000.0
+        s.time = f.time
+        ui.App.frame(mut s.game, mut f)
+        if took <= 0.0 { return }
+        if s.takes.len() >= TAKES { s.takes.remove(0u64) ?? 0.0 }
+        s.takes.push(took)
+        s.watches()
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+        s.system.follow(mut w, ev)
+        s.game.follows(s.system, ev)
+    }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        if id == s.desk { let r = native.Reply.read(id, bytes); return if http.heard(mut r) is .Some(e) { .Some(.Desk(e)) } else { .None } }
+        if ui.App.reply(s.game, id, bytes) is .Some(m) { .Some(.Game(m)) } else { .None }
+    }
+}
+
+fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Game(m) => s.sends(m, mut cmds)
+        .Tick => {
+            if !s.begun {
+                s.begun = true
+                // The studio has a meter of its own.
+                s.says("meter:0", mut cmds)
+                s.sounds(false, mut cmds)
+                s.desk = http.socket(mut cmds, "ws://127.0.0.1:$PORT/")
+            }
+            if s.until is .Some(at) && s.at() >= at { s.until = .None; s.goes_slowly(true, mut cmds) }
+            if s.moved is .Some((i, to)) { if s.rests { s.moved = .None; s.writes(i, to, mut cmds) } else { s.rests = true } }
+            cmds.after(TICK, .Tick)
+        }
+        .Play(i) => { s.looked = .None; s.until = .None; s.plays(i, mut cmds) }
+        .Again => if s.trial is .Some(i) { s.until = .None; s.plays(i, mut cmds) }
+        .Leave => { s.trial = .None; s.looked = .None; s.says("practice:leave", mut cmds) }
+        .Slow(on) => s.goes_slowly(on, mut cmds)
+        .Paused(on) => { s.paused = on; s.sends(.Pause(on), mut cmds) }
+        .Page(p) => s.page = p
+        .Look(i) => if i < s.film.watch.faults.len() { s.looked = .Some(s.film.watch.faults[i]) }
+        .Replay => if s.looked is .Some(f) && s.trial is .Some(i) {
+            s.plays(i, mut cmds)
+            s.until = .Some(std.num.max<f64>(f.from - BEFORE, 0.0))
+        }
+        .Step(words) => s.says(words, mut cmds)
+        .Under(name) => s.under = name.clone()
+        .Moved(i, to) => { s.moved = .Some((i, to)); s.rests = false }
+        .PutBack(i) => if s.first_of(i) is .Some(was) { s.moved = .None; s.writes(i, was, mut cmds) }
+        .Folded(on) => s.folded = on
+        .Loud(on) => s.sounds(on, mut cmds)
+        .Desk(e) => match e {
+            .Opened => s.asks(.Numbers, mut cmds)
+            .Message(words) => {
+                let heard: Option<Answer> = try std.json.decode<Answer>(words)
+                if heard is .Some(a) {
+                    if s.first.len() == 0u64 { s.first = a.numbers.clone(); if a.numbers.len() > 0u64 { s.under = a.numbers[0u64].under.clone() } }
+                    s.numbers = a.numbers.clone()
+                    s.said = a.note.clone()
+                }
+            }
+            .Closed | .Failed(_) => { s.numbers = []; s.said = "" }
+            _ => {}
+        }
+    }
+}
+
+fn App.sends(mut s: App, m: realm.Msg, mut cmds: ui.Cmds<Msg>) {
+    cmds.hand(mut s.game, m, |move m: realm.Msg| -> Msg { .Game(m) })
+}
+fn App.says(mut s: App, words: str, mut cmds: ui.Cmds<Msg>) { s.sends(realm.steps(words), mut cmds) }
+
+fn App.sounds(mut s: App, on: bool, mut cmds: ui.Cmds<Msg>) {
+    s.loud = on
+    s.sends(.Set(.Music(on)), mut cmds)
+    s.sends(.Set(.Sounds(on)), mut cmds)
+}
+
+fn App.plays(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
+    let all = realm.trials()
+    if i >= all.len() { return }
+    s.trial = .Some(i)
+    s.since = s.time
+    s.kept = -1.0
+    s.film = Film { name: all[i].name.clone(), secs: all[i].secs.to_f64(), watch: life.watch.Watch {} }
+    s.paused = false
+    s.slow = false
+    s.says(all[i].steps, mut cmds)
+}
+fn App.goes_slowly(mut s: App, on: bool, mut cmds: ui.Cmds<Msg>) { s.slow = on; s.says("speed:${if on { SLOW } else { PACE }}", mut cmds) }
+
+/// How far the trial is, in seconds of the clock everybody moves by.
+pub fn App.at(s: App) -> f64 { if s.trial is .Some(_) { s.time - s.since } else { 0.0 } }
+
+/// Looks at everybody in this picture. A trial that has had its time is not judged further.
+priv fn App.watches(mut s: App) {
+    if !(s.trial is .Some(_)) || s.at() > s.film.secs { return }
+    s.film.takes_in(s.game, s.at(), true)
+}
+
+/// A number goes into the source, where `vein dev` finds it.
+priv fn App.writes(mut s: App, i: u64, to: f32, mut cmds: ui.Cmds<Msg>) {
+    if i >= s.numbers.len() { return }
+    s.asks(.Write { number: s.numbers[i].clone(), to }, mut cmds)
+}
+priv fn App.asks(mut s: App, a: Ask, mut cmds: ui.Cmds<Msg>) { http.write(mut cmds, s.desk, std.json.encode(a)) }
+/// What number `i` was when the studio was opened, if it is another now.
+fn App.first_of(s: App, i: u64) -> Option<f32> {
+    if i >= s.numbers.len() { return .None }
+    let k = s.numbers[i]
+    for one in s.first { if one.file == k.file && one.what == k.what && one.under == k.under && one.value != k.value { return .Some(one.value) } }
+    .None
+}
+fn App.value_of(s: App, i: u64) -> f32 { if s.moved is .Some((k, to)) && k == i { to } else { s.numbers[i].value } }
+
+/// For `vein do state`: what is on, and what was wrong in it.
+pub fn App.state(s: App) -> str {
+    let out = "{\"trial\":\"${s.film.name}\",\"at\":${tenths(s.at())},\"faults\":["
+    let first = true
+    for f in s.film.watch.faults {
+        if !first { out.push(",") }
+        first = false
+        out.push("\"${f.wrong.says()}: ${told(f)}\"")
+    }
+    out.push("]}")
+    out
+}

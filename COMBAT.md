@@ -182,14 +182,14 @@ Order is by how much it hurts to look at. **T** names the trial. Targets are for
 
 ## 12. Trials
 
-The practice ground runs the real fight without the game about it: a minute of battle in under a second.
+The studio's desk plays a fight in the whole game without a screen, forty seconds in about two, and names what moved wrongly, who and when:
 
-    blood build --release realm.arena.main -o OUT/arena
-    node workshop/arena.mjs OUT/arena OUT all 60
+    blood run --release realm.studio.desk.main -- judge field ram
 
-It prints one line for each scene with what it measured, says `ok` or what missed its target, and draws a picture a second from above.
-Targets stand in `workshop/arena.mjs` and are the ones above. A change to how anybody fights is done when no scene is worse
-and the one it was for is within its target.
+The trials stand in `app/bench/trials.blood`, what counts as wrong in `life.watch`. A change to how anybody fights is done when no trial is worse
+and the one it was for is better. In the studio's window ([notes/studio.md](notes/studio.md)) the same is seen: a tap on a fault shows where that one went.
+
+The practice ground of `arena/` runs the field alone, for what it costs:
 
 | Scene | What it is |
 |---|---|

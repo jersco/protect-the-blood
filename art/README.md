@@ -70,4 +70,4 @@ Everything seen in the game is modelled and painted by the code in this folder. 
 - **Signs:** `signs.blood` paints what is meant to be flat, each piece one function of the place: the plates under a building that
   is being placed, the bars, numbers and words over a fight, arcs, sights and arrows. It writes the code that knows where each lies.
 - **Houses made otherwise:** `keep/recipes.blood` says how each of the kept ones differs from its model, `keep/adapt.blood` bends
-  it, `keep/kit.blood` has the pieces that may be put to one, and `keep/roll.blood` throws new ones (`../notes/workshop.md`).
+  it, `keep/kit.blood` has the pieces that may be put to one, and `keep/roll.blood` throws new ones (`../notes/studio.md`).

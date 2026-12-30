@@ -8,9 +8,6 @@ priv const STANDS_OFF: f32 = 1.15
 /// How long they form up at least and at most, in seconds.
 priv const FORMS: f64 = 0.7
 priv const FORMS_AT_MOST: f64 = 2.6
-/// As many as this get at one of the other side at once.
-priv const AT_ONE: u64 = 2u64
-
 /// For how many seconds one of the people who was hurt stays back.
 priv const CATCHES_BREATH: f64 = 2.0
 
@@ -78,7 +75,6 @@ fn Field.thinks(mut s: Field, i: u64, clock: f64) {
     let ways: Option<life.Ways> = if about is .Some(b) && (me.closes() || me.is.who is .Beast(_)) && me.is.lift < 8.0 { .Some(s.blocks[b].1.ways(x, y)) } else { .None }
     let line: Option<Front> = if s.front(me.is.fight) is .Some(k) { .Some(s.fronts[k]) } else { .None }
     let mine: f32 = if line is .Some(f) { f.aside(x, y) } else { 0.0 }
-    let hands = for o in s.all { if o.is.fight == me.is.fight && o.is.side != me.is.side && o.over == 0.0 && o.closes() { break true } } else { false }
     // How many are after each of them already, counted once for this thinking instead of once per candidate.
     let foe_counts: Vec<(u64, u64)> = []
     for j in 0..s.all.len() {
@@ -89,8 +85,8 @@ fn Field.thinks(mut s: Field, i: u64, clock: f64) {
         if at == 18446744073709551615u64 { foe_counts.push((o.foe, 1u64)) }
         else { let (key, many) = foe_counts[at]; foe_counts[at] = (key, many + 1u64) }
     }
-    let best = 0u64
-    let least = 1.0e8f32
+    let taste = taste_of(if !me.closes() { .AloneShoots } else if me.rides() { .AloneRides } else { .Alone })
+    let pick = life.Pick {}
     for k in 0..s.all.len() {
         let o = s.all[k]
         if o.is.fight != me.is.fight || o.is.side == me.is.side || o.over > 0.0 { continue }
@@ -104,26 +100,19 @@ fn Field.thinks(mut s: Field, i: u64, clock: f64) {
                 // across a breach is no fight at all. A way that leads round is preferred.
                 if w.long(s.blocks[b].1, s.bodies[k].x, s.bodies[k].y) is .Some(long) { far = long } else { far += 5.0 }
             }
-            // At one who is struck there is only so much room.
-            let at = for (key, many) in foe_counts { if key == o.is.key { break many } } else { 0u64 }
-            let room = if o.is.who is .Beast(.Troll) { 7u64 } else if o.is.who is .Beast(_) | .Soldier(.King | .Assassin | .Rider | .Knight) { 3u64 } else { AT_ONE }
-            far += at.to_f32() * 0.55 + (if at >= room { 2.6f32 } else { 0.0 })
-            // They keep to their part of the line, and to the hands before the bows.
-            if line is .Some(f) && !me.rides() { far += 0.55 * std.f32.abs(f.aside(s.bodies[k].x, s.bodies[k].y) - mine) }
-            if me.rides() { if !o.closes() { far -= 1.6 }; if o.is.key == me.foe { far -= 0.9 } } else if hands && !o.closes() { far += 1.6 }
-            // Nobody runs after a horse.
-            if !me.rides() && o.rides() && far > 1.3 { far += 2.0 }
-            // Whoever is at them is answered first.
-            if o.foe == me.is.key { far -= 0.55 }
         } else { far += (realm.rules.mix(me.is.key, o.is.key, (clock / 3.0).to_u64()) % 100u64).to_f32() * 0.02 }
-        if o.is.key == me.foe && !me.rides() { far -= 0.45 }
-        if far < least { least = far; best = o.is.key }
+        let signs = s.signs_of(i, k, s.off(i, k), clock)
+        // One more than in a company, where each has a place of his own.
+        let taken = for (key, many) in foe_counts { if key == o.is.key { break many } } else { 0u64 }
+        if taken > room_at_foe(o) { signs |= FULL }
+        let aside: f32 = if line is .Some(f) { std.f32.abs(f.aside(s.bodies[k].x, s.bodies[k].y) - mine) } else { 0.0 }
+        pick.weighs(o.is.key, taste.much(life.Choice { far, aside, taken, signs }))
     }
-    s.all[i].foe = best
+    s.all[i].foe = pick.who ?? 0u64
     // Round what stands between.
     s.all[i].via = .None
     if ways is .Some(_) {
-        let (tx, ty) = if me.heads is .Some(to) { to } else if me.is.stays { (me.is.post_x, me.is.post_y) } else if s.waits(me, clock) { s.stand(i) } else if s.has(best) is .Some(k) { (s.bodies[k].x, s.bodies[k].y) } else { (me.is.post_x, me.is.post_y) }
+        let (tx, ty) = if me.heads is .Some(to) { to } else if me.is.stays { (me.is.post_x, me.is.post_y) } else if s.waits(me, clock) { s.stand(i) } else if s.has(s.all[i].foe) is .Some(k) { (s.bodies[k].x, s.bodies[k].y) } else { (me.is.post_x, me.is.post_y) }
         s.finds_way(i, tx, ty, clock)
     }
 }
@@ -237,7 +226,7 @@ fn Field.goes_at(mut s: Field, i: u64, k: u64, far: f32, clock: f64) -> (f32, f3
     if me.is.who == .Villager && me.hale < 0.6 && !busy && far < 1.7 && clock - me.hurt < CATCHES_BREATH { return (0.0 - dx * me.pace() * 0.7, 0.0 - dy * me.pace() * 0.7) }
     let before = 0u64
     for j in 0..s.all.len() { if j != i && s.all[j].foe == me.foe && s.all[j].closes() && s.off(j, k) < far { before += 1u64 } }
-    let room = if s.all[k].is.who is .Beast(.Troll) { 7u64 } else if s.all[k].is.who is .Beast(_) | .Soldier(.King | .Assassin | .Rider | .Knight) { if me.is.who == .Villager { 3u64 } else { 5u64 } } else { AT_ONE }
+    let room = room_at_foe(s.all[k]) + 1u64
     if before >= room {
         // Behind the others, ready to go in where one of them falls.
         let gap = far - reach - 0.45

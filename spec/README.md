@@ -15,6 +15,19 @@ Every number the game is played by, on eight pages. The words are written by han
 
 [COMBAT.md](../COMBAT.md) says what is still to be made better in the fighting.
 
+## A new kind of fighter, or another temper
+
+Nobody's behaviour is written out for him alone. It is put together from the same parts, and each part is a table:
+
+| What | The table | The generic part under it |
+|---|---|---|
+| What he is at, and what makes him change it | `minds_table` in `show/war/mind.blood` | `life.Shift` |
+| Whom he goes for | `taste_of` in `show/war/choosing.blood` | `life.Taste` |
+| How a wall, a gate or a house answers a weapon | `answers_table` and `stands_table` in `show/war/things.blood` | `life.Shift` |
+| How he gets there | nothing: everybody goes the same way about it | `life.Ways`, `life.arrives`, `life.goes_past` |
+
+What could be of use to another game goes into Life or Osmosis; what is ours, names and numbers, stays here.
+
 ## Changing a number
 
 1. Change it in the code. The page says in which file.

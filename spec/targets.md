@@ -2,7 +2,7 @@
 
 What soldiers and raiders do **by themselves**. An order of yours always goes before it: whoever you send somewhere goes there, whoever you call home comes home.
 
-In the code: `show/war/mind.blood` (when each of them turns on somebody, see [minds.md](minds.md)), `show/war/drill.blood` (what companies go for), `rules/army/raze.blood` and `rules/army/onward.blood` (what comes next).
+In the code: `show/war/mind.blood` (when each of them turns on somebody, see [minds.md](minds.md)), `show/war/choosing.blood` (whom a man picks), `show/war/drill.blood` (what companies go for), `rules/army/raze.blood` and `rules/army/onward.blood` (what comes next).
 
 ## What a company goes for, the first that fits
 
@@ -43,6 +43,91 @@ Each looks about three times a second. The nearest is best, and this moves someb
 | Bows | Whoever is about to be upon them; then other bows | Whoever is out of their reach |
 | On a wall, with a bow | Rams, ladders and climbers; then those at the foot of the wall | Those far off |
 | On a wall, by hand | Whoever is up there too; then climbers | |
+
+Every line of this can be turned in one place, `show/war/choosing.blood`; the choosing itself is `life.Taste`, which knows nothing of this game. Above all of it stands what a wall is for: who is on the piece that is stormed, who climbs, who rams.
+
+<!-- table tastes -->
+
+| Who picks | A foe who | Counts as so many tiles |
+|---|---|---|
+| Whoever turns on somebody by himself | has enough men at him | 1.6 farther |
+| Whoever turns on somebody by himself | struck him | 0.9 nearer |
+| Whoever turns on somebody by himself | goes for him | 0.6 nearer |
+| Whoever turns on somebody by himself | is his foe already | 0.4 nearer |
+| In a company, on foot | shoots or casts | 3.1 farther |
+| In a company, on foot | goes for him; is close by | 4.4 nearer |
+| In a company, on foot | rides; is not close by | 4.4 farther |
+| In a company, on foot | has enough men at him | 7.6 farther |
+| In a company, on foot | is his foe already | 2.0 nearer |
+| In a company, on foot | runs away | 88.9 farther |
+| In a company, on foot | is not of those he was sent against | 8.9 farther |
+| In a company, on foot | each tile to the side of his own place | 3.8 farther |
+| In a company, on foot | each man who is at him already | 1.1 farther |
+| In a company, riding | shoots or casts | 3.6 nearer |
+| In a company, riding | goes for him; is close by | 4.4 nearer |
+| In a company, riding | has enough men at him | 7.6 farther |
+| In a company, riding | is his foe already | 2.0 nearer |
+| In a company, riding | runs away | 88.9 farther |
+| In a company, riding | is not of those he was sent against | 8.9 farther |
+| In a company, riding | each tile to the side of his own place | 3.8 farther |
+| In a company, riding | each man who is at him already | 1.1 farther |
+| In a company, with a bow | is about to be upon him | 177.8 nearer |
+| In a company, with a bow | has a bow | 133.3 nearer |
+| In a company, with a bow | is out of reach | last of all |
+| In a company, with a bow | goes for him | 4.4 nearer |
+| In a company, with a bow | rides; is not close by | 4.4 farther |
+| In a company, with a bow | has enough men at him | 7.6 farther |
+| In a company, with a bow | is his foe already | 2.0 nearer |
+| In a company, with a bow | runs away | 88.9 farther |
+| In a company, with a bow | is not of those he was sent against | 8.9 farther |
+| In a company, with a bow | each tile to the side of his own place | 3.8 farther |
+| In a company, with a bow | each man who is at him already | 1.1 farther |
+| In a company, a sorcerer | goes for him | 4.4 nearer |
+| In a company, a sorcerer | rides; is not close by | 4.4 farther |
+| In a company, a sorcerer | has enough men at him | 7.6 farther |
+| In a company, a sorcerer | is his foe already | 2.0 nearer |
+| In a company, a sorcerer | runs away | 88.9 farther |
+| In a company, a sorcerer | is not of those he was sent against | 8.9 farther |
+| In a company, a sorcerer | each tile to the side of his own place | 3.8 farther |
+| In a company, a sorcerer | each man who is at him already | 1.1 farther |
+| On a wall, by hand | shoots or casts | 2.2 farther |
+| On a wall, by hand | is out of reach | last of all |
+| On a wall, by hand | goes for him; is close by | 3.1 nearer |
+| On a wall, by hand | rides; is not close by | 3.1 farther |
+| On a wall, by hand | has enough men at him | 5.2 farther |
+| On a wall, by hand | is his foe already | 1.4 nearer |
+| On a wall, by hand | runs away | 61.5 farther |
+| On a wall, by hand | is not of those he was sent against | 6.2 farther |
+| On a wall, by hand | each tile to the side of his own place | 2.6 farther |
+| On a wall, by hand | each man who is at him already | 0.8 farther |
+| On a wall, with a bow | has a bow | 92.3 nearer |
+| On a wall, with a bow | is out of reach | last of all |
+| On a wall, with a bow | goes for him | 3.1 nearer |
+| On a wall, with a bow | rides; is not close by | 3.1 farther |
+| On a wall, with a bow | has enough men at him | 5.2 farther |
+| On a wall, with a bow | is his foe already | 1.4 nearer |
+| On a wall, with a bow | runs away | 61.5 farther |
+| On a wall, with a bow | is not of those he was sent against | 6.2 farther |
+| On a wall, with a bow | each tile to the side of his own place | 2.6 farther |
+| On a wall, with a bow | each man who is at him already | 0.8 farther |
+| Without a company, by hand | has enough men at him | 2.6 farther |
+| Without a company, by hand | goes for him | 0.6 nearer |
+| Without a company, by hand | is his foe already | 0.5 nearer |
+| Without a company, by hand | shoots or casts | 1.6 farther |
+| Without a company, by hand | rides; is not close by | 2.0 farther |
+| Without a company, by hand | each tile to the side of his own place | 0.6 farther |
+| Without a company, by hand | each man who is at him already | 0.6 farther |
+| Without a company, riding | has enough men at him | 2.6 farther |
+| Without a company, riding | goes for him | 0.6 nearer |
+| Without a company, riding | is his foe already | 0.9 nearer |
+| Without a company, riding | shoots or casts | 1.6 nearer |
+| Without a company, riding | each man who is at him already | 0.6 farther |
+| Without a company, from afar | is his foe already | 0.5 nearer |
+| A beast at a company's line | is his foe already | 1.8 nearer |
+| A beast at a company's line | each tile to the side of his own place | 3.6 farther |
+| A beast at a company's line | each man who is at him already | 1.6 farther |
+
+<!-- end -->
 
 <!-- table targets -->
 

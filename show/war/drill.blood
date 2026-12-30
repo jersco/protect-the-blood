@@ -562,128 +562,6 @@ fn Field.set_drill(mut s: Field, ci: u64, drill: Drill, clock: f64) {
     if s.companies[ci].drill != drill { s.companies[ci].drill = drill; s.companies[ci].since = clock }
 }
 
-/// How many of the same side are after `k` already, who go by hand.
-fn Field.after_one(s: Field, k: u64, foe_key: u64) -> u64 {
-    let n = 0u64
-    for idx in s.nearby(s.bodies[k].x, s.bodies[k].y, 2.5) {
-        let o = s.all[idx]
-        if o.is.key != foe_key && o.is.side == s.all[k].is.side && o.is.fight == s.all[k].is.fight && o.foe == s.all[k].is.key && o.closes() && o.over == 0.0 { n += 1u64 }
-    }
-    n
-}
-/// How many of `i`'s side are after `k` and nearer to him than `i`, who stands `far` from him.
-fn Field.nearer_to(s: Field, k: u64, i: u64, far: f32) -> u64 {
-    let n = 0u64
-    let (foe, me) = (s.all[k].is.key, s.all[i].is)
-    for idx in s.nearby(s.bodies[k].x, s.bodies[k].y, 2.5) {
-        let o = s.all[idx]
-        if idx != i && o.foe == foe && o.is.side == me.side && o.is.fight == me.fight && o.closes() && o.over == 0.0 && s.off(idx, k) < far { n += 1u64 }
-    }
-    n
-}
-/// How much room there is at one of the other side: one man, more where one man is not enough.
-priv fn room_at_foe(o: Fighter) -> u64 {
-    if o.is.who is .Beast(.Troll) || o.heroic() { 6u64 } else if o.is.who is .Beast(_) | .Soldier(.King | .Assassin | .Rider | .Knight) { 3u64 } else { 1u64 }
-}
-
-/// A soldier of a company looks about: whom he is sent against first, then whoever is at blows with his own,
-/// then whoever stands before his place, keeping whom he has. One against one, and a second where there is
-/// nobody else for him.
-fn Field.drilled_thinks(mut s: Field, i: u64, clock: f64) {
-    let me = s.all[i]
-    let .Some(ci) = s.my_company(i) else { return }
-    let c = s.companies[ci]
-    s.all[i].thinks = clock + (if me.closes() { 0.30 + ((i * 37u64) % 10u64).to_f64() * 0.025 } else { 0.5 + ((i * 53u64) % 10u64).to_f64() * 0.04 })
-    s.all[i].via = .None
-    s.all[i].heads = .None
-    if c.drill != .Melee { s.all[i].wheels = 0.0 }
-    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
-    if s.at_work(i) { s.all[i].foe = 0u64; s.finds_way(i, me.is.post_x, me.is.post_y, clock); return }
-    let alone = s.sent_out(i)
-    // The wall piece that is stormed, and which way is along it.
-    let storm_piece: Option<(f32, f32, u64)> = match c.bidding {
-        .Storm { tx, ty } => {
-            if s.siege_at(me.is.fight) is .Some(k) { let al = s.sieges[k].is.of(tx.to_f32(), ty.to_f32()).0; .Some((al, tx.to_f32(), k)) } else { .None }
-        }
-        _ => .None
-    }
-    let wall_k: Option<u64> = if me.is.lift > 8.0 { s.siege_at(me.is.fight) } else { .None }
-    let on_wall = wall_k is .Some(_)
-    let best = 0u64
-    let least = 1.0e8f32
-    let cands: Vec<u64> = []
-    for idx in s.nearby(x, y, 15.0) { cands.push(idx) }
-    if c.at is .Some((ts, tc)) {
-        if s.company_at(ts, tc) is .Some(fci) { for idx in s.members_of(fci) { if far2(x, y, s.bodies[idx].x, s.bodies[idx].y) > 15.0 { cands.push(idx) } } }
-    }
-    for k in cands {
-        let o = s.all[k]
-        if k == i || o.is.fight != me.is.fight || o.is.side == me.is.side || o.over > 0.0 || o.is.key == 0u64 { continue }
-        let far = s.off(i, k)
-        let score = far * 0.45
-        let skip = false
-        // At the company told against first; at another only when it is upon him.
-        if c.at is .Some((ts, tc)) {
-            if !(o.is.side == ts && o.is.group == tc && o.is.who is .Soldier(_)) { if far > 2.2 { skip = true } else { score += 4.0 } }
-        }
-        if c.bidding is .Storm { .. } {
-            // That piece of wall and one on either side first, then who is at the wall below, then the rest.
-            // Arrows do not harm a wall: a bow is never pointed at stone.
-            let tier = 3u64
-            if o.is.lift > 8.0 {
-                if storm_piece is .Some((al, _, sk)) {
-                    let oa = s.sieges[sk].is.of(s.bodies[k].x, s.bodies[k].y).0
-                    tier = if std.f32.abs(oa - al) <= 1.5 { 0u64 } else { 1u64 }
-                } else { tier = 1u64 }
-            } else if match c.bidding { .Storm { tx, ty } => far2(s.bodies[k].x, s.bodies[k].y, tx.to_f32(), ty.to_f32()) < 4.0, _ => false } || o.stair > 0u64 { tier = 2u64 }
-            score += tier.to_f32() * 100.0
-        } else if on_wall {
-            // Defenders on the wall: for bows, rams and ladders and whoever is at the wall below first;
-            // for hands, whoever is up here with them first, then whoever climbs.
-            let engine = o.stair > 0u64 || o.up is .Climbs(_, _) || match o.is.who { .Soldier(.Ram | .SiegeTower | .Catapult | .Ladderman) => true, _ => false }
-            let near_below = if wall_k is .Some(k) { s.sieges[k].is.of(s.bodies[k].x, s.bodies[k].y).1 < 3.0 } else { false }
-            let tier: u64 = if me.shoots() {
-                if engine { 0u64 } else if o.is.lift <= 8.0 && near_below { 1u64 } else if o.is.lift > 8.0 { 2u64 } else { 3u64 }
-            } else if o.is.lift > 8.0 { 0u64 } else if engine { 1u64 } else { 2u64 }
-            score += tier.to_f32() * 100.0 + far * 0.2
-            // From his merlon, whoever his bow reaches from there comes before anybody it does not.
-            if me.shoots() && !s.bow_in_range(i, k) { score += 500.0 }
-            // Across a gap nobody comes to blows.
-            if !me.shoots() && o.is.lift > 8.0 && !s.walk_leads(i, k) { score += 500.0 }
-        } else if !(c.bidding is .Fight { .. }) && far > 14.0 { skip = true }
-        // Those who shoot: first at whoever is about to be upon them, then at those who shoot themselves; at nobody they
-        // do not reach while they reach another.
-        if me.shoots() && !on_wall && !s.bow_in_range(i, k) { score += 500.0 }
-        if me.shoots() && o.closes() && far < COMES_NEAR && me.is.lift <= 8.0 { score -= 80.0 }
-        else if me.shoots() && o.shoots() && !(c.bidding is .Storm { .. }) { score -= 60.0 }
-        else if me.shoots() && o.shoots() { score -= 20.0 }
-        if skip { continue }
-        // Before his place: how far to the side of the anchor this foe stands, against his own place there.
-        // Against men up on a wall every bow aims at the one nearest the anchor: a volley at a mark.
-        let lateral = (s.bodies[k].x - c.ax) * (0.0 - c.dy) + (s.bodies[k].y - c.ay) * c.dx
-        let want_aside = if me.shoots() && o.is.lift > 8.0 { me.slot_aside * 0.15 } else { me.slot_aside }
-        // Whoever goes round the end of their line is past his place: the nearest is his.
-        if me.wheels == 0.0 && !alone { score += std.f32.abs(lateral - want_aside) * 1.7 }
-        // Whoever stands nearer to him has the better claim: nobody at the front is kept waiting by the ranks behind.
-        let at = s.nearer_to(k, i, far)
-        let room = room_at_foe(o)
-        score += if at >= room { 3.4 } else { at.to_f32() * 0.5 }
-        // Whoever is at him is answered, if he can reach him at all: not a man who only looks at him over three others.
-        if o.foe == me.is.key && (far < 1.2 || !me.closes()) { score -= 2.0 }
-        if o.is.key == me.foe { score -= 0.9 }
-        if me.rides() {
-            if !o.closes() { score -= 1.6 }
-        } else if me.closes() && !o.closes() { score += 1.4 }
-        if !me.rides() && o.rides() && far > 1.3 { score += 2.0 }
-        if s.foe_broken(k) && c.stance != .Chase { score += 40.0 }
-        if score < least { least = score; best = o.is.key }
-    }
-    s.all[i].foe = best
-    {
-        let (tx, ty) = if me.closes() && s.has(best) is .Some(k) { (s.bodies[k].x, s.bodies[k].y) } else { s.slot_pos(i) }
-        s.finds_way(i, tx, ty, clock)
-    }
-}
 /// The way there goes round what stands between, as in minds.blood.
 fn Field.finds_way(mut s: Field, i: u64, tx: f32, ty: f32, clock: f64) {
     let me = s.all[i]
@@ -693,38 +571,6 @@ fn Field.finds_way(mut s: Field, i: u64, tx: f32, ty: f32, clock: f64) {
     // At a wall that is stormed the engines stand in the way as well.
     let (vx, vy) = if s.siege_at(me.is.fight) is .Some(_) { s.rams_and_towers(me.is.fight).toward(x, y, tx, ty, wide) } else { s.blocks[b].1.toward(x, y, tx, ty, wide) }
     if vx != tx || vy != ty { s.all[i].via = .Some((vx, vy)); s.all[i].thinks = std.f64.min(s.all[i].thinks, clock + 0.25) }
-}
-
-/// A beast against a line meets it along its front: whoever stands before it, by its place, not all at one end.
-fn Field.beast_line_thinks(mut s: Field, i: u64, clock: f64) -> bool {
-    let me = s.all[i]
-    if !(me.is.who is .Beast(_)) { return false }
-    let line: Option<u64> = .None
-    let near = 15.0f32
-    for ci in 0..s.companies.len() {
-        let c = s.companies[ci]
-        if c.side == me.is.side || !c.placed || c.fight != me.is.fight || s.alive_of(ci) == 0u64 { continue }
-        let d = far2(s.bodies[i].x, s.bodies[i].y, c.ax, c.ay)
-        if d < near { near = d; line = .Some(ci) }
-    }
-    let .Some(ci) = line else { return false }
-    // What he came for is nearer to his heart than they are.
-    if me.is.wary > 0.0 && !(for k in s.members_of(ci) { if s.heeds(i, k) { break true } } else { false }) { return false }
-    let c = s.companies[ci]
-    s.all[i].thinks = clock + 0.30 + ((i * 41u64) % 10u64).to_f64() * 0.025
-    s.all[i].via = .None
-    let lateral = (s.bodies[i].x - c.ax) * (0.0 - c.dy) + (s.bodies[i].y - c.ay) * c.dx
-    let best = 0u64
-    let least = 1.0e8f32
-    for k in s.members_of(ci) {
-        let o = s.all[k]
-        if o.is.side != c.side || o.is.group != c.company || !(o.is.who is .Soldier(_)) || o.over > 0.0 || o.is.key == 0u64 { continue }
-        let score = s.off(i, k) * 0.5 + std.f32.abs(lateral - o.slot_aside) * 1.8 + s.after_one(k, me.is.key).to_f32() * 0.8 - (if o.is.key == me.foe { 0.9f32 } else { 0.0 })
-        if score < least { least = score; best = o.is.key }
-    }
-    s.all[i].foe = best
-    if s.has(best) is .Some(k) { s.finds_way(i, s.bodies[k].x, s.bodies[k].y, clock) }
-    true
 }
 
 /// So far from its post a company on guard goes to meet somebody, and then all the way; whoever stays farther off it lets
@@ -761,7 +607,6 @@ priv fn Field.shoots_at_us(s: Field, c: Company, men: Vec<u64>) -> bool {
 priv const LEASH_REST: f64 = 2.5
 
 /// So near, in tiles, whoever fights hand to hand is who a bow is turned on before all others.
-const COMES_NEAR: f32 = 4.0
 /// So far from his own merlon somebody goes along the walk for a shot.
 const ALONG_THE_WALK: f32 = 2.5
 /// Nearer than this nobody draws a bow.

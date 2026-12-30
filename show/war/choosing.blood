@@ -1,0 +1,209 @@
+/// Whom somebody goes for. What he sees of each foe is told as signs (`Field.signs_of`); what he makes of them stands in one
+/// table for each kind of fighter (`tastes_table`), and `life.Taste` chooses by it. A new kind of fighter, or another temper,
+/// is a new row here and nothing else.
+///
+/// When he turns on somebody at all is told in mind.blood, where his company goes in drill.blood.
+namespace realm.show
+
+/// What there is to see of a foe.
+/// He goes for whoever is choosing.
+const AT_ME: u64 = 1u64
+/// He struck them a moment ago.
+const STRUCK_ME: u64 = 2u64
+/// They are at him already.
+const MINE: u64 = 4u64
+/// He fights hand to hand; without it a bow or a staff.
+const HANDS: u64 = 8u64
+const WITH_BOW: u64 = 16u64
+const ON_HORSE: u64 = 32u64
+/// Within a step and an arm's length.
+const CLOSE: u64 = 64u64
+/// His company runs, and they were not told to hunt.
+const FLEES: u64 = 128u64
+/// Their bow does not carry to him, or no walk leads there.
+const NO_REACH: u64 = 256u64
+/// He will be upon them in a moment.
+const UPON_ME: u64 = 512u64
+/// There are enough men at him.
+const FULL: u64 = 1024u64
+/// Not one of those they were sent against.
+const OTHERS: u64 = 2048u64
+
+/// So near is close.
+priv const CLOSE_BY: f32 = 1.3
+/// A bow is turned on whoever comes nearer than this.
+const COMES_NEAR: f32 = 4.0
+
+/// Who chooses.
+@derive(Copy, Eq)
+enum Chooser { Turns, Alone, AloneRides, AloneShoots, Foot, Rider, Bow, Staff, OnWall, BowOnWall, Beast }
+const CHOOSERS: [Chooser; 11] = [.Turns, .Foot, .Rider, .Bow, .Staff, .OnWall, .BowOnWall, .Alone, .AloneRides, .AloneShoots, .Beast]
+
+/// What each goes by, in tiles: a number below nothing is somebody he would rather have.
+fn taste_of(c: Chooser) -> life.Taste {
+    match c {
+        // Whoever turns on somebody by himself, whatever he was sent for (mind.blood).
+        .Turns => life.Taste { likes: [liked(FULL, 1.6), liked(STRUCK_ME, -0.9), liked(AT_ME, -0.6), liked(MINE, -0.4)] }
+        // Without a company: villagers, raiders, beasts.
+        .Alone => life.Taste { aside: 0.55, each: 0.55, likes: [liked(FULL, 2.6), liked(AT_ME, -0.55), liked(MINE, -0.45), unless(HANDS, 1.6), life.Like { is: ON_HORSE, but: CLOSE, adds: 2.0 }] }
+        .AloneRides => life.Taste { each: 0.55, likes: [liked(FULL, 2.6), liked(AT_ME, -0.55), liked(MINE, -0.9), unless(HANDS, -1.6)] }
+        .AloneShoots => life.Taste { likes: [liked(MINE, -0.45)] }
+        // In a company each has the foe before his own place.
+        .Foot => ranked(0.45, [unless(HANDS, 1.4), liked(AT_ME | CLOSE, -2.0), life.Like { is: ON_HORSE, but: CLOSE, adds: 2.0 }])
+        .Rider => ranked(0.45, [unless(HANDS, -1.6), liked(AT_ME | CLOSE, -2.0)])
+        .Bow => ranked(0.45, [liked(UPON_ME, -80.0), liked(WITH_BOW, -60.0), liked(NO_REACH, 5000.0), liked(AT_ME, -2.0), life.Like { is: ON_HORSE, but: CLOSE, adds: 2.0 }])
+        .Staff => ranked(0.45, [liked(AT_ME, -2.0), life.Like { is: ON_HORSE, but: CLOSE, adds: 2.0 }])
+        .OnWall => ranked(0.65, [unless(HANDS, 1.4), liked(NO_REACH, 5000.0), liked(AT_ME | CLOSE, -2.0), life.Like { is: ON_HORSE, but: CLOSE, adds: 2.0 }])
+        .BowOnWall => ranked(0.65, [liked(WITH_BOW, -60.0), liked(NO_REACH, 5000.0), liked(AT_ME, -2.0), life.Like { is: ON_HORSE, but: CLOSE, adds: 2.0 }])
+        // A beast at a line that is drawn up takes whoever stands before it.
+        .Beast => life.Taste { far: 0.5, aside: 1.8, each: 0.8, likes: [liked(MINE, -0.9)] }
+    }
+}
+priv fn liked(is: u64, adds: f32) -> life.Like { life.Like { is, adds } }
+priv fn unless(but: u64, adds: f32) -> life.Like { life.Like { is: 0u64, but, adds } }
+/// What everybody in a company goes by, and what he goes by besides.
+priv fn ranked(far: f32, move likes: Vec<life.Like>) -> life.Taste {
+    for l in [liked(FULL, 3.4), liked(MINE, -0.9), liked(FLEES, 40.0), liked(OTHERS, 4.0)] { likes.push(l) }
+    life.Taste { far, aside: 1.7, each: 0.5, likes }
+}
+
+/// What `i` sees of `k`, who is `far` from him.
+fn Field.signs_of(s: Field, i: u64, k: u64, far: f32, clock: f64) -> u64 {
+    let (me, o) = (s.all[i], s.all[k])
+    let out = 0u64
+    if o.foe == me.is.key { out |= AT_ME }
+    if me.hit_by == o.is.key && clock - me.hit_at < REMEMBERS { out |= STRUCK_ME }
+    if o.is.key == me.foe { out |= MINE }
+    if o.closes() { out |= HANDS }
+    if o.shoots() { out |= WITH_BOW }
+    if o.rides() { out |= ON_HORSE }
+    if far < CLOSE_BY { out |= CLOSE }
+    if me.shoots() && me.is.lift <= 8.0 && o.closes() && far < COMES_NEAR { out |= UPON_ME }
+    if s.foe_broken(k) { out |= FLEES }
+    out
+}
+/// How much room there is at one of the other side: one man, more where one man is not enough.
+fn room_at_foe(o: Fighter) -> u64 {
+    if o.is.who is .Beast(.Troll) || o.heroic() { 6u64 } else if o.is.who is .Beast(_) | .Soldier(.King | .Assassin | .Rider | .Knight) { 3u64 } else { 1u64 }
+}
+
+/// How many of the same side are after `k` already, who go by hand.
+fn Field.after_one(s: Field, k: u64, foe_key: u64) -> u64 {
+    let n = 0u64
+    for idx in s.nearby(s.bodies[k].x, s.bodies[k].y, 2.5) {
+        let o = s.all[idx]
+        if o.is.key != foe_key && o.is.side == s.all[k].is.side && o.is.fight == s.all[k].is.fight && o.foe == s.all[k].is.key && o.closes() && o.over == 0.0 { n += 1u64 }
+    }
+    n
+}
+/// How many of `i`'s side are after `k` and nearer to him than `i`, who stands `far` from him.
+fn Field.nearer_to(s: Field, k: u64, i: u64, far: f32) -> u64 {
+    let n = 0u64
+    let (foe, me) = (s.all[k].is.key, s.all[i].is)
+    for idx in s.nearby(s.bodies[k].x, s.bodies[k].y, 2.5) {
+        let o = s.all[idx]
+        if idx != i && o.foe == foe && o.is.side == me.side && o.is.fight == me.fight && o.closes() && o.over == 0.0 && s.off(idx, k) < far { n += 1u64 }
+    }
+    n
+}
+/// A soldier of a company looks about: whom he is sent against first, then whoever is at blows with his own, then whoever
+/// stands before his place, keeping whom he has. One against one, and a second where there is nobody else for him.
+fn Field.drilled_thinks(mut s: Field, i: u64, clock: f64) {
+    let me = s.all[i]
+    let .Some(ci) = s.my_company(i) else { return }
+    let c = s.companies[ci]
+    s.all[i].thinks = clock + (if me.closes() { 0.30 + ((i * 37u64) % 10u64).to_f64() * 0.025 } else { 0.5 + ((i * 53u64) % 10u64).to_f64() * 0.04 })
+    s.all[i].via = .None
+    s.all[i].heads = .None
+    if c.drill != .Melee { s.all[i].wheels = 0.0 }
+    if s.at_work(i) { s.all[i].foe = 0u64; s.finds_way(i, me.is.post_x, me.is.post_y, clock); return }
+    let storms = c.bidding is .Storm { .. }
+    let on_wall = !storms && me.is.lift > 8.0 && s.siege_at(me.is.fight) is .Some(_)
+    let taste = taste_of(if on_wall { if me.shoots() { .BowOnWall } else { .OnWall } } else if me.shoots() { .Bow } else if me.casts() { .Staff } else if me.rides() { .Rider } else { .Foot })
+    // Whoever goes round the end of their line is past his place, and whoever is sent out alone has none: the nearest is his.
+    let in_place = me.wheels == 0.0 && !s.sent_out(i)
+    let pick = life.Pick {}
+    for k in s.before(i, c) {
+        let o = s.all[k]
+        if k == i || o.is.fight != me.is.fight || o.is.side == me.is.side || o.over > 0.0 || o.is.key == 0u64 { continue }
+        let far = s.off(i, k)
+        if !storms && !on_wall && !(c.bidding is .Fight { .. }) && far > 14.0 { continue }
+        let signs = s.signs_of(i, k, far, clock)
+        // At the company told against first; at another only when it is upon him.
+        if c.at is .Some((ts, tc)) && !(o.is.side == ts && o.is.group == tc && o.is.who is .Soldier(_)) { if far > 2.2 { continue }; signs |= OTHERS }
+        if c.stance == .Chase { signs &= ~FLEES }
+        if if me.shoots() { !s.bow_in_range(i, k) } else { on_wall && o.is.lift > 8.0 && !s.walk_leads(i, k) } { signs |= NO_REACH }
+        // Before his place: how far to the side of the anchor this foe stands, against his own place there. Against men up on
+        // a wall every bow aims at the one nearest the anchor: a volley at a mark.
+        let lateral = (s.bodies[k].x - c.ax) * (0.0 - c.dy) + (s.bodies[k].y - c.ay) * c.dx
+        let want = if me.shoots() && o.is.lift > 8.0 { me.slot_aside * 0.15 } else { me.slot_aside }
+        // Whoever stands nearer to him has the better claim: nobody at the front is kept waiting by the ranks behind.
+        let taken = s.nearer_to(k, i, far)
+        if taken >= room_at_foe(o) { signs |= FULL; taken = 0u64 }
+        let rank = if storms { s.rank_of_stormed(k, c) } else if on_wall { s.rank_from_wall(k, me) } else { 0u64 }
+        pick.weighs(o.is.key, taste.much(life.Choice { far, aside: if in_place { std.f32.abs(lateral - want) } else { 0.0 }, taken, rank, signs }))
+    }
+    s.all[i].foe = pick.who ?? 0u64
+    let (tx, ty) = if me.closes() && s.has(s.all[i].foe) is .Some(k) { (s.bodies[k].x, s.bodies[k].y) } else { s.slot_pos(i) }
+    s.finds_way(i, tx, ty, clock)
+}
+/// Everybody somebody of a company may go for: who is about, and the company it was told against, however far.
+priv fn Field.before(s: Field, i: u64, c: Company) -> Vec<u64> {
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    let out: Vec<u64> = [k for k in s.nearby(x, y, 15.0)]
+    if c.at is .Some((ts, tc)) && s.company_at(ts, tc) is .Some(fci) { for k in s.members_of(fci) { if far2(x, y, s.bodies[k].x, s.bodies[k].y) > 15.0 { out.push(k) } } }
+    out
+}
+/// Who comes first for those who storm a wall: who stands on that piece of it and one on either side, then who else is on
+/// the wall, then who is at its foot, then the rest. Arrows do not harm a wall: a bow is never pointed at stone.
+priv fn Field.rank_of_stormed(s: Field, k: u64, c: Company) -> u64 {
+    let o = s.all[k]
+    let .Storm { tx, ty } = c.bidding else { return 0u64 }
+    if o.is.lift > 8.0 {
+        let .Some(w) = s.siege_at(o.is.fight) else { return 1u64 }
+        let (piece, there) = (s.sieges[w].is.of(tx.to_f32(), ty.to_f32()).0, s.sieges[w].is.of(s.bodies[k].x, s.bodies[k].y).0)
+        return if std.f32.abs(there - piece) <= 1.5 { 0u64 } else { 1u64 }
+    }
+    if far2(s.bodies[k].x, s.bodies[k].y, tx.to_f32(), ty.to_f32()) < 4.0 || o.stair > 0u64 { 2u64 } else { 3u64 }
+}
+/// Who comes first for those who hold a wall. For bows: rams, ladders and climbers, then who is at its foot, then who is up
+/// already. For hands: who is up here with them, then who climbs.
+priv fn Field.rank_from_wall(s: Field, k: u64, me: Fighter) -> u64 {
+    let o = s.all[k]
+    let engine = o.stair > 0u64 || o.up is .Climbs(_, _) || o.is.who is .Soldier(.Ram | .SiegeTower | .Catapult | .Ladderman)
+    if !me.shoots() { return if o.is.lift > 8.0 { 0u64 } else if engine { 1u64 } else { 2u64 } }
+    let at_foot = o.is.lift <= 8.0 && s.siege_at(me.is.fight) is .Some(w) && s.sieges[w].is.of(s.bodies[k].x, s.bodies[k].y).1 < 3.0
+    if engine { 0u64 } else if at_foot { 1u64 } else if o.is.lift > 8.0 { 2u64 } else { 3u64 }
+}
+
+/// A beast against a line meets it along its front: whoever stands before it, by its place, not all at one end.
+fn Field.beast_line_thinks(mut s: Field, i: u64, clock: f64) -> bool {
+    let me = s.all[i]
+    if !(me.is.who is .Beast(_)) { return false }
+    let line: Option<u64> = .None
+    let near = 15.0f32
+    for ci in 0..s.companies.len() {
+        let c = s.companies[ci]
+        if c.side == me.is.side || !c.placed || c.fight != me.is.fight || s.alive_of(ci) == 0u64 { continue }
+        let d = far2(s.bodies[i].x, s.bodies[i].y, c.ax, c.ay)
+        if d < near { near = d; line = .Some(ci) }
+    }
+    let .Some(ci) = line else { return false }
+    // What he came for is nearer to his heart than they are.
+    if me.is.wary > 0.0 && !(for k in s.members_of(ci) { if s.heeds(i, k) { break true } } else { false }) { return false }
+    let c = s.companies[ci]
+    s.all[i].thinks = clock + 0.30 + ((i * 41u64) % 10u64).to_f64() * 0.025
+    s.all[i].via = .None
+    let lateral = (s.bodies[i].x - c.ax) * (0.0 - c.dy) + (s.bodies[i].y - c.ay) * c.dx
+    let taste = taste_of(.Beast)
+    let pick = life.Pick {}
+    for k in s.members_of(ci) {
+        let o = s.all[k]
+        if !(o.is.who is .Soldier(_)) || o.over > 0.0 || o.is.key == 0u64 { continue }
+        let far = s.off(i, k)
+        pick.weighs(o.is.key, taste.much(life.Choice { far, aside: std.f32.abs(lateral - o.slot_aside), taken: s.after_one(k, me.is.key), signs: s.signs_of(i, k, far, clock) }))
+    }
+    s.all[i].foe = pick.who ?? 0u64
+    if s.has(s.all[i].foe) is .Some(k) { s.finds_way(i, s.bodies[k].x, s.bodies[k].y, clock) }
+    true
+}

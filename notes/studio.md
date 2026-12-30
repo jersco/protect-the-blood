@@ -7,6 +7,8 @@
 - **Trials:** a tap plays one. Pause, slowly, again. Everybody in it is watched.
 - **Faults:** what moved wrongly, the newest first. A tap on one shows it from above: who stood where, and in white where that one went. "Play it,
   slowly at the end" begins the trial again and goes slowly from two seconds before.
+- **Who:** everybody in the fight as they are now, from above: a line goes to whom they are at, a ring is round who stand in each other, and under it
+  how many of each side are at a foe, on their way or standing. A tap on one says why they do what they do; "Show them" goes there.
 - **Numbers:** a slider for each number of the source that asks for one. It is written into the file as it comes to rest, and "Back to" undoes it. In
   Blood: `const NAME: f32 = 0.62` under `/// 0..2 what it is`; or a table with `Studio:` in the comment above it, each line with
   `// low..high what it is`, or without ranges, as for the light of the hours.
@@ -38,6 +40,8 @@ The window is an app like any other, so `vein do` and `vein mcp` use it:
 
     vein do tap "Field"
     vein do state                                    what is on, and every fault of it
+    vein do state everybody                          with "Who" open: where everybody stands, whom they are at and why
+    vein do state in_each_other                      and who stand in each other
     vein do open_address "/?do=settled:12;hour:dusk"   any step of app/bench/dev.blood
     vein do open_address "/?model=Swordsman:cut:45:550:3:2"   a model: what it does, from which side in degrees, how far into it in
                                                      thousandths of a second, which one, and the light (0 noon, 1 dawn, 2 dusk, 3 night)

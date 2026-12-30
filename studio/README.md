@@ -70,9 +70,9 @@ image content. Several agents can run servers at once; the trials, facts and fli
 
 ## Maps
 
-A map is a few lines of words: the number its land is made from, for how many kings, and what was drawn on it (`maps/*.land`). In the window, `Map` draws them: take a tool, pull it over the land, and the land is made again at once; `Keep it` writes the file and puts the map among those a new game can choose. The same by words:
+A map is a few lines of words: the number its land is made from, for how many kings, and what was drawn on it (`maps/*.land`). In the window, `Map` draws them: take a tool, pull it over the land, and the land is made again at once; `Keep it` writes the file and it is the map every new game for as many kings is played on: there is one for each number. The same by words:
 
-    land maps/the-isles.land --out isles.png
-    land maps/the-isles.land --do "river 40 200 to 160 230 size 3; mountain 90 90 size 12 high 12; town 92 49 to 110 60" --keep
+    land maps/the-long-range.land --out range.png
+    land maps/the-long-range.land --do "river 40 200 to 160 230 size 3; mountain 90 90 size 12 high 12; town 92 49 to 110 60" --keep
 
 Both say what every king has within a walk of his hall, and what is unfair. `mountain`, `level`, `road`, `river`, `lake`, `land`, `forest` and `glade` shape the ground, `gold`, `stone` and `berries` put a heap there, `town` and `shrine` move the nearest one, and `undo` takes the last back. `rules/land/maps.gen.blood` is written from the files: change those.

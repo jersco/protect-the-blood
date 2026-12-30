@@ -1,26 +1,21 @@
 # The art
 
-Every picture on the map is modelled, textured and lit by the code in this folder, and drawn by
-[bloodshot](https://github.com/anomalyco/bloodshot) (MIT), a path tracer, at the game's angle. Nothing is taken from
-another game or from any pack of models or textures: the textures are painted by `textures.py` from noise.
+Everything seen in the game is modelled and painted by the code in this folder. Nothing is taken from another game or from any pack of models or textures.
 
-    sh make.sh /tmp/realm-art          # writes ../assets/sheet.webp and ../sheet.blood
-    sh make.sh /tmp/realm-art stills   # a sample town, to judge a look by
+**In Blood**, all of it with one program and in seconds. The tools under it (shapes, dice, noise, paint, WebP) are `life.craft`, for any game:
 
-`realm_art.film` is the renderer and knows nothing of the game: it reads a job (textures, meshes, materials and
-where they stand) and draws it. It is not named `.blood`, as `vein` would take it for part of the app. So a changed
-picture compiles nothing.
+    blood run --release realm.art.main -- solids FOLDER [KIND]     # the shapes of all that stands in the land: roster.blood, models/
+    blood run --release realm.art.main -- stuffs FILE [NUMBER …]   # what they are made of: ../assets/solids.webp
+    blood run --release realm.art.main -- ground FILE              # the ground: ../assets/ground.webp
+    blood run --release realm.art.main -- spots FILE               # lamplight, dust and ash on the ground: ../assets/spots.webp
+    blood run --release realm.art.main -- moves FILE               # how people move: ../scene/moves.gen.blood
 
-**In Blood, and more of it with every step:** `blood run --release realm.art.main -- solids FOLDER [KIND]` makes the shapes of all that
-stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]` paints what they are made of, `ground FILE` the ground, `moves FILE` how people move. The tools under them
-(shapes, dice, noise, paint, WebP) are `life.craft`, for any game. The rest of this folder is still Python and follows.
+**Still in Python, and on its way to Blood:** the people, beasts, engines and figures seen up close, the rooms inside the houses, the pictures and
+corners of the panels, clouds, hits, marks, letters and the placing board. The Python models of buildings are kept only for the forge (`raw.py`) and for the rooms;
+to change a building, change `models/`.
 
-- **What is drawn:** `roster.py` lists every picture and the room it needs. The models: `homes.py` (houses, hall,
-  tower, temple), `works.py` (the workshops and fields), `walls.py`, `sites.py` (building sites, rubble, fire),
-  `nature.py`, `mountain.py`, `people.py` (people and beasts, posed by their joints), with `parts.py`, `props.py` and
-  `mesh.py` under them.
-- **Shapes drawn live:** `solid.py` (with `look.c`) makes the buildings, walls and rocks into shapes for the graphics chip,
-  `life.py` the wild animals, `folk.py` the townsfolk, soldiers and horses, and `models.py FOLDER [NAME ...]` the figures
+- **No shadows are painted.** Whatever stands throws its own, from its shape (`life.Show.casts`). People and beasts bring a simple one along.
+- **People and beasts:** `life.py` makes the wild animals, `folk.py` the townsfolk, soldiers and horses, and `models.py FOLDER [NAME ...]` the figures
   seen up close (king, guards, archers, servants, assassin, outlaws, monsters). `make.sh` does not run these.
 - **Siege engines, skeleton:** `python3 engines.py ../assets` makes the ladder, the ram and the tower as one shape in three
   pieces, and `python3 skeleton.py ../assets` what is left of somebody, on the same bones as `folk.py`. `scene/folk` draws
@@ -47,19 +42,13 @@ stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]`
   `python3 solid.py WORK ../assets --only gloom,dead,hall` makes them shapes, alone (`gloom`, `dead`) and where they
   sit on a building (`hall`). A new one is a function in `sculpt.film`, a line in its `PLANS` and one in `roster.py`.
 - **The music:** `music/` has its notes and its players, see "Music" in `../README.md`.
-- **Turned buildings:** `python3 quarters.py ../assets/solids` after them fits the buildings to their lots, so that houses
-  stand wall to wall, and works out how the sun reaches them turned each way. It does nothing twice.
-  After any `solid.py` run it, then `node ../workshop/forge/store.mjs` for the kept shapes and `node ../workshop/forge/outline.mjs` for the finger.
 - **The mood:** `solid.py` blackens stone with soot (`SOOT`) and leans and draws up the small houses (`CROOKED`), `gothic.py`
   makes needles of the spires (`NEEDLE`), and `ground.blood` has the colours of the ashen ground.
-- **Only a shape:** the watchtower has no picture in the sheet. `portrait.py` draws the one its panels show from the shape,
-  and how high its lookout stands is in `DECKS` in `homes.py` and `deck_of` in `../map.blood`: change both together.
 - **The banners:** `banners.py` makes the banner of a company as a shape: pole, cloth in the town's colour, the sign sewn on it.
 - **The fire before the hall:** `hearth.py` makes its stones and charred logs and the trunks round it. How high one sits there is `SEAT`,
   which the pose for it in `../scene/doing.blood` goes with: change both together.
 - **Small things of the wild:** `undergrowth.py` makes grass, tufts, flowers, heather and reeds of single blades, each in four files
   from near to far, and stumps, pits and fish. `python3 solid.py WORK ../assets --only grass,stump` makes them anew.
-- **The meadows:** `meadow.py` paints tall grass, flowers and heather, blade by blade.
 - **The castle:** `castle.py` is the town's hall in three steps, timber hall, stone hall and keep, in limestone (on the
   map), red sandstone or basalt. `interior.py` is the rooms inside, cut open for the lens: floor, the two far walls,
   furniture, and where the king lies or sits. A room is lit by its own hearth and candles, which a shot carries as lamps
@@ -68,36 +57,14 @@ stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]`
   (`Layout.furniture`), by cells: change both together.
 - **Gothic parts:** `gothic.py` has the pointed windows, doors, roses, spires, pinnacles and buttresses that the buildings
   and rooms share.
-- **Pictures in the panels:** `python3 icons.py ..` cuts them out of the sheet into `../assets/pictures`.
+- **Pictures in the panels:** `icons.py` cut those in `../assets/pictures` out of a sheet that is gone; the next ones are drawn from the shapes.
   `python3 forged.py ..` paints the forged corners of the menus into the same folder.
 - **What everything is made of:** `stuffs FILE` paints `../assets/solids.webp`, a square for each of `STUFFS` (`stuffs.blood`), in
   ten seconds; `stuffs FILE 0 37` only those two. `paints.blood` has stone, plaster, wood, tiles and straw, `weaves.blood` cloth,
   leather, metal, leaves and coals. `squares.blood` says which is which, what colour each is on the whole (`TONES`: the town's mood
-  is kept there) and how much height it may use. The pictures in the sheet still have those of `mats.py`.
-- **The look:** `mats.py` holds every material, the two looks and the sun. `ground.py` paints the land.
-- **Cut and packed:** `pack.py` has the renderer's matte say how much of each pixel is the thing, takes its shadow as
-  how much darker the ground is than bare ground, saves the parts in a player's colour again as a pale layer the game
-  tints, lays the flat pieces (`flat.py`) and packs all into one sheet; `table.py` writes where each is.
-- **Ages:** every building is drawn three times: wood and thatch, stone and tile, pale stone and slate.
-- **The sheet's limit:** 4096 pixels a side, as phones and the web take. What the rules do not have yet
-  (`roster.LATER`) is modelled but left out. If the rest is still too large, `pack.py` holds pictures back in the order
-  of `HELD` (building ages first) and the table points at the age drawn in their place; it says which.
-- **The sheet's weight:** it is a WebP of quality 92 (under half the PNG's size, alpha exact), which the Mac, iOS,
-  Android and browsers all decode to the full four bytes a pixel in memory. Not done: textures that the graphics chip
-  keeps compressed (ASTC on phones) would cut memory by four or more, but need a second file and a fallback.
-- **Shadows:** what walks or is low has its shadow in its own picture. Buildings, trees, mountains and walls have it as a
-  picture of its own, which the map orders `SHADOW_DROP` down the world as a flat sprite and lifts back by as much
-  (`Sprite.lift`): it then comes after the ground of the rows it falls on and under all that stands. Sprites are not
-  scaled, so shadows do not lengthen toward evening.
-- **Ground** is not in the sheet: the map draws one surface (`ground.blood`) with the textures of `ground.webp`.
-- **Mountains:** `peak_cut(n)` for a square of rock 2 (0, 1), 3 (2, 3) or 4 (4, 5) tiles a side, `foothill_cut(n)` for
-  a single tile; each with `_snow_cut` to lie over it in winter and `_shadow_cut`. The scree at their feet thins out into the
-  ground, so that a piece has no rim; pieces overlap into ranges.
-- **Feet:** a building has a little earth and stone against its walls, and paving is ragged at its edge, so that
-  neither sits on the ground like a block.
+  is kept there) and how much height it may use. The rooms still have those of `mats.py`.
 - **The continuous ground's textures:** `ground ../assets/ground.webp` paints ten textures (`ground.blood`), three to a row, each a square that repeats
   over 7 by 7 tiles, lit from its left. Alpha is not clearness: it says which parts show first where a layer fades in.
-- **A building's foot** is the middle of its footprint; `<name>_cells()` in the table says how many tiles it covers.
 - **The placing board** (`../assets/board.png`) is drawn by `board.py`, apart from the rest: `python3 board.py ../assets/board.png`
   (Pillow).
 - **Adaptions:** `raw.py` hands models and single pieces to the forge (`notes/workshop.md`); `adaptions.json` has the recipes

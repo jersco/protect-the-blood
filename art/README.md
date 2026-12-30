@@ -13,9 +13,10 @@ Everything seen in the game is modelled and painted by the code in this folder. 
     blood run --release realm.art.main -- pictures FOLDER [NAME]   # what the panels show: ../assets/pictures
     blood run --release realm.art.main -- people FOLDER [NAME]     # people, horses, siege engines: ../assets/folk
     blood run --release realm.art.main -- beasts FOLDER [NAME]     # the wild animals: ../assets/beasts
+    blood run --release realm.art.main -- figures FOLDER PICTURES [NAME]   # those seen up close: ../assets/models, their skins in ../assets
     blood run --release realm.art.main -- moves FILE               # how people move: ../scene/moves.gen.blood
 
-**Still in Python, and on its way to Blood:** the figures seen up close, and the rooms inside the houses. The Python models of buildings are kept only for the forge (`raw.py`) and for the rooms;
+**Still in Python, and on its way to Blood:** the rooms inside the houses. The Python models of buildings are kept only for the forge (`raw.py`) and for the rooms;
 to change a building, change `models/`.
 
 - **No shadows are painted.** Whatever stands throws its own, from its shape (`life.Show.casts`). People and beasts bring a simple one along.
@@ -25,7 +26,10 @@ to change a building, change `models/`.
   a gown, a sleeve and breeches took when a cloth simulation let them drop on a body. The marks of the hammer, rust and scratches are drawn
   by `scene/shader/folk.blood`, where `face_at` of `person.blood` also knows how large a head is drawn (`HEADS`).
 - **Beasts:** `beasts/kinds.blood` says how each wild animal is built, `beasts/walking.blood` what all that walk have in common.
-- **Figures seen up close** (king, guards, archers, servants, assassin, outlaws, monsters): `models.py FOLDER [NAME ...]`, still in Python.
+- **Figures seen up close:** `figures/` makes the king and all who fight by hand or stand in a room, some thousand triangles each with a
+  painted skin. `king.blood` puts him together piece by piece, each by its name; `guards.blood` and `foes.blood` keep some of his pieces,
+  paint and bend them otherwise and add their own. The assassin and the wolf have bodies of their own. `coats.blood` has the paints all of
+  them mix from, `bones.blood` how a piece hangs on the bones. A new one is a function there and a name in `build.blood`.
 - **Letters:** both faces in `../assets/fonts` are changed copies, which their licence allows: capitals and figures stand in the
   middle of their line (`hhea` and `OS/2`), and figures are as tall as capitals (`cmap` leads to those of `lnum`).
 - **Moves:** how people walk, stand on guard, strike and fall is written in `moves/` (`gaits.blood`, `fights.blood`, on the body of

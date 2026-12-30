@@ -13,8 +13,9 @@ pub struct Tidings {
     pub tx: u64
     pub ty: u64
     pub fallen: Troops = Troops {}
-    /// The town that felled them, if a town did.
+    /// The town that felled them, if a town did, or the horde.
     pub by: Option<u64> = .None
+    pub horde: Option<u64> = .None
     /// Whether any of a foe is still near enough to matter: once none is, the company is the rules' again.
     pub engaged: bool = true
     /// How much of their life its king and its assassin have left, in hundredths, if they are with it.
@@ -41,6 +42,26 @@ pub struct Afield {
 }
 
 pub fn Afield.nothing(a: Afield) -> bool { a.companies.len() + a.hordes.len() + a.blows.len() == 0u64 }
+
+/// The news without what concerns nobody any more: of a company or a horde that is gone since, and of more fallen than there
+/// still were. One such line would have all of it refused, and then nobody of it has fallen.
+pub fn World.still_news(w: World, town: u64, a: Afield) -> Afield {
+    let out = Afield {}
+    let left: Vec<(u64, u64, Troops)> = []
+    for t in a.companies {
+        let .Some(i) = w.group_at(t.town, t.id) else { continue }
+        let there = w.towns[t.town].groups[i].troops
+        for (town, id, many) in left { if town == t.town && id == t.id { there = there.less(many) } }
+        let fallen = t.fallen
+        for u in soldiery() { if fallen.of(u) > there.of(u) { fallen = fallen.with(u, there.of(u)) } }
+        left.push((t.town, t.id, fallen))
+        // Struck by a stone of their own: dead all the same, and to nobody's credit.
+        out.companies.push(Tidings { fallen, by: if t.by == .Some(t.town) { .None } else { t.by }, ..t })
+    }
+    for c in a.hordes { if w.horde_at(c.id) is .Some(k) { out.hordes.push(Culled { fallen: std.num.min<u64>(c.fallen, w.hordes[k].many), ..c }) } }
+    for b in a.blows { if w.blow_concerns(town, b) { out.blows.push(b) } }
+    out
+}
 
 /// A company in a field fight, by its town and number.
 @derive(Copy, Eq, std.Json)
@@ -161,6 +182,14 @@ priv fn World.horde_concerned(w: World, town: u64, attacker: u64, htown: u64) ->
     town == htown || town == attacker || w.at_war(town, htown) || w.at_war(town, attacker) || w.attacks_town(town, htown) || w.attacks_town(htown, town)
 }
 
+/// Whether a blow is news that town `town` may bring: one of its own fights, or what raiders do to a town that is there.
+priv fn World.blow_concerns(w: World, town: u64, b: Battered) -> bool {
+    if b.town >= w.towns.len() { return false }
+    if b.horde > 0u64 { return w.horde_at(b.horde) is .Some(k) && w.hordes[k].town == b.town }
+    if b.by >= w.towns.len() || b.town == b.by { return false }
+    town == b.by || town == b.town || w.at_war(town, b.by) || w.at_war(town, b.town) || w.attacks_town(town, b.by) || w.attacks_town(town, b.town) || w.attacks_town(b.by, town) || w.attacks_town(b.town, town)
+}
+
 /// Why the news of a field may not be brought into the world now, if it may not.
 pub fn World.field_news_refusal(w: World, town: u64, a: Afield) -> Option<Refused> {
     if town >= w.towns.len() { return .Some(.Nobody) }
@@ -183,12 +212,7 @@ pub fn World.field_news_refusal(w: World, town: u64, a: Afield) -> Option<Refuse
         if c.by >= w.towns.len() || c.fallen > w.hordes[k].many { return .Some(if c.fallen > w.hordes[k].many { .NoHands } else { .Nobody }) }
         if !w.horde_concerned(town, c.by, w.hordes[k].town) { return .Some(.Nobody) }
     }
-    for b in a.blows {
-        // What raiders do to a town's houses is told of the town alone.
-        if b.horde > 0u64 { if b.town >= w.towns.len() || !(w.horde_at(b.horde) is .Some(k) && w.hordes[k].town == b.town) { return .Some(.Nobody) }; continue }
-        if b.town >= w.towns.len() || b.by >= w.towns.len() || b.town == b.by { return .Some(.Nobody) }
-        if !(town == b.by || town == b.town || w.at_war(town, b.by) || w.at_war(town, b.town) || w.attacks_town(town, b.by) || w.attacks_town(town, b.town) || w.attacks_town(b.by, town) || w.attacks_town(b.town, town)) { return .Some(.Nobody) }
-    }
+    for b in a.blows { if !w.blow_concerns(town, b) { return .Some(.Nobody) } }
     .None
 }
 
@@ -259,7 +283,7 @@ pub fn World.field_news_order(mut w: World, land: Land, town: u64, a: Afield) {
             let (assault, sacks) = w.field_assault(aa, bb)
             k = .Some(w.field_fight_for(.Some((t.town, t.id, before)), aa, bb, t.tx, t.ty, assault, sacks))
         }
-        if k is .None && t.by is .None {
+        if k is .None && t.by is .None && t.horde is .None {
             let g = w.towns[t.town].groups[i]
             let against: Option<u64> = match g.goal { .Town(t2) => if t2 != t.town { .Some(t2) } else { .None }, .Raze(t2, _, _) => if t2 != t.town { .Some(t2) } else { .None }, .Group(t2, _) => if t2 != t.town { .Some(t2) } else { .None }, _ => .None }
             if against is .Some(t2) && t2 < w.towns.len() {
@@ -268,7 +292,7 @@ pub fn World.field_news_order(mut w: World, land: Land, town: u64, a: Afield) {
                 k = .Some(w.field_fight_for(.Some((t.town, t.id, before)), aa, bb, t.tx, t.ty, assault, sacks))
             }
         }
-        if k is .None { for n in 0..w.field_fights.len() { let f = w.field_fights[n]; if f.attacker == t.town || f.defender == t.town { k = .Some(n); break } } }
+        if k is .None && t.horde is .None { for n in 0..w.field_fights.len() { let f = w.field_fights[n]; if f.attacker == t.town || f.defender == t.town { k = .Some(n); break } } }
         if k is .Some(n) {
             let side = if w.field_fights[n].attacker == t.town { 1u64 } else if w.field_fights[n].defender == t.town { 0u64 } else { 2u64 }
             if side < 2u64 { w.field_add(n, side, t.town, t.id, before) }
@@ -291,7 +315,8 @@ pub fn World.field_news_order(mut w: World, land: Land, town: u64, a: Afield) {
             w.soldiers_lost(t.town, fallen.total())
             w.fountain_fill(t.tx, t.ty, fallen.total())
             let began = if k is .Some(n) { w.field_fights[n].began } else { w.now }
-            if fallen.heroes() > 0u64 { w.heroes_fall(t.town, fallen, (t.tx, t.ty), .Army, t.by, began) }
+            if t.horde is .Some(h) && w.horde_at(h) is .Some(n) { w.hordes[n].felled += fallen.total() }
+            if fallen.heroes() > 0u64 { w.heroes_fall(t.town, fallen, (t.tx, t.ty), if t.horde is .Some(_) { .Beast } else { .Army }, t.by, began) }
             if t.by is .Some(bt) && bt != t.town && bt < w.towns.len() {
                 w.fall_out(t.town, bt)
                 let side = w.field_side(bt)

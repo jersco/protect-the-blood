@@ -66,6 +66,10 @@ picture compiles nothing.
   and rooms share.
 - **Pictures in the panels:** `python3 icons.py ..` cuts them out of the sheet into `../assets/pictures`.
   `python3 forged.py ..` paints the forged corners of the menus into the same folder.
+- **What buildings are made of:** `sh stuffs.sh` paints the stones, tiles, slates, boards, straw and plaster of the shapes into
+  `../assets/solids.webp` with Bloodshot (`stuffs.film`): each block, tile and straw has a height of its own, and each square keeps
+  the colour it had on the whole. `solid.py` paints plainer ones when it makes all anew: run this after it. The pictures in the
+  sheet still have those of `mats.py`.
 - **The look:** `mats.py` holds every material, the two looks and the sun. `ground.py` paints the land.
 - **Cut and packed:** `pack.py` has the renderer's matte say how much of each pixel is the thing, takes its shadow as
   how much darker the ground is than bare ground, saves the parts in a player's colour again as a pale layer the game

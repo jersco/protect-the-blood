@@ -1,0 +1,627 @@
+/// What houses, walls and roofs are made of, stone by stone: Bloodshot's minerals and noise laid on blocks, tiles, boards
+/// and straws that have a shape. Each is made four times as large as the game shows it, darkened where it is hollow, worn
+/// bright at its edges, and repeats without a seam. It takes the picture there is (raw bytes) and paints over the squares it
+/// knows, keeping how bright and of what colour each is on the whole, so that the town keeps its mood.
+///
+///     art/stuffs.sh
+namespace bloodshot.stuffs
+
+const N: u64 = 1024u64
+const SIDE: u64 = 256u64
+const ACROSS: u64 = 8u64
+const DOWN: u64 = 9u64
+
+priv fn v3(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+priv fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+priv fn blend(a: bloodshot.V3, b: bloodshot.V3, t: f32) -> bloodshot.V3 { a.mul(1.0 - t).add(b.mul(t)) }
+/// 0 at `a`, 1 at `b`, soft at both ends; `a` may be the larger.
+priv fn ramp(x: f32, a: f32, b: f32) -> f32 { let t = clamp((x - a) / (b - a), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+priv fn fract(x: f32) -> f32 { x - std.f32.floor(x) }
+
+/// Noise from 0 to 1 that repeats over the square, `px` by `py` waves of it.
+priv fn cloud(seed: u32, u: f32, v: f32, px: u32, py: u32, octaves: u32) -> f32 {
+    bloodshot.Noise { seed }.fbm2_tile(u, v, bloodshot.TileNoiseOptions { period_x: px, period_y: py, octaves, gain: 0.55 })
+}
+priv fn chance(seed: u32, a: u64, b: u64) -> f32 { bloodshot.Noise { seed }.hash2(a.to_i32(), b.to_i32()) }
+
+/// One stuff while it is painted: how high it is and its colour, as light.
+priv struct Stuff { h: Vec<f32>, c: Vec<bloodshot.V3> }
+priv fn Stuff.new() -> Stuff { Stuff { h: Vec.filled<f32>(N * N, 0.0), c: Vec.filled<bloodshot.V3>(N * N, v3(0.0, 0.0, 0.0)) } }
+
+/// Darkens hollows, brightens worn edges and what looks up: `deep` is how much of it.
+priv fn Stuff.settled(mut s: Stuff, deep: f32) {
+    let high = bloodshot.Field2D { w: N.to_u32(), h: N.to_u32(), data: s.h.clone() }
+    let near = high.blur_gaussian(5.0, .Repeat)
+    let wide = high.blur_gaussian(20.0, .Repeat)
+    for y in 0..N {
+        for x in 0..N {
+            let i = y * N + x
+            let up = s.h[((y + 4u64) % N) * N + x] - s.h[((y + N - 4u64) % N) * N + x]
+            let hollow = (s.h[i] - near.data[i]) * 1.5 + (s.h[i] - wide.data[i]) * 1.1
+            let f = clamp(1.0 + hollow * deep, 0.22, 1.55) * (1.0 + clamp(up * 0.9 * deep, -0.30, 0.34))
+            s.c[i] = s.c[i].mul(f)
+        }
+    }
+}
+
+// Stone in courses.
+
+priv struct Courses { rows: Vec<f32>, joints: Vec<Vec<f32>> }
+/// Rows of uneven height, each with its own joints.
+priv fn courses(seed: u32, rows: u64, wide: u64, uneven: f32) -> Courses {
+    let out = Courses { rows: [0.0f32], joints: [] }
+    let sum = 0.0f32
+    for r in 0..rows { sum += 1.0 + uneven * (chance(seed, r, 1u64) - 0.5) }
+    let at = 0.0f32
+    for r in 0..rows {
+        at += (1.0 + uneven * (chance(seed, r, 1u64) - 0.5)) / sum
+        out.rows.push(at)
+        let many = wide + (if chance(seed, r, 2u64) < 0.35 { 1u64 } else { 0u64 })
+        let all = 0.0f32
+        for k in 0..many { all += 1.0 + 1.05 * (chance(seed + 7u32, r, k) - 0.5) }
+        let x = chance(seed, r, 3u64) * (1.0 + 1.05 * (chance(seed + 7u32, r, many - 1u64) - 0.5)) / all
+        let line: Vec<f32> = []
+        for k in 0..many { line.push(x); x += (1.0 + 1.05 * (chance(seed + 7u32, r, k) - 0.5)) / all }
+        out.joints.push(line)
+    }
+    out
+}
+
+/// A place in its block: which one, how far to its nearest side and to its top or bottom, and where in it, -1 to 1.
+@derive(Copy)
+priv struct Spot { row: u64, one: u64, dx: f32, dy: f32, lx: f32, ly: f32 }
+priv fn Courses.spot(c: Courses, u: f32, v: f32) -> Spot {
+    let (x, y) = (fract(u), fract(v))
+    let row = 0u64
+    while row + 2u64 < c.rows.len() && y >= c.rows[row + 1u64] { row += 1u64 }
+    let line = c.joints[row].view_of()
+    let many = line.len
+    let one = many - 1u64
+    for k in 0..many { if x >= line[k] { one = k } }
+    if x < line[0u64] { one = many - 1u64 }
+    let from_ = line[one]
+    let to = if one + 1u64 < many { line[one + 1u64] } else { line[0u64] + 1.0 }
+    let here = if x < from_ { x + 1.0 } else { x }
+    let (top, foot) = (c.rows[row], c.rows[row + 1u64])
+    Spot { row, one, dx: std.f32.min(here - from_, to - here), dy: std.f32.min(y - top, foot - y),
+        lx: 2.0 * (here - from_) / (to - from_) - 1.0, ly: 2.0 * (y - top) / (foot - top) - 1.0 }
+}
+
+@derive(Copy)
+priv struct Wall { seed: u32, rows: u64, wide: u64, uneven: f32 = 0.5, warp: f32 = 0.010, round: f32 = 0.018, gap: f32 = 0.0018, bevel: f32 = 0.011, chip: f32 = 0.014,
+    spread: f32 = 0.34, warm: f32 = 0.5, moss: f32 = 0.15, tone: bloodshot.V3 = bloodshot.V3 { x: 0.42, y: 0.40, z: 0.37 } }
+
+priv fn walled(w: Wall) -> Stuff {
+    let s = Stuff.new()
+    let laid = courses(w.seed, w.rows, w.wide, w.uneven)
+    for y in 0..N {
+        for x in 0..N {
+            let (u, v) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+            let wu = u + (cloud(w.seed + 11u32, u, v, 9u32, 9u32, 4u32) - 0.5) * w.warp * 2.0
+            let wv = v + (cloud(w.seed + 12u32, u, v, 9u32, 9u32, 4u32) - 0.5) * w.warp * 2.0
+            let at = laid.spot(wu, wv)
+            let key = at.row * 37u64 + at.one
+            let (qx, qy) = (std.f32.max(w.round - at.dx, 0.0), std.f32.max(w.round - at.dy, 0.0))
+            let d = if qx > 0.0 && qy > 0.0 { w.round - std.f32.sqrt(qx * qx + qy * qy) } else { std.f32.min(at.dx, at.dy) }
+            let fine = cloud(w.seed + 13u32, u, v, 48u32, 48u32, 4u32)
+            let broad = cloud(w.seed + 14u32, u, v, 11u32, 11u32, 4u32)
+            d -= w.chip * ramp(cloud(w.seed + 15u32, u, v, 18u32, 18u32, 2u32), 0.60, 0.86)
+            let stone = ramp(d, w.gap, w.gap + w.bevel)
+            let one = chance(w.seed + 16u32, key, 0u64)
+            let tilt = at.lx * (chance(w.seed + 16u32, key, 1u64) - 0.5) * 0.22 + at.ly * (chance(w.seed + 16u32, key, 2u64) - 0.5) * 0.30
+            let pit = ramp(cloud(w.seed + 17u32, u, v, 70u32, 70u32, 2u32), 0.66, 0.80)
+            let high = stone * (0.55 + 0.34 * one + tilt + 0.42 * (broad - 0.5) + 0.30 * (fine - 0.5) - 0.20 * pit) + (1.0 - stone) * (0.05 + 0.16 * fine)
+            let hue = chance(w.seed + 18u32, key, 3u64)
+            let own = w.tone.mul(1.0 + w.spread * (chance(w.seed + 18u32, key, 4u64) - 0.5) * 2.0)
+            own = blend(own, v3(own.x * 1.18, own.y * 0.99, own.z * 0.76), w.warm * ramp(hue, 0.55, 0.95))
+            own = blend(own, v3(own.x * 0.84, own.y * 0.96, own.z * 1.10), w.warm * ramp(hue, 0.40, 0.05))
+            own = own.mul(0.64 + 0.42 * fine + 0.52 * (broad - 0.25))
+            // Worn pale along its edges, and rain has run down it.
+            own = own.mul(1.0 + 0.24 * ramp(d, w.gap + w.bevel * 2.6, w.gap + w.bevel * 0.7) * stone)
+            own = own.mul(1.0 - 0.30 * ramp(cloud(w.seed + 19u32, u, v, 26u32, 3u32, 3u32), 0.54, 0.78))
+            let bed = w.tone.mul(0.44 + 0.30 * fine)
+            let all = blend(bed, own, stone)
+            let green = w.moss * ramp(cloud(w.seed + 20u32, u, v, 5u32, 5u32, 4u32), 0.56, 0.74) * ramp(fine, 0.36, 0.62) * (1.0 - 0.6 * stone)
+            s.h[y * N + x] = high
+            s.c[y * N + x] = blend(all, v3(0.060, 0.075, 0.024), clamp(green * 3.0, 0.0, 0.85))
+        }
+    }
+    s.settled(0.78)
+    s
+}
+
+// Stones as they were found.
+
+@derive(Copy)
+priv struct Found { seed: u32, across: u32, down: u32, gap: f32 = 0.07, dome: f32 = 0.5, spread: f32 = 0.36, warm: f32 = 0.6, moss: f32 = 0.3, tone: bloodshot.V3 = bloodshot.V3 { x: 0.36, y: 0.34, z: 0.31 } }
+/// The two nearest of the points strewn over a square that repeats: the distance of the first, how much farther the second is, which one it is.
+priv fn strewn(seed: u32, u: f32, v: f32, across: u32, down: u32) -> (f32, f32, u64) {
+    let (w, h) = (across.to_i32(), down.to_i32())
+    let (sx, sy) = (fract(u) * across.to_f32(), fract(v) * down.to_f32())
+    let (ix, iy) = (std.f32.floor(sx).to_i32(), std.f32.floor(sy).to_i32())
+    let first = 9.0f32
+    let second = 9.0f32
+    let which = 0u64
+    for j in 0i32 - 2i32..=2i32 {
+        for i in 0i32 - 2i32..=2i32 {
+            let (cx, cy) = ((ix + i + 2i32 * w) % w, (iy + j + 2i32 * h) % h)
+            let key = (cy * w + cx).to_u64()
+            let dx = (ix + i).to_f32() + 0.5 + 0.78 * (chance(seed, key, 1u64) - 0.5) - sx
+            let dy = (iy + j).to_f32() + 0.5 + 0.78 * (chance(seed, key, 2u64) - 0.5) - sy
+            // Some are larger than others.
+            let d = std.f32.sqrt(dx * dx + dy * dy) - 0.30 * chance(seed, key, 3u64)
+            if d < first { second = first; first = d; which = key } else if d < second { second = d }
+        }
+    }
+    (first, second - first, which)
+}
+
+priv fn found_at(f: Found, u: f32, v: f32) -> (f32, bloodshot.V3) {
+    let wu = u + (cloud(f.seed + 1u32, u, v, 12u32, 12u32, 4u32) - 0.5) * 0.030
+    let wv = v + (cloud(f.seed + 2u32, u, v, 12u32, 12u32, 4u32) - 0.5) * 0.030
+    let (_, between, key) = strewn(f.seed + 3u32, wu, wv, f.across, f.down)
+    let fine = cloud(f.seed + 4u32, u, v, 52u32, 52u32, 4u32)
+    let broad = cloud(f.seed + 5u32, u, v, 14u32, 14u32, 4u32)
+    let stone = ramp(between, f.gap * 0.6, f.gap * 0.6 + 0.09)
+    let round = ramp(between, 0.0, 0.62)
+    let high = stone * (0.30 + f.dome * round + 0.22 * chance(f.seed + 6u32, key, 5u64) + 0.34 * (broad - 0.5) + 0.26 * (fine - 0.5)) + 0.12 * fine * (1.0 - stone)
+    let hue = chance(f.seed + 6u32, key, 6u64)
+    let own = f.tone.mul(1.0 + f.spread * (chance(f.seed + 6u32, key, 7u64) - 0.5) * 2.0)
+    own = blend(own, v3(own.x * 1.22, own.y * 0.98, own.z * 0.72), f.warm * ramp(hue, 0.55, 0.95))
+    own = blend(own, v3(own.x * 0.82, own.y * 0.95, own.z * 1.12), f.warm * ramp(hue, 0.42, 0.05))
+    own = own.mul(0.62 + 0.46 * fine + 0.50 * (broad - 0.25))
+    let all = blend(f.tone.mul(0.34 + 0.30 * fine), own, stone)
+    let green = f.moss * ramp(cloud(f.seed + 7u32, u, v, 5u32, 5u32, 4u32), 0.52, 0.72) * ramp(fine, 0.34, 0.60) * (1.0 - 0.65 * round)
+    (high, blend(all, v3(0.060, 0.078, 0.022), clamp(green * 2.4, 0.0, 0.85)))
+}
+priv fn found(f: Found) -> Stuff {
+    let s = Stuff.new()
+    for y in 0..N { for x in 0..N {
+        let (h, c) = found_at(f, (x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+        s.h[y * N + x] = h; s.c[y * N + x] = c
+    } }
+    s.settled(1.05)
+    s
+}
+
+// Roofs.
+
+@derive(Copy)
+priv struct Roof { seed: u32, rows: u64, wide: u64, round: f32 = 0.0, ragged: f32 = 0.20, spread: f32 = 0.30, warm: f32 = 0.4, moss: f32 = 0.35, grain: f32 = 0.0, tone: bloodshot.V3 = bloodshot.V3 { x: 0.2, y: 0.2, z: 0.2 } }
+
+/// How far below its row a tile hangs there, in rows, which it is and how far across it, 0 to 1.
+priv fn Roof.lip(r: Roof, row: u64, u: f32) -> (f32, u64, f32) {
+    let shifted = u * r.wide.to_f32() + 0.5 * (row % 2u64).to_f32() + 0.35 * chance(r.seed + 1u32, row, 0u64)
+    let one = std.f32.floor(shifted).to_u64() % r.wide
+    let across = fract(shifted)
+    let key = row * 41u64 + one
+    let bow = 1.0 - (2.0 * across - 1.0) * (2.0 * across - 1.0)
+    let hang = 0.05 + r.ragged * chance(r.seed + 2u32, key, 1u64) + r.round * 0.24 * std.f32.sqrt(std.f32.max(bow, 0.0))
+    hang += (across - 0.5) * 0.10 * (chance(r.seed + 2u32, key, 2u64) - 0.5)
+    // A corner has come off one here and there.
+    if chance(r.seed + 2u32, key, 3u64) < 0.16 {
+        let side = if chance(r.seed + 2u32, key, 4u64) < 0.5 { across } else { 1.0 - across }
+        hang -= 0.34 * ramp(side, 0.55, 0.15)
+    }
+    (std.f32.max(hang, 0.0), key, across)
+}
+priv fn roofed(r: Roof) -> Stuff {
+    let s = Stuff.new()
+    for y in 0..N {
+        for x in 0..N {
+            let (u, v) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+            let rough = cloud(r.seed + 3u32, u, v, 40u32, 40u32, 3u32)
+            let down = v * r.rows.to_f32()
+            let row = std.f32.floor(down).to_u64() % r.rows
+            let in_row = fract(down) + (rough - 0.5) * 0.07
+            let (above, over_key, over_across) = r.lip((row + r.rows - 1u64) % r.rows, u)
+            let (below, own_key, own_across) = r.lip(row, u)
+            let on_top = in_row < above
+            let (key, across) = if on_top { (over_key, over_across) } else { (own_key, own_across) }
+            // How far down the tile: 0 where it comes out from under the one above, 1 at its lip.
+            let t = if on_top { (in_row + 1.0) / (1.0 + above) } else { in_row / (1.0 + below) }
+            let shade = if on_top { 0.0 } else { ramp(in_row - above, 0.26, 0.0) }
+            let bow = std.f32.sqrt(std.f32.max(1.0 - (2.0 * across - 1.0) * (2.0 * across - 1.0), 0.0))
+            let seam = ramp(std.f32.min(across, 1.0 - across), 0.055, 0.015)
+            let fine = cloud(r.seed + 4u32, u, v, 56u32, 56u32, 4u32)
+            let broad = cloud(r.seed + 5u32, u, v, 10u32, 10u32, 4u32)
+            let split = cloud(r.seed + 6u32, u, v, 110u32, 7u32, 3u32)
+            let lift = chance(r.seed + 7u32, key, 5u64)
+            let high = 0.10 + 0.50 * t + 0.16 * lift + (across - 0.5) * 0.24 * (chance(r.seed + 7u32, key, 6u64) - 0.5) + r.round * 0.38 * bow + 0.22 * (fine - 0.5) + r.grain * 0.4 * (split - 0.5) - 0.42 * seam
+            let hue = chance(r.seed + 8u32, key, 7u64)
+            let own = r.tone.mul(1.0 + r.spread * (chance(r.seed + 8u32, key, 8u64) - 0.5) * 2.0)
+            own = blend(own, v3(own.x * 1.16, own.y * 1.06, own.z * 0.80), r.warm * ramp(hue, 0.60, 0.95))
+            own = blend(own, v3(own.x * 0.74, own.y * 0.82, own.z * 0.96), r.warm * ramp(hue, 0.34, 0.05))
+            own = own.mul(0.62 + 0.50 * fine + 0.42 * (broad - 0.25)).mul(1.0 - r.grain * 0.55 * ramp(split, 0.50, 0.74))
+            own = own.mul(1.0 + 0.30 * ramp(t, 0.86, 0.97))
+            own = own.mul((1.0 - 0.66 * shade) * (1.0 - 0.62 * seam))
+            // Lichen in pale rounds, moss where water stands.
+            let spot = ramp(cloud(r.seed + 9u32, u, v, 22u32, 22u32, 3u32), 0.66, 0.74) * r.moss
+            own = blend(own, v3(0.19, 0.19, 0.13), 0.45 * spot)
+            let green = r.moss * ramp(cloud(r.seed + 10u32, u, v, 4u32, 4u32, 4u32), 0.54, 0.72) * ramp(t + 0.8 * (fine - 0.5), 0.50, 0.05)
+            s.h[y * N + x] = high + 0.20 * clamp(green * 2.0, 0.0, 1.0)
+            s.c[y * N + x] = blend(own, v3(0.052, 0.066, 0.020), clamp(green * 2.2, 0.0, 0.85))
+        }
+    }
+    s.settled(0.95)
+    s
+}
+
+// Wood.
+
+@derive(Copy)
+priv struct Wood { seed: u32, boards: u64 = 0, spread: f32 = 0.26, grey: f32 = 0.3, checks: f32 = 1.0, nails: bool = false, tone: bloodshot.V3 = bloodshot.V3 { x: 0.16, y: 0.11, z: 0.075 } }
+
+/// Wood with its grain down the square: boards side by side, or one hewn beam where there are none.
+priv fn grown(w: Wood, lying: bool) -> Stuff {
+    let s = Stuff.new()
+    let laid = courses(w.seed, std.num.max<u64>(w.boards, 1u64), 1u64, 0.55)
+    for y in 0..N {
+        for x in 0..N {
+            let (a, b) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+            let (u, v) = if lying { (b, a) } else { (a, b) }
+            // A board is a course seen from its end.
+            let at = laid.spot(v, u + (cloud(w.seed + 1u32, u, v, 4u32, 3u32, 3u32) - 0.5) * 0.010)
+            let key = at.row
+            let shift = chance(w.seed + 2u32, key, 0u64)
+            let bend = (cloud(w.seed + 3u32, u, v + shift, 5u32, 2u32, 3u32) - 0.5) * 0.16
+            // A knot, and the grain that goes round it.
+            let ky = chance(w.seed + 4u32, key, 1u64)
+            let kx = 0.9 * (chance(w.seed + 4u32, key, 2u64) - 0.5)
+            let far_y = v - ky
+            far_y = (far_y - std.f32.round(far_y)) * 26.0
+            let far_x = (at.lx - kx) * 2.4
+            let far = std.f32.sqrt(far_x * far_x + far_y * far_y * 0.35)
+            let knot = if w.boards > 0u64 && chance(w.seed + 4u32, key, 3u64) < 0.6 { ramp(far, 0.62, 0.30) } else { 0.0 }
+            let round = if w.boards > 0u64 { std.f32.exp(0.0 - far * far * 0.5) * 0.05 * (if far_x < 0.0 { -1.0 } else { 1.0 }) } else { 0.0 }
+            let fibre = cloud(w.seed + 5u32, u + bend + round + 0.31 * shift, v, 70u32, 3u32, 3u32)
+            let hair = cloud(w.seed + 6u32, u + bend + round, v, 180u32, 6u32, 2u32)
+            let broad = cloud(w.seed + 7u32, u, v, 7u32, 4u32, 4u32)
+            let split = w.checks * ramp(cloud(w.seed + 8u32, u + bend + round, v + shift, 34u32, 2u32, 2u32), 0.70, 0.78)
+            let edge = if w.boards > 0u64 { ramp(at.dy, 0.0030, 0.0110) } else { 1.0 }
+            // Boards end somewhere, and another goes on.
+            let end = if w.boards > 0u64 { let e = v - chance(w.seed + 9u32, key, 4u64); ramp(std.f32.abs(e - std.f32.round(e)), 0.0025, 0.0075) } else { 1.0 }
+            let hewn = if w.boards == 0u64 { cloud(w.seed + 10u32, u, v, 5u32, 16u32, 2u32) - 0.5 } else { 0.0 }
+            let whole = edge * end
+            let high = whole * (0.55 + 0.26 * chance(w.seed + 11u32, key, 5u64) - 0.10 * at.ly * at.ly * (if w.boards > 0u64 { 1.0 } else { 0.0 }) + 0.42 * (fibre - 0.5) + 0.18 * (hair - 0.5) + 0.40 * hewn - 0.55 * split - 0.12 * knot)
+            let own = w.tone.mul(1.0 + w.spread * (chance(w.seed + 12u32, key, 6u64) - 0.5) * 2.0)
+            own = own.mul(0.50 + 0.66 * fibre + 0.34 * (hair - 0.5) + 0.44 * (broad - 0.3))
+            let pale = (own.x + own.y + own.z) / 3.0
+            own = blend(own, v3(pale * 1.06, pale * 1.02, pale * 0.96), w.grey * ramp(broad, 0.36, 0.66))
+            own = own.mul(1.0 - 0.72 * knot).mul(1.0 - 0.80 * split)
+            own = own.mul(0.16 + 0.84 * whole)
+            if w.nails {
+                for k in 0..2u64 {
+                    let hole = chance(w.seed + 9u32, key, 4u64) + 0.022 + 0.5 * k.to_f32()
+                    let ny = v - hole
+                    ny = ny - std.f32.round(ny)
+                    for side in 0..2u64 {
+                        let nx = at.lx - (if side == 0u64 { -0.52 } else { 0.52 })
+                        let d = std.f32.sqrt(nx * nx * 0.0052 + ny * ny)
+                        // Rust has run down from it.
+                        own = blend(own, v3(0.055, 0.026, 0.012), 0.6 * ramp(std.f32.abs(nx), 0.20, 0.0) * ramp(ny, 0.10, 0.0) * ramp(ny, -0.004, 0.004))
+                        if d < 0.0075 { own = v3(0.022, 0.020, 0.020); high = 0.95 }
+                    }
+                }
+            }
+            s.h[y * N + x] = high
+            s.c[y * N + x] = own
+        }
+    }
+    s.settled(1.0)
+    s
+}
+
+/// Bark, in ridges that run into each other.
+priv fn barked(seed: u32, tone: bloodshot.V3, moss: f32) -> Stuff {
+    let s = Stuff.new()
+    for y in 0..N { for x in 0..N {
+        let (u, v) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+        let bend = (cloud(seed, u, v, 6u32, 4u32, 4u32) - 0.5) * 0.09
+        let (_, between, key) = strewn(seed + 1u32, u + bend, v + 0.4 * bend, 13u32, 4u32)
+        let fine = cloud(seed + 2u32, u + bend, v, 70u32, 14u32, 4u32)
+        let broad = cloud(seed + 3u32, u, v, 8u32, 6u32, 4u32)
+        let plate = ramp(between, 0.03, 0.34)
+        let own = tone.mul((0.36 + 0.70 * plate) * (0.55 + 0.72 * fine) * (0.80 + 0.35 * chance(seed + 4u32, key, 1u64)) * (0.72 + 0.56 * broad))
+        s.h[y * N + x] = 0.68 * plate + 0.40 * (fine - 0.5) + 0.12 * chance(seed + 4u32, key, 2u64)
+        s.c[y * N + x] = blend(own, v3(0.055, 0.072, 0.022), clamp(1.8 * moss * ramp(broad, 0.52, 0.72) * plate, 0.0, 0.8))
+    } }
+    s.settled(1.1)
+    s
+}
+
+/// The end of a log: rings, and cracks from the middle.
+priv fn sawn(seed: u32, tone: bloodshot.V3) -> Stuff {
+    let s = Stuff.new()
+    for y in 0..N { for x in 0..N {
+        let (u, v) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+        let (dx, dy) = (u - 0.48, v - 0.52)
+        let far = std.f32.sqrt(dx * dx + dy * dy) * (1.0 + 0.24 * (cloud(seed, u, v, 3u32, 3u32, 3u32) - 0.5))
+        let round = std.f32.atan2(dy, dx) / std.f32.TAU + 0.5
+        let ring = 0.5 + 0.5 * std.f32.sin(far * 170.0 + 5.0 * cloud(seed + 1u32, u, v, 5u32, 5u32, 2u32))
+        let fine = cloud(seed + 2u32, u, v, 64u32, 64u32, 3u32)
+        let crack = ramp(cloud(seed + 3u32, round, 0.5 + 0.02 * far, 40u32, 1u32, 2u32), 0.70, 0.78) * ramp(far, 0.03, 0.14)
+        s.h[y * N + x] = 0.6 + 0.16 * ring + 0.30 * (fine - 0.5) - 0.6 * crack
+        s.c[y * N + x] = tone.mul((0.66 + 0.34 * ring) * (0.62 + 0.66 * fine) * (1.0 - 0.75 * crack) * mix(1.0, 0.62, ramp(far, 0.30, 0.52)))
+    } }
+    s.settled(1.0)
+    s
+}
+
+// Straw.
+
+/// Straws laid one over another in `rows` courses down the slope, or every way where there are none.
+priv fn strawed(seed: u32, rows: u64, many: u64, tone: bloodshot.V3, grey: f32) -> Stuff {
+    let s = Stuff.new()
+    let side = N.to_f32()
+    for i in 0..N * N { s.h[i] = 0.0; s.c[i] = tone.mul(0.10) }
+    for k in 0..many {
+        let (r1, r2, r3, r4) = (chance(seed, k, 1u64), chance(seed, k, 2u64), chance(seed, k, 3u64), chance(seed, k, 4u64))
+        let long = (0.10 + 0.16 * r3) * side
+        let foot = if rows > 0u64 { (std.f32.floor(r2 * rows.to_f32()) + 1.0 - 0.52 * r4 * r4 + 0.05 * (chance(seed, k, 9u64) - 0.5)) / rows.to_f32() * side } else { r2 * side }
+        let x0 = r1 * side
+        let way = if rows > 0u64 { 0.26 * (chance(seed, k, 5u64) - 0.5) } else { std.f32.TAU * chance(seed, k, 5u64) }
+        let bent = (chance(seed, k, 6u64) - 0.5) * 0.16
+        let thick = 2.0 + 2.6 * chance(seed, k, 7u64)
+        // In a course the last to be laid lies on top, and each comes up toward its foot.
+        let low = if rows > 0u64 { 0.30 + 0.40 * (1.0 - r4 * r4) + 0.10 * chance(seed, k, 8u64) } else { 0.10 + 0.80 * k.to_f32() / many.to_f32() }
+        let shade = 0.50 + 0.95 * chance(seed, k, 10u64)
+        let own = blend(tone.mul(shade), v3(0.5, 0.48, 0.44).mul(shade * (tone.x + tone.y) * 0.62), grey * chance(seed, k, 11u64))
+        if chance(seed, k, 12u64) < 0.12 { own = own.mul(0.42) }
+        let steps = long.to_u64()
+        for m in 0..steps {
+            let t = m.to_f32() / long
+            let turn = way + bent * t
+            let (px, py) = (x0 - std.f32.sin(turn) * long * t, foot - std.f32.cos(turn) * long * t)
+            let half = std.f32.ceil(thick).to_i64()
+            for o in 0i64 - half..=half {
+                let off = o.to_f32()
+                if std.f32.abs(off) > thick { continue }
+                let round = std.f32.sqrt(1.0 - off * off / (thick * thick + 0.01))
+                let gx = std.f32.floor(px + off * std.f32.cos(turn) + 4.0 * side).to_u64() % N
+                let gy = std.f32.floor(py - off * std.f32.sin(turn) + 4.0 * side).to_u64() % N
+                let z = low - (if rows > 0u64 { 0.26 * t } else { 0.0 }) + 0.12 * round
+                let i = gy * N + gx
+                if z > s.h[i] { s.h[i] = z; s.c[i] = own.mul((0.58 + 0.42 * round) * (0.86 + 0.28 * ramp(t, 0.06, 0.0))) }
+            }
+        }
+    }
+    s.settled(1.25)
+    for y in 0..N { for x in 0..N {
+        let (u, v) = (x.to_f32() / side, y.to_f32() / side)
+        let old = ramp(cloud(seed + 5u32, u, v, 4u32, 5u32, 4u32), 0.46, 0.74)
+        let i = y * N + x
+        let c = s.c[i].mul(1.12 - 0.44 * old)
+        s.c[i] = blend(c, v3(0.050, 0.062, 0.020), if rows > 0u64 { 0.5 * ramp(cloud(seed + 6u32, u, v, 5u32, 5u32, 4u32), 0.62, 0.78) } else { 0.0 })
+    } }
+    s
+}
+
+// Plaster, earth, metal, bare rock.
+
+/// Plaster that has cracked, and come off here and there so that what is under it shows.
+priv fn plastered(seed: u32, tone: bloodshot.V3, off: f32) -> Stuff needs { std.tasks.Tasks } {
+    let made = bloodshot.mineral_tile(.Plaster, bloodshot.MineralSpec { px: N.to_u32(), size_m: .Some(2.2), tint: v3(1.0, 1.0, 1.0), age: 0.85, seed })
+    let s = Stuff.new()
+    let under = Found { seed: seed + 40u32, across: 12u32, down: 15u32, moss: 0.1, tone: tone.mul(0.55) }
+    for y in 0..N { for x in 0..N {
+        let i = y * N + x
+        let (u, v) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+        let fine = cloud(seed + 1u32, u, v, 44u32, 44u32, 4u32)
+        let broad = cloud(seed + 2u32, u, v, 4u32, 4u32, 4u32)
+        let (_, between, _) = strewn(seed + 3u32, u + (fine - 0.5) * 0.05 + (broad - 0.5) * 0.12, v + (broad - 0.5) * 0.10, 4u32, 4u32)
+        let crack = ramp(between, 0.022, 0.004) * ramp(cloud(seed + 4u32, u, v, 3u32, 3u32, 2u32), 0.44, 0.60)
+        let gone = ramp(cloud(seed + 5u32, u, v, 4u32, 4u32, 5u32) + 0.05 * (fine - 0.5), 1.0 - off, 1.0 - off + 0.018)
+        let pale = made.albedo.r[i] * 1.5
+        let own = tone.mul((0.45 + 0.75 * pale) * (0.70 + 0.34 * fine + 0.46 * (broad - 0.2)))
+        own = own.mul(1.0 - 0.34 * ramp(cloud(seed + 6u32, u, v, 22u32, 2u32, 3u32), 0.52, 0.76)).mul(1.0 - 0.72 * crack)
+        let high = 0.78 + 16.0 * made.height.data[i] + 0.22 * (fine - 0.5) - 0.42 * crack
+        if gone > 0.0 {
+            let (h, c) = found_at(under, u, v)
+            high = mix(high, 0.42 * h, gone)
+            own = blend(own, c, gone)
+        }
+        s.h[i] = high
+        s.c[i] = own
+    } }
+    s.settled(0.9)
+    s
+}
+
+/// Dressed stone without joints, chiselled aslant.
+priv fn chiselled(seed: u32, tone: bloodshot.V3) -> Stuff needs { std.tasks.Tasks } {
+    let made = bloodshot.mineral_tile(.Limestone, bloodshot.MineralSpec { px: N.to_u32(), size_m: .Some(1.2), tint: v3(1.0, 1.0, 1.0), age: 0.9, seed })
+    let s = Stuff.new()
+    for y in 0..N { for x in 0..N {
+        let i = y * N + x
+        let (u, v) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+        let fine = cloud(seed + 1u32, u, v, 40u32, 40u32, 4u32)
+        let broad = cloud(seed + 2u32, u, v, 7u32, 7u32, 4u32)
+        let mark = 0.5 + 0.5 * std.f32.sin(std.f32.TAU * (30.0 * u + 18.0 * v) + 5.0 * cloud(seed + 3u32, u, v, 6u32, 6u32, 3u32))
+        let chip = ramp(cloud(seed + 4u32, u, v, 15u32, 15u32, 4u32), 0.62, 0.72)
+        s.h[i] = 0.6 + 0.10 * mark * ramp(broad, 0.35, 0.6) + 0.34 * (fine - 0.5) + 0.46 * (broad - 0.5) - 0.34 * chip
+        s.c[i] = tone.mul((0.4 + 0.8 * made.albedo.g[i] * 1.6) * (0.62 + 0.52 * fine + 0.44 * (broad - 0.25)) * (1.0 - 0.34 * ramp(cloud(seed + 5u32, u, v, 20u32, 3u32, 3u32), 0.52, 0.78)))
+    } }
+    s.settled(1.0)
+    s
+}
+
+/// Bare rock in broken faces, with cracks.
+priv fn broken(seed: u32, tone: bloodshot.V3, faces: u32) -> Stuff {
+    let s = Stuff.new()
+    for y in 0..N { for x in 0..N {
+        let i = y * N + x
+        let (u, v) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+        let bent = cloud(seed, u, v, 6u32, 6u32, 5u32) - 0.5
+        let (near, between, key) = strewn(seed + 1u32, u + bent * 0.22, v + bent * 0.16, faces, faces + 1u32)
+        let (_, small, two) = strewn(seed + 2u32, u + bent * 0.14, v - bent * 0.14, faces * 3u32, faces * 3u32)
+        let fine = cloud(seed + 3u32, u, v, 40u32, 40u32, 5u32)
+        let broad = cloud(seed + 4u32, u, v, 6u32, 6u32, 5u32)
+        let slope = (chance(seed + 5u32, key, 1u64) - 0.5) * (0.6 - near)
+        let crack = ramp(between, 0.055, 0.010)
+        let hair = ramp(small, 0.05, 0.01) * 0.5
+        s.h[i] = 0.55 + 0.34 * chance(seed + 5u32, key, 2u64) + 0.7 * slope + 0.14 * chance(seed + 6u32, two, 3u64) + 0.40 * (fine - 0.5) + 0.5 * bent - 0.40 * crack - 0.16 * hair
+        s.c[i] = tone.mul((0.56 + 0.62 * fine + 0.60 * (broad - 0.3)) * (0.84 + 0.32 * chance(seed + 5u32, key, 4u64)) * (1.0 - 0.55 * crack) * (1.0 - 0.30 * hair))
+    } }
+    s.settled(1.05)
+    s
+}
+
+/// Sheets of lead in seams, dull and run with rain.
+priv fn leaded(seed: u32, tone: bloodshot.V3) -> Stuff {
+    let s = Stuff.new()
+    for y in 0..N { for x in 0..N {
+        let i = y * N + x
+        let (u, v) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+        let at = fract(u * 5.0)
+        let roll = ramp(std.f32.min(at, 1.0 - at), 0.085, 0.02)
+        let sheet = std.f32.floor(u * 5.0).to_u64()
+        let lap = fract(v * 2.0 + chance(seed, sheet, 1u64))
+        let fine = cloud(seed + 1u32, u, v, 36u32, 36u32, 4u32)
+        let broad = cloud(seed + 2u32, u, v, 8u32, 5u32, 4u32)
+        s.h[i] = 0.30 + 0.62 * roll + 0.24 * lap + 0.30 * (broad - 0.5) + 0.12 * (fine - 0.5)
+        s.c[i] = tone.mul((0.60 + 0.44 * fine + 0.60 * (broad - 0.25)) * (1.0 + 0.28 * roll) * (1.0 - 0.45 * ramp(lap, 0.10, 0.0)) * (1.0 - 0.30 * ramp(cloud(seed + 3u32, u, v, 30u32, 2u32, 3u32), 0.50, 0.78)))
+    } }
+    s.settled(1.0)
+    s
+}
+
+/// Clods and small stones.
+priv fn dug(seed: u32, tone: bloodshot.V3) -> Stuff {
+    let s = Stuff.new()
+    for y in 0..N { for x in 0..N {
+        let i = y * N + x
+        let (u, v) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+        let fine = cloud(seed + 1u32, u, v, 48u32, 48u32, 4u32)
+        let broad = cloud(seed + 2u32, u, v, 8u32, 8u32, 4u32)
+        let (_, between, key) = strewn(seed + 3u32, u + 0.05 * (broad - 0.5), v + 0.05 * (fine - 0.5), 17u32, 17u32)
+        let clod = ramp(between, 0.0, 0.5) * chance(seed + 4u32, key, 1u64)
+        s.h[i] = 0.25 + 0.60 * clod + 0.45 * (broad - 0.5) + 0.34 * (fine - 0.5)
+        s.c[i] = tone.mul((0.58 + 0.60 * fine + 0.50 * (broad - 0.3)) * (0.78 + 0.40 * clod))
+    } }
+    s.settled(1.15)
+    s
+}
+
+/// Iron from the hammer, and rust.
+priv fn hammered(seed: u32, tone: bloodshot.V3) -> Stuff {
+    let s = Stuff.new()
+    for y in 0..N { for x in 0..N {
+        let i = y * N + x
+        let (u, v) = ((x.to_f32() + 0.5) / N.to_f32(), (y.to_f32() + 0.5) / N.to_f32())
+        let (near, _, _) = strewn(seed, u, v, 13u32, 13u32)
+        let fine = cloud(seed + 1u32, u, v, 60u32, 60u32, 4u32)
+        let rust = ramp(cloud(seed + 2u32, u, v, 6u32, 6u32, 5u32), 0.52, 0.70)
+        s.h[i] = 0.4 + 0.42 * near + 0.24 * (fine - 0.5) * (1.0 + rust)
+        s.c[i] = blend(tone.mul(0.70 + 0.60 * fine), v3(tone.x * 1.05, tone.x * 0.52, tone.x * 0.26).mul(0.55 + 0.7 * fine), 0.62 * rust)
+    } }
+    s.settled(0.9)
+    s
+}
+
+/// What is painted into a square of the picture, if it is one of these; its number is its place in `sheet.json`.
+priv fn made(which: u64) -> Option<Stuff> needs { std.tasks.Tasks } {
+    let lime = v3(0.40, 0.38, 0.35)
+    let red = v3(0.36, 0.17, 0.12)
+    match which {
+        // The pale stone of the hall and its red twin are laid alike.
+        0 | 68 => .Some(walled(Wall { seed: 101u32, rows: 6u64, wide: 3u64, uneven: 0.55, tone: if which == 0u64 { lime } else { red } }))
+        1 | 69 => .Some(walled(Wall { seed: 151u32, rows: 8u64, wide: 4u64, uneven: 0.85, warp: 0.016, round: 0.026, gap: 0.003, bevel: 0.015, chip: 0.018, moss: 0.3, tone: if which == 1u64 { lime } else { red } }))
+        2 | 70 => .Some(chiselled(201u32, if which == 2u64 { lime } else { red }))
+        3 => .Some(walled(Wall { seed: 251u32, rows: 6u64, wide: 3u64, uneven: 0.7, warp: 0.012, round: 0.020, chip: 0.016, moss: 0.3 }))
+        4 => .Some(barked(301u32, v3(0.13, 0.095, 0.068), 0.35))
+        5 => .Some(found(Found { seed: 351u32, across: 10u32, down: 10u32, dome: 0.62, moss: 0.35 }))
+        6 => .Some(plastered(401u32, v3(0.24, 0.18, 0.12), 0.36))
+        7 => .Some(sawn(451u32, v3(0.30, 0.20, 0.11)))
+        8 => .Some(found(Found { seed: 501u32, across: 6u32, down: 7u32, dome: 0.44, moss: 0.28 }))
+        9 => .Some(found(Found { seed: 551u32, across: 6u32, down: 7u32, dome: 0.46, moss: 0.5, tone: v3(0.22, 0.21, 0.20) }))
+        15 => .Some(strawed(601u32, 0u64, 15000u64, v3(0.52, 0.34, 0.10), 0.10))
+        18 => .Some(hammered(651u32, v3(0.16, 0.16, 0.17)))
+        19 => .Some(leaded(701u32, v3(0.11, 0.13, 0.17)))
+        21 => .Some(walled(Wall { seed: 751u32, rows: 7u64, wide: 3u64, uneven: 0.5 }))
+        23 => .Some(barked(801u32, v3(0.14, 0.10, 0.070), 0.12))
+        25 => .Some(grown(Wood { seed: 851u32, boards: 7u64, nails: true }, false))
+        26 => .Some(grown(Wood { seed: 901u32, boards: 6u64, nails: true, grey: 0.15, tone: v3(0.060, 0.042, 0.032) }, false))
+        27 => .Some(grown(Wood { seed: 951u32, boards: 7u64, nails: true, grey: 0.5, tone: v3(0.24, 0.17, 0.11) }, false))
+        28 => .Some(plastered(1001u32, v3(0.40, 0.35, 0.28), 0.34))
+        29 => .Some(plastered(1051u32, v3(0.30, 0.23, 0.14), 0.35))
+        30 => .Some(plastered(1101u32, v3(0.26, 0.16, 0.13), 0.35))
+        31 => .Some(plastered(1151u32, v3(0.44, 0.41, 0.35), 0.31))
+        32 => .Some(broken(1201u32, v3(0.30, 0.27, 0.22), 4u32))
+        33 => .Some(broken(1251u32, v3(0.26, 0.19, 0.13), 4u32))
+        34 => .Some(broken(1301u32, v3(0.36, 0.34, 0.31), 4u32))
+        36 => .Some(roofed(Roof { seed: 1351u32, rows: 8u64, wide: 9u64, ragged: 0.34, grain: 1.0, spread: 0.5, warm: 0.7, tone: v3(0.13, 0.095, 0.065) }))
+        37 => .Some(roofed(Roof { seed: 1401u32, rows: 8u64, wide: 8u64, ragged: 0.26, moss: 0.22, spread: 0.52, warm: 0.8, tone: v3(0.075, 0.085, 0.115) }))
+        38 => .Some(dug(1451u32, v3(0.14, 0.09, 0.05)))
+        40 => .Some(strawed(1501u32, 3u64, 17000u64, v3(0.44, 0.27, 0.085), 0.16))
+        41 => .Some(strawed(1551u32, 3u64, 17000u64, v3(0.34, 0.225, 0.095), 0.36))
+        42 => .Some(roofed(Roof { seed: 1601u32, rows: 7u64, wide: 9u64, round: 1.0, ragged: 0.14, moss: 0.22, spread: 0.46, warm: 0.9, tone: v3(0.17, 0.050, 0.030) }))
+        43 => .Some(roofed(Roof { seed: 1651u32, rows: 7u64, wide: 9u64, round: 1.0, ragged: 0.18, moss: 0.4, spread: 0.5, warm: 0.9, tone: v3(0.10, 0.036, 0.028) }))
+        44 => .Some(grown(Wood { seed: 1701u32, checks: 1.0 }, true))
+        45 => .Some(grown(Wood { seed: 1751u32, checks: 1.0, grey: 0.12, tone: v3(0.050, 0.036, 0.028) }, true))
+        46 => .Some(grown(Wood { seed: 1801u32, checks: 0.8, grey: 0.4, tone: v3(0.25, 0.18, 0.11) }, true))
+        51 => .Some(dug(1851u32, v3(0.10, 0.062, 0.036)))
+        62 => .Some(broken(1901u32, v3(0.050, 0.044, 0.040), 5u32))
+        _ => .None
+    }
+}
+
+priv fn as_light(b: u8) -> f32 { std.f32.pow(b.to_f32() / 255.0, 2.2) }
+priv fn as_shown(x: f32) -> u8 { std.f32.round(255.0 * std.f32.pow(clamp(x, 0.0, 1.0), 1.0 / 2.2)).to_u8() }
+
+/// Puts a stuff into its square: drawn together four to one, and of the colour that square had on the whole.
+priv fn laid(mut all: Vec<u8>, which: u64, s: Stuff) {
+    let (left, top) = (which % ACROSS * SIDE, which / ACROSS * SIDE)
+    let was = v3(0.0, 0.0, 0.0)
+    let is_ = v3(0.0, 0.0, 0.0)
+    let size = N / SIDE
+    let small: Vec<bloodshot.V3> = []
+    let high: Vec<f32> = []
+    let (low, most) = (9.0f32, -9.0f32)
+    for y in 0..SIDE { for x in 0..SIDE {
+        let i = ((top + y) * ACROSS * SIDE + left + x) * 4u64
+        was = was.add(v3(as_light(all[i]), as_light(all[i + 1u64]), as_light(all[i + 2u64])))
+        let c = v3(0.0, 0.0, 0.0)
+        let h = 0.0f32
+        for b in 0..size { for a in 0..size { let k = (y * size + b) * N + x * size + a; c = c.add(s.c[k]); h += s.h[k] } }
+        let n = (size * size).to_f32()
+        c = c.mul(1.0 / n)
+        is_ = is_.add(c)
+        small.push(c); high.push(h / n)
+        low = std.f32.min(low, h / n); most = std.f32.max(most, h / n)
+    } }
+    // Dressed stone is smooth, a wall of blocks is not.
+    let rise: f32 = if which == 2u64 || which == 70u64 { 0.36 } else if which == 37u64 || which == 36u64 { 0.8 } else { 1.0 }
+    let by = v3(was.x / is_.x, was.y / is_.y, was.z / is_.z)
+    // Cornices were too white beside the walls.
+    if which == 2u64 || which == 70u64 { by = v3(by.x * 0.80, by.y * 0.77, by.z * 0.72) }
+    // Straw keeps a gold of its own: only how bright it is comes from what was there.
+    if which == 15u64 || which == 40u64 || which == 41u64 { let k = (was.x + was.y + was.z) / (is_.x + is_.y + is_.z); by = v3(k, k, k) }
+    for y in 0..SIDE { for x in 0..SIDE {
+        let i = ((top + y) * ACROSS * SIDE + left + x) * 4u64
+        let c = small[y * SIDE + x]
+        all[i] = as_shown(c.x * by.x); all[i + 1u64] = as_shown(c.y * by.y); all[i + 2u64] = as_shown(c.z * by.z)
+        let height: f32 = 128.0 + 254.0 * rise * (clamp((high[y * SIDE + x] - low) / (most - low), 0.0, 1.0) - 0.5)
+        all[i + 3u64] = height.to_u8()
+    } }
+}
+
+priv fn painted(path: str, only: str) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let raw = std.sys.Fs.read(path)?
+    let all: Vec<u8> = []
+    for b in raw.view_of() { all.push(b) }
+    for which in 0..ACROSS * DOWN {
+        if only != "" && !std.text.contains(",$only,", ",$which,") { continue }
+        if made(which) is .Some(s) { laid(mut all, which, s) }
+    }
+    std.sys.Fs.write_atomic(path, all.view_of())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.tasks.PoolTasks } {
+        try { painted(std.sys.Env.var("SHEET") ?? "stuffs.raw", std.sys.Env.var("ONLY") ?? "")?; 0u8 } catch {
+            _ => { std.sys.Stdio.eprintln("the picture could not be read or written"); 1u8 }
+        }
+    }
+}

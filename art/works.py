@@ -482,10 +482,9 @@ def shrine(age=2):
             a = k * 2 * PI / 3
             m.beam('iron', v(x + np.cos(a) * 0.09, 0.02, z + np.sin(a) * 0.09), v(x, 0.24, z), 0.022)
         m.lathe('iron', v(x, 0.23, z), [(0.04, 0), (0.12, 0.07), (0.13, 0.09)], 10, False)
-        for k in range(9):
-            a = k * 2 * PI / 9
-            r = 0.06 * (k % 3) / 2
-            m.cone('fire' if k % 2 else 'flame', (x + np.cos(a) * r, 0.3, z + np.sin(a) * r), 0.045, 0.1 + 0.07 * g.random(), 7)
+        # Its flames are live ones: show/town/braziers.blood. The numbers they took are drawn all the same, so that all else stays.
+        for k in range(9): g.random()
+        m.lathe('ember', v(x, 0.30, z), [(0.11, 0.0), (0.0, 0.025)], 10, False)
     for i in range(34):
         x, z = g.uniform(-1.45, 1.45), g.uniform(-1.45, 1.45)
         if x * x + z * z > 1.5:

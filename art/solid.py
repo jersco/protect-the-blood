@@ -540,9 +540,9 @@ def main():
     names = base + [m[:-5] + '_sand' for m in sand]
     done = {}
     with ProcessPoolExecutor(4) as pool:
-        for name, levels, was, high, wide in pool.map(one, [(n, names) for n in things]):
+        for name, levels, before, high, wide in pool.map(one, [(n, names) for n in things]):
             done[name] = (levels, high, wide)
-            print(name, was, '->', *['%d/%d' % (l[3], l[2]) for l in levels], flush=True)
+            print(name, before, '->', *['%d/%d' % (l[3], l[2]) for l in levels], flush=True)
     folder = os.path.join(assets, 'solids')
     os.makedirs(folder, exist_ok=True)
     total = 0

@@ -214,13 +214,11 @@ def tower(age):
         P.banner(m, P.Face('+z', 0, 0, 0.72, 0.72), 0.0, deck * 0.93, 0.2, 0.62)
         P.banner(m, P.Face('+x', 0, 0, 0.72, 0.72), 0.0, deck * 0.93, 0.2, 0.62)
         rail = deck + 0.25
-    # the fire basket, on the corner to the right, and the flag at the back
+    # the fire basket, on the corner to the right (its flames are live ones: show/town/braziers.blood), and the flag at the back
     c = v(0.36, rail, -0.36)
     m.beam('iron', c, c + UP * 0.10, 0.02)
     m.lathe('iron', c + UP * 0.09, [(0.028, 0.0), (0.062, 0.075)], 8, False)
-    for i in range(5):
-        a = i * 2.4
-        m.cone('flame' if i % 2 else 'fire', c + UP * 0.13 + v(np.cos(a) * 0.022, 0, np.sin(a) * 0.022), 0.03, 0.11 + 0.03 * (i % 3), 6)
+    m.lathe('ember', c + UP * 0.145, [(0.05, 0.0), (0.0, 0.02)], 8, False)
     P.flag(m, (-0.36, rail - 0.06, -0.36), 0.62, 0.36, 0.21, 0.25, 0.4)
     return m
 

@@ -390,12 +390,11 @@ def _keep(stone):
     P.shield(m, gate.p(0.0, 0.86, 0.03), gate.n, 0.1)
     for s in (-1, 1):
         P.banner(m, gate, s * 0.31, 0.86, 0.11, 0.42)
-        # braziers at the door
+        # braziers at the door; their flames are live ones: show/town/braziers.blood
         at = gate.p(s * 0.36, 0.0, 0.2)
         m.cylinder('iron', at, 0.016, 0.22, 6)
         m.lathe('iron', at + UP * 0.22, [(0.02, 0), (0.055, 0.06)], 8, False)
-        for k in range(3):
-            m.cone('flame' if k else 'fire', at + UP * 0.27 + v((k - 1) * 0.018, 0, 0), 0.022 - k * 0.003, 0.09 - k * 0.01, 6)
+        m.lathe('ember', at + UP * 0.265, [(0.045, 0.0), (0.0, 0.015)], 8, False)
     # a low wing of the great hall to the right
     hx, hz, hw, hd = cx + wx / 2 + 0.42, cz + 0.14, 0.72, 1.14
     P.walls(m, hx, hz, hw, hd, 0.0, 0.9, rough)

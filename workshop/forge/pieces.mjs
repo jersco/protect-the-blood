@@ -1,5 +1,5 @@
 // One piece of a chest in another shape: a taller helmet, heavier shoulders, a longer coat. Whoever wears it has it so.
-// The corners are those of art/folk.py (`Corner` in scene/shader/person.blood), 24 bytes each, as art/bodies has them unchanged.
+// The corners are those of art/people (`Corner` in scene/shader/person.blood), 24 bytes each, as art/bodies has them unchanged.
 import { PIECES } from './people.mjs'
 
 /** From, to, what changes nothing, and what it is; lengths are shares of how tall a man is. */

@@ -1,0 +1,114 @@
+/// How beasts and birds are put together, for `scene/shader/beast.blood`, which walks, grazes and flies them. Metres; forward is z, up is
+/// y. Each corner knows which part of the beast it is, round what that part turns (hip and knee, the root of the neck and the skull, the
+/// shoulder of a wing) and how much of the turn it takes.
+namespace realm.art.beasts
+
+// The parts.
+const BODY: u8 = 0
+const NECK: u8 = 1
+const LEG: u8 = 2
+const TAIL: u8 = 3
+const WING: u8 = 4
+const SHADOW: u8 = 7
+/// How many steps of a saved number are a metre.
+priv const STEPS: f64 = 8192.0
+
+@inline fn v(x: f64, y: f64, z: f64) -> simd<f64, 4> { life.craft.v(x, y, z) }
+@inline fn px(a: simd<f64, 4>) -> f64 { life.craft.x(a) }
+@inline fn py(a: simd<f64, 4>) -> f64 { life.craft.y(a) }
+@inline fn pz(a: simd<f64, 4>) -> f64 { life.craft.z(a) }
+/// How far `x` is on its way from `a` to `b`, 0 to 1, soft at both ends; `a` may be the larger.
+@inline fn step(a: f64, b: f64, x: f64) -> f64 { life.craft.eased(x, a, b) }
+/// On the way from `a` to `b`.
+@inline fn toward(a: simd<f64, 4>, b: simd<f64, 4>, k: f64) -> simd<f64, 4> { a + (b - a) * k }
+fn rgb(r: f64, g: f64, b: f64) -> simd<f64, 4> { v(r, g, b) / 255.0 }
+
+/// Round what a part turns: two joints, each its height and how far ahead it is; and when in a step, or how deep, by side.
+@derive(Copy)
+struct Turn { joints: [f64; 4] = NOWHERE, phase: f64 = 0.0, other: f64 = 0.0 }
+priv const NOWHERE: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+
+@derive(Copy)
+struct Corner { tint: simd<f64, 4>, joints: [f64; 4], part: u8, phase: f64, one: f64, two: f64 }
+/// A beast while it is put together. `piece` counts the corners before each piece of it.
+struct Shape { places: Vec<simd<f64, 4>> = [], corners: Vec<Corner> = [], tris: Vec<[u32; 3]> = [], piece: Vec<u64> = [] }
+
+@derive(Copy)
+struct Sweep { mirror: bool = false, dense: i64 = 2, turn: Turn = Turn {} }
+/// A tube through rings (x, y, z, half its width, half its height), rounded shut at both ends. `paint` is told the place, the way it looks
+/// and how far along it is; `weigh` how much of either turn a place so far along takes.
+fn Shape.sweep(mut s: Shape, rings: [[f64; 5]], sides: u64, part: u8, o: Sweep, paint: |simd<f64, 4>, simd<f64, 4>, f64| -> simd<f64, 4> from { paint }, weigh: |f64| -> (f64, f64) from { weigh }) {
+    let form = life.craft.tube(life.craft.smoothed(rings, o.dense), sides, life.craft.Tube { cap: 0.55 })
+    let ways = form.normals()
+    for x in [1.0f64, -1.0] {
+        if x < 0.0 && !o.mirror { continue }
+        let first = s.places.len().to_u32()
+        s.piece.push(s.places.len())
+        for i in 0u64..form.places.len() {
+            let flip = v(x, 1.0, 1.0)
+            let (one, two) = weigh(form.along[i])
+            s.places.push(form.places[i] * flip)
+            s.corners.push(Corner { tint: paint(form.places[i] * flip, ways[i] * flip, form.along[i]), joints: o.turn.joints, part, phase: if x > 0.0 { o.turn.phase } else { o.turn.other }, one, two })
+        }
+        for t in form.tris { s.tris.push(if x > 0.0 { [t[0] + first, t[1] + first, t[2] + first] } else { [t[2] + first, t[1] + first, t[0] + first] }) }
+    }
+}
+/// The same of one colour, taking all of both turns.
+fn Shape.stiff(mut s: Shape, rings: [[f64; 5]], sides: u64, part: u8, o: Sweep, tint: simd<f64, 4>) { s.sweep(rings, sides, part, o, { _, _, _ => tint }, { _ => (1.0, 1.0) }) }
+
+fn Shape.flat(mut s: Shape, places: [simd<f64, 4>], tris: [[u32; 3]], turned: bool, corners: [Corner]) {
+    let first = s.places.len().to_u32()
+    s.piece.push(s.places.len())
+    for p in places { s.places.push(p) }
+    for c in corners { s.corners.push(c) }
+    for t in tris { s.tris.push(if turned { [t[2] + first, t[1] + first, t[0] + first] } else { [t[0] + first, t[1] + first, t[2] + first] }) }
+}
+/// A leaf from `a` to `b`: an ear, a bristle.
+fn Shape.blade(mut s: Shape, a: simd<f64, 4>, b: simd<f64, 4>, wide: simd<f64, 4>, part: u8, mirror: bool, turn: Turn, whole: f64, tint: simd<f64, 4>) {
+    let d = b - a
+    let m = a + d * 0.45
+    let n = life.craft.unit(life.craft.cross(d, wide)) * 0.012
+    let c = Corner { tint, joints: turn.joints, part, phase: turn.phase, one: whole, two: whole }
+    for x in [1.0f64, -1.0] {
+        if x < 0.0 && !mirror { continue }
+        let q = v(x, 1.0, 1.0)
+        s.flat([a * q, (m + wide) * q, b * q, (m - wide) * q, (m + n) * q, (m - n) * q], [[0u32, 1u32, 4u32], [1u32, 2u32, 4u32], [2u32, 3u32, 4u32], [3u32, 0u32, 4u32], [1u32, 0u32, 5u32], [2u32, 1u32, 5u32], [3u32, 2u32, 5u32], [0u32, 3u32, 5u32]], x > 0.0, Vec.filled(6u64, c))
+    }
+}
+fn Shape.larger(mut s: Shape, k: f64) {
+    for i in 0u64..s.places.len() {
+        s.places[i] = s.places[i] * k
+        let j = s.corners[i].joints
+        s.corners[i].joints = [j[0] * k, j[1] * k, j[2] * k, j[3] * k]
+    }
+}
+
+/// A beast's corners and triangles as the shader reads them; the first four and the first two are the shadow under it.
+pub struct Beast { pub corners: Vec<u8>, pub many: u64, pub tris: Vec<[u32; 3]> }
+
+fn Shape.packed(s: Shape) -> Beast {
+    let out = Beast { corners: [], many: s.places.len() + 4u64, tris: [[0u32, 2u32, 1u32], [0u32, 3u32, 2u32]] }
+    let half: fn(f64) -> u16 = { a => ((a * STEPS).round_ties_even().to_i64() & 65535).to_u16() }
+    let small: fn(f64) -> u8 = { a => ((a * 127.0).round_ties_even().to_i64() & 255).to_u8() }
+    let byte: fn(f64) -> u8 = { a => (a.clamp(0.0, 1.0) * 255.0).round_ties_even().to_u8() }
+    // It comes first, so that what stands in it is painted over it.
+    for (x, z) in [(-1.0f64, -1.0f64), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        for a in [x, 0.0, z] { out.corners.push_u16_le(half(a)) }
+        for _ in 0u64..18u64 { out.corners.push(0u8) }
+        out.corners.push(SHADOW)
+        for _ in 0u64..3u64 { out.corners.push(0u8) }
+    }
+    let ways = (life.craft.Form { places: s.places.clone(), tris: s.tris.clone() }).normals()
+    for i in 0u64..s.places.len() {
+        let (p, n, c) = (s.places[i], ways[i], s.corners[i])
+        let open = (0.60 + 0.40 * step(-0.9, 0.7, py(n))) * (if c.part == LEG { 0.72 + 0.28 * step(0.0, 0.25, py(p)) } else { 1.0 })
+        for a in [px(p), py(p), pz(p), 0.0] { out.corners.push_u16_le(half(a)) }
+        for a in c.joints { out.corners.push_u16_le(half(a)) }
+        for a in [px(n), py(n), pz(n), open.clamp(0.0, 1.0)] { out.corners.push(small(a)) }
+        for a in [px(c.tint), py(c.tint), pz(c.tint), 1.0] { out.corners.push(byte(a)) }
+        out.corners.push(c.part)
+        for a in [c.phase, c.one, c.two] { out.corners.push(byte(a)) }
+    }
+    for t in s.tris { out.tris.push([t[0] + 4u32, t[1] + 4u32, t[2] + 4u32]) }
+    out
+}

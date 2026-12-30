@@ -1,0 +1,403 @@
+/// How people, horses, carts and engines are put together, for `scene/shader/person.blood`, which dresses and moves them.
+///
+/// A person is one high: x is ahead, y up, z to their right. All that anybody may wear or carry is in the shape at once, in pieces,
+/// and a person's record says which of the pieces they have on (`scene/folk.blood` chooses). Every corner knows the two bones it
+/// hangs on; they stand at rest here with arms and legs straight down, and the shader bends them.
+namespace realm.art.people
+
+/// How many steps of a saved number are one.
+priv const STEPS: f64 = 16384.0
+
+// The bones, as scene/shader/person.blood numbers them.
+const HIPS: u8 = 0
+const CHEST: u8 = 1
+const HEAD: u8 = 2
+const RTHIGH: u8 = 3
+const LTHIGH: u8 = 4
+const RSHIN: u8 = 5
+const LSHIN: u8 = 6
+const RFOOT: u8 = 7
+const LFOOT: u8 = 8
+const RARM: u8 = 9
+const LARM: u8 = 10
+const RFORE: u8 = 11
+const LFORE: u8 = 12
+const TOOL: u8 = 13
+const SHIELD: u8 = 14
+const BOW: u8 = 15
+const SKIRT: u8 = 16
+const CLOAK: u8 = 17
+const STRING: u8 = 18
+const HBODY: u8 = 20
+const HNECK: u8 = 21
+const HTAIL: u8 = 22
+const HLEG: u8 = 23
+const WHEEL: u8 = 32
+
+// What dyes a corner: its own colour, or one that the shader finds for this person.
+const RAW: u8 = 0
+const MAIN: u8 = 1
+const OTHER: u8 = 2
+const HAIR: u8 = 3
+const SKIN: u8 = 4
+const HOSE: u8 = 5
+const HIDE: u8 = 6
+const STEEL: u8 = 7
+const TOWN: u8 = 8
+const MARE: u8 = 9
+const MANE: u8 = 10
+
+// What it is made of.
+const FLESH: u8 = 0
+const CLOTH: u8 = 1
+const LEATHER: u8 = 2
+const METAL: u8 = 3
+const MAIL: u8 = 4
+const WOOD: u8 = 5
+const STRANDS: u8 = 6
+const STRAW: u8 = 7
+const QUILT: u8 = 8
+const FUR: u8 = 9
+
+/// The piece everybody has.
+const ALWAYS: u8 = 31
+
+// Seen from above and from afar a body has to be stouter than life to have any weight: heads, hands, feet and limbs are so many
+// times as large as they would be. `scene/shader/person.blood` finds the face by HEADS and CHIN (`face_at`).
+const HEADS: f64 = 1.10
+const CHIN: f64 = 0.880
+const HANDS: f64 = 1.12
+const FEET: f64 = 1.10
+const LIMBS: f64 = 1.04
+const RAGGED: f64 = 1.70
+
+/// The piece a part belongs to, the bone it hangs on, what dyes it and what it is made of.
+@derive(Copy)
+struct On { piece: u8, bone: u8, dye: u8, stuff: u8 }
+fn on(piece: u8, bone: u8, dye: u8, stuff: u8) -> On { On { piece, bone, dye, stuff } }
+
+/// What one corner has of its own.
+@derive(Copy)
+struct Dress {
+    tone: simd<f64, 4> = v(1.0, 1.0, 1.0)
+    /// A second bone, and the share of the corner it takes.
+    bone2: Option<u8> = .None
+    w: f64 = 0.0
+    /// How freely it blows and swings, 0 to 1.
+    flow: f64 = 0.0
+    dye: Option<u8> = .None
+}
+fn Dress.darker(d: Dress, k: f64) -> Dress { Dress { tone: d.tone * k, bone2: d.bone2, w: d.w, flow: d.flow, dye: d.dye } }
+/// A second bone that takes over from the height `from` on until `to`.
+@derive(Copy)
+struct Bend { bone: u8, from: f64, to: f64 }
+fn Bend.share(b: Bend, p: simd<f64, 4>) -> f64 { step(b.from, b.to, py(p)) }
+/// The second bone takes over about the height `at`, downward.
+fn joint(bone: u8, at: f64, soft: f64) -> Option<Bend> { .Some(Bend { bone, from: at + soft, to: at - soft }) }
+/// The second bone has half of every corner.
+fn halved(bone: u8) -> Option<Bend> { .Some(Bend { bone, from: -1000000000.0, to: 1000000000.0 }) }
+/// The chest turns on the hips at the belt.
+fn waist() -> Option<Bend> { .Some(Bend { bone: CHEST, from: 0.50, to: 0.62 }) }
+
+fn grey(k: f64) -> simd<f64, 4> { v(k, k, k) }
+/// Open at both ends.
+const OPEN: (bool, bool) = (false, false)
+fn rgb(r: f64, g: f64, b: f64) -> simd<f64, 4> { v(r, g, b) / 255.0 }
+/// A throw between -1 and 1 for a place, the same for corners that lie on one another.
+fn wild(p: simd<f64, 4>, k: f64) -> f64 {
+    let at: fn(f64) -> f64 = { x => (x * 4096.0).round_ties_even() }
+    let t = ((at(px(p)) * 12.9898 + at(py(p)) * 78.233 + at(pz(p)) * 37.719 + k * 19.19).sin() * 43758.5453)
+    (t - t.floor()) * 2.0 - 1.0
+}
+/// As the hammer left it: every corner a little beside where it should be.
+fn beaten(p: simd<f64, 4>, deep: f64) -> simd<f64, 4> { p + v(wild(p, 1.0), wild(p, 2.0), wild(p, 3.0)) * deep }
+
+@derive(Copy)
+struct TubeAs {
+    tone: simd<f64, 4> = v(1.0, 1.0, 1.0)
+    shut: (bool, bool) = life.craft.SHUT
+    /// Rings from one given to the next, seen from near.
+    dense: i64 = 2
+    bend: Option<Bend> = .None
+    wave: Option<fn(f64, f64) -> f64> = .None
+    /// Whether its inside is seen too, for what is open below.
+    thin: bool = false
+    front: simd<f64, 4> = v(1.0, 0.0, 0.0)
+    /// The folds it lies in (folds.blood), for what hangs up and down; they are `deep` times as deep as they fell and by `shade` darker inside.
+    folds: Garment = .Smooth
+    deep: f64 = 1.0
+    shade: f64 = 9.0
+    /// The last ring is torn off so far, here more and there less; one of iron has teeth of `jag`, and is `beat`en.
+    torn: f64 = 0.0
+    jag: f64 = 0.0
+    beat: f64 = 0.0
+}
+@derive(Copy)
+struct OrbAs {
+    tone: simd<f64, 4> = v(1.0, 1.0, 1.0)
+    sides: u64 = 12
+    rows: u64 = 8
+    bend: Option<Bend> = .None
+    up: simd<f64, 4> = v(0.0, 1.0, 0.0)
+    beat: f64 = 0.0
+}
+@derive(Copy)
+struct SheetAs {
+    tone: simd<f64, 4> = v(1.0, 1.0, 1.0)
+    thick: f64 = 0.004
+    /// Where its inside looks.
+    toward: simd<f64, 4> = v(0.0, 0.0, 0.0)
+    beat: f64 = 0.0
+}
+
+/// Somebody while they are put together: `near` with all their corners, or as they are seen from farther off.
+struct Folk {
+    near: bool
+    folds: Folds
+    /// For what is no two times alike.
+    dice: life.craft.Dice
+    places: Vec<simd<f64, 4>> = []
+    ways: Vec<simd<f64, 4>> = []
+    dress: Vec<Dress> = []
+    on: Vec<On> = []
+    tris: Vec<[u32; 3]> = []
+}
+
+/// Adds corners as they are, `dress` for each.
+fn Folk.add(mut f: Folk, on: On, form: life.craft.Form, dress: [Dress]) {
+    let first = f.places.len().to_u32()
+    let ways = form.normals()
+    for i in 0u64..form.places.len() {
+        f.places.push(form.places[i])
+        f.ways.push(ways[i])
+        f.dress.push(dress[i])
+        f.on.push(on)
+    }
+    for t in form.tris { f.tris.push([t[0] + first, t[1] + first, t[2] + first]) }
+}
+
+/// Rings (x, y, z, half its depth, half its width) along a line, all alike.
+fn Folk.tube(mut f: Folk, on: On, rings: [[f64; 5]], sides: u64, o: TubeAs = TubeAs {}) {
+    let tone = o.tone
+    f.tube_as(on, rings, sides, o, { _, _ => Dress { tone } })
+}
+/// The same, where `dress` tells of each corner by its place and how far along it is. The bend of `o` goes before its bone.
+fn Folk.tube_as(mut f: Folk, on: On, rings: [[f64; 5]], sides: u64, o: TubeAs, dress: |simd<f64, 4>, f64| -> Dress from { dress }) {
+    let path = life.craft.smoothed(rings, if f.near { o.dense } else { 1 })
+    if !f.near && path.len() > 5u64 {
+        let few: Vec<[f64; 5]> = []
+        for k in 0u64..5u64 { few.push(path[((path.len() - 1u64).to_f64() * k.to_f64() / 4.0).round_ties_even().to_u64()]) }
+        path = few
+    }
+    let sides = if f.near { sides } else { std.num.max(5u64, sides / 2u64) }
+    let m = path.len()
+    let form = life.craft.tube(path, sides, life.craft.Tube { front: o.front, shut: o.shut, wave: o.wave })
+    let n = form.places.len()
+    let inside: Vec<f64> = Vec.filled(n, 1.0f64)
+    if o.folds != .Smooth {
+        let sum = 0.0f64
+        for q in form.mid { sum += pz(q) }
+        let fall = f.folds.seen(o.folds, sides, (path[0][1] - path[m - 1u64][1]).abs() / std.num.max(m - 1u64, 1u64).to_f64(), sum / n.to_f64() < -0.01)
+        for i in 0u64..n {
+            let from = form.places[i] - form.mid[i]
+            let r = (px(from) * px(from) + pz(from) * pz(from)).sqrt()
+            let out = fall.off(pz(from).atan2(px(from)), py(form.places[i])) * o.deep
+            form.places[i] = form.places[i] + v(px(from), 0.0, pz(from)) / r.max(0.000001) * out.max(-0.3 * r)
+            inside[i] = (1.0 + o.shade * out).clamp(0.62, 1.18)
+        }
+    }
+    if o.torn != 0.0 {
+        for i in 0u64..n {
+            let from = form.places[i] - form.mid[i]
+            let a = pz(from).atan2(px(from))
+            form.places[i] = form.places[i] + UP * (RAGGED * o.torn * form.along[i].pow(5.0) * (0.5 + 0.28 * (a * 5.0 + 1.3).sin() + 0.30 * (a * 11.0 + 0.4).sin() + 0.22 * (a * 3.0 + 4.0).sin()))
+        }
+    }
+    if o.jag != 0.0 {
+        let last = path[m - 1u64]
+        let before = path[m - 2u64]
+        let down = life.craft.unit(v(last[0] - before[0], last[1] - before[1], last[2] - before[2]))
+        for j in 0u64..sides {
+            let i = (m - 1u64) * sides + j
+            form.places[i] = form.places[i] + down * (o.jag * (if j % 2u64 == 1u64 { 1.0 } else { -0.4 }) * (0.7 + 0.5 * wild(form.places[i], 5.0)))
+        }
+    }
+    if o.beat != 0.0 { for i in 0u64..n { form.places[i] = beaten(form.places[i], o.beat) } }
+    form.outward()
+    let all: Vec<Dress> = []
+    for i in 0u64..n {
+        let own = dress(form.places[i], form.along[i]).darker(inside[i])
+        if o.bend is .Some(b) { own.bone2 = .Some(b.bone); own.w = b.share(form.places[i]) }
+        all.push(own)
+    }
+    f.add(on, form, all)
+    if !o.thin { return }
+    form.inside_out()
+    for i in 0u64..n { all[i] = all[i].darker(0.45) }
+    f.add(on, form, all)
+}
+
+/// An egg about `at`, `r` large along each axis.
+fn Folk.orb(mut f: Folk, on: On, at: simd<f64, 4>, r: simd<f64, 4>, o: OrbAs = OrbAs {}) {
+    let tone = o.tone
+    f.orb_as(on, at, r, o, { _ => v(1.0, 1.0, 1.0) }, { _, _ => Dress { tone } })
+}
+/// The same. `shape` says how far out it lies in a direction, along each axis, as a share of `r`; `dress` is told place and direction.
+fn Folk.orb_as(mut f: Folk, on: On, at: simd<f64, 4>, r: simd<f64, 4>, o: OrbAs, shape: |simd<f64, 4>| -> simd<f64, 4> from { shape }, dress: |simd<f64, 4>, simd<f64, 4>| -> Dress from { dress }) {
+    let (sides, rows) = if f.near { (o.sides, o.rows) } else { (std.num.max(6u64, o.sides / 2u64), std.num.max(4u64, o.rows / 2u64)) }
+    let form = life.craft.egg(at, r, sides, rows, o.up, shape)
+    if o.beat != 0.0 { for i in 0u64..form.places.len() { form.places[i] = beaten(form.places[i], o.beat) } }
+    form.outward()
+    let all: Vec<Dress> = []
+    for i in 0u64..form.places.len() {
+        let own = dress(form.places[i], form.ways[i])
+        if o.bend is .Some(b) { own.bone2 = .Some(b.bone); own.w = b.share(form.places[i]) }
+        all.push(own)
+    }
+    f.add(on, form, all)
+}
+
+/// A cloth through rows of places, seen from both sides.
+fn Folk.sheet(mut f: Folk, on: On, rows: [Vec<simd<f64, 4>>], o: SheetAs = SheetAs {}) {
+    let tone = o.tone
+    f.sheet_as(on, rows, o, { _, _ => Dress { tone } })
+}
+/// The same, where `dress` is told the row and the place in it.
+fn Folk.sheet_as(mut f: Folk, on: On, rows: [Vec<simd<f64, 4>>], o: SheetAs, dress: |u64, u64| -> Dress from { dress }) {
+    let all: Vec<Dress> = []
+    for i in 0u64..rows.len() { for j in 0u64..rows[i].len() { all.push(dress(i, j)) } }
+    f.sheet_of(on, rows, o, all)
+}
+/// The same with a dress for each place, one row after another.
+fn Folk.sheet_of(mut f: Folk, on: On, rows: [Vec<simd<f64, 4>>], o: SheetAs, dress: [Dress]) {
+    let n = rows[0].len()
+    let grid: Vec<Vec<simd<f64, 4>>> = []
+    for r in rows { grid.push(Vec.from_fn(n, { j => if o.beat != 0.0 { beaten(r[j], o.beat) } else { r[j] } })) }
+    let form = life.craft.cloth(grid, o.toward)
+    let ways = form.normals()
+    for i in 0u64..ways.len() { form.places[i] = form.places[i] + ways[i] * (o.thick / 2.0) }
+    f.add(on, form, dress)
+    for i in 0u64..ways.len() { form.places[i] = form.places[i] - ways[i] * o.thick }
+    form.inside_out()
+    f.add(on, form, Vec.from_fn(dress.len(), { i => dress[i].darker(0.5) }))
+}
+
+struct RodAs { tone: simd<f64, 4> = v(1.0, 1.0, 1.0), r2: f64 = 0.0, sides: u64 = 6 }
+/// A round stick from `a` to `b`, `r2` thick at its end if that is said.
+fn Folk.rod(mut f: Folk, on: On, a: simd<f64, 4>, b: simd<f64, 4>, r: f64, o: RodAs = RodAs {}) {
+    let end = if o.r2 > 0.0 { o.r2 } else { r }
+    f.tube(on, [ring(a, r, r), ring(b, end, end)], o.sides, TubeAs { tone: o.tone, dense: 1 })
+}
+/// The same rings on one side of a body: `z` is 1 to the right and -1 to the left, and they are `m` times as stout.
+fn sided(rings: [[f64; 5]], z: f64, m: f64 = 1.0) -> Vec<[f64; 5]> { Vec.from_fn(rings.len(), { i => let r = rings[i]; [r[0], r[1], r[2] * z, r[3] * m, r[4] * m] }) }
+fn ring(at: simd<f64, 4>, deep: f64, wide: f64) -> [f64; 5] { [px(at), py(at), pz(at), deep, wide] }
+
+/// Something with flat sides and sharp edges: each side has its own corners. `corners` are its eight, by x, then y, then z.
+fn Folk.block(mut f: Folk, on: On, corners: [simd<f64, 4>; 8], tone: simd<f64, 4>) {
+    let sides: [[u64; 3]; 12] = [[0u64, 1u64, 3u64], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]]
+    let form = life.craft.Form {}
+    let mid = v(0.0, 0.0, 0.0)
+    for c in corners { mid = mid + c / 8.0 }
+    for s in sides {
+        let n = form.places.len().to_u32()
+        for i in s { form.places.push(corners[i]); form.mid.push(mid) }
+        form.tris.push([n, n + 1u32, n + 2u32])
+    }
+    form.outward()
+    f.add(on, form, Vec.filled(form.places.len(), Dress { tone }))
+}
+
+/// How much of the sky a place keeps that others of the same body stand before: between the legs, under the arms, under the chin
+/// and where the thighs go up under a coat.
+priv fn open_sky(p: simd<f64, 4>, n: simd<f64, 4>, bone: u8) -> f64 {
+    let k = 1.0f64
+    let (y, side) = (py(p), pz(p).abs())
+    let trunk = bone == HIPS || bone == CHEST
+    if bone >= RTHIGH && bone <= LFOOT { k *= 1.0 - 0.45 * step(0.030, -0.02, side - 0.042 + 0.02) * step(0.10, 0.45, y) - 0.35 * step(0.33, 0.46, y) }
+    if bone >= RARM && bone <= LFORE { k *= 1.0 - 0.50 * step(0.2, -0.8, pz(n) * way_of(pz(p))) * step(0.54, 0.72, y) }
+    if trunk { k *= 1.0 - 0.42 * step(0.4, 0.95, pz(n).abs()) * step(0.56, 0.70, y) * step(0.80, 0.76, y) }
+    if trunk || bone == HEAD { k *= 1.0 - 0.45 * step(0.905, 0.870, y) * step(0.815, 0.845, y) }
+    (0.62 + 0.38 * step(-0.8, 0.6, py(n))) * k.max(0.30)
+}
+
+/// A corner as the shader reads it.
+@derive(Copy)
+struct Worn { p: [i16; 4], n: [i8; 4], c: [u8; 4], b: [u8; 4], d: [u8; 4] }
+/// Somebody ready: the first four corners and two triangles are the shadow under them.
+pub struct Body { corners: Vec<Worn>, pub tris: Vec<[u32; 3]> }
+
+fn Folk.packed(f: Folk) -> Body {
+    let out = Body { corners: [], tris: [[0u32, 2u32, 1u32], [0u32, 3u32, 2u32]] }
+    let far = STEPS.to_i16()
+    for (x, z) in [(-1i16, -1i16), (1i16, -1i16), (1i16, 1i16), (-1i16, 1i16)] { out.corners.push(Worn { p: [x * far, 0i16, z * far, 0i16], n: [0i8; 4], c: [0u8; 4], b: [255u8, 0u8, 0u8, ALWAYS], d: [0u8; 4] }) }
+    let saved: fn(f64) -> i16 = { a => (a * STEPS).round_ties_even().to_i16() }
+    let small: fn(f64) -> i8 = { a => (a * 127.0).round_ties_even().to_i8() }
+    let light: fn(f64) -> u8 = { a => (a.clamp(0.0, 1.99) * 127.5).round_ties_even().to_u8() }
+    for i in 0u64..f.places.len() {
+        let (o, d, n) = (f.on[i], f.dress[i], f.ways[i])
+        let bone2 = d.bone2 ?? o.bone
+        // Heads are larger than life about the chin.
+        let much = (if o.bone == HEAD { 1.0 - d.w } else { 0.0 }) + if bone2 == HEAD { d.w } else { 0.0 }
+        let p = f.places[i] + (f.places[i] - UP * CHIN) * ((HEADS - 1.0) * much)
+        let q: fn(f64) -> f64 = { a => a.clamp(-1.99, 1.99) }
+        out.corners.push(Worn {
+            p: [saved(q(px(p))), saved(q(py(p))), saved(q(pz(p))), saved(d.flow.clamp(0.0, 1.9))]
+            n: [small(px(n)), small(py(n)), small(pz(n)), small(open_sky(p, n, o.bone))]
+            c: [light(px(d.tone)), light(py(d.tone)), light(pz(d.tone)), 255u8]
+            b: [o.bone, bone2, (d.w.clamp(0.0, 1.0) * 255.0).round_ties_even().to_u8(), o.piece]
+            d: [d.dye ?? o.dye, o.stuff, 0u8, 0u8]
+        })
+    }
+    for t in f.tris { out.tris.push([t[0] + 4u32, t[1] + 4u32, t[2] + 4u32]) }
+    out
+}
+
+/// The same body without what nobody would miss when nothing may move farther than `most`, in heights of a person, and no more than
+/// `room` triangles. What a cloak has is there for it to bend: with `cloaks` none of that goes.
+fn Body.fewer(b: Body, most: f64, room: u64, cloaks: bool) -> Body {
+    let places: Vec<simd<f64, 4>> = Vec.from_fn(b.corners.len(), { i => let p = b.corners[i].p; v(p[0].to_f64(), p[1].to_f64(), p[2].to_f64()) / STEPS })
+    let (place, many) = life.craft.at_one_place(places, 8192.0)
+    let (what, kind): (Vec<[f64; 12]>, Vec<u64>) = ([], [])
+    for i in 0u64..b.corners.len() {
+        let c = b.corners[i]
+        what.push([px(places[i]), py(places[i]), pz(places[i]), c.p[3].to_f64() / STEPS * 0.1, c.n[0].to_f64() / 127.0 * 0.03, c.n[1].to_f64() / 127.0 * 0.03, c.n[2].to_f64() / 127.0 * 0.03,
+            c.c[0].to_f64() / 127.5 * 0.05, c.c[1].to_f64() / 127.5 * 0.05, c.c[2].to_f64() / 127.5 * 0.05, c.b[2].to_f64() / 255.0 * 0.05, 0.0])
+        kind.push(c.b[0].to_u64() << 32u32 | c.b[1].to_u64() << 24u32 | c.b[3].to_u64() << 16u32 | c.d[0].to_u64() << 8u32 | c.d[1].to_u64())
+    }
+    let (body, cloak): (Vec<[u32; 3]>, Vec<[u32; 3]>) = ([], [])
+    for t in b.tris { if cloaks && b.corners[t[0].to_u64()].b[0] == CLOAK { cloak.push(t) } else { body.push(t) } }
+    let limit = most
+    let left = life.craft.fewer(what, place, many, kind, body, limit)
+    while left.len() + cloak.len() > room {
+        limit *= 1.04
+        left = life.craft.fewer(what, place, many, kind, body, limit)
+    }
+    // The four corners of the shadow stay the first.
+    let out = Body { corners: [], tris: [] }
+    let new: Vec<u32> = Vec.filled(b.corners.len(), 4294967295u32)
+    let all: Vec<[u32; 3]> = [[0u32, 2u32, 1u32], [0u32, 3u32, 2u32]]
+    for t in left { if t[0] > 3u32 { all.push(t) } }
+    for t in cloak { all.push(t) }
+    for t in all {
+        for i in t { if new[i.to_u64()] == 4294967295u32 { new[i.to_u64()] = out.corners.len().to_u32(); out.corners.push(b.corners[i.to_u64()]) } }
+        out.tris.push([new[t[0].to_u64()], new[t[1].to_u64()], new[t[2].to_u64()]])
+    }
+    out
+}
+
+pub fn Body.corner_bytes(b: Body) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in b.corners {
+        for k in c.p { out.push_u16_le((k.to_i64() & 65535).to_u16()) }
+        for k in c.n { out.push((k.to_i64() & 255).to_u8()) }
+        for k in c.c { out.push(k) }
+        for k in c.b { out.push(k) }
+        for k in c.d { out.push(k) }
+    }
+    out
+}
+pub fn tris_told(tris: [[u32; 3]]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for t in tris { for i in t { out.push_u16_le(i.to_u16()) } }
+    out
+}

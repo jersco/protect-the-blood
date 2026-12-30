@@ -1,4 +1,4 @@
-// Outfits: what somebody has on, out of the chests of art/folk.py, heavies.py and mages.py. An outfit is
+// Outfits: what somebody has on, out of the chests of art/people. An outfit is
 //   { role: 'knight', wears: ['PLATE', 'GREAT'], main: 0, other: 3, broad: 60, often: 25 }
 // with the pieces by their names, the two dyes (0 is their town's), how broad they are and how many in a hundred have it.
 

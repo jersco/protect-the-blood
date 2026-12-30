@@ -11,29 +11,26 @@ Everything seen in the game is modelled and painted by the code in this folder. 
     blood run --release realm.art.main -- signs FILE CODE          # plates, bars, letters: ../assets/signs.webp, ../show/pieces/signs.gen.blood
     blood run --release realm.art.main -- clouds FILE              # the clouds seen from above: ../assets/clouds.webp
     blood run --release realm.art.main -- pictures FOLDER [NAME]   # what the panels show: ../assets/pictures
+    blood run --release realm.art.main -- people FOLDER [NAME]     # people, horses, siege engines: ../assets/folk
+    blood run --release realm.art.main -- beasts FOLDER [NAME]     # the wild animals: ../assets/beasts
     blood run --release realm.art.main -- moves FILE               # how people move: ../scene/moves.gen.blood
 
-**Still in Python, and on its way to Blood:** the people, beasts, engines and figures seen up close, and the rooms inside the houses. The Python models of buildings are kept only for the forge (`raw.py`) and for the rooms;
+**Still in Python, and on its way to Blood:** the figures seen up close, and the rooms inside the houses. The Python models of buildings are kept only for the forge (`raw.py`) and for the rooms;
 to change a building, change `models/`.
 
 - **No shadows are painted.** Whatever stands throws its own, from its shape (`life.Show.casts`). People and beasts bring a simple one along.
-- **People and beasts:** `life.py` makes the wild animals, `folk.py` the townsfolk, soldiers and horses, and `models.py FOLDER [NAME ...]` the figures
-  seen up close (king, guards, archers, servants, assassin, outlaws, monsters). `make.sh` does not run these.
-- **Siege engines, skeleton:** `python3 engines.py ../assets` makes the ladder, the ram and the tower as one shape in three
-  pieces, and `python3 skeleton.py ../assets` what is left of somebody, on the same bones as `folk.py`. `scene/folk` draws
-  both with the people.
+- **People:** `people/` makes the townsfolk, soldiers, sorcerers and horses, the siege engines and what is left of somebody, all on the
+  same bones, each shape in three steps from near to far. `body.blood` is a body and what it wears, `iron.blood` beats plates, spikes
+  and torn strips, `fighter`, `heavy` and `mage` put the armour together. How cloth hangs is read from `folds.bin`, the folds that a coat,
+  a gown, a sleeve and breeches took when a cloth simulation let them drop on a body. The marks of the hammer, rust and scratches are drawn
+  by `scene/shader/folk.blood`, where `face_at` of `person.blood` also knows how large a head is drawn (`HEADS`).
+- **Beasts:** `beasts/kinds.blood` says how each wild animal is built, `beasts/walking.blood` what all that walk have in common.
+- **Figures seen up close** (king, guards, archers, servants, assassin, outlaws, monsters): `models.py FOLDER [NAME ...]`, still in Python.
 - **Letters:** both faces in `../assets/fonts` are changed copies, which their licence allows: capitals and figures stand in the
   middle of their line (`hhea` and `OS/2`), and figures are as tall as capitals (`cmap` leads to those of `lnum`).
 - **Moves:** how people walk, stand on guard, strike and fall is written in `moves/` (`gaits.blood`, `fights.blood`, on the body of
   `body.blood`); `realm.art.main -- moves scene/moves.gen.blood` tells them to the game.
-- **The people's cloth:** its folds fell in Blender: `drape/drape.js` lets a coat, a gown, a sleeve, breeches and a cloak drop on
-  the body of `drape/spec.py`, and `python3 drapes.py FOLDER` keeps how they lie in `folds.npz`, which `folk.py` reads. The
-  numbers `HEADS, HANDS, FEET, LIMBS, RAGGED` at its top say how large those parts are drawn and how torn a hem is; the head's
-  is also in `face_at` of `scene/shader/person.blood`. `ROOM` in `fewer.py` is how many triangles people may have from farther off.
-- **The soldiers' iron:** `iron.py` beats plates, spikes, horns and torn strips of cloth; `folk.py`, `heavies.py` and `mages.py` put
-  their armour together from it. The marks of the hammer, rust and scratches are drawn by `scene/shader/folk.blood`.
-  `plates.py` is the same for the king, his guards and the assassin, whose rust and scratches are painted.
-- **The people's corners:** after `folk.py`, `iron.py`, `heavies.py` or `mages.py` changed them, the forge's copies must follow:
+- **The people's corners:** after a change in `people/` the forge's copies must follow: make them, copy `../assets/folk/*.v` to `bodies/` and run
   `node workshop/forge/store.mjs` (see Adaptions below).
 - **The emblem:** `emblem.film` is one tower that wears a crown and weeps blood. Built with Bloodshot it gives `icon.png`
   (`EMBLEM_LOOK=0`), the emblem alone (`1`) and its mask (`2`); `icon-dark.png` and `icon-tinted.png` are made of those two.
@@ -71,5 +68,5 @@ to change a building, change `models/`.
 - **Signs:** `signs.blood` paints what is meant to be flat, each piece one function of the place: the plates under a building that
   is being placed, the bars, numbers and words over a fight, arcs, sights and arrows. It writes the code that knows where each lies.
 - **Adaptions:** `raw.py` hands models and single pieces to the forge (`notes/workshop.md`); `adaptions.json` has the recipes
-  kept there, `bodies/` the corners of the people as `folk.py` made them, `sheet.json` the stuffs of `solids.webp` in their
+  kept there, `bodies/` the corners of the people as `people/` made them, `sheet.json` the stuffs of `solids.webp` in their
   order. `solid.py --only` paints that sheet anew only with `--stuffs`. After a change: `node workshop/forge/store.mjs`.

@@ -21,12 +21,12 @@ In the code: life and what a soldier is good against `rules/army/battle.blood`, 
 | Ram | 160 wood, 20 gold, 8 iron | Barracks | - | 25 s | timber | - | 4200 |
 | Siege tower | 260 wood, 40 gold, 10 iron | Barracks | - | 35 s | timber | - | 6000 |
 | Catapult | 200 wood, 40 stone, 60 gold, 12 iron | Barracks | - | 35 s | timber | - | 3800 |
-| Mender | 60 food, 90 gold | Sanctum | - | 20 s | Cloth | Spell | 300 |
-| Pyromancer | 60 food, 120 gold | Sanctum | - | 25 s | Cloth | Spell | 300 |
-| Warder | 60 food, 100 gold | Sanctum | - | 20 s | Cloth | Spell | 300 |
-| Gravecaller | 60 food, 160 gold | Sanctum | - | 30 s | Cloth | Spell | 300 |
-| Cryomancer | 60 food, 130 gold | Sanctum | - | 25 s | Cloth | Spell | 300 |
-| Stormcaller | 60 food, 140 gold | Sanctum | - | 28 s | Cloth | Spell | 300 |
+| Mender | 60 food, 90 gold | Sorcerers' tower | - | 20 s | Cloth | Spell | 300 |
+| Pyromancer | 60 food, 120 gold | Sorcerers' tower | - | 25 s | Cloth | Spell | 300 |
+| Warder | 60 food, 100 gold | Sorcerers' tower | - | 20 s | Cloth | Spell | 300 |
+| Gravecaller | 60 food, 160 gold | Sorcerers' tower | - | 30 s | Cloth | Spell | 300 |
+| Cryomancer | 60 food, 130 gold | Sorcerers' tower | - | 25 s | Cloth | Spell | 300 |
+| Stormcaller | 60 food, 140 gold | Sorcerers' tower | - | 28 s | Cloth | Spell | 300 |
 
 <!-- end -->
 

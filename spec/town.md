@@ -17,16 +17,16 @@ In the code: prices `rules/world/world.blood`, what people bring in `rules/world
 | Storehouse | 120 wood, 60 stone | 20 s | 2 x 2 | - | 650 |
 | Barracks | 200 wood, 100 stone | 30 s | 3 x 3 | - | 900 |
 | Stable | 300 wood, 200 stone | 40 s | 3 x 3 | - | 700 |
-| Tower | 90 wood, 60 stone | 20 s | 1 x 1 | - | 3600 |
+| Watchtower | 90 wood, 60 stone | 20 s | 1 x 1 | - | 3600 |
 | Smelter | 80 wood, 120 stone | 25 s | 2 x 2 | 6 | 520 |
 | Smithy | 120 wood, 100 stone | 30 s | 2 x 2 | - | 620 |
 | Orchard | 40 wood | 12 s | 3 x 3 | 4 | 200 |
-| Piggery | 80 wood, 60 food | 15 s | 2 x 2 | 3 | 300 |
+| Pig yard | 80 wood, 60 food | 15 s | 2 x 2 | 3 | 300 |
 | Bakery | 90 wood, 40 stone | 20 s | 2 x 2 | 2 | 480 |
 | Granary | 80 wood | 15 s | 2 x 2 | - | 560 |
 | Market | 100 wood | 20 s | 3 x 3 | - | 400 |
 | Armoury | 140 wood, 60 stone | 25 s | 2 x 2 | - | 620 |
-| Sanctum | 200 wood, 260 stone, 150 gold | 45 s | 2 x 2 | - | 600 |
+| Sorcerers' tower | 200 wood, 260 stone, 150 gold | 45 s | 2 x 2 | - | 600 |
 
 <!-- end -->
 

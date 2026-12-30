@@ -161,7 +161,8 @@ The rules keep the cells the people have trod (`Town.trod`).
 
 | You want | Go to |
 |---|---|
-| another building, soldier or price | `rules/build/`, `rules/army/`, `rules/world/stakes.blood`; its name in `app/look/words.blood`; its look in `show/` and `art/` |
+| another soldier, or one that costs, strikes or moves differently | its page in `rules/army/roster.blood` (price, arms, life, harm) and `show/war/makes.blood` (size, pace, reach, blow); its name in `rules/world/names.blood` and picture in `app/look/pictures.blood`; its figure in `show/` and `art/` |
+| another building, or one that costs or holds differently | its page in `rules/build/plans.blood`; its name in `rules/world/names.blood` and picture in `app/look/pictures.blood`; its look in `show/` and `art/` |
 | another thing one can order | a variant of `Order` in `rules/town/orders.blood`, with its `refusal` |
 | something that happens by itself | the subject's file in `rules/`, and its moment in `Soonest` (`rules/world/advance.blood`) |
 | cleverer neighbours | `rules/minds/` |

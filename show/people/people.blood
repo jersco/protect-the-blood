@@ -76,7 +76,9 @@ pub fn facing(dx: i64, dy: i64) -> u64 {
 @derive(Copy)
 priv struct Errand { from: (u64, u64), to: (u64, u64), out: Pose, home: Pose, stays: bool, work: Pose = IDLE, seat: Option<(f32, f32, u64)> = .None
     /// The houses they go into at either end, and stay in there for a while; and how tall they are.
-    into: Option<realm.rules.Lot> = .None, out_of: Option<realm.rules.Lot> = .None, size: f32 = 1.0 }
+    into: Option<realm.rules.Lot> = .None, out_of: Option<realm.rules.Lot> = .None, size: f32 = 1.0
+    /// Which of a gang they are, so that no two have one place about what all of them are at.
+    slot: u64 = 0 }
 
 struct Around { walls: Vec<(u64, u64)>, shut: Vec<u8>, seen: Vec<u8>, frame: Frame, solid: Solid }
 
@@ -271,13 +273,26 @@ priv fn heading(way: Vec<(u64, u64)>, i: u64) -> u64 {
     facing(way[i + 1u64].0.to_i64() - way[i].0.to_i64(), way[i + 1u64].1.to_i64() - way[i].1.to_i64())
 }
 
-/// Where one stands to work at `at`, a step to one side and before it, and which side; none when a building is there.
-pub fn beside(t: Around, at: (u64, u64), lane: (f32, f32), n: u64) -> Option<(f32, f32, f32)> {
+/// How far from a trunk or a rock somebody stands who works at it, in tiles.
+priv const AT_ARMS: f32 = 0.14
+
+/// Where the `slot`th of a gang stands to work at `at`, and which way they look: round the tree or the rock that is there,
+/// turned to it, or a step to one side and before the place; none when a building is there.
+pub fn beside(t: Around, at: (u64, u64), lane: (f32, f32), n: u64, slot: u64) -> Option<(f32, f32, u64)> {
+    if t.solid.post_on(at.0, at.1) is .Some(p) {
+        for k in 0..5u64 {
+            // By the golden share of a turn: however many they are, each new one comes where there is most room.
+            let turn = 0.125 + slot.to_f32() * 0.618034 + k.to_f32() * 0.2
+            let (ox, oy) = (std.f32.cos(turn * 6.2831853), std.f32.sin(turn * 6.2831853))
+            let (px, py) = t.frame.place(p.x + ox * (p.thick + AT_ARMS), p.y + oy * (p.thick + AT_ARMS))
+            if t.frame.tile(px, py) is .Some(tile) && !t.walled(tile) { return .Some((px, py, facing((ox * -1000.0).to_i64(), (oy * -1000.0).to_i64()))) }
+        }
+    }
     let (x, y) = spot(t, at, lane)
     let first: f32 = if (n >> 4u64) % 2u64 == 0u64 { -1.0 } else { 1.0 }
     for side in [first, 0.0 - first] {
         let (bx, by) = t.stands_at(x + side * 10.0, y + 5.0)
-        if t.frame.tile(bx, by) is .Some(tile) && !t.walled(tile) { return .Some((bx, by, side)) }
+        if t.frame.tile(bx, by) is .Some(tile) && !t.walled(tile) { return .Some((bx, by, if side < 0.0 { 2u64 } else { 4u64 })) }
     }
     .None
 }
@@ -304,8 +319,7 @@ pub fn walk(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Way
         world.walks.push(life.Walk { sprite: body, to_x: x, to_y: y, secs: 1.0, done, first, steps: e.out.steps.to_u32(), beat: 0.17, back: .Some(first) })
         return
     }
-    if e.stays && beside(t, e.to, lane, n) is .Some((x, y, side)) {
-        let dir: u64 = if side < 0.0 { 2u64 } else { 4u64 }
+    if e.stays && beside(t, e.to, lane, n, e.slot) is .Some((x, y, dir)) {
         let dir = if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else if e.out == IDLE { (n >> 24u64) % 8u64 } else { dir }
         let beat: f32 = if e.out == HOE { 0.22 } else { 0.17 }
         let first = run(e.out, dir)
@@ -360,17 +374,17 @@ pub fn walk(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Way
 pub fn begins(t: Around, e: Errand, n: u64) -> (f32, f32, u64, Pose) {
     let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
     if e.seat is .Some((sx, sy, dir)) { let (x, y) = t.stands_at(sx, sy); return (x, y, dir, e.out) }
-    if e.stays && beside(t, e.to, lane, n) is .Some((x, y, side)) { return (x, y, if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else if e.out == IDLE { (n >> 24u64) % 8u64 } else if side < 0.0 { 2u64 } else { 4u64 }, e.out) }
+    if e.stays && beside(t, e.to, lane, n, e.slot) is .Some((x, y, dir)) { return (x, y, if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else if e.out == IDLE { (n >> 24u64) % 8u64 } else { dir }, e.out) }
     if e.into is .Some(lot) { let (x, y) = threshold(t.frame, lot, e.to); return (x, y, facing(lot.middle().0.to_i64() - e.to.0.to_i64(), lot.middle().1.to_i64() - e.to.1.to_i64()), e.home) }
     // At the foot of the tree, turned to it.
-    if e.work != IDLE && beside(t, e.to, lane, n) is .Some((x, y, side)) { return (x, y, if side < 0.0 { 2u64 } else { 4u64 }, e.work) }
+    if e.work != IDLE && beside(t, e.to, lane, n, e.slot) is .Some((x, y, dir)) { return (x, y, dir, e.work) }
     let (x, y) = spot(t, e.to, lane)
     (x, y, (n >> 24u64) % 8u64, e.work)
 }
 
 /// Somebody on their way from `x`, `y` to where they begin something else, `done` of it behind them: how long all of it
 /// takes them, or none when there is no way.
-fn go_over(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, from: (f32, f32), to: (f32, f32, u64, Pose), look: Looks, n: u64, secs: f32, gone: f32, gait: Pose = WALK, quick: f32 = 1.0, avoid: Vec<(u64, u64)> = []) -> Option<f32> {
+fn go_over(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, from: (f32, f32), to: (f32, f32, u64, Pose), look: Looks, n: u64, secs: f32, gone: f32, gait: Pose = WALK, quick: f32 = 1.0, avoid: Vec<(u64, u64)> = [], into: bool = false) -> Option<f32> {
     let (x, y) = from
     let (bx, by, dir, pose) = to
     let (Option.Some(a), .Some(b)) = (t.frame.tile(x, y), t.frame.tile(bx, by)) else { return .None }
@@ -386,7 +400,7 @@ fn go_over(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways
     for i in 1..(line.len() - 1u64) { world.bends.push(life.Bend { x: line[i].0, y: line[i].1, first: run(gait, leg_heading(line[i], line[i + 1u64])) }) }
     let still = world.cuts[run(pose, dir).to_u64()]
     let body = life.Sprite { cut: if gait == WALK { still } else { at_ease(still) }, x, y, tint: look.coat, seed: look.seed }
-    world.walks.push(life.Walk { sprite: body, to_x: bx, to_y: by, secs, done: std.num.clamp<f32>(gone / secs, 0.0, 1.0), first: run(gait, 0u64), steps: gait.steps.to_u32(), beat: 0.10, stay: 1.0, bend, bends: (line.len() - 2u64).to_u32(), aside: aside_of(n), loose: LOOSE, yields: YIELDS })
+    world.walks.push(life.Walk { sprite: body, to_x: bx, to_y: by, secs, done: std.num.clamp<f32>(gone / secs, 0.0, 1.0), first: run(gait, 0u64), steps: gait.steps.to_u32(), beat: 0.10, stay: 1.0, work: if into { life.INDOORS } else { 0u32 }, bend, bends: (line.len() - 2u64).to_u32(), aside: aside_of(n), loose: LOOSE, yields: YIELDS })
     .Some(secs)
 }
 
@@ -399,7 +413,7 @@ priv const HIDES: u64 = 1u64
 
 /// Whether somebody of yours is still on their way to what they now do, and then draws them so: since when, and how long
 /// it takes. `what` is what they do, as one number, and `quick` how much faster than at a walk they go.
-priv fn Watchers.bring(mut o: Watchers, mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, who: u64, what: u64, to: (f32, f32, u64, Pose), look: Looks, n: u64, quick: f32) -> Option<(f64, f32)> {
+priv fn Watchers.bring(mut o: Watchers, mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, who: u64, what: u64, to: (f32, f32, u64, Pose), look: Looks, n: u64, quick: f32, into: bool = false) -> Option<(f64, f32)> {
     let gait = if quick > 1.0 { JOG } else { WALK }
     let k = if o.roll.way_of(who) is .Some(k) { k } else {
         // Seen for the first time: they stand where they are, or come out of the hall when others were there before them.
@@ -412,13 +426,13 @@ priv fn Watchers.bring(mut o: Watchers, mut world: life.World, l: realm.rules.La
         let (x, y) = if way.what == HIDES { o.home } else { o.hall }
         for (one, wx, wy) in o.was { if one == who { x = wx; y = wy } }
         way = Way { who, what, x, y, since: o.clock }
-        way.secs = go_over(mut world, l, t, mut ways, (x, y), to, look, n, 0.0, 0.0, gait, quick) ?? 0.0
+        way.secs = go_over(mut world, l, t, mut ways, (x, y), to, look, n, 0.0, 0.0, gait, quick, [], into || what == HIDES) ?? 0.0
         o.roll.ways[k] = way
         return if way.secs > 0.0 { .Some((way.since, way.secs)) } else { .None }
     }
     if way.secs == 0.0 || way.there > 0.0 { return .None }
     let gone = o.clock - way.since
-    if gone < way.secs.to_f64() && gone >= 0.0 && go_over(mut world, l, t, mut ways, (way.x, way.y), to, look, n, way.secs, gone.to_f32(), gait, quick) is .Some(_) { return .Some((way.since, way.secs)) }
+    if gone < way.secs.to_f64() && gone >= 0.0 && go_over(mut world, l, t, mut ways, (way.x, way.y), to, look, n, way.secs, gone.to_f32(), gait, quick, [], into || what == HIDES) is .Some(_) { return .Some((way.since, way.secs)) }
     // From the moment they came, not from this one: nobody starts anew for being looked at.
     o.roll.ways[k].there = way.since + way.secs.to_f64()
     .None
@@ -604,12 +618,12 @@ pub fn errand(l: realm.rules.Land, shut: Vec<u8>, t: realm.rules.Town, res: real
         // Gathering what grows wild.
         let patch = if spots.len() == 0u64 { nearby(l, shut, hall, 7u64, j / 2u64 + 100u64) } else { spots[0u64] }
         let store = granary_or_hall(t, patch)
-        return Errand { from: door_on(l, shut, store), to: patch, out: WALK, home: SACK, stays: false, work: GATHER, out_of: .Some(store) }
+        return Errand { from: door_on(l, shut, store), to: patch, out: WALK, home: SACK, stays: false, work: GATHER, out_of: .Some(store), slot: j }
     }
     let home = if res == .Wood { LOGS } else { SACK }
     let to = if spots.len() == 0u64 { nearby(l, shut, hall, 8u64, n) } else { of_theirs(spots, n) }
     let drop = store_of(t, if res == .Wood { .LumberCamp } else { .Quarry }, to)
-    Errand { from: door_on(l, shut, drop), to, out: WALK, home, stays: false, work: if res == .Wood { CHOP } else { PICK }, out_of: if res == .Gold { .Some(drop) } else { .None } }
+    Errand { from: door_on(l, shut, drop), to, out: WALK, home, stays: false, work: if res == .Wood { CHOP } else { PICK }, out_of: if res == .Gold { .Some(drop) } else { .None }, slot: j }
 }
 
 /// The one of `spots` somebody goes to: the same as long as it is there, whatever becomes of the others.
@@ -751,6 +765,7 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
     if own { mine.roll.arrivals = [a for a in mine.roll.arrivals if mine.clock <= a.at + a.secs.to_f64() + 0.5 && !mine.roll.has(a.who)] }
     let hour = realm.rules.hour_of(w.now)
     let spends = fights.len() == 0u64 && hour >= 7u64 && hour < 19u64
+    let posted: Vec<(u64, u64)> = [(g.tx, g.ty) for g in w.towns[i].groups if g.next == 0u64]
     let doors: Vec<(u64, u64, u64)> = if own && spends { doors_near(l, shut, w.towns[i], fire) } else { [] }
     for g in 0..gangs.len() {
         let res: Option<realm.rules.Res> = if g < realm.rules.FREE { .Some(realm.rules.resources()[g]) } else { .None }
@@ -779,8 +794,8 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
                 .Idle => true
             } })
             let e = if called is .Some((x, y, to, _)) { Errand { from: fire, to: fire, out: arms_of(n), home: IDLE, stays: true, seat: .Some((x, y, to)) } } else if res is .Some(r) { errand(l, shut, w.towns[i], r, j, place, spots, food, n) }
-                else if day == .Strolls && f.tile(by_fire(f, fire, j, who).0, by_fire(f, fire, j, who).1) is .Some(here) && !tile_shut(shut, l.size, here) { pastime(l, shut, w.towns[i], here, doors, n) }
-                else { Errand { from: fire, to: fire, out: if day == .Sits { SIT } else { at_leisure(j, n, hour, w.towns[i].mood) }, home: IDLE, stays: true, seat: .Some(by_fire(f, fire, j, who)) } }
+                else if day == .Strolls && f.tile(by_fire(f, fire, j, who, posted).0, by_fire(f, fire, j, who, posted).1) is .Some(here) && !tile_shut(shut, l.size, here) { pastime(l, shut, w.towns[i], here, doors, n) }
+                else { Errand { from: fire, to: fire, out: if day == .Sits { SIT } else { at_leisure(j, n, hour, w.towns[i].mood) }, home: IDLE, stays: true, seat: .Some(by_fire(f, fire, j, who, posted)) } }
             let one = Person { town: i, job: if res is .Some(r) { .Gathering(r) } else { .Resting }, who: if own { who } else { 0u64 }, foe: if called is .Some((_, _, _, k)) { .Some((w.hordes[k].id, if arms_of(n) == HOE { 4u32 } else { 3u32 })) } else { .None } }
             let there = 0.0f64
             if own && day.leaves_for(.Frightened) && (scared(w, i, e.to) || scared(w, i, e.from) || was_scared(w, i, f, mine.was, who) || way_threatened(w, i, ways.way(l, e.from, e.to))) {
@@ -790,8 +805,8 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
                 continue
             }
             if own {
-                let what = realm.rules.mix(realm.rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, (e.out.at + e.work.at * 4096u64) * 2u64 + (if e.stays { 1u64 } else { 0u64 })), if called is .Some((x, y, _, _)) { 4096u64 + x.to_u64() * 8192u64 + y.to_u64() } else if e.seat is .Some(_) { g + 8u64 * (j + 1u64) } else { g }, 23u64)
-                if mine.bring(mut world, l, around, mut ways, who, what, begins(around, e, n), look, n, if called is .Some(_) { HASTE } else { 1.0 }) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })); continue }
+                let what = realm.rules.mix(realm.rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, (e.out.at + e.work.at * 4096u64) * 2u64 + (if e.stays { 1u64 } else { 0u64 })), if called is .Some((x, y, _, _)) { 4096u64 + x.to_u64() * 8192u64 + y.to_u64() } else if e.seat is .Some((x, y, _)) { realm.rules.mix(g + 8u64 * (j + 1u64), std.num.max<f32>(x, 0.0).to_u64(), std.num.max<f32>(y, 0.0).to_u64()) } else { g }, 23u64)
+                if mine.bring(mut world, l, around, mut ways, who, what, begins(around, e, n), look, n, if called is .Some(_) { HASTE } else { 1.0 }, called is .None && e.into is .Some(_)) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })); continue }
                 if mine.roll.way_of(who) is .Some(k) { there = mine.roll.ways[k].there }
             }
             if bell is .Some(gone) && day.leaves_for(.Frightened) {

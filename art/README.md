@@ -8,10 +8,11 @@ Everything seen in the game is modelled and painted by the code in this folder. 
     blood run --release realm.art.main -- stuffs FILE [NUMBER …]   # what they are made of: ../assets/solids.webp
     blood run --release realm.art.main -- ground FILE              # the ground: ../assets/ground.webp
     blood run --release realm.art.main -- spots FILE               # lamplight, dust and ash on the ground: ../assets/spots.webp
+    blood run --release realm.art.main -- pictures FOLDER [NAME]   # what the panels show: ../assets/pictures
     blood run --release realm.art.main -- moves FILE               # how people move: ../scene/moves.gen.blood
 
-**Still in Python, and on its way to Blood:** the people, beasts, engines and figures seen up close, the rooms inside the houses, the pictures and
-corners of the panels, clouds, hits, marks, letters and the placing board. The Python models of buildings are kept only for the forge (`raw.py`) and for the rooms;
+**Still in Python, and on its way to Blood:** the people, beasts, engines and figures seen up close, the rooms inside the houses, the corners
+of the panels, clouds, hits, marks and the placing board. The Python models of buildings are kept only for the forge (`raw.py`) and for the rooms;
 to change a building, change `models/`.
 
 - **No shadows are painted.** Whatever stands throws its own, from its shape (`life.Show.casts`). People and beasts bring a simple one along.
@@ -20,8 +21,8 @@ to change a building, change `models/`.
 - **Siege engines, skeleton:** `python3 engines.py ../assets` makes the ladder, the ram and the tower as one shape in three
   pieces, and `python3 skeleton.py ../assets` what is left of somebody, on the same bones as `folk.py`. `scene/folk` draws
   both with the people.
-- **Letters:** `python3 fonts.py ../assets/fonts` settles both faces: capitals and figures in the middle of their line, and
-  figures as tall as capitals. Their licence allows a changed copy.
+- **Letters:** both faces in `../assets/fonts` are changed copies, which their licence allows: capitals and figures stand in the
+  middle of their line (`hhea` and `OS/2`), and figures are as tall as capitals (`cmap` leads to those of `lnum`).
 - **Moves:** how people walk, stand on guard, strike and fall is written in `moves/` (`gaits.blood`, `fights.blood`, on the body of
   `body.blood`); `realm.art.main -- moves scene/moves.gen.blood` tells them to the game.
 - **The people's cloth:** its folds fell in Blender: `drape/drape.js` lets a coat, a gown, a sleeve, breeches and a cloak drop on
@@ -57,7 +58,8 @@ to change a building, change `models/`.
   (`Layout.furniture`), by cells: change both together.
 - **Gothic parts:** `gothic.py` has the pointed windows, doors, roses, spires, pinnacles and buttresses that the buildings
   and rooms share.
-- **Pictures in the panels:** `icons.py` cut those in `../assets/pictures` out of a sheet that is gone; the next ones are drawn from the shapes.
+- **Pictures in the panels:** `pictures.blood` photographs what stands in the land from its own shape (a line in `SHOWN` for each), and
+  casts the emblems of people, arms and buttons in metal from the strokes in `emblems.blood`. All of them take eight seconds.
   `python3 forged.py ..` paints the forged corners of the menus into the same folder.
 - **What everything is made of:** `stuffs FILE` paints `../assets/solids.webp`, a square for each of `STUFFS` (`stuffs.blood`), in
   ten seconds; `stuffs FILE 0 37` only those two. `paints.blood` has stone, plaster, wood, tiles and straw, `weaves.blood` cloth,

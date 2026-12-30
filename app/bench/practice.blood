@@ -13,6 +13,8 @@ pub enum PracticeMsg {
     /// Something of it is set otherwise: it begins anew at once.
     Set(rules.Practice)
     Again, Slow, Card
+    /// Everything shown in its states goes one state on.
+    Strike
 }
 
 /// Who can be tried against whom.
@@ -37,6 +39,13 @@ fn App.on_practice(mut s: App, what: PracticeMsg, wall: f64, mut cmds: ui.Cmds<M
         .Set(p) => s.practice_begins(p, wall, mut cmds)
         .Again => if s.practice is .Some(p) { s.practice_begins(p.is, wall, mut cmds); s.practice_opens(false) }
         .Slow => if s.practice is .Some(p) { s.practice = .Some(Practising { slow: !p.slow, ..p }); s.play.goes(if p.slow { 60u64 } else { 15u64 }) }
+        .Strike => if s.practice is .Some(p) {
+            let is = rules.Practice { struck: p.is.struck + 1u64, ..p.is }
+            s.practice = .Some(Practising { is, ..p })
+            s.play.room.world.practice_states(s.play.land, is)
+            s.builds.tried = true
+            s.dirty = true
+        }
         .Card => if s.practice is .Some(p) { s.practice_opens(!p.open) }
         .Leave => {
             if !s.practises() { return }
@@ -54,7 +63,7 @@ fn App.on_practice(mut s: App, what: PracticeMsg, wall: f64, mut cmds: ui.Cmds<M
 
 /// The card opens or closes. While it is open nothing goes on: on a phone it lies over the fight.
 priv fn App.practice_opens(mut s: App, open: bool) {
-    if s.practice is .Some(p) { s.practice = .Some(Practising { open, ..p }); s.play.pauses(open) }
+    if s.practice is .Some(p) { s.practice = .Some(Practising { open, ..p }); s.play.pauses(open && p.is.trial != .States) }
 }
 
 /// A trial begins at its first second, and waits there while the card is open.
@@ -79,7 +88,7 @@ priv fn App.practice_begins(mut s: App, p: rules.Practice, wall: f64, mut cmds: 
     s.play.begins(realm.room.room_for_one(world, if was.slow { 15u64 } else { 60u64 }, thousandths(wall)), land, soil)
     s.play.tale = realm.room.Tale {}
     s.play.given = given + 1u64
-    s.play.pauses(was.open)
+    s.play.pauses(was.open && p.trial != .States)
     s.waited = false
     s.back = false
     let crowd = s.sheets.crowd
@@ -98,8 +107,9 @@ priv fn unit_said(said: str, other: rules.Unit) -> rules.Unit { for u in practic
 /// `practice:TRIAL:OURS:MANY:THEIRS:FOES:APART:WALL:BEAST:BENT` begins one by words, for films; what is left out is as it is at first.
 fn App.practice_by_words(mut s: App, w: Vec<str>, wall: f64, mut cmds: ui.Cmds<Msg>) {
     let p = rules.Practice {}
-    p.trial = match said_at(w, 1u64) { "woods" => .Woods, "hill" => .Hill, "wall" => .Wall, "round" => .Round, "raid" => .Raid, "stir" => .Stir, "sack" => .Sack, _ => .Field }
+    p.trial = match said_at(w, 1u64) { "woods" => .Woods, "hill" => .Hill, "wall" => .Wall, "round" => .Round, "raid" => .Raid, "stir" => .Stir, "sack" => .Sack, "states" => .States, _ => .Field }
     p.ours = unit_said(said_at(w, 2u64), p.ours)
+    if p.trial == .States && kind_said(said_at(w, 2u64)) is .Some(kind) { p.built = kind }
     p.many = number_in(w, 3u64) ?? p.many
     p.theirs = unit_said(said_at(w, 4u64), p.theirs)
     p.foes = number_in(w, 5u64) ?? p.foes
@@ -121,6 +131,7 @@ priv fn trial_words(t: rules.Trial) -> str {
         .Round => "Yours are sent to the far side of a walled town and must go round it."
         .Sack => "Yours break a town down house by house, and its soldiers come at them. See who turns and who works on."
         .Raid => "Raiders come for a town, and yours stand by its fire."
+        .States => "The same building and wall in each state: whole, three quarters, half, a quarter, down. Strike takes each to the next."
         .Stir => "Four companies: at the fire, by the wall, a field off, and far away. See who stirs."
     }
 }
@@ -144,15 +155,25 @@ fn App.practice_card(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let .Some(now) = s.practice else { return }
     let p = now.is
     framed(mut v, e, "practice", "", "Practice ground", trial_words(p.trial), .Practice(.Card)) { mut v =>
-        let trials: [(rules.Trial, str); 8] = [(.Field, "Field"), (.Woods, "Woods"), (.Hill, "Hill"), (.Wall, "Storm"), (.Round, "Way round"), (.Raid, "Raid"), (.Stir, "Who stirs"), (.Sack, "Sack")]
-        for part in 0..2u64 {
+        let trials: [(rules.Trial, str); 9] = [(.Field, "Field"), (.Woods, "Woods"), (.Hill, "Hill"), (.Wall, "Storm"), (.Round, "Way round"), (.Raid, "Raid"), (.Stir, "Who stirs"), (.Sack, "Sack"), (.States, "States")]
+        for part in 0..3u64 {
             let keys: Vec<Choice> = []
             let on = 99u64
-            for i in (part * 4u64)..std.num.min<u64>(part * 4u64 + 4u64, 8u64) {
+            for i in (part * 3u64)..(part * 3u64 + 3u64) {
                 if trials[i].0 == p.trial { on = keys.len() }
                 keys.push(Choice { key: "trial$i", words: trials[i].1.clone(), tap: .Practice(.Set(rules.Practice { trial: trials[i].0, ..p })) })
             }
             choices_row(mut v, e, "trials$part", keys, on)
+        }
+        if p.trial == .States {
+            let all = rules.kinds()
+            let at = for i in 0..all.len() { if all[i] == p.built { break i } } else { 0u64 }
+            turner(mut v, e, "built", kind_picture(p.built), "Shown in every state", kind_name(p.built), rules.Practice { built: all[(at + all.len() - 1u64) % all.len()], ..p }, rules.Practice { built: all[(at + 1u64) % all.len()], ..p })
+            key_row(mut v, e, "do", [
+                Key { key: "strike", words: "Strike", said: "Strike all of them", tap: .Practice(.Strike), strong: true },
+                Key { key: "leave", words: "Leave", said: "Leave the practice ground", tap: .Practice(.Leave) },
+            ])
+            return
         }
         let raid = p.trial == .Raid || p.trial == .Stir
         turner(mut v, e, "ours", unit_picture(p.ours), "Yours", unit_name(p.ours), rules.Practice { ours: turned_unit(p.ours, 10u64), ..p }, rules.Practice { ours: turned_unit(p.ours, 1u64), ..p })

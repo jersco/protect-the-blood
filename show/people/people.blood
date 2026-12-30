@@ -384,8 +384,8 @@ pub fn begins(t: Around, e: Errand, n: u64) -> (f32, f32, u64, Pose) {
     (x, y, (n >> 24u64) % 8u64, e.work)
 }
 
-/// Somebody on their way from `x`, `y` to where they begin something else, `done` of it behind them: how long all of it
-/// takes them, or none when there is no way.
+/// Somebody on their way from `x`, `y` to where they begin something else, `gone` seconds of it behind them: how long all of it
+/// takes them, or none when there is no way. Below 0 they are still indoors, and come out by the door they begin at.
 fn go_over(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, from: (f32, f32), to: (f32, f32, u64, Pose), look: Looks, n: u64, secs: f32, gone: f32, gait: Pose = WALK, quick: f32 = 1.0, avoid: Vec<(u64, u64)> = [], into: bool = false) -> Option<f32> {
     let (x, y) = from
     let (bx, by, dir, pose) = to
@@ -402,7 +402,7 @@ fn go_over(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways
     for i in 1..(line.len() - 1u64) { world.bends.push(life.Bend { x: line[i].0, y: line[i].1, first: run(gait, leg_heading(line[i], line[i + 1u64])) }) }
     let still = world.cuts[run(pose, dir).to_u64()]
     let body = life.Sprite { cut: if gait == WALK { still } else { at_ease(still) }, x, y, tint: look.coat, seed: look.seed }
-    world.walks.push(life.Walk { sprite: body, to_x: bx, to_y: by, secs, done: std.num.clamp<f32>(gone / secs, 0.0, 1.0), first: run(gait, 0u64), steps: gait.steps.to_u32(), beat: 0.10, stay: 1.0, work: if into { life.INDOORS } else { 0u32 }, bend, bends: (line.len() - 2u64).to_u32(), aside: aside_of(n), loose: LOOSE, yields: YIELDS })
+    world.walks.push(life.Walk { sprite: body, to_x: bx, to_y: by, secs, done: std.num.min<f32>(gone / secs, 1.0), first: run(gait, 0u64), steps: gait.steps.to_u32(), beat: 0.10, stay: 1.0, work: if into { life.INDOORS } else { 0u32 }, idle: if gone < 0.0 { life.INDOORS } else { 0u32 }, bend, bends: (line.len() - 2u64).to_u32(), aside: aside_of(n), loose: LOOSE, yields: YIELDS })
     .Some(secs)
 }
 
@@ -427,18 +427,30 @@ priv fn Watchers.bring(mut o: Watchers, mut world: life.World, l: realm.rules.La
     if way.what != what {
         let (x, y) = if way.what == HIDES { o.home } else { o.hall }
         for (one, wx, wy) in o.was { if one == who { x = wx; y = wy } }
-        way = Way { who, what, x, y, since: o.clock }
-        way.secs = go_over(mut world, l, t, mut ways, (x, y), to, look, n, 0.0, 0.0, gait, quick, [], into || what == HIDES) ?? 0.0
+        // Whoever is in there comes out when it is their turn, or keeps the turn they have.
+        let was_in = way.what == HIDES && way.secs > 0.0 && o.clock >= way.since + way.secs.to_f64()
+        way = Way { who, what, x, y, since: if was_in { o.next_out(x, y) } else { std.num.max<f64>(way.since, o.clock) } }
+        way.secs = go_over(mut world, l, t, mut ways, (x, y), to, look, n, 0.0, (o.clock - way.since).to_f32(), gait, quick, [], into || what == HIDES) ?? 0.0
         o.roll.ways[k] = way
         return if way.secs > 0.0 { .Some((way.since, way.secs)) } else { .None }
     }
     if way.secs == 0.0 || way.there > 0.0 { return .None }
     let gone = o.clock - way.since
-    if gone < way.secs.to_f64() && gone >= 0.0 && go_over(mut world, l, t, mut ways, (way.x, way.y), to, look, n, way.secs, gone.to_f32(), gait, quick, [], into || what == HIDES) is .Some(_) { return .Some((way.since, way.secs)) }
+    if gone < way.secs.to_f64() && gone >= 0.0 - LONGEST_QUEUE && go_over(mut world, l, t, mut ways, (way.x, way.y), to, look, n, way.secs, gone.to_f32(), gait, quick, [], into || what == HIDES) is .Some(_) { return .Some((way.since, way.secs)) }
     // From the moment they came, not from this one: nobody starts anew for being looked at.
     o.roll.ways[k].there = way.since + way.secs.to_f64()
     .None
 }
+
+/// When the next one can come out of the door at `x`, `y`: one after another, and not all of them in one heap.
+priv fn Watchers.next_out(o: Watchers, x: f32, y: f32) -> f64 {
+    let at = o.clock
+    for w in o.roll.ways { if w.what != HIDES && std.f32.abs(w.x - x) + std.f32.abs(w.y - y) < 12.0 { at = std.num.max<f64>(at, w.since + ONE_OUT) } }
+    std.num.min<f64>(at, o.clock + LONGEST_QUEUE)
+}
+/// Seconds between two who come out of one door, and the longest anybody waits for their turn.
+priv const ONE_OUT: f64 = 0.55
+priv const LONGEST_QUEUE: f64 = 30.0
 
 /// Somebody runs into the hall from what has come: how `bring` tells of it while they are on the way, and none once they are in
 /// it and nobody sees them.

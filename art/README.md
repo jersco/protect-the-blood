@@ -11,6 +11,10 @@ another game or from any pack of models or textures: the textures are painted by
 where they stand) and draws it. It is not named `.blood`, as `vein` would take it for part of the app. So a changed
 picture compiles nothing.
 
+**In Blood, and more of it with every step:** `blood run --release realm.art.main -- solids FOLDER [KIND]` makes the shapes of all that
+stands in the land from `roster.blood` and `models/`; `stuffs FILE [NUMBER …]` paints what they are made of. The tools under them
+(shapes, dice, noise, paint, WebP) are `life.craft`, for any game. The rest of this folder is still Python and follows.
+
 - **What is drawn:** `roster.py` lists every picture and the room it needs. The models: `homes.py` (houses, hall,
   tower, temple), `works.py` (the workshops and fields), `walls.py`, `sites.py` (building sites, rubble, fire),
   `nature.py`, `mountain.py`, `people.py` (people and beasts, posed by their joints), with `parts.py`, `props.py` and
@@ -66,10 +70,10 @@ picture compiles nothing.
   and rooms share.
 - **Pictures in the panels:** `python3 icons.py ..` cuts them out of the sheet into `../assets/pictures`.
   `python3 forged.py ..` paints the forged corners of the menus into the same folder.
-- **What buildings are made of:** `sh stuffs.sh` paints the stones, tiles, slates, boards, straw and plaster of the shapes into
-  `../assets/solids.webp` with Bloodshot (`stuffs.film`): each block, tile and straw has a height of its own, and each square keeps
-  the colour it had on the whole. `solid.py` paints plainer ones when it makes all anew: run this after it. The pictures in the
-  sheet still have those of `mats.py`.
+- **What everything is made of:** `stuffs FILE` paints `../assets/solids.webp`, a square for each of `STUFFS` (`stuffs.blood`), in
+  ten seconds; `stuffs FILE 0 37` only those two. `paints.blood` has stone, plaster, wood, tiles and straw, `weaves.blood` cloth,
+  leather, metal, leaves and coals. `squares.blood` says which is which, what colour each is on the whole (`TONES`: the town's mood
+  is kept there) and how much height it may use. The pictures in the sheet still have those of `mats.py`.
 - **The look:** `mats.py` holds every material, the two looks and the sun. `ground.py` paints the land.
 - **Cut and packed:** `pack.py` has the renderer's matte say how much of each pixel is the thing, takes its shadow as
   how much darker the ground is than bare ground, saves the parts in a player's colour again as a pale layer the game

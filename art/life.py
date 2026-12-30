@@ -1,4 +1,4 @@
-"""Makes the beasts and birds of the open land as shapes that `scene/life.wgsl` walks, grazes and flies.
+"""Makes the beasts and birds of the open land as shapes that `scene/shader/beast.blood` walks, grazes and flies.
 
     python3 life.py ASSETS [PICTURE]
 

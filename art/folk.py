@@ -1,4 +1,4 @@
-"""Makes the people of the towns, their soldiers, their horses and carts as shapes that `scene/folk.wgsl` dresses and moves.
+"""Makes the people of the towns, their soldiers, their horses and carts as shapes that `scene/shader/person.blood` dresses and moves.
 
     python3 folk.py ASSETS [PICTURE]
 
@@ -14,7 +14,7 @@ import drapes
 from life import V, fine, normals, rgb, step
 
 ONE = 16384.0
-# The bones, as folk.wgsl numbers them.
+# The bones, as scene/shader/person.blood numbers them.
 HIPS, CHEST, HEAD, RTHIGH, LTHIGH, RSHIN, LSHIN, RFOOT, LFOOT, RARM, LARM, RFORE, LFORE, TOOL, SHIELD, BOW, SKIRT, CLOAK, STRING = range(19)
 HBODY, HNECK, HTAIL, HLEG, WHEEL = 20, 21, 22, 23, 32
 # What dyes a corner: its own colour, or one that the shader finds for this person.
@@ -26,7 +26,7 @@ HIP, KNEE, ANKLE = V([0, .490, .042]), V([0, .2625, .042]), V([0, .035, .042])
 SHOULDER, ELBOW, HAND = V([0, .782, .106]), V([0, .627, .106]), V([0, .462, .106])
 NECK = V([0, .845, 0])
 # Seen from above and from afar a body has to be stouter than life to have any weight: heads, hands, feet and limbs are so
-# many times as large as they would be. `folk.part.wgsl` finds the face by HEADS and CHIN (`face_at`).
+# many times as large as they would be. `scene/shader/person.blood` finds the face by HEADS and CHIN (`face_at`).
 HEADS, CHIN, HANDS, FEET, LIMBS, RAGGED = 1.10, .880, 1.12, 1.10, 1.04, 1.70
 ALWAYS = 31
 
@@ -331,7 +331,7 @@ WRAPPED = lambda d: 1 - step(.52, .70, d[:, 0]) * step(.62, .48, d[:, 1])
 
 def skirt(f, piece, dye, stuff, top, hem, more, flare, folds, tone=1.0, sides=24, torn=.030):
     """From the hips down, in the folds it fell in, torn at its hem, and following the legs. `folds` is how deep they are. What
-    hangs on the legs is level with their joints at the top (`hung` in folk.part.wgsl), so all above HIP is the trunk's."""
+    hangs on the legs is level with their joints at the top (`hung` in scene/shader/person.blood), so all above HIP is the trunk's."""
     top = min(top, HIP[1] + .010)
     (cx, _, _, a, b) = trunk(top, top + .02, more)[0]
     rows = [(cx * (1 - s), top + (hem - top) * s, 0, a + (.012 + flare) * s ** .8, b + flare * .75 * s ** .8) for s in np.linspace(0, 1, (9 if hem < .2 else 7) if f.near else 5)]

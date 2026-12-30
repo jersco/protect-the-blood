@@ -5,7 +5,7 @@
 //                                     http://127.0.0.1:8410/studio/forge, where buildings and outfits are adapted
 //   node workshop/ask.mjs 'CODE'      runs CODE in that page and prints what it gives (page.js has the words)
 //
-// It stands in front of `vein dev`, hands everything on, and adds three things. A .wgsl file that is saved is translated
+// It stands in front of `vein dev`, hands everything on, and adds three things. A file of scene/shader that is saved is translated
 // and on the screen in a third of a second, without the compiler. Numbers marked in the source are sliders, and move the
 // running game at once: a `const NAME: f32 = 0.62; // 0..2 what it is` of a shader, and any `const NAME: [...] = [` of
 // numbers in Blood with `Studio:` in the comment over it. And what a slider was set to is written back into the source.
@@ -16,7 +16,7 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { forge, page, sources } from './forge/serve.mjs'
 
-const here = dirname(fileURLToPath(import.meta.url)), realm = join(here, '..'), scene = join(realm, 'scene')
+const here = dirname(fileURLToPath(import.meta.url)), realm = join(here, '..'), scene = join(realm, 'scene'), shading = join(scene, 'shader')
 // The Vein whose folder lies beside this one, or else the one that is installed.
 const vein = [join(realm, '../vein/vein')].find(existsSync) ?? 'vein'
 const option = (name, or) => { const i = process.argv.indexOf(name); return i < 0 ? or : process.argv[i + 1] }
@@ -29,9 +29,9 @@ const number = /-?\d+\.\d+/g
 /** The marked numbers of a shader: name, value, from, to, what it is, and where it stands. */
 function ofShader(file) {
     const found = []
-    readFileSync(join(scene, file), 'utf8').split('\n').forEach((line, at) => {
-        const m = line.match(/^const (\w+): f32 = (-?[\d.]+);\s*\/\/ (-?[\d.]+)\.\.(-?[\d.]+) (.*)$/)
-        if (m) found.push({ kind: 'shader', name: m[1], value: +m[2], low: +m[3], high: +m[4], says: m[5], file: `scene/${file}`, line: at, nth: 0 })
+    readFileSync(join(shading, file), 'utf8').split('\n').forEach((line, at, all) => {
+        const m = line.match(/^const (\w+): f32 = (-?[\d.]+)$/), r = m && (all[at - 1] ?? '').match(/^\/\/\/ (-?[\d.]+)\.\.(-?[\d.]+):? (.*)$/)
+        if (r) found.push({ kind: 'shader', name: m[1], value: +m[2], low: +r[1], high: +r[2], says: r[3], file: `scene/shader/${file}`, line: at, nth: 0 })
     })
     return found
 }
@@ -57,7 +57,7 @@ function ofBlood(file) {
     }
     return tables
 }
-const shaderFiles = () => readdirSync(scene).filter((f) => f.endsWith('.wgsl')).sort()
+const shaderFiles = () => readdirSync(shading).filter((f) => f.endsWith('.blood')).sort()
 function knobs() {
     return {
         shaders: shaderFiles().flatMap(ofShader),
@@ -67,9 +67,9 @@ function knobs() {
 /** Writes numbers into the source: `{ file, line, nth, was, value }` each. One that is no longer as it was is refused. */
 function write(changes) {
     for (const { file, line, nth, was, value } of changes) {
-        if (!/^(scene\/)?[\w.]+$/.test(file)) throw new Error(`Not a file of the game: ${file}`)
+        if (!/^(scene|app|show)\/[\w\/]+\.blood$/.test(file)) throw new Error(`Not a file of the game: ${file}`)
         const at = join(realm, file), lines = readFileSync(at, 'utf8').split('\n')
-        const from = file.startsWith('scene/') ? lines[line].indexOf('=') : 0
+        const from = file.startsWith('scene/shader/') ? lines[line].indexOf('=') : 0
         let n = -1, done = false
         lines[line] = lines[line].slice(0, from) + lines[line].slice(from).replace(number, (x) => { if (++n !== nth || +x !== was) return x; done = true; return told(value) })
         if (!done) throw new Error(`${file}:${line + 1} is not as it was: read it again.`)
@@ -94,7 +94,7 @@ const tell = (kind, what) => { for (const p of pages) p.write(`data: ${JSON.stri
 const run = (what, ...args) => new Promise((done) => execFile(what, args, { cwd: realm }, (e, out, err) => done(e ? err || out || e.message : '')))
 let last = null, busy = Promise.resolve()
 async function shaders(began) {
-    const wrong = await run(vein, 'shaders', 'scene', '--namespace', 'realm.scene')
+    const wrong = await run(vein, 'shaders', realm)
     if (wrong) { console.error(wrong); last = wrong; return tell('wrong', wrong) }
     last = null
     tell('shaders', { codes: codes(), knobs: knobs(), ms: Date.now() - began })
@@ -107,7 +107,7 @@ const newer = (files) => {
     return any
 }
 setInterval(() => {
-    if (newer(shaderFiles().map((f) => join(scene, f)))) { const began = Date.now(); busy = busy.then(async () => { await shaders(began); newer(shaderFiles().map((f) => join(scene, f))) }) }
+    if (newer(shaderFiles().map((f) => join(shading, f)))) { const began = Date.now(); busy = busy.then(async () => { await shaders(began); newer(shaderFiles().map((f) => join(shading, f))) }) }
     if (newer(readdirSync(here).filter((f) => /^page\.(js|html)$/.test(f)).map((f) => join(here, f)))) tell('page', null)
     if (newer(sources())) tell('art', null)
     if (newer(page())) tell('forge', null)

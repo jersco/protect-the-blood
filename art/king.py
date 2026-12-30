@@ -248,7 +248,7 @@ tufts(30, 1.440, .225, .186, .150, .044, .85, 1); tufts(28, 1.475, .212, .176, .
 m.add(tube([(V(0, 1.400, .200), .034, .034, Z), (V(0, 1.400, .222), .036, .036, Z), (V(0, 1.400, .234), .024, .024, Z), (V(0, 1.400, .228), .016, .016, Z)], 8), one(CHEST), gold(), 1.6, name='clasp', crease=22)
 m.add(tube([(V(0, 1.400, .226), .017, .017, Z), (V(0, 1.400, .240), .013, .013, Z), (V(0, 1.400, .246), .005, .005, Z)], 6), one(CHEST), stone(rgb(196, 22, 34)), 2.4, name='clasp stone', crease=10)
 
-# --- cape: long folds, a torn edge. It hangs straight here; the shader lays it down (figures.wgsl, CLOTH).
+# --- cape: long folds, a torn edge. It hangs straight here; the shader lays it down (scene/shader/figure.blood, CLOTH).
 rows, cols = 13, 21; TOP = 1.47; g = np.zeros((rows, cols, 3)); r = np.random.default_rng(5); rag_ = r.random(cols) * .22
 for i in range(rows):
     t = i / (rows - 1)

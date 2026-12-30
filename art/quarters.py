@@ -4,7 +4,7 @@
 
 A building fills the tiles it stands on, so that a row of them has no gaps, and may be turned by quarters. How high the sun
 must stand to reach a corner is known for the shape as it was made (byte 17); here it is worked out for the other three quarters
-too, each as one of six steps, all three in the last byte: `quarter_sun` in life's shapes.part.wgsl reads them. Run it after
+too, each as one of six steps, all three in the last byte: `quarter_sun` in life's shader/shapes.blood reads them. Run it after
 solid.py and after the forge has made its kept shapes; run again it fits nothing twice.
 """
 import glob

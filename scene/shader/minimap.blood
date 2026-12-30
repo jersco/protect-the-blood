@@ -1,0 +1,101 @@
+/// The land of the small map: one record for each diamond-shaped cell of the square of land the small map fits.
+/// One instanced draw, one diamond for a record, and the veil of the large map over it: dark mist where nothing is
+/// known, burning back as the land is known, a cold dim wash where it is known but not watched, and clear where watched.
+namespace realm.scene.shader.minimap
+
+@derive(Copy)
+pub struct Varying {
+    @bgpu.builtin(position) pub position: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(0) pub colour: simd<f32, 4> = bgpu.v4s(0.0)
+    /// which corner of the cell
+    @bgpu.location(1) pub local: simd<f32, 2> = bgpu.v2s(0.0)
+    /// the point of the window
+    @bgpu.location(2) pub at: simd<f32, 2> = bgpu.v2s(0.0)
+    @bgpu.location(3) @bgpu.interpolate(flat) pub known: f32 = 0.0
+    @bgpu.location(4) @bgpu.interpolate(flat) pub watched: f32 = 0.0
+    /// the cell's place in the fit
+    @bgpu.location(5) @bgpu.interpolate(flat) pub cell: simd<f32, 2> = bgpu.v2s(0.0)
+}
+
+/// The look of the small map's veil, to tune by eye. Colours are display colours, 0 to 1.
+/// 0..1: thick unknown mist, dark blue-grey
+const MINI_MIST_DEEP: bgpu.Vec3 = bgpu.v3(0.105, 0.135, 0.185)
+/// 0..1: lit mist where the bank rolls and at its edge
+const MINI_MIST_LIT: bgpu.Vec3 = bgpu.v3(0.270, 0.330, 0.420)
+/// 0..1: how much lighter the mist is toward its thin edge
+const MINI_MIST_EDGE: f32 = 0.55
+/// 0.1..1: noise cells to a cell of the fit; smaller is broader rolls
+const MINI_NOISE: f32 = 0.34
+/// 0..0.1: noise cells a second the bank rolls
+const MINI_DRIFT: simd<f32, 2> = bgpu.v2(0.030, 0.010)
+/// 0..0.9: how far noise tears the edge as the mist burns back
+const MINI_TEAR: f32 = 0.50
+/// 0..1: brightness of the pale rim on the burning edge
+const MINI_RIM: f32 = 0.40
+/// pale rim of light on the moving edge
+const MINI_RIM_COLOR: bgpu.Vec3 = bgpu.v3(0.72, 0.82, 0.96)
+/// 0..1: how bright the land is where watched
+const MINI_KNOWN_CLEAR: f32 = 0.85
+/// 0..1: how much known-but-unwatched land is darkened, cooled and faded
+const MINI_MEMORY: f32 = 0.45
+/// 0..1: how much darker and colder it turns
+const MINI_MEMORY_DIM: bgpu.Vec3 = bgpu.v3(0.62, 0.72, 0.84)
+
+/// Cells run across and down a square of the land, which lies as a diamond in the area of the small map: 64 cells
+/// make the 192 by 96 points of it, as the whole land does in miniature.
+/// @vertex
+pub fn vs(c: realm.scene.shader.Cell, @bgpu.builtin(vertex_index) i: u32, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> Varying {
+    let u = bgpu.select_f32(0.0, 1.0, i == 1 || i == 2 || i == 4)
+    let v = bgpu.select_f32(0.0, 1.0, i == 2 || i == 4 || i == 5)
+    let gx = c.x.to_f32() + u
+    let gy = c.y.to_f32() + v
+    let out = Varying {}
+    out.at = door.origin + bgpu.v2(96.0 + (gx - gy) * 1.5, (gx + gy) * 0.75) * door.zoom
+    out.position = bgpu.door_place(door, out.at)
+    out.colour = c.colour
+    out.local = bgpu.v2(u, v)
+    out.known = c.known.to_f32() / 255.0
+    out.watched = c.watched.to_f32() / 255.0
+    out.cell = bgpu.v2(c.x.to_f32(), c.y.to_f32())
+    out
+}
+
+fn dice(p: simd<f32, 2>) -> f32 {
+    bgpu.fract(bgpu.dot2(p, bgpu.v2(12.9898, 78.233)).sin() * 43758.5453)
+}
+
+/// Smooth chance at `p`, from -1 to 1 is not needed: 0 to 1, eased between its corners.
+fn soft(p: simd<f32, 2>) -> f32 {
+    let i = bgpu.floor2(p)
+    let f = p - i
+    let u = f * f * (3.0 - 2.0 * f)
+    let a = bgpu.mix(dice(i), dice(i + bgpu.v2(1.0, 0.0)), bgpu.px(u))
+    let b = bgpu.mix(dice(i + bgpu.v2(0.0, 1.0)), dice(i + bgpu.v2(1.0, 1.0)), bgpu.px(u))
+    bgpu.mix(a, b, bgpu.py(u))
+}
+
+/// @fragment
+pub fn fs(v: Varying, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> simd<f32, 4> {
+    let q = v.cell * MINI_NOISE
+    let roll = soft(q + door.time * MINI_DRIFT)
+    let wisp = soft(q * 2.4 + bgpu.v2(-door.time * bgpu.py(MINI_DRIFT), door.time * bgpu.px(MINI_DRIFT)) * 1.8 + bgpu.v2(13.7, 4.1))
+    // The mist where nothing is known, torn as it burns back from the edge.
+    let r = 1.0 - v.known
+    let burn = r * (1.0 - r) * 4.0
+    let tear = ((roll - 0.5) * 0.7 + (wisp - 0.5) * 0.5) * MINI_TEAR * (0.3 + 0.7 * burn) * bgpu.smoothstep(0.0, 0.12, r)
+    let cover = bgpu.smoothstep(0.34, 0.64, r + tear) * bgpu.smoothstep(0.0, 0.06, r)
+    let thin = 1.0 - bgpu.smoothstep(0.40, 1.0, r)
+    let lit = ((roll - 0.38) * 1.2 + thin * MINI_MIST_EDGE).clamp(0.0, 1.0)
+    let mist = MINI_MIST_DEEP.mix(MINI_MIST_LIT, lit)
+    let band = bgpu.smoothstep(0.04, 0.20, r) * (1.0 - bgpu.smoothstep(0.48, 0.92, r))
+    let rim = MINI_RIM * band * (0.4 + 0.8 * wisp)
+
+    // The land: clear where watched, colder and dimmer where known but not watched now.
+    let luma = bgpu.rgb(v.colour).dot(bgpu.v3(0.30, 0.59, 0.11))
+    let cold = bgpu.v3s(luma).mix(bgpu.rgb(v.colour), 1.0 - MINI_MEMORY).mul(MINI_MEMORY_DIM)
+    let remembered = (1.0 - v.watched) * bgpu.smoothstep(0.25, 0.95, v.known)
+    let rgb = bgpu.rgb(v.colour).scale(MINI_KNOWN_CLEAR).mix(cold, remembered)
+    rgb = rgb.mix(mist, cover)
+    rgb = rgb.add(MINI_RIM_COLOR.scale(rim).scale(1.0 - remembered * 0.5))
+    rgb.min(bgpu.v3s(1.0)).to4(1.0) * bgpu.door_cover(door, v.at)
+}

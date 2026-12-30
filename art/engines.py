@@ -1,5 +1,5 @@
 """Makes what an army brings against a wall: a ladder, a ram under its roof, a tower on wheels and a catapult, as one shape in four
-pieces that `scene/folk.wgsl` works (`worked`).
+pieces that `scene/shader/person.blood` works (`worked`).
 
     python3 engines.py ASSETS [PICTURE]
 
@@ -12,10 +12,10 @@ import numpy as np
 from folk import CLOTH, FUR, LEATHER, METAL, RAW, TOWN, WOOD, Folk
 from life import V, rgb
 
-# The pieces, a bit each in `wears`; and the bones, as folk.part.wgsl numbers them.
+# The pieces, a bit each in `wears`; and the bones, as scene/shader/person.blood numbers them.
 LADDER, RAM, TOWER, CATAPULT = 0, 1, 2, 3
 STILL, FORE, HIND, LOG, BRIDGE, ROPE, ARM, STONE = 40, 41, 42, 43, 44, 45, 46, 47
-# Where the wheels turn, where the bridge hangs: folk.part.wgsl has the same.
+# Where the wheels turn, where the bridge hangs: scene/shader/person.blood has the same.
 AXLE, LOW = .32, .115
 HINGE = (.455, 1.170)
 # What the arm of a catapult turns in, and the middle of the stone in its spoon as the arm stands upright.

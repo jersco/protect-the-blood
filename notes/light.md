@@ -2,8 +2,8 @@
 
 - `show/land/light.blood`: `HOURS`, the light at 13 moments of the day: sun or moon (colour, height), sky, haze, shafts. To
   change how an hour looks, change it there. Snow line and snow cover by the time of the year are there too.
-- `life.Sky` carries it to every shader. Life's `light.part.wgsl` is the part all shaders share (way of the sun,
-  shadow of a ridge, tone map); a shader takes it with `#include "life/light.part.wgsl"`.
+- `life.Sky` carries it to every shader. Life's `shader/light.blood` is the piece all shaders share (way of the sun,
+  shadow of a ridge, tone map); a shader calls it by its name, `life.shader.as_seen`.
 - Amounts are of light, not of colour on a screen: textures are decoded, lit, and brought to the screen by `as_seen`
   (a filmic curve; in the dark hue is lost toward blue, as the eye does).
 - Ground: sun by slope, sky by how open a place is, light thrown back, shadows of mountains from a horizon number per

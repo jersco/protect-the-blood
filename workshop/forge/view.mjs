@@ -150,14 +150,14 @@ export class Wall {
 }
 
 const byte = (x) => Math.round(Math.min(Math.max(x, 0), 1) * 255)
-/** A building's record (`Solid` in Life's shapes.part.wgsl). */
+/** A building's record (`Solid` in Life's shader/shape.blood). */
 export function solidRecord(own) {
     const out = new ArrayBuffer(56), f = new Float32Array(out), b = new Uint8Array(out)
     f.set([0, 0, 0, 1])
     b.set([128, 128, 128, 255, ...own.map(byte), 0], 32)
     return b
 }
-/** A person's record (`Person` in scene/folk.part.wgsl): `kind` is what they do, `dress` what they have on. */
+/** A person's record (`Person` in scene/shader/person.blood): `kind` is what they do, `dress` what they have on. */
 export function personRecord({ kind, facing = 0, beat = 0, seed = 0, dress, tint, tall = 19, x = 0, y = 0 }) {
     const out = new ArrayBuffer(40), v = new DataView(out)
     ;[x, y, 0, tall].forEach((n, i) => v.setFloat32(4 * i, n, true))

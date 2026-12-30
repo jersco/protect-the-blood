@@ -1,0 +1,174 @@
+/// The beasts and birds of the open land. One record is one of them; its shape comes from art/life.py. Where it goes is
+/// told by the clock alone: from place to place about its home, grazing between, or round and round in the air. It keeps away
+/// from whoever is among `spots`. It needs a depth buffer.
+namespace realm.scene.shader.beast
+
+@derive(Copy)
+pub struct Corner {
+    /// metres over 8192: across, up, forward
+    @bgpu.location(5) @bgpu.packed(sint16) pub p: simd<i32, 4>
+    /// what it turns about: the hip or the root of the neck, up and forward, then the knee or the skull
+    @bgpu.location(6) @bgpu.packed(sint16) pub q: simd<i32, 4>
+    /// the last how open the sky is
+    @bgpu.location(7) @bgpu.packed(snorm8) pub n: simd<f32, 4>
+    @bgpu.location(8) @bgpu.packed(unorm8) pub c: simd<f32, 4>
+    /// which part it is, its turn or how far it bows, how much of the first turn it takes and of the second
+    @bgpu.location(9) @bgpu.packed(uint8) pub b: simd<u32, 4>
+}
+@derive(Copy)
+pub struct Varying {
+    @bgpu.builtin(position) pub position: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(0) pub c: bgpu.Vec3 = bgpu.v3s(0.0)
+    @bgpu.location(1) pub n: simd<f32, 4> = bgpu.v4s(0.0)
+    /// on the screen; 1 for its shadow; how much of it there is
+    @bgpu.location(2) pub at: simd<f32, 4> = bgpu.v4s(0.0)
+    /// where on it
+    @bgpu.location(3) pub own: bgpu.Vec3 = bgpu.v3s(0.0)
+    @bgpu.location(4) pub lamp: bgpu.Vec3 = bgpu.v3s(0.0)
+    @bgpu.location(5) pub sun: f32 = 0.0
+}
+
+fn lamps_now(numbers: life.LandNumbers) -> simd<f32, 2> { bgpu.zw(numbers.sheet) }
+
+/// One the app leads picture by picture: its place, the way it looks, its legs and its head are said (`Led` in life.blood).
+fn led(s: life.shader.Roamer) -> life.shader.Roamed {
+    let r = life.shader.Roamed {}
+    let goes = -bgpu.w(s.home) - 1.0
+    r.at = bgpu.xy(s.place)
+    r.way = bgpu.x(s.home)
+    r.steps = bgpu.y(s.home)
+    r.moves = goes.min(1.0)
+    r.afraid = (goes - 1.0).clamp(0.0, 1.0)
+    r
+}
+
+/// Turned forward and down about `at`: up is x, forward is y.
+fn bowed(p: simd<f32, 2>, at: simd<f32, 2>, a: f32) -> simd<f32, 2> {
+    let d = p - at
+    at + bgpu.v2(bgpu.px(d) * a.cos() - bgpu.py(d) * a.sin(), bgpu.py(d) * a.cos() + bgpu.px(d) * a.sin())
+}
+
+/// @vertex
+pub fn vs(s: life.shader.Roamer, shape: Corner, @bgpu.group(0) @bgpu.binding(3) numbers: life.LandNumbers, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> Varying {
+    let none_ = Varying {}
+    let is_led = bgpu.w(s.home) < 0.0
+    let far_ = bgpu.select_f32(bgpu.w(s.home) * 1.4 + bgpu.x(s.home).abs() + bgpu.y(s.home).abs() + bgpu.w(s.more) * 1.2, 0.0, is_led) + 120.0
+    if life.shader.beside(life.shader.on_screen(bgpu.xy(s.place), door) - bgpu.v2(0.0, bgpu.z(s.place) * door.zoom), far_, door) {
+        none_.position = life.shader.nowhere()
+        return none_
+    }
+    let p = bgpu.v3(bgpu.ix(shape.p).to_f32(), bgpu.iy(shape.p).to_f32(), bgpu.iz(shape.p).to_f32()).over(8192.0)
+    let q = bgpu.v4(bgpu.ix(shape.q).to_f32(), bgpu.iy(shape.q).to_f32(), bgpu.iz(shape.q).to_f32(), bgpu.iw(shape.q).to_f32()) / 8192.0
+    let n = bgpu.xyz(shape.n)
+    let part = bgpu.ux(shape.b)
+    let w = bgpu.v2(bgpu.uz(shape.b).to_f32(), bgpu.uw(shape.b).to_f32()) / 255.0
+    let mine = bgpu.uy(shape.b).to_f32() / 255.0
+    let seed = bgpu.x(s.more)
+    let flies = bgpu.w(s.more) > 0.5
+    let time = door.time
+
+    let lift: f32 = 0.0
+    let tip: f32 = 0.0
+    let r = life.shader.Roamed {}
+    if flies {
+        r = life.shader.circled(s, door)
+        let side = r.steps
+        lift = bgpu.w(s.more) * (1.0 + 0.16 * (time * life.shader.TAU * 47.0 / 3600.0 + seed * 9.0).sin())
+        let beats = bgpu.mix(0.10, 1.0, bgpu.smoothstep(-0.25, 0.35, (time * life.shader.TAU * 311.0 / 3600.0 + seed * 50.0).sin()))
+        if part == 4 {
+            let b = time * life.shader.TAU * (2.4 + seed * 1.2).floor() + seed * 30.0
+            let up = b.sin() * 0.62 * beats + 0.10
+            let on = bgpu.sign(p.x)
+            // The hand comes after the arm.
+            let hand = ((b - 0.9).sin() * 0.55 * beats - 0.12) * bgpu.py(w)
+            let k = up * bgpu.px(w)
+            let x1 = p.x.abs()
+            let bend = (x1 - bgpu.w(q)).max(0.0)
+            let arm = x1 - bend
+            p = bgpu.v3(on * (arm * k.cos() + bend * (k + hand).cos()), p.y + arm * k.sin() + bend * (k + hand).sin(), p.z)
+            n = bgpu.v3(-on * (k + hand).sin() * bgpu.sign(n.y), n.y, n.z).normalize()
+        }
+        tip = -side * 0.38
+        p = bgpu.v3(p.x * tip.cos() - p.y * tip.sin(), p.y * tip.cos() + p.x * tip.sin(), p.z)
+        n = bgpu.v3(n.x * tip.cos() - n.y * tip.sin(), n.y * tip.cos() + n.x * tip.sin(), n.z)
+    } else {
+        if is_led { r = led(s) } else { r = life.shader.roamed(s, 78.0 + 30.0 * seed, numbers.more, numbers.spots, door) }
+        let moves = r.moves
+        let steps = r.steps
+        let afraid = r.afraid
+        // Whoever is led says how low its head is.
+        let grazes = (1.0 - moves) * (1.0 - afraid) * bgpu.smoothstep(-0.45, -0.1, (time * life.shader.TAU * (190.0 + (seed * 40.0).floor()) / 3600.0 + seed * 60.0).sin())
+        if is_led { grazes = bgpu.z(s.home) }
+        let swing = (moves * 0.42).max(afraid * 0.62)
+        if part == 2 {
+            // At a gallop the fore legs go together and the hind legs after them.
+            let gallop = bgpu.select_f32(0.0, afraid, is_led)
+            let a1 = life.shader.TAU * (steps + bgpu.mix(mine, bgpu.select_f32(0.4, 0.0, bgpu.y(q) > 0.0) + 0.08 * bgpu.sign(p.x), bgpu.step(0.5, gallop)))
+            // Back on the ground, forward through the air with the knee bent.
+            let hip = a1.sin() * swing
+            let knee = a1.cos().max(0.0) * swing * 1.7
+            let yz = bowed(p.yz(), bgpu.zw(q), knee * bgpu.py(w) * bgpu.select_f32(1.0, -1.0, bgpu.y(q) > 0.0))
+            yz = bowed(yz, bgpu.xy(q), -hip * bgpu.px(w))
+            p = bgpu.v3(p.x, bgpu.px(yz), bgpu.py(yz))
+        }
+        if part == 1 {
+            let bow = mine * 3.14159 * grazes + 0.05 * (life.shader.TAU * steps * 2.0).sin() * moves - 0.06 * afraid
+            let back = bow * 0.42 + 0.05 * grazes * (time * life.shader.TAU * 2.0 + seed * 20.0).sin()
+            let yz = bowed(p.yz(), bgpu.zw(q), -back * bgpu.py(w))
+            yz = bowed(yz, bgpu.xy(q), bow * bgpu.px(w))
+            p = bgpu.v3(p.x + 0.10 * bgpu.px(w) * (time * life.shader.TAU * 97.0 / 3600.0 + seed * 30.0).sin() * (1.0 - moves) * p.y, bgpu.px(yz), bgpu.py(yz))
+            let nn = bowed(n.yz(), bgpu.v2s(0.0), bow * bgpu.px(w) - back * bgpu.py(w))
+            n = bgpu.v3(n.x, bgpu.px(nn), bgpu.py(nn))
+        }
+        if part == 3 {
+            let flick = (time * life.shader.TAU * 1.0 + seed * 40.0).sin() * bgpu.smoothstep(0.2, 0.8, (time * life.shader.TAU * 401.0 / 3600.0 + seed * 17.0).sin())
+            p.x += flick * bgpu.px(w) * 0.45 * (bgpu.x(q) - p.y + 0.04).max(0.05)
+        }
+        if part != 7 { p.y += (life.shader.TAU * steps).sin().abs() * swing * bgpu.select_f32(0.05, 0.14, is_led && afraid > 0.5) }
+    }
+
+    let out = Varying {}
+    let size = bgpu.w(s.place) / 33.94
+    if part == 7 {
+        // As long as the sun is low, away from it.
+        let low = (1.0 / bgpu.w(numbers.hour.sun).max(0.35)).clamp(0.4, 2.2)
+        let wide = bgpu.select_f32(0.42, 0.16, flies)
+        let from_sun = bgpu.normalize2(bgpu.v2(0.28, -0.96))
+        if bgpu.x(numbers.hour.mood) > 0.0 && bgpu.w(numbers.sheet) > 0.5 {
+            let lamps = life.shader.lamps_from(r.at, numbers.lit, lamps_now(numbers), door)
+            let way = bgpu.v2(lamps.x + lamps.y, lamps.y - lamps.x) * 0.70710678
+            from_sun = bgpu.normalize2(bgpu.mix2(from_sun, way, bgpu.smoothstep(0.02, 0.16, lamps.z) * bgpu.x(numbers.hour.mood)) + bgpu.v2(0.0001, 0.0))
+        }
+        let along = p.z * (0.55 + 0.30 * low) + bgpu.select_f32(0.30 * low, 0.0, flies)
+        let t = (from_sun * along + bgpu.v2(bgpu.py(from_sun), -bgpu.px(from_sun)) * p.x * wide) * size * (0.55 + bgpu.z(s.own) * 1.6)
+        let g = r.at + bgpu.v2((bgpu.px(t) - bgpu.py(t)) * 24.0, (bgpu.px(t) + bgpu.py(t)) * 12.0)
+        let high = bgpu.z(s.place) + bgpu.dot2(bgpu.yz(s.more), g - bgpu.xy(s.place))
+        let screen = life.shader.on_screen(g, door) - bgpu.v2(0.0, high * door.zoom)
+        out.position = bgpu.door_place(door, screen)
+        out.position = bgpu.with_z(out.position, life.shader.how_deep(g, high + 0.6, door))
+        out.c = bgpu.v3s(0.0)
+        out.n = bgpu.v4(p.x, p.z, 0.0, 0.0)
+        out.at = bgpu.v4p(screen, bgpu.v2(1.0, bgpu.w(s.tint) * bgpu.select_f32(1.0, 0.5, flies)))
+        out.own = p
+        out.lamp = bgpu.v3s(0.0)
+        out.sun = life.shader.over_ridge(bgpu.x(s.own), numbers.hour)
+        return out
+    }
+    let place = life.shader.herd_place(s, r, p, lift, door)
+    if life.shader.beside(place.xy(), 60.0, door) { none_.position = life.shader.nowhere(); return none_ }
+    out.position = bgpu.door_place(door, place.xy())
+    out.position = bgpu.with_z(out.position, place.z)
+    out.c = life.shader.lit(bgpu.rgb(shape.c)).mul(life.shader.lit(bgpu.rgb(s.tint))).scale(4.0)
+    out.n = life.shader.herd_faces(r.way, n).to4(bgpu.w(shape.n))
+    out.at = bgpu.v4p(place.xy(), bgpu.v2(0.0, bgpu.w(s.tint)))
+    out.own = bgpu.v3(bgpu.ix(shape.p).to_f32(), bgpu.iy(shape.p).to_f32(), bgpu.iz(shape.p).to_f32()).over(8192.0)
+    out.lamp = bgpu.v3s(0.0)
+    if bgpu.w(numbers.sheet) > 0.5 && !flies {
+        out.lamp = life.shader.lamplight(r.at, numbers.lit, lamps_now(numbers), door)
+        if bgpu.x(numbers.hour.mood) > 0.0 {
+            out.lamp = out.lamp.mix(life.shader.lamps_at_corner(r.at, 12.0, bgpu.xyz(out.n), numbers.hour, numbers.lit, lamps_now(numbers), door).scale(0.75), bgpu.x(numbers.hour.mood))
+        }
+    }
+    out.sun = life.shader.over_ridge(bgpu.x(s.own), numbers.hour)
+    out
+}

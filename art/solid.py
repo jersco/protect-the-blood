@@ -4,7 +4,7 @@ sheet is drawn from.
     python3 solid.py WORK ASSETS [--only PREFIX]
 
 Of each model only what can be seen from the game's height is kept, first what shows most; each corner knows how open the
-sky over it is and how high the sun must stand to reach it. Life's `shapes.wgsl` draws them."""
+sky over it is and how high the sun must stand to reach it. Life's `shader/shapes.blood` draws them."""
 import ctypes
 import json
 import os
@@ -72,7 +72,7 @@ GLOOM = {'stair.4': (1350, 90),
 SIDE = 256          # of a texture, in pixels
 ROUND = 32          # from how many sides it is looked at
 FINE = 72.0         # pixels to a tile then
-# Toward the sun over the ground, as life's light.part.wgsl has it.
+# Toward the sun over the ground, as life's shader/light.blood has it.
 SUN = np.array([-0.28, 0.96]) / 1.0
 STEPS = [0.06, 0.15, 0.25, 0.36, 0.5, 0.65, 0.85, 1.1, 1.4, 1.8, 2.3]
 METAL = {'blood', 'glass', 'gilt', 'steel', 'iron', 'gold', 'lead'}

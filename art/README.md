@@ -28,9 +28,9 @@ picture compiles nothing.
 - **The people's cloth:** its folds fell in Blender: `drape/drape.js` lets a coat, a gown, a sleeve, breeches and a cloak drop on
   the body of `drape/spec.py`, and `python3 drapes.py FOLDER` keeps how they lie in `folds.npz`, which `folk.py` reads. The
   numbers `HEADS, HANDS, FEET, LIMBS, RAGGED` at its top say how large those parts are drawn and how torn a hem is; the head's
-  is also in `face_at` of `scene/folk.part.wgsl`. `ROOM` in `fewer.py` is how many triangles people may have from farther off.
+  is also in `face_at` of `scene/shader/person.blood`. `ROOM` in `fewer.py` is how many triangles people may have from farther off.
 - **The soldiers' iron:** `iron.py` beats plates, spikes, horns and torn strips of cloth; `folk.py`, `heavies.py` and `mages.py` put
-  their armour together from it. The marks of the hammer, rust and scratches are drawn by `scene/folk.wgsl`.
+  their armour together from it. The marks of the hammer, rust and scratches are drawn by `scene/shader/folk.blood`.
   `plates.py` is the same for the king, his guards and the assassin, whose rust and scratches are painted.
 - **The people's corners:** after `folk.py`, `iron.py`, `heavies.py` or `mages.py` changed them, the forge's copies must follow:
   `node workshop/forge/store.mjs` (see Adaptions below).

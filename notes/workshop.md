@@ -6,8 +6,8 @@
     node workshop/studio.mjs     # http://127.0.0.1:8410/studio
 
 - A saved `.blood` file is on the screen in one to four seconds, with the game's state kept.
-- A saved shader, or a part that shaders share (`NAME.part.wgsl`), is on the screen in about a third of a second.
-- Every marked number has a slider. In a shader: `const NAME: f32 = 0.62; // 0..2 what it is`. In Blood: a `const` table
+- A saved shader, or a piece that shaders share (`scene/shader/*.blood`), is on the screen in about a third of a second.
+- Every marked number has a slider. In a shader: `const NAME: f32 = 0.62` under `/// 0..2 what it is`. In Blood: a `const` table
   with `Studio:` in the comment above it, each line with `// low..high what it is` if it needs a range. Keep writes the
   numbers into the source.
 - Frame times, what each kind of drawing costs, and what took long are beside the picture.

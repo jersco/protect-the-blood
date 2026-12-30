@@ -31,7 +31,7 @@ Run the tests that reach what you changed, once. The whole suite and the `_slow`
 - **The world is solid.** No billboards, nothing solid drawn see-through.
 - **The picture is kept in parts,** each under a stamp of what it is made from (`show/keeping.blood`). What a part newly depends on goes into its stamp.
 - **60 pictures a second on a weak phone is the least.** Nothing in `draw` looks up a road or copies a list.
-- What a shader is given is declared once in Blood, and its WGSL is made from that.
+- Shaders are Blood (`scene/shader`, with `bgpu`); `vein shaders .` translates them. What one is given is declared once.
 
 ## Style
 

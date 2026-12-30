@@ -17,8 +17,6 @@ enum Does {
     Act(f32, f32)
     /// A beast: 0 stands, 1 walks, 2 runs.
     Goes(f32)
-    /// Something built of which so much is gone.
-    Broken(f32)
 }
 
 pub struct Models {
@@ -30,6 +28,8 @@ pub struct Models {
     new: Option<(u64, Option<life.Cut>)> = .None
     /// The stuff whose picture was changed last, and the cut that shows what it was.
     old: Option<(u64, life.Cut)> = .None
+    /// The building or the wall on the stand, as its machine has it.
+    staged: Option<(u64, realm.show.Staged)> = .None
 }
 
 /// Where each kind of shape belongs, and how large it is in tiles.
@@ -89,13 +89,10 @@ pub fn models() -> (Models, life.studio.Room) {
             let name = file[7u64..file.len()]
             let (at, tiles) = belongs(name)
             if at != shelf { continue }
-            let built = shelf == "Buildings" || shelf == "Walls"
-            let acts: Vec<life.studio.Act> = [act("Stands", 0.0)]
-            let own: Vec<Does> = [.Stands]
-            if built { for (word, gone) in [("A quarter gone", 0.25f32), ("Half gone", 0.5), ("Three quarters gone", 0.75), ("Down", 1.0)] { acts.push(act(word, 0.0)); own.push(.Broken(gone)) } }
-            things.push(life.studio.Thing { name: name.clone(), shelf: shelf.clone(), size: tiles * 34.0, levels, acts, many: true })
+            let breaks = (shelf == "Buildings" || shelf == "Walls") && realm.show.Staged.of(cut) is .Some(_)
+            things.push(life.studio.Thing { name: name.clone(), shelf: shelf.clone(), size: tiles * 34.0, levels, many: true, acts: if breaks { [] } else { [act("Stands", 0.0)] }, machine: if breaks { .Some(told_of(.Built)) } else { .None } })
             what.push(.Shape(cut))
-            does.push(own)
+            does.push([.Stands])
         }
     }
     for (name, fights, kinds) in PEOPLE {
@@ -109,9 +106,9 @@ pub fn models() -> (Models, life.studio.Room) {
         does.push(own)
     }
     for (name, kind) in BEASTS {
-        things.push(life.studio.Thing { name: name.clone(), shelf: "Beasts", size: 26.0, acts: [act("Stands", 0.0), act("Walks", 1.0), act("Runs", 0.6)], many: true })
+        things.push(life.studio.Thing { name: name.clone(), shelf: "Beasts", size: 26.0, machine: .Some(told_of(.Herd)), many: true })
         what.push(.Beast(kind))
-        does.push([.Goes(0.0), .Goes(1.0), .Goes(2.0)])
+        does.push([.Goes(0.0)])
     }
     for (name, cast) in HEROES {
         let from = realm.show.acts_from(cast)
@@ -144,12 +141,15 @@ pub fn models() -> (Models, life.studio.Room) {
 
 /// Points of the ground to a metre: a tile of 48 by 24 is three metres and four hundredths.
 /// What the clock of the shaders shows when something begins.
-priv const BEGAN: f64 = 1000.0
+priv const BEGAN: f64 = realm.show.STAGED_AT
 priv const STUFFS: str = "Textures"
 priv const WHITE: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 priv const METRE: f32 = 11.16
 priv const SUMMER: u64 = 375u64
 priv const HOURS: [u64; 4] = [720u64, 380u64, 1140u64, 30u64]
+
+/// One of the game's machines, as the room takes it.
+priv fn told_of(m: realm.show.Machine) -> life.watch.Machine { life.watch.Machine { name: m.word(), start: m.start(), lines: m.shifts(), lasts: m.lasts() } }
 
 priv fn act(name: str, secs: f32) -> life.studio.Act { life.studio.Act { name: name.clone(), secs } }
 
@@ -185,7 +185,7 @@ pub fn Models.land(m: Models, mut v: ui.View<life.studio.Msg>, all: Vec<life.stu
     let clock = first.secs + BEGAN
     let q = realm.show.quality_for(.High, true, v.width(), v.height())
     let light = realm.show.sky_at(HOURS[std.num.min<u64>(first.light, 3u64)], SUMMER)
-    m.stand.land(mut v, camera, set, life.Show { light, clock: .Some(clock), ..q.show() }, { mut piles, who, scale =>
+    m.stand.land(mut v, camera, set, life.Show { light, clock: .Some(clock), live: true, ..q.show() }, { mut piles, who, scale =>
         // Which of them it is, is known by where it stands.
         for on in all {
             if on.x != who.x || on.y != who.y { continue }
@@ -198,7 +198,25 @@ pub fn Models.land(m: Models, mut v: ui.View<life.studio.Msg>, all: Vec<life.stu
         }
     })
 }
-priv fn Models.does_of(m: Models, on: life.studio.Shown) -> Does { m.does[on.thing][std.num.min<u64>(on.act, m.does[on.thing].len() - 1u64)] }
+priv fn Models.does_of(m: Models, on: life.studio.Shown) -> Does {
+    // A beast goes as fast as what it is at has it go.
+    if m.what[on.thing] is .Beast(_) && on.walked is .Some(w) { return .Goes(realm.show.herd_pace(told_of(.Herd).states()[w.to])) }
+    m.does[on.thing][std.num.min<u64>(on.act, m.does[on.thing].len() - 1u64)]
+}
+/// Brings what is on the stand to where its machine has it by now. Once a frame.
+pub fn Models.goes(mut m: Models, room: life.studio.Room) {
+    let on = room.shown
+    let .Shape(cut) = m.what[on.thing] else { m.staged = .None; return }
+    let .Some(w) = on.walked else { m.staged = .None; return }
+    let was = m.staged.take()
+    let it: Option<realm.show.Staged> = if was is .Some((thing, s)) && thing == on.thing { .Some(s) } else { realm.show.Staged.of(cut) }
+    let .Some(s) = it else { return }
+    let (s, all) = (s, told_of(.Built).states())
+    s.goes(all[w.from], all[w.to], on.secs)
+    m.staged = .Some((on.thing, s))
+}
+/// What has come off it, for `life.frame_live`.
+pub fn Models.put(m: Models, mut live: life.Live) { if m.staged is .Some((_, s)) { s.put(mut live) } }
 
 /// Lays one of them on the ground.
 priv fn Models.puts(m: Models, mut set: life.studio.Set, on: life.studio.Shown) {
@@ -218,11 +236,12 @@ priv fn Models.puts(m: Models, mut set: life.studio.Set, on: life.studio.Shown) 
     let coat = realm.show.colour(on.which % 8u64)
     match m.what[on.thing] {
         .Shape(cut) => {
-            let gone: f32 = if does is .Broken(g) { g } else { 0.0 }
             let green = belongs(m.names[on.thing]).0 == "Trees and plants"
             let tint = if green { realm.show.leaves(on.which * 7919u64, SUMMER, 1.0) } else { WHITE }
             let new = if m.new is .Some((_, .Some(made))) { made } else { cut }
-            set.world.sprites.push(life.Sprite { cut: if changed { new } else { cut }, x, y, tint, sways: green, answers: if gone > 0.0 { .Breaks(gone, gone, 3.0) } else { .Still }, begun: if gone > 0.0 { 1.0 } else { 0.0 } })
+            let seen = if changed { new } else { cut }
+            if on.walked is .Some(_) && m.staged is .Some((thing, s)) && thing == on.thing { s.stands(mut set.world, seen, x, y) }
+            else { set.world.sprites.push(life.Sprite { cut: seen, x, y, tint, sways: green }) }
             // What is cloth on it is in the colour of whoever has it.
             if !green { set.world.sprites.push(life.Sprite { cut: realm.show.banner_own_cut(), x, y, tint: coat }) }
         }

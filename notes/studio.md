@@ -24,6 +24,10 @@ stand, in the game's own light and with its own shaders. Drag to turn, pinch or 
 which one of its kind, and what it does, with its time on a slider. The room itself is Life's (`life.studio`); what stands in it is in
 `studio/models.blood`.
 
+**Walking one through its states:** a building or a wall shows its machine instead of a list: whole, scarred, holed, ruined, falling, rubble, gone.
+The ways that lead on from where it is stand above it; press one and it goes there, broken by the same code as in the town, with its stones, its
+dust and its fire. The time can be stopped, slowed and wound back. `show/war/staged.blood` is what plays it. Beasts show theirs the same way.
+
 **Changing one:** with the desk open, take anything from the shelf and save its source: `art/models` for what stands in the land,
 `art/people`, `art/beasts`, and `art/figures` for those up close, their painted skins too. Two or three
 seconds later the new one stands beside the old one, with what is different in numbers: triangles, size, pieces that touch nothing, slivers,
@@ -57,6 +61,7 @@ The window is an app like any other, so `vein do` and `vein mcp` use it:
     vein do open_address "/?do=settled:12;hour:dusk"   any step of app/bench/dev.blood
     vein do open_address "/?model=Swordsman:cut:45:550:3:2"   a model: what it does, from which side in degrees, how far into it in
                                                      thousandths of a second, which one, and the light (0 noon, 1 dawn, 2 dusk, 3 night)
+    vein do open_address "/?model=wall.5:holed>falls:45:700"   a building or wall in a state, or on the way from one to another
     vein do picture --out FILE.png
 
 The desk needs no window for these:

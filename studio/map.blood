@@ -1,0 +1,167 @@
+/// The map room: on the left the maps that are kept and the land they begin from, on the right the tools and what the land gives every
+/// king. The land itself is the game's own view of it (app/bench/charting.blood), so what is drawn is what will be played on.
+namespace realm.studio
+
+/// What the hand on this room's panels says.
+pub enum MapMsg {
+    /// A tool, or the same again to put it down; how far it reaches, and how high a mountain is.
+    Tool(realm.rules.Brush), Reach(f32), High(f32)
+    Undo
+    /// A map that is kept; the next land of so many kings, with nothing drawn on it.
+    Open(u64), Next, Kings(u64)
+    /// A king's hall is looked at.
+    King(u64)
+    Name(str), Keep, Words(str), Do
+    /// The room is left for the game, on this land.
+    Play
+}
+
+/// What is typed here and not yet done.
+pub struct MapDesk { name: str = "", words: str = "", said: str = "" }
+
+priv const CROWDS: [u64; 4] = [4u64, 6u64, 10u64, 16u64]
+priv const HIGHEST: f32 = 12.0
+
+fn App.maps(mut s: App, m: MapMsg, mut cmds: ui.Cmds<Msg>) {
+    let .Some(k) = s.game.charting() else { return }
+    match m {
+        .Tool(b) => {
+            let again = if k.tool is .Some(now) { now == b } else { false }
+            if again { s.game.takes_tool(.None, k.reach, k.high) } else { s.game.takes_tool(.Some(b), b.usual(), k.high) }
+        }
+        .Reach(x) => s.game.takes_tool(k.tool, std.num.max<f32>(std.f32.round(x), 1.0).to_u64(), k.high)
+        .High(x) => s.game.takes_tool(k.tool, k.reach, std.f32.round(x).to_u64())
+        .Undo => { let _ = s.game.chart_adds("undo") }
+        .Open(i) => {
+            let (name, words) = realm.rules.maps()[i].clone()
+            s.map.name = name
+            let (chart, _) = realm.rules.chart_read(words)
+            s.charts(move chart, mut cmds)
+        }
+        .Next => s.charts(realm.rules.Chart { seed: k.chart.seed + 1u64, kings: k.chart.kings, strokes: [] }, mut cmds)
+        .Kings(n) => s.charts(realm.rules.chart_of(k.chart.seed, n), mut cmds)
+        .King(i) => if i < k.shares.len() { s.sends(.Go(.Tile(k.shares[i].tx, k.shares[i].ty)), mut cmds) }
+        .Name(words) => s.map.name = words.clone()
+        .Words(words) => s.map.words = words.clone()
+        .Do => { s.map.said = s.game.chart_adds(s.map.words); if s.map.said == "" { s.map.words = "" } }
+        .Keep => { s.map.said = if s.numbers.len() == 0u64 { "The desk is closed, and it keeps the maps" } else { "" }; s.asks(.Text { name: s.map.name.clone(), words: k.chart.told() }, mut cmds) }
+        .Play => { s.game.chart_ends(cmds.now()); s.mode = .Game; s.trial = .None; s.begins("", ALWAYS); s.sends(.Go(.Home), mut cmds) }
+    }
+    s.redraws(mut cmds)
+}
+
+/// A map is opened and seen whole.
+priv fn App.charts(mut s: App, move chart: realm.rules.Chart, mut cmds: ui.Cmds<Msg>) { s.game.charts(move chart); s.says("all", mut cmds) }
+
+/// The game draws what was done to it from outside with its next message.
+priv fn App.redraws(mut s: App, mut cmds: ui.Cmds<Msg>) { s.says("", mut cmds) }
+
+/// The room is opened: on the land that is there.
+fn App.opens_map(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.game.charting() is .Some(_) { return }
+    s.says("chart;all", mut cmds)
+}
+
+fn App.map_room(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let .Some(k) = s.game.charting() else { return }
+    v.row("map", ui.Box.fill()) { mut v =>
+        s.maps_side(mut v, e, k)
+        let was = v.open_room(ui.Size { w: std.num.max<f32>(v.width() - SIDE - RIGHT, 320.0), h: v.height() })
+        v.stack("middle", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v => s.game_drawn(mut v) }
+        v.close_room(was)
+        s.tools_side(mut v, e, k)
+    }
+}
+
+priv fn App.maps_side(s: App, mut v: ui.View<Msg>, e: vein.Env, k: realm.Charting) {
+    life.studio.plate(mut v, "maps", SIDE) { mut v =>
+        vein.text(mut v, e, "title", "Maps", .Headline, .Primary)
+        let all = realm.rules.maps()
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("all", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                for i in 0..all.len() {
+                    let kings = realm.rules.chart_read(all[i].1).0.kings
+                    life.studio.line_key(mut v, e, "map$i", realm.rules.map_said(all[i].0), "$kings kings", all[i].0 == s.map.name, .Map(.Open(i)))
+                }
+            }
+        }
+        vein.text(mut v, e, "of", "Land ${k.chart.seed}, ${k.chart.strokes.len()} strokes, made in ${k.ms} ms", .Caption, .Secondary, 2u64)
+        let at = for i in 0..CROWDS.len() { if CROWDS[i] == k.chart.kings { break i } } else { 0u64 }
+        vein.picker(mut v, e, "kings", ["4", "6", "10", "16"], at, { i => .Map(.Kings(CROWDS[i])) })
+        vein.button(mut v, e, "next", "Another land", .Map(.Next), vein.ButtonSpec { style: .Bordered, size: .Small, fill: true })
+        vein.field(mut v, e, "name", vein.FieldOptions { hint: "Name of the map", name: "Name of the map" }, s.map.name) { move x => .Map(.Name(move x)) }
+        vein.button(mut v, e, "keep", "Keep it", .Map(.Keep), vein.ButtonSpec { style: .Prominent, size: .Small, fill: true })
+        vein.button(mut v, e, "play", "Play here", .Map(.Play), vein.ButtonSpec { style: .Bordered, size: .Small, fill: true })
+        let said = if s.map.said != "" { s.map.said.clone() } else { s.said.clone() }
+        if said != "" { vein.text(mut v, e, "said", said, .Caption, .Secondary, 3u64) }
+    }
+}
+
+priv fn App.tools_side(s: App, mut v: ui.View<Msg>, e: vein.Env, k: realm.Charting) {
+    life.studio.plate(mut v, "tools", RIGHT) { mut v =>
+        let all = realm.rules.brushes()
+        for r in 0..(all.len() + 2u64) / 3u64 {
+            v.row("tools$r", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                for i in 0..std.num.min<u64>(3u64, all.len() - r * 3u64) {
+                    let b = all[r * 3u64 + i]
+                    let on = if k.tool is .Some(now) { now == b } else { false }
+                    vein.button(mut v, e, "tool$i", b.name(), .Map(.Tool(b)), vein.ButtonSpec { style: if on { .Prominent } else { .Bordered }, size: .Small, fill: true })
+                }
+            }
+        }
+        vein.text(mut v, e, "how", if k.tool is .Some(b) { tool_words(b) } else { "Take a tool and pull it over the land. The right button moves the land, the wheel brings it nearer." }, .Caption, .Secondary, 3u64)
+        if k.tool is .Some(b) && b != .Town && b != .Shrine {
+            slid(mut v, e, "reach", "Reaches ${k.reach} tiles to each side", k.reach.to_f32(), 1.0, 30.0, { x => .Map(.Reach(x)) })
+            if b == .Mountain { slid(mut v, e, "high", if k.high == 0u64 { "As high as it is wide" } else { "${k.high} steps high" }, k.high.to_f32(), 0.0, HIGHEST, { x => .Map(.High(x)) }) }
+        }
+        v.row("undo", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            vein.button(mut v, e, "undo", "Undo", .Map(.Undo), vein.ButtonSpec { style: .Bordered, size: .Small, fill: true })
+            vein.button(mut v, e, "do", "Do the words", .Map(.Do), vein.ButtonSpec { style: .Bordered, size: .Small, fill: true })
+        }
+        vein.field(mut v, e, "words", vein.FieldOptions { hint: "lake 120 200 size 8", name: "Strokes in words" }, s.map.words) { move x => .Map(.Words(move x)) }
+        vein.text(mut v, e, "shares", "Within a walk of each hall", .Footnote, .Primary)
+        row_of(mut v, e, "heads", ["King", "Near", "Wood", "Food", "Stone", "Gold"], .Secondary)
+        for one in k.shares { vein.pressable(mut v, e, "king${one.king}", "King ${one.king + 1u64}", ui.Box { w: .Fill, h: .Hug }, .Map(.King(one.king))) { mut v, _press => row_of(mut v, e, "row", ["${one.king + 1u64}", "${one.neighbour}", "${one.wood}", "${one.food}", "${one.stone}", "${one.gold}"], .Primary) } }
+        v.scroll("wrong", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("all", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                if k.wrong.len() == 0u64 { vein.text(mut v, e, "none", "Nothing wrong with it: every king is reached and none is poor.", .Caption, .Secondary, 2u64) }
+                for i in 0..k.wrong.len() { vein.text(mut v, e, "wrong$i", capital(k.wrong[i]), .Caption, .Primary, 3u64) }
+            }
+        }
+    }
+}
+
+priv fn tool_words(b: realm.rules.Brush) -> str {
+    match b {
+        .Mountain => "Rock that rises to the middle of where it is pulled.",
+        .Level => "Takes rock down to ground that can be walked.",
+        .Lake => "Water with an uneven shore.",
+        .Land => "Dry land in place of water.",
+        .Forest => "Trees to fell.",
+        .Glade => "Clears the trees.",
+        .River => "Water that runs along the line, with a ford every so often.",
+        .Road => "A way that is walked, over water by a ford and through rock by a cut.",
+        .Gold | .Stone | .Berries => "One heap where you tap, or several along the line.",
+        .Town => "Pull a hall to where it is to stand; a tap calls the nearest one.",
+        .Shrine => "Pull a shrine to where it is to stand; a tap calls the nearest one.",
+    }
+}
+
+priv fn slid(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, value: f32, low: f32, high: f32, send: |f32| -> Msg) {
+    vein.text(mut v, e, "${key}_words", words, .Caption, .Primary)
+    vein.slider(mut v, e, key, words, value, { x => send(x) }, vein.Range { min: low, max: high })
+}
+
+priv fn row_of(mut v: ui.View<Msg>, e: vein.Env, key: str, cells: [str; 6], ink: vein.Ink) {
+    v.row(key, ui.Box { w: .Fill }) { mut v =>
+        for i in 0..6u64 { v.col("c$i", ui.Box { w: .Fill }) { mut v => vein.text(mut v, e, "t", cells[i], .Caption, ink) } }
+    }
+}
+
+/// For `vein do state`: the map in words and what is wrong with it.
+fn App.map_told(s: App) -> str {
+    let .Some(k) = s.game.charting() else { return "{}" }
+    std.json.encode(MapTold { map: k.chart.told(), ms: k.ms, wrong: k.wrong.clone() })
+}
+@derive(std.Json)
+priv struct MapTold { map: str, ms: u64, wrong: Vec<str> }

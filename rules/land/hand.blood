@@ -10,20 +10,40 @@ pub enum Brush {
     /// Water with an uneven shore; and dry land in its place.
     Lake, Land
     Forest, Glade
+    /// Water that runs and a way that is walked, along a line (drawn.blood).
+    River, Road
+    /// A vein or bushes put there; and the nearest hall or shrine to the first end moved to the second.
+    Gold, Stone, Town, Shrine, Berries
 }
 
 /// One touch of a brush, or a line of them: from one tile to another, so far to each side.
 @derive(Copy, std.Json)
-pub struct Stroke { pub brush: Brush, pub ax: u64, pub ay: u64, pub bx: u64, pub by: u64, pub reach: u64 }
+pub struct Stroke {
+    pub brush: Brush, pub ax: u64, pub ay: u64, pub bx: u64, pub by: u64, pub reach: u64
+    /// How high a mountain's top is, in steps; 0 for as high as its width makes it.
+    pub high: u64 = 0
+    /// Whether it goes on from the stroke before it: what one hand drew without lifting.
+    pub goes_on: bool = false
+}
 
-pub fn brushes() -> [Brush; 6] { [.Mountain, .Level, .Lake, .Land, .Forest, .Glade] }
+pub fn brushes() -> [Brush; 13] { [.Mountain, .Level, .Road, .River, .Lake, .Land, .Forest, .Glade, .Gold, .Stone, .Berries, .Town, .Shrine] }
 
 pub fn Brush.name(b: Brush) -> str {
-    match b { .Mountain => "Mountain", .Level => "Level", .Lake => "Lake", .Land => "Land", .Forest => "Forest", .Glade => "Glade" }
+    match b { .Mountain => "Mountain", .Level => "Level", .Lake => "Lake", .Land => "Land", .Forest => "Forest", .Glade => "Glade", .River => "River", .Road => "Road", .Gold => "Gold", .Berries => "Berries", .Stone => "Stone", .Town => "Town", .Shrine => "Shrine" }
+}
+
+/// Does all that was done by hand, one after another.
+fn strokes_on(p: Plan, mut all: Grid, strokes: Vec<Stroke>, towns: Vec<(i64, i64)>) {
+    // How far a line has come that goes on over several strokes.
+    let run = 0u64
+    for k in strokes {
+        if k.brush == .River || k.brush == .Road { run = line_drawn(p, mut all, k, towns, if k.goes_on { run } else { 0u64 }) } else { stroke(p, mut all, k, towns) }
+    }
 }
 
 /// Does what `k` says to the land, but not where a town lives.
-fn stroke(p: Plan, mut all: Grid, k: Stroke, towns: Vec<(i64, i64)>) {
+priv fn stroke(p: Plan, mut all: Grid, k: Stroke, towns: Vec<(i64, i64)>) {
+    if k.brush.lined() { return }
     let (ax, ay, bx, by) = (k.ax.to_i64(), k.ay.to_i64(), k.bx.to_i64(), k.by.to_i64())
     let r = std.num.clamp<i64>(k.reach.to_i64(), 1i64, 40i64)
     let room = r + 10i64
@@ -37,14 +57,17 @@ fn stroke(p: Plan, mut all: Grid, k: Stroke, towns: Vec<(i64, i64)>) {
             let off = far_between(x, y, ax + ex * t / 1024i64, ay + ey * t / 1024i64)
             let ragged = wave(x, y, 9u64, p.seed + 95u64, r / 3i64 + 1i64) + wave(x, y, 4u64, p.seed + 96u64, r / 6i64 + 1i64)
             let in_by = r - off + ragged
-            let home = false
-            for at in towns { if home_far(x - at.0, y - at.1) <= HOME_RING.to_i64() + 6i64 { home = true } }
-            if home { continue }
+            if at_home(x, y, towns) { continue }
             let i = all.index(x, y)
             match k.brush {
                 .Mountain => if in_by > 0i64 {
-                    all.t[i] = Shaped { high: std.num.min<i64>(6i64 + in_by, PEAK.to_i64()), rock: 0i64 }
-                } else if in_by > -7i64 && !all.t[i].wet {
+                    // As high as was asked for in the middle, and evenly down from there; else as high as it is wide.
+                    let high = if k.high == 0u64 { 6i64 + in_by } else { std.num.max<i64>(1i64 + in_by * k.high.to_i64() / r, 2i64) }
+                    let most = if k.high == 0u64 { PEAK } else { k.high }
+                    // It never cuts into higher rock that stands there: to take that down is `Level`.
+                    let there = if all.t[i].wet { 0i64 } else { all.t[i].high }
+                    all.t[i] = Shaped { high: std.num.max<i64>(std.num.min<i64>(high, most.to_i64()), there), rock: 0i64 }
+                } else if in_by > -7i64 && !all.t[i].wet && (k.high == 0u64 || k.high >= CRAG) {
                     all.t[i].high = std.num.max<i64>(all.t[i].high, 6i64 + in_by * 2i64 / 3i64)
                     all.t[i].rock = std.num.min<i64>(all.t[i].rock, 0i64 - in_by)
                     all.t[i].sand = false
@@ -59,49 +82,20 @@ fn stroke(p: Plan, mut all: Grid, k: Stroke, towns: Vec<(i64, i64)>) {
                 .Land => if in_by > 0i64 && all.t[i].wet { all.t[i] = Shaped { high: 2i64, sand: in_by < 2i64 } }
                 .Forest => if in_by > 0i64 && !all.t[i].wet && !all.t[i].ford && all.t[i].high < CRAG.to_i64() { all.t[i].wood = true; all.t[i].sand = false }
                 .Glade => if in_by > 0i64 { all.t[i].wood = false }
+                _ => {}
             }
         }
     }
 }
 
-/// The land the game is played on is shaped by hand as well: seed 66, for ten towns. Tiles, from the top corner of the map.
+/// The land the game is played on is shaped by hand as well: seed 66, for ten towns (maps/the-realm.land).
 priv fn ours(seed: u64, towns: u64) -> bool { seed == 66u64 && towns == 10u64 }
 
-/// What was changed by hand on the lands the game comes with.
+/// What was changed by hand on the land the game comes with: nothing on any other.
 pub fn by_hand(seed: u64, towns: u64) -> Vec<Stroke> {
     if !ours(seed, towns) { return [] }
-    [
-        // The Gate: the one way straight through the great range, between the lake country and the northern woods.
-        Stroke { brush: .Level, ax: 148u64, ay: 152u64, bx: 150u64, by: 116u64, reach: 3u64 }
-        // The Hollow: a tarn shut in by the highest peaks, with one narrow way in, from the south.
-        Stroke { brush: .Level, ax: 62u64, ay: 146u64, bx: 72u64, by: 145u64, reach: 8u64 }
-        Stroke { brush: .Mountain, ax: 47u64, ay: 150u64, bx: 53u64, by: 163u64, reach: 5u64 }
-        Stroke { brush: .Mountain, ax: 76u64, ay: 163u64, bx: 84u64, by: 156u64, reach: 5u64 }
-        Stroke { brush: .Lake, ax: 62u64, ay: 144u64, bx: 66u64, by: 140u64, reach: 2u64 }
-        Stroke { brush: .Lake, ax: 66u64, ay: 140u64, bx: 74u64, by: 142u64, reach: 3u64 }
-        Stroke { brush: .Level, ax: 68u64, ay: 150u64, bx: 64u64, by: 172u64, reach: 1u64 }
-        // The Long Cut: a gorge through the southern mountains, with room to camp halfway.
-        Stroke { brush: .Level, ax: 158u64, ay: 186u64, bx: 186u64, by: 178u64, reach: 1u64 }
-        Stroke { brush: .Level, ax: 186u64, ay: 178u64, bx: 228u64, by: 196u64, reach: 1u64 }
-        Stroke { brush: .Level, ax: 187u64, ay: 179u64, bx: 190u64, by: 181u64, reach: 5u64 }
-        // The Lone Peak, that is seen from your hall, and the woods about the southern plain.
-        Stroke { brush: .Mountain, ax: 99u64, ay: 224u64, bx: 102u64, by: 221u64, reach: 8u64 }
-        Stroke { brush: .Forest, ax: 38u64, ay: 226u64, bx: 42u64, by: 236u64, reach: 5u64 }
-        Stroke { brush: .Forest, ax: 82u64, ay: 262u64, bx: 92u64, by: 256u64, reach: 5u64 }
-        Stroke { brush: .Forest, ax: 112u64, ay: 214u64, bx: 108u64, by: 238u64, reach: 5u64 }
-        // A mere between your hall and the peak, and groves over the plain, so that no way across it is bare.
-        Stroke { brush: .Lake, ax: 87u64, ay: 243u64, bx: 91u64, by: 248u64, reach: 3u64 }
-        Stroke { brush: .Forest, ax: 84u64, ay: 234u64, bx: 86u64, by: 230u64, reach: 2u64 }
-        Stroke { brush: .Forest, ax: 62u64, ay: 218u64, bx: 68u64, by: 215u64, reach: 3u64 }
-        Stroke { brush: .Forest, ax: 82u64, ay: 206u64, bx: 86u64, by: 202u64, reach: 3u64 }
-        Stroke { brush: .Forest, ax: 97u64, ay: 194u64, bx: 99u64, by: 198u64, reach: 4u64 }
-        Stroke { brush: .Forest, ax: 72u64, ay: 192u64, bx: 73u64, by: 196u64, reach: 2u64 }
-        // Open meadow in the northern woods, for the Great Tree to stand in.
-        Stroke { brush: .Glade, ax: 134u64, ay: 76u64, bx: 138u64, by: 78u64, reach: 8u64 }
-        // A wood of its own for the bare plain of the north-east.
-        Stroke { brush: .Forest, ax: 222u64, ay: 92u64, bx: 230u64, by: 82u64, reach: 6u64 }
-        Stroke { brush: .Forest, ax: 214u64, ay: 124u64, bx: 214u64, by: 130u64, reach: 4u64 }
-    ]
+    for (name, words) in maps() { if name == "the-realm" { return chart_read(words).0.strokes.clone() } }
+    []
 }
 
 /// Where the shrines of such a land stand, in the order of `shrine_name`; empty where the land itself picks.

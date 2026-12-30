@@ -1,0 +1,167 @@
+/// The map room: a land drawn on by hand, with everything on it uncovered and nobody moving. A tool is taken up and pulled over the
+/// ground, or the same is said in words, and the land is made again at once from its number and its strokes, so that whatever was
+/// drawn fits in: rivers find their way, slopes ease, and no town is shut in. What is drawn is a `rules.Chart`; the tools and the
+/// numbers beside the land are the studio's (studio/map.blood).
+///
+/// By words, as in dev.blood: `chart` opens the room on the land that is there, `draw:lake 120 200 size 8`, `undo`.
+namespace realm
+
+pub struct Charting {
+    pub chart: rules.Chart = rules.Chart {}
+    /// The tool in hand, how far it reaches to each side in tiles, and how high a mountain it makes; 0 for as high as it is wide.
+    pub tool: Option<rules.Brush> = .None
+    pub reach: u64 = 8
+    pub high: u64 = 0
+    /// What every king has on this land, and what is wrong with it.
+    pub shares: Vec<rules.Share> = []
+    pub wrong: Vec<str> = []
+    /// How long it took to make, in thousandths of a second.
+    pub ms: u64 = 0
+    /// The line being drawn, in tiles.
+    line: Vec<(f32, f32)> = []
+}
+
+/// The marks of a line that are shown while it is drawn, at most.
+priv const DOTS_MOST: u64 = 48u64
+
+/// Whether a step was one of the map room's, and what it says done.
+fn App.chart_by_words(mut s: App, w: Vec<str>) -> bool {
+    match w[0u64].clone() {
+        "chart" => s.charts(rules.Chart { seed: s.world().seed, kings: s.world().towns.len(), strokes: s.world().strokes.clone() })
+        "draw" => if w.len() > 1u64 { let _ = s.chart_adds(w[1u64]) }
+        "undo" => { let _ = s.chart_adds("undo") }
+        _ => return false
+    }
+    true
+}
+
+/// Opens the room on a map.
+pub fn App.charts(mut s: App, move chart: rules.Chart) {
+    s.practice = .None
+    s.let_go()
+    let was = s.dev.charting.take()
+    let next = if was is .Some(k) { k } else { Charting {} }
+    next.chart = move chart
+    s.dev.charting = .Some(next)
+    s.dev.hour = .Some(show.NOON)
+    s.all = true
+    s.remakes()
+}
+
+/// The room is left, and a game begins on that land.
+pub fn App.chart_ends(mut s: App, wall: f64) {
+    let was = s.dev.charting.take()
+    let .Some(k) = was else { return }
+    s.dev.hour = .None
+    s.all = false
+    s.begin(k.chart, wall)
+}
+
+pub fn App.charting(s: App) -> Option<Charting> { s.dev.charting.clone() }
+
+/// Takes a tool up, or puts it down.
+pub fn App.takes_tool(mut s: App, tool: Option<rules.Brush>, reach: u64, high: u64) {
+    if s.dev.charting is .Some(k) { s.dev.charting = .Some(Charting { tool, reach, high, line: [], ..k.clone() }) }
+}
+
+/// Does strokes told in words, or `undo`; says what is wrong with the words.
+pub fn App.chart_adds(mut s: App, words: str) -> str {
+    let was = s.dev.charting.take()
+    let .Some(k) = was else { return "No map is open" }
+    let k = k
+    let wrong = k.chart.adds(words)
+    s.dev.charting = .Some(k)
+    s.remakes()
+    wrong
+}
+
+/// The land of the map, its first second, and everything drawn of it.
+priv fn App.remakes(mut s: App) {
+    let was = s.dev.charting.take()
+    let .Some(k) = was else { return }
+    let k = k
+    let start = std.perf.now_ns()
+    let land = k.chart.land()
+    s.play.room.world = k.chart.world(land)
+    k.ms = (std.perf.now_ns() - start) / 1000000u64
+    k.shares = land.shares()
+    k.wrong = rules.shares_judged(k.shares)
+    s.dev.charting = .Some(k)
+    s.play.soil = .Some(land.soil())
+    s.play.land = land
+    s.play.pauses(true)
+    s.map.under = show.Ground {}
+    s.shown = 0u64
+    s.dirty = true
+}
+
+/// A hand that pulls a tool over the land. In the box that `camera` moves.
+fn App.drawing_hand(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
+    let .Some(k) = s.dev.charting else { return }
+    if k.tool is .None { return }
+    if v.pan(.Frame) is .Some(p) {
+        v.quiet_within(ui.Rect { x: p.x - 3.0, y: p.y - 3.0, w: 6.0, h: 6.0 })
+        let (x, y) = life.point(camera, p.rect, p.x, p.y)
+        if s.map.under.surface.tapped(s.map.frame, s.under_at(x, y, camera.turn.x, camera.scale.x)) is .Some((tx, ty)) { v.answer(.Dev(.Draw(p.kind, tx.to_f32(), ty.to_f32()))) }
+        else if p.kind is .End { v.answer(.Dev(.Draw(p.kind, -1.0, -1.0))) }
+    }
+}
+
+/// Over the land: which king lives where, and what has been pulled over so far.
+fn App.drawing_marks(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
+    let .Some(k) = s.dev.charting else { return }
+    for one in k.shares { s.king_mark(mut v, e, camera, one) }
+    if k.line.len() == 0u64 { return }
+    let wide = std.num.max<f32>((k.reach.to_f32() * 2.0 + 1.0) * ACROSS * camera.scale.x, 5.0)
+    let every = k.line.len() / DOTS_MOST + 1u64
+    for i in 0..k.line.len() {
+        if i % every != 0u64 && i + 1u64 != k.line.len() { continue }
+        let at = s.map.frame.place(k.line[i].0, k.line[i].1)
+        s.ground_dot(mut v, camera, "drawn$i", at, wide, ui.Color.from_rgb(GILT, if i + 1u64 == k.line.len() { 0.45 } else { 0.16 }))
+    }
+}
+/// Which king it is, over his hall, however far off the land is seen.
+priv fn App.king_mark(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom, one: rules.Share) {
+    let (x, y) = s.map.frame.place(one.tx.to_f32(), one.ty.to_f32())
+    v.col("king${one.king}", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x8f1d1du32, 0.95)), border_w: 1.5, border: .Some(ui.Color.from_rgb(GILT, 0.95)), radius: 12.0, pad: ui.Insets.zero() }) }) { mut v =>
+        v.pin(camera, x, y * life.DEEP, (s.map.under.surface.lift(one.tx.to_f32(), one.ty.to_f32()) + 60.0) * life.STANDS, 0.5, 1.0)
+        vein.span(mut v, e, "n", "${one.king + 1u64}", .Footnote, .Primary)
+    }
+}
+
+/// How wide on the map a round thing on the ground is that is a tile across.
+priv const ACROSS: f32 = 34.0
+
+/// The line goes on to a tile; at its end the tool does it. A place off the land adds nothing.
+fn App.drawn_to(mut s: App, kind: ui.DragKind, x: f32, y: f32) {
+    let was = s.dev.charting.take()
+    let .Some(k) = was else { return }
+    let k = k
+    if kind is .Start { k.line = [] }
+    if x >= 0.0 && (k.line.len() == 0u64 || k.line[k.line.len() - 1u64] != (x, y)) { k.line.push((x, y)) }
+    let done = kind is .End && k.line.len() > 0u64
+    if done && k.tool is .Some(brush) {
+        // What is carried goes straight to where it is let go; the rest is drawn along the way the hand went.
+        let ends = brush == .Town || brush == .Shrine
+        let way: Vec<(f32, f32)> = if ends { [k.line[0u64], k.line[k.line.len() - 1u64]] } else { life.thinned(k.line, 0.8 + k.reach.to_f32() * 0.3) }
+        let from = way[0u64]
+        let first = true
+        for i in std.num.min<u64>(1u64, way.len() - 1u64)..way.len() {
+            let to = way[i]
+            k.chart.puts(rules.Stroke { brush, ax: from.0.to_u64(), ay: from.1.to_u64(), bx: to.0.to_u64(), by: to.1.to_u64(), reach: k.reach, high: if brush == .Mountain { k.high } else { 0u64 }, goes_on: !first })
+            from = to
+            first = false
+        }
+    }
+    if kind is .End || kind is .Cancel { k.line = [] }
+    s.dev.charting = .Some(k)
+    if done { s.remakes() }
+}
+
+/// A tap with a tool in hand is a line of one place.
+fn App.drawn_at(mut s: App, tap: life.Tap) {
+    if s.map.under.surface.tapped(s.map.frame, tap) is .Some((x, y)) {
+        s.drawn_to(.Start, x.to_f32(), y.to_f32())
+        s.drawn_to(.End, x.to_f32(), y.to_f32())
+    }
+}

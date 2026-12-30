@@ -1,0 +1,93 @@
+/// What is drawn on a land by a line and not by a brush: rivers and roads, veins put where they are wanted, and halls and
+/// shrines moved. They are strokes like any other (hand.blood), so one list says all that was done to a land by hand.
+namespace realm.rules
+
+/// A drawn river can be waded once in so many tiles, so that it is a border and not a wall.
+priv const WADED: u64 = 26u64
+/// How near the edge of the plan a hall may be put.
+priv const HALL_IN: i64 = 20i64
+
+/// Whether a stroke of this kind has a line of its own or a place, and none of a brush's ground.
+fn Brush.lined(b: Brush) -> bool { match b { .River | .Road | .Gold | .Stone | .Berries | .Town | .Shrine => true, _ => false } }
+
+/// Where these stand after every stroke of `brush` has moved the nearest to its first end to its second.
+fn moved_by_hand(at: Vec<(i64, i64)>, strokes: Vec<Stroke>, brush: Brush, on: fn(u64) -> i64) -> Vec<(i64, i64)> {
+    let out = at.clone()
+    for k in strokes {
+        if k.brush != brush || out.len() == 0u64 { continue }
+        let (ax, ay) = (on(k.ax), on(k.ay))
+        let (best, least) = (0u64, 1000000i64)
+        for i in 0..out.len() {
+            let d = far_between(out[i].0, out[i].1, ax, ay)
+            if d < least { best = i; least = d }
+        }
+        out[best] = (on(k.bx), on(k.by))
+    }
+    out
+}
+
+/// The halls after those strokes, none of them on the very edge.
+fn halls_moved(towns: Vec<(i64, i64)>, strokes: Vec<Stroke>, side: u64) -> Vec<(i64, i64)> {
+    let end = side.to_i64() - 1i64 - HALL_IN
+    [(std.num.clamp<i64>(x, HALL_IN, end), std.num.clamp<i64>(y, HALL_IN, end)) for (x, y) in moved_by_hand(towns, strokes, .Town, { at => at.to_i64() })]
+}
+
+/// The veins that were put on the land: what, where on a land of `side` tiles, and how many squares of it.
+fn veins_put(strokes: Vec<Stroke>, plan: u64, side: u64) -> Vec<(Wild, i64, i64, u64)> {
+    let out: Vec<(Wild, i64, i64, u64)> = []
+    for k in strokes {
+        let what: Option<Wild> = match k.brush { .Gold => .Some(.Gold), .Stone => .Some(.Stone), .Berries => .Some(.Berries), _ => .None }
+        let .Some(what) = what else { continue }
+        let (ax, ay, bx, by) = (k.ax.to_i64(), k.ay.to_i64(), k.bx.to_i64(), k.by.to_i64())
+        // One heap, or as many along a line as leave no gap.
+        let many = far_between(ax, ay, bx, by) / std.num.max<i64>(k.reach.to_i64() * 2i64, 3i64)
+        for i in 0i64..=many {
+            let n = std.num.max<i64>(many, 1i64)
+            let (x, y) = (ax + (bx - ax) * i / n, ay + (by - ay) * i / n)
+            if x < 0i64 || y < 0i64 { continue }
+            out.push((what, widened(x.to_u64(), plan, side).to_i64(), widened(y.to_u64(), plan, side).to_i64(), std.num.clamp<u64>(k.reach * k.reach + 4u64, 5u64, 60u64)))
+        }
+    }
+    out
+}
+
+/// A river or a road on the plan, which has come `run` tiles before this stroke of it; gives how far it has come after. No home is touched.
+fn line_drawn(p: Plan, mut all: Grid, k: Stroke, towns: Vec<(i64, i64)>, run: u64) -> u64 {
+    let salt = 700u64 + k.ax * 7u64 + k.by * 13u64
+    let way = walk_line(smoothed(crooked(p.seed, (k.ax.to_i64(), k.ay.to_i64()), (k.bx.to_i64(), k.by.to_i64()), if k.brush == .River { 12i64 } else { 5i64 }, salt)))
+    let r = std.num.clamp<i64>(k.reach.to_i64(), 1i64, 12i64)
+    for (cx, cy, along) in way {
+        let r = if k.brush == .River { std.num.max<i64>(r + wave(along, 5i64, 7u64, p.seed + 98u64, 1i64 + r / 3i64), 1i64) } else { r }
+        for dy in (0i64 - r - 6i64)..=(r + 6i64) {
+            for dx in (0i64 - r - 6i64)..=(r + 6i64) {
+                let (x, y) = (cx + dx, cy + dy)
+                if !all.within(x, y) || at_home(x, y, towns) { continue }
+                let i = all.index(x, y)
+                let off = far_between(0i64, 0i64, dx, dy) - r
+                if k.brush == .River {
+                    // The bed, and banks that come down to it.
+                    if off < 0i64 || off == 0i64 && r == 1i64 { all.t[i] = Shaped { high: 1i64, wet: true, rock: all.t[i].rock } }
+                    else if !all.t[i].wet { all.t[i].high = std.num.min<i64>(all.t[i].high, 2i64 + off) }
+                } else if off <= 0i64 {
+                    if all.t[i].wet { all.t[i] = Shaped { high: 2i64, ford: true, rock: all.t[i].rock } }
+                    else if !all.t[i].ford { all.t[i] = Shaped { high: std.num.min<i64>(all.t[i].high, 3i64), dry: true, rock: all.t[i].rock } }
+                } else if !all.t[i].wet { all.t[i].high = std.num.min<i64>(all.t[i].high, 3i64 + off) }
+            }
+        }
+    }
+    if k.brush != .River { return run }
+    for at in 0..way.len() {
+        if (run + at) % WADED != WADED / 2u64 { continue }
+        let (from, to) = (way[at.saturating_sub(3u64)], way[std.num.min<u64>(at + 3u64, way.len() - 1u64)])
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+        let long = std.num.max<i64>(far_between(0i64, 0i64, dx, dy), 1i64)
+        let _ = ford(mut all, p.seed, (way[at].0, way[at].1), 0i64 - dy * 1024i64 / long, dx * 1024i64 / long, r * 2i64 + 6i64)
+    }
+    run + way.len()
+}
+
+/// Whether a tile is in a town's home, which nothing by hand reaches into.
+fn at_home(x: i64, y: i64, towns: Vec<(i64, i64)>) -> bool {
+    for at in towns { if home_far(x - at.0, y - at.1) <= HOME_RING.to_i64() + 6i64 { return true } }
+    false
+}

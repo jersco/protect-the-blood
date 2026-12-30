@@ -1,0 +1,114 @@
+/// A land worked on by words: it is made from its number and the strokes in a file, drawn from above, and judged by numbers. Nothing
+/// is opened for it, so a change is seen in less than a second.
+///
+///     land                                      the land the game comes with
+///     land maps/ridge.land --out ridge.png      one from a file: its first line is "land 66 kings 10", then a stroke a line
+///     land maps/ridge.land --do "river 40 200 to 160 230; town 92 349 to 110 330" --keep
+namespace realm.studio.desk
+
+/// The maps of the game: a file each, and all of them the table `rules.maps` that a new game chooses from.
+fn maps_kept() -> life.studio.desk.Texts { life.studio.desk.Texts { folder: "maps", ending: ".land", table: "rules/land/maps.gen.blood", space: "realm.rules", called: "kept_maps" } }
+
+/// The word.
+priv fn land_of(given: Vec<str>) -> life.studio.desk.Outcome needs { std.sys.Fs, std.sys.Clock } {
+    let file = if given.len() > 0u64 && !given[0u64].starts_with("--") { given[0u64].clone() } else { "" }
+    let d = realm.rules.chart_of(realm.rules.SEED, realm.rules.TOWNS)
+    if file != "" {
+        let (read, wrong) = realm.rules.chart_read(std.sys.Fs.read_text(file) ?? "")
+        if wrong != "" { return life.studio.desk.Outcome { words: "$file: $wrong", failed: true } }
+        d = read
+    }
+    let wrong = d.adds(value_after(given, "--do"))
+    if wrong != "" { return life.studio.desk.Outcome { words: wrong, failed: true } }
+    let t = std.time.Timer.start()
+    let l = d.land()
+    let out = "${d.told()}\n${l.size} tiles a side, made in ${t.elapsed_ns() / 1000000u64} ms\n\n"
+    out.push("${padded("king", 6u64)}${padded("hall", 10u64)}${padded("neighbour", 11u64)}${padded("wood", 7u64)}${padded("food", 6u64)}${padded("stone", 7u64)}gold\n")
+    let all = l.shares()
+    for s in all { out.push("${padded("${s.king + 1u64}", 6u64)}${padded("${s.tx} ${s.ty}", 10u64)}${padded("${s.neighbour}", 11u64)}${padded("${s.wood}", 7u64)}${padded("${s.food}", 6u64)}${padded("${s.stone}", 7u64)}${s.gold}\n") }
+    let bad = realm.rules.shares_judged(all)
+    out.push(if bad.len() == 0u64 { "\nNothing wrong with it.\n" } else { "\n" })
+    for b in bad { out.push("!! $b\n") }
+    if file != "" && given.any({ g => g == "keep" }) { std.sys.Fs.write(file, std.bytes.of_str(d.told())) ?? (); if file.starts_with("maps/") { maps_kept().bakes(".") }; out.push("Kept in $file.\n") }
+    let to = value_after(given, "--out")
+    if to != "" {
+        let png: Option<Vec<u8>> = try image.png_encode(from_above(l))
+        let .Some(png) = png else { return life.studio.desk.Outcome { words: "The picture could not be made.", failed: true } }
+        std.sys.Fs.write(to, png) ?? ()
+        out.push("Drawn in $to.\n")
+    }
+    life.studio.desk.Outcome { words: out }
+}
+
+/// So many dots of the picture are one tile, and every so many tiles a line with its number.
+priv const DOTS: u64 = 3u64
+priv const LINES: u64 = 50u64
+/// The digits, three dots wide and five high, a row in three bits from the top.
+priv const DIGITS: [u64; 10] = [0b111101101101111u64, 0b010110010010111u64, 0b111001111100111u64, 0b111001111001111u64, 0b101101111001001u64, 0b111100111001111u64, 0b111100111101111u64, 0b111001010010010u64, 0b111101111101111u64, 0b111101111001111u64]
+
+/// The land from straight above: what the ground is, lit from the upper left, what lies on it, the halls by number and the shrines.
+fn from_above(l: realm.rules.Land) -> image.Image {
+    let wide = l.size * DOTS
+    let dots: Vec<u8> = Vec.with_capacity<u8>(wide * wide * 4u64)
+    let marks: Vec<u32> = Vec.filled<u32>(l.size * l.size, 0u32)
+    for it in l.items {
+        marks[it.ty * l.size + it.tx] = match it.what { .Tree => 0u32, .Gold => 0xffd23cu32, .Stone => 0xf4f4f4u32, .Berries => 0xd0407au32, .Game => 0xa8683cu32, .Fish => 0x9fe0ffu32 }
+    }
+    for py in 0..wide {
+        for px in 0..wide {
+            let (tx, ty) = (px / DOTS, py / DOTS)
+            let base: u32 = match l.at(tx, ty) { .Water => 0x24486au32, .Ford => 0x6f9ab0u32, .Sand => 0xcbb98au32, .Grass => 0x6c8a4au32, .Dry => 0x9a8a58u32, .Wood => 0x2f5230u32, .Hills => 0x8a8f60u32, .Rock => 0x8c8480u32 }
+            let high = l.height(tx, ty).to_i64()
+            let from = l.height(tx.saturating_sub(1u64), ty.saturating_sub(1u64)).to_i64()
+            let light = std.num.clamp<i64>(88i64 + high * 2i64 + (high - from) * 14i64, 40i64, 150i64)
+            let mark = marks[ty * l.size + tx]
+            let line = tx % LINES == 0u64 && px % DOTS == 0u64 || ty % LINES == 0u64 && py % DOTS == 0u64
+            let (c, light) = if mark != 0u32 { (mark, 100i64) } else { (base, if line { light * 3i64 / 4i64 } else { light }) }
+            for shift in [16u32, 8u32, 0u32] { dots.push(std.num.min<i64>(((c >> shift) & 255u32).to_i64() * light / 100i64, 255i64).to_u8()) }
+            dots.push(255u8)
+        }
+    }
+    for at in 0..l.size / LINES {
+        if at == 0u64 { continue }
+        number_on(mut dots, wide, at * LINES, at * LINES * DOTS + 3u64, 3u64, 2u64, (255u8, 255u8, 255u8))
+        number_on(mut dots, wide, at * LINES, 3u64, at * LINES * DOTS + 3u64, 2u64, (255u8, 255u8, 255u8))
+    }
+    for (x, y) in l.shrines { disc_on(mut dots, wide, x * DOTS, y * DOTS, 9u64, (150u8, 90u8, 220u8)) }
+    for k in 0..l.sites.len() {
+        let (x, y) = (l.sites[k].tx * DOTS + 1u64, l.sites[k].ty * DOTS + 1u64)
+        disc_on(mut dots, wide, x, y, 17u64, (20u8, 16u8, 16u8))
+        disc_on(mut dots, wide, x, y, 15u64, (176u8, 32u8, 32u8))
+        number_on(mut dots, wide, k + 1u64, if k + 1u64 > 9u64 { x.saturating_sub(10u64) } else { x.saturating_sub(4u64) }, y.saturating_sub(7u64), 3u64, (255u8, 255u8, 255u8))
+    }
+    image.Image { w: wide.to_u32(), h: wide.to_u32(), pixels: dots }
+}
+
+priv fn dot_on(mut dots: Vec<u8>, wide: u64, x: u64, y: u64, c: (u8, u8, u8)) {
+    if x >= wide || y >= wide { return }
+    let at = (y * wide + x) * 4u64
+    dots[at] = c.0
+    dots[at + 1u64] = c.1
+    dots[at + 2u64] = c.2
+}
+
+priv fn disc_on(mut dots: Vec<u8>, wide: u64, cx: u64, cy: u64, r: u64, c: (u8, u8, u8)) {
+    for y in cy.saturating_sub(r)..=cy + r {
+        for x in cx.saturating_sub(r)..=cx + r {
+            let (dx, dy) = (if x > cx { x - cx } else { cx - x }, if y > cy { y - cy } else { cy - y })
+            if dx * dx + dy * dy <= r * r { dot_on(mut dots, wide, x, y, c) }
+        }
+    }
+}
+
+priv fn number_on(mut dots: Vec<u8>, wide: u64, n: u64, x: u64, y: u64, big: u64, c: (u8, u8, u8)) {
+    let words = "$n"
+    let at = x
+    for d in std.bytes.of_str(words) {
+        let bits = DIGITS[(d - 48u8).to_u64()]
+        for k in 0..15u64 {
+            if (bits >> (14u64 - k)) & 1u64 == 0u64 { continue }
+            for oy in 0..big { for ox in 0..big { dot_on(mut dots, wide, at + (k % 3u64) * big + ox, y + (k / 3u64) * big + oy, c) } }
+        }
+        at += 4u64 * big
+    }
+}

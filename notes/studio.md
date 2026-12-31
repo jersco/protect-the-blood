@@ -56,6 +56,36 @@ itself; tap one to have it alone.
 shows that moment. `studio/moves.blood` plays every act as the game shows it and hands it to `life.watch.judged`; a test sees to it that there
 is no fault in any of them.
 
+## Projects: keeping everything, and getting it back
+
+The room "Projects" lists the games and apps on this Mac: this game, and any other that vein makes, such as the music app. For each it shows what
+is kept of it, with pictures. **Open** starts it, **Keep how it is now** keeps it under a name, **Go back** puts it back, **Send to GitHub** sends it.
+
+What is kept is everything the running app saves:
+
+- the studio: which room is open, the model on the stand with its blow, side, moment and light, the trial, and the whole realm with its town,
+  armies, hour and land
+- the music app: the score as it stands, with its edits
+
+It goes into the project itself, so it goes to GitHub with the code:
+
+    kept/APP/NAME.kept/state          everything the app saves; passwords and keys are emptied first
+    kept/APP/NAME.kept/picture.jpg    what it looked like
+    kept/APP/NAME.kept/about.json     what it shows, when, and at which commit the game, life, osmosis, bgpu and vein were
+
+By words, through the desk (or its MCP), `--project NAME` for another than this game:
+
+    … desk.main -- projects                                       all of them, and what is not on GitHub yet
+    … desk.main -- projects FOLDER --app sinew --name Sinew       one more
+    … desk.main -- keep dusk-town "A grown town at dusk"
+    … desk.main -- restore dusk-town                              what was there before is kept: restore before
+    … desk.main -- push "The town before the new walls"           kept states and commits; --all takes every changed file along
+    … desk.main -- gather dusk-town                               the code it was made with
+
+**On a new Mac:** clone the game, `gather NAME` (fetches the libraries at the commits of that state), open the studio, `restore NAME`.
+
+Before a commit: a state is a whole realm, about 1 MB. Keep the few worth going back to, and write a new one over the old name.
+
 ## By words
 
 The window is an app like any other, so `vein do` and `vein mcp` use it:

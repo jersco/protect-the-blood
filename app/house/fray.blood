@@ -15,10 +15,12 @@ pub enum FrayMsg {
     Tap(life.Tap)
     /// A finger that stays down leads you: to this point of the picture. Then it is lifted.
     Pull(f32, f32), Loose
+    /// Led by the keys that move the land, this way over the picture.
+    Steer(f32, f32)
     Leap, Softly, Out
     Use(rules.Skill)
-    /// The next target.
-    Next
+    /// The next target; and at the one there is, or at the nearest.
+    Next, Onto
     /// Once more, for practice; or back to the land.
     Again, Done
 }
@@ -27,6 +29,11 @@ pub struct Fray {
     pub bout: rules.Bout
     /// The fight's beats and the feet that move between them.
     pace: show.Pacer
+    /// The keys lead them, and at which beat that was last seen.
+    steers: bool = false
+    steered: u64 = 0
+    /// Until which beat an order just given stands against the keys (`ORDERED`).
+    ordered: u64 = 0
     pub practice: bool = false
     /// It has begun.
     pub on: bool = false
@@ -79,7 +86,7 @@ fn App.call_to_arms(mut s: App) {
 }
 
 pub fn App.on_fray(mut s: App, what: FrayMsg, mut cmds: ui.Cmds<Msg>) {
-    if !(what is .Beat(_)) && s.only_wakes(what is .Tap(_) | .Pull(_, _), mut cmds) { return }
+    if !(what is .Beat(_)) && s.only_wakes(what is .Tap(_) | .Pull(_, _) | .Steer(_, _), mut cmds) { return }
     match what {
         .Beat(run) if s.hands_rest() => s.fight_rests(run, mut cmds)
         .Practise(part) => {
@@ -130,6 +137,8 @@ pub fn App.on_fray(mut s: App, what: FrayMsg, mut cmds: ui.Cmds<Msg>) {
 fn App.touch_fray(mut s: App, x: f32, y: f32) {
     let .Some(f) = std.mem.replace(mut s.played.fray, .None) else { return }
     f.pace.pull = .None
+    f.steers = false
+    f.ordered = f.bout.duel.beat + ORDERED
     f.touched(x, y)
     s.played.fray = .Some(move f)
 }
@@ -145,8 +154,10 @@ priv fn Fray.hear(mut f: Fray, what: FrayMsg, clock: f64, mut cmds: ui.Cmds<Msg>
             cmds.after(std.time.millis(50i64), .Fray(.Beat(f.pace.run)))
         }
         .Beat(run) => if run == f.pace.run { f.beat_on(clock, mut cmds) }
-        .Pull(x, y) => { let (mx, my) = f.point(me); f.pace.pull = .Some((x - mx, y - my)) }
+        .Pull(x, y) => { let (mx, my) = f.point(me); f.pace.pull = .Some((x - mx, y - my)); f.steers = false }
+        .Steer(x, y) => if f.bout.duel.beat >= f.ordered { f.pace.pull = .Some((x, y)); f.steers = true; f.steered = f.bout.duel.beat }
         .Loose => f.pace.pull = .None
+        .Onto => if f.nearest() is .Some(k) { f.pace.pull = .None; f.steers = false; f.ordered = f.bout.duel.beat + ORDERED; f.bout.duel.tell(me, .Strike(k)) }
         .Softly => { let on = !f.bout.duel.all[me].sneaks; f.bout.duel.tell(me, .Sneak(on)) }
         .Use(k) => f.bout.duel.tell(me, .Use(k))
         .Next => f.bout.duel.tell(me, .Next)
@@ -160,10 +171,39 @@ priv fn Fray.hear(mut f: Fray, what: FrayMsg, clock: f64, mut cmds: ui.Cmds<Msg>
     }
 }
 
+/// The target there is, or whoever is after you, or else the nearest you see on your floor.
+priv fn Fray.nearest(f: Fray) -> Option<u64> {
+    let d = f.bout.duel
+    let me = f.me()
+    if d.aims(me) is .Some(k) { return .Some(k) }
+    if d.next(me) is .Some(k) { return .Some(k) }
+    let best: Option<(i64, u64)> = .None
+    for i in 0..d.all.len() {
+        if (i == 0u64) == (me == 0u64) || !d.standing(i) || !d.shows(me == 0u64, i) || d.all[i].floor != d.all[me].floor { continue }
+        let at = (rules.far(d.all[me].x, d.all[me].z, d.all[i].x, d.all[i].z), i)
+        if best is .Some(b) && b <= at {} else { best = .Some(at) }
+    }
+    if best is .Some((_, k)) { .Some(k) } else { .None }
+}
+
+/// Whether anybody you can see is after you.
+priv fn Fray.pressed(f: Fray) -> bool { f.bout.duel.over is .None && f.bout.duel.next(f.me()) is .Some(_) }
+
+/// The keys have come up. In a fight the target lasts: whoever only stepped aside is at it again.
+priv fn Fray.lets_go(mut f: Fray) {
+    f.pace.pull = .None
+    f.steers = false
+    let d = f.bout.duel
+    let me = f.me()
+    let back: Option<u64> = if f.pressed() && d.aims(me) is .Some(k) && d.all[k].floor == d.all[me].floor && rules.far(d.all[me].x, d.all[me].z, d.all[k].x, d.all[k].z) <= BACK_AT { .Some(k) } else { .None }
+    f.bout.duel.tell(me, if back is .Some(k) { .Strike(k) } else { .Stop })
+}
+
 /// As many beats as the clock has gone on by.
 priv fn Fray.beat_on(mut f: Fray, clock: f64, mut cmds: ui.Cmds<Msg>) {
     let now = cmds.now()
     let many = f.pace.due(now)
+    if f.steers && f.bout.duel.beat > f.steered + STEERS_ON { f.lets_go() }
     if many > 0u64 {
         let was = [f.point(i) for i in 0..f.bout.duel.all.len()]
         f.pace.remember(move was)
@@ -194,8 +234,32 @@ priv fn Fray.lead(mut f: Fray) {
     let me = f.me()
     let (mx, my) = f.point(me)
     let floor = f.bout.duel.all[me].floor
+    if f.steers {
+        // On the way through a door they go on through it.
+        if f.bout.duel.all[me].intent is .To(to, _, _) && to != floor { return }
+        if !f.pressed() && f.ahead(px, py) is .Some((x, z)) { f.go(floor, x, z); return }
+        let (x, z) = show.floor_near(f.bout.plan, floor, mx + px, my + py)
+        f.go(floor, x, z)
+        return
+    }
     if show.stage_floor(f.bout.plan, mx + px, my + py, floor) is .Some((to, x, z)) { f.go(to, x, z) }
 }
+
+/// The door close before one whom the keys lead this way over the picture, or they would slide along the wall past it.
+priv fn Fray.ahead(f: Fray, px: f32, py: f32) -> Option<(i64, i64)> {
+    let b = f.bout.duel.all[f.me()]
+    let (wx, wz) = (px + py * 2.0, py * 2.0 - px)
+    let long = std.f32.sqrt(wx * wx + wz * wz)
+    for g in f.bout.duel.floors[b.floor].gaps {
+        let far = rules.far(g.x, g.z, b.x, b.z)
+        if g.to is .None || far <= 60i64 || far > DOOR_AHEAD { continue }
+        if ((g.x - b.x).to_f32() * wx + (g.z - b.z).to_f32() * wz) >= 0.6 * long * far.to_f32() { return .Some((g.x, g.z)) }
+    }
+    .None
+}
+
+/// From how far, in the hundredths of a cell that the rules count in, a door draws in whoever goes at it.
+priv const DOOR_AHEAD: i64 = 150i64
 
 /// To a point; at a door, through it.
 priv fn Fray.go(mut f: Fray, floor: u64, x: i64, z: i64) {
@@ -270,8 +334,8 @@ priv fn Fray.rings(f: Fray, mut world: life.World) {
         if d.beat < m.lands { world.sprites.push(slam_rim(m, d.beat, px, x, y, 0.0, wide)) }
         world.sprites.push(slam_fill(m, d.beat, px, x, y, 0.0, wide))
     }
-    // Where you are bound.
-    if d.standing(f.me()) && d.over is .None && d.all[f.me()].intent is .To(floor, x, z) {
+    // Where you are bound, unless the keys say so all the time.
+    if !f.steers && d.standing(f.me()) && d.over is .None && d.all[f.me()].intent is .To(floor, x, z) {
         let (px, py) = show.stage_point(plan, floor, x, z)
         world.sprites.push(life.Sprite { cut: show.ring_cut(), x: px, y: py, flat: true, glows: true, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 } })
     }
@@ -287,6 +351,8 @@ priv fn Fray.people(f: Fray) -> (life.World, Vec<life.Figure>, life.World) {
     let secs = f.pace.secs()
     let me = f.me()
     let foe = d.aims(me)
+    // Hidden, nobody is shown where they are.
+    let shines = f.pressed() && d.standing(me) && !d.all[me].sneaks && d.all[me].veiled <= d.beat
     for i in 0..d.all.len() {
         let b = d.all[i]
         if !d.shows(f.bout.assassin, i) { continue }
@@ -294,6 +360,7 @@ priv fn Fray.people(f: Fray) -> (life.World, Vec<life.Figure>, life.World) {
         let (from_x, from_y) = f.pace.then(i, x, y)
         let (way, over) = show.looks_to(b.fx, b.fz)
         if b.act == .Fallen { world.sprites.push(life.Sprite { cut: show.blood_cut(), x, y, flat: true }) }
+        if shines && i == me { walk_to(mut world, life.Sprite { cut: show.ring_cut(), size: 0.72, x: from_x, y: from_y, flat: true, glows: true, tint: OWN }, x, y, secs) }
         if foe == .Some(i) { walk_to(mut world, life.Sprite { cut: show.ring_cut(), size: 0.62, x: from_x, y: from_y, flat: true, glows: true, tint: TARGET }, x, y, secs) }
         if f.bout.assassin && i > 0u64 && b.act == .Stand && b.wary < rules.SURE && d.standing(i) {
             // What they look over, redder the surer they are.
@@ -307,11 +374,13 @@ priv fn Fray.people(f: Fray) -> (life.World, Vec<life.Figure>, life.World) {
             }
         } else {
             let hit = b.hurt > 0u64 && d.beat < b.hurt + 4u64
-            let faint: f32 = if b.veiled > d.beat { 0.25 } else if b.act == .Dodge { 0.6 } else { 1.0 }
+            let faint: f32 = if b.veiled > d.beat { 0.25 } else { 1.0 }
             let shape = show.model_of(b.who)
             let g = f.pace.gait(i, b, d.beat, secs)
-            let tint = if hit { ui.Color { r: 1.7, g: 0.6, b: 0.5, a: faint } } else if i == 0u64 || shape > 0u32 && b.who != .Guard(.Rider) { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: faint } } else { ui.Color { r: 0.66, g: 0.86, b: 1.0, a: faint } }
-            figures.push(g.figure(shape, show.model_size(shape), (from_x, from_y, 0.0), (x, y, 0.0), i.to_f32() * 0.37, tint))
+            let tint = if hit { ui.Color { r: 1.7, g: 0.6, b: 0.5, a: faint } } else if shines && i == me { ui.Color { r: 1.30, g: 1.26, b: 1.17, a: faint } } else if i == 0u64 || shape > 0u32 && b.who != .Guard(.Rider) { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: faint } } else { ui.Color { r: 0.66, g: 0.86, b: 1.0, a: faint } }
+            let size = show.model_size(shape)
+            let (up_from, up) = (show.aloft(b, d.beat.to_f32() - 1.0) * size, show.aloft(b, d.beat.to_f32()) * size)
+            figures.push(g.figure(shape, size, (from_x, from_y, up_from), (x, y, up), i.to_f32() * 0.37, tint))
         }
         if b.act == .Fallen { continue }
         if b.act == .Brace { front.sprites.push(life.Sprite { cut: show.turned(show.ARCS[way], over), x, y: y + 1.0, lift: 30.0, glows: true, tint: ui.Color { r: 0.62, g: 0.76, b: 1.0, a: 0.8 } }) }
@@ -397,7 +466,10 @@ fn App.fray_screen(s: App, mut v: ui.View<Msg>, f: Fray) {
             let rooms = f.rooms(show.looks(s.world().me, 11u64).coat, show.fine_mood(s.kept.settings.graphics, s.mouse))
             let (wide, high) = (rooms.world.wide, rooms.world.high)
             let (x, y) = f.point(f.me())
-            let camera = v.zoom_by_fingers(3.0, false, 0.6, wide, high, .Some((x, y)), .Box)
+            let camera = v.zoom_by_fingers(3.0, false, 0.6, wide, high, .Some((x, y)), .Box, true, .Some(0.0))
+            let playing = f.on && f.bout.duel.over is .None
+            // The keys that move land seen from above (W, A, S, D, the arrows) lead whoever fights instead.
+            if led_by_keys(mut v, camera) is .Some((dx, dy)) && playing && (!f.steers || f.steered != f.bout.duel.beat) { v.answer(.Fray(.Steer(dx * STEP_ON, dy * STEP_ON))) }
             jolted(mut v, camera, f.bout.duel, f.me(), f.pace.beats())
             follow(mut v, camera, wide, high, x, y - 20.0, std.num.max<f32>(1.25, std.num.min<f32>(std.num.min<f32>(v.width() / 270.0, v.height() / 330.0), 2.2)))
             let (under, figures, before) = f.people()
@@ -406,9 +478,10 @@ fn App.fray_screen(s: App, mut v: ui.View<Msg>, f: Fray) {
             let none: Vec<life.Guest> = []
             let _ = life.party(mut v, "house", ui.Box.fill(), s.shapes, figures, [], none, s.rooms, rooms, camera, show.candle(), false, { mut piles, who, scale => {} })
             v.stack("hand", ui.Box.fill()) { mut v =>
-                if f.on && f.bout.duel.over is .None {
+                if playing {
                     v.key(.Space, ui.Mods {}, .Fray(.Leap))
                     skill_keys(mut v, f.bout.duel, f.me(), { k => .Fray(.Use(k)) }, .Fray(.Next))
+                    v.key(.Char { ch: 114u32 }, ui.Mods {}, .Fray(.Onto))
                     v.key(.Char { ch: 99u32 }, ui.Mods {}, .Fray(.Softly))
                     if v.pan(.Any) is .Some(ev) {
                         if ev.kind is .Start | .Move {
@@ -436,8 +509,33 @@ fn follow<Msg>(mut v: ui.View<Msg>, camera: ui.Zoom, wide: f32, high: f32, x: f3
     let k = camera.scale.x
     let far_x = std.num.max<f32>(k * wide - w, 0.0) / 2.0
     let far_y = std.num.max<f32>(k * high - h, 0.0) / 2.0
-    v.slide_to(camera.x, std.num.max<f32>(0.0 - far_x, std.num.min<f32>((wide / 2.0 - x) * k, far_x)), motion.REFLOW)
-    v.slide_to(camera.y, std.num.max<f32>(0.0 - far_y, std.num.min<f32>((high / 2.0 - y) * k, far_y)), motion.REFLOW)
+    let (to_x, to_y) = (std.num.max<f32>(0.0 - far_x, std.num.min<f32>((wide / 2.0 - x) * k, far_x)), std.num.max<f32>(0.0 - far_y, std.num.min<f32>((high / 2.0 - y) * k, far_y)))
+    v.slide_to(camera.x, to_x, motion.REFLOW)
+    v.slide_to(camera.y, to_y, motion.REFLOW)
+    v.keep("led", [1.0f32, to_x, to_y])
+}
+
+/// How far ahead of them, in points of the picture, the keys lead whoever fights in a house.
+priv const STEP_ON: f32 = 90.0
+
+/// The picture lays itself out in its first moment, in seconds, and no key has moved it then.
+priv const SETTLED: f64 = 0.25
+
+/// Which way held keys have moved the camera off whom `follow` keeps it on. That is taken back: they go, and it stays by
+/// them.
+priv fn led_by_keys<Msg>(mut v: ui.View<Msg>, camera: ui.Zoom) -> Option<(f32, f32)> {
+    let kept = v.kept("led", 3u64)
+    let since = v.kept("led since", 1u64)
+    if since[0u64] == 0.0 { since[0u64] = v.now().to_f32() + 0.001 }
+    let settled = v.now() - since[0u64].to_f64() >= SETTLED
+    v.keep("led since", move since)
+    if !settled || kept[0u64] == 0.0 || camera.x.held || camera.scale.held { return .None }
+    let (dx, dy) = (kept[1u64] - camera.x.to, kept[2u64] - camera.y.to)
+    if std.f32.abs(dx) <= 0.5 && std.f32.abs(dy) <= 0.5 { return .None }
+    v.slide_hold(camera.x, camera.x.x + dx, 0.0)
+    v.slide_hold(camera.y, camera.y.x + dy, 0.0)
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    .Some((dx / far, dy / far))
 }
 
 /// What a fight is about before it, what can be done in it, and what came of it.
@@ -450,7 +548,7 @@ fn App.fray_card(s: App, mut v: ui.View<Msg>, e: vein.Env, f: Fray) {
         } else if f.bout.assassin { ("Your assassin is in the house", "The king of $them should be ${room_name(f.bout.plan, f.bout.spot.room)}. Whoever fights for you, it is you.") }
             else { ("Somebody is in your house", "They have come for your king. ${if f.bout.duel.warden() is .Some(_) { "Your own assassin is at home, and quick enough to meet them." } else { "Take up your sword, or trust in your guard." }}") }
         slab(mut v, e, "call", title, detail) { mut v =>
-            vein.text(mut v, e, "how", "Tap to walk, or hold and lead. Tap somebody to strike.", .Caption, .Secondary)
+            vein.text(mut v, e, "how", if s.mouse { "W A S D to walk, R to strike, Space to leap." } else { "Tap to walk, or hold and lead. Tap somebody to strike." }, .Caption, .Secondary)
             let keys: Vec<Key> = []
             if f.practice { keys.push(Key { key: "back", words: "Not now", said: "Not now", tap: .Fray(.Done) }) }
             else {

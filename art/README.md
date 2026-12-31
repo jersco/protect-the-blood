@@ -42,9 +42,8 @@ Everything seen in the game is modelled and painted by the code in this folder. 
   copy it to `src/examples/flagship/sculpt.blood`, `./scripts/bloodshot build sculpt`, and for each of its `PLANS` and each step from near to far
   `LEVEL=0 SCULPT=5 ./target/sculpt --export-glb sculpts/dead_0.0.glb --at f0`. `models/sculpt.blood` lays the stuffs of the land on them, and
   `solids FOLDER gloom` (or `dead`, `hall`) makes them shapes. A new one is a function in `sculpt.film` and a line in its `PLANS`.
-- **Leaf trees:** `leafy.film` grows the seven trees with leaves: round masses cut out of a distance field, dabs of leaves laid over them, a
-  ribbed trunk, and how much of the sky each leaf sees kept with it. Made like the sculptures (`src/examples/flagship/leafy.blood`):
-  `TREE=0 LEVEL=0 ./target/leafy --export-glb sculpts/leafy.0.0.glb --at f0` for each of its `KINDS` and the four levels, then `solids FOLDER tree`.
+- **Trees:** `models/crowns.blood`: each of the 24 is one line of `GROWN` (stems, rows of leaf pads, how far the boughs reach), of which the last four are
+  conifers. After a change: `solids FOLDER tree`. Their colours are the land's (`leaves` in `show/land/wild.blood`), and stand in groves.
 - **The music:** `music/` has its notes and its players, see "Music" in `../README.md`.
 - **The mood:** `bake.blood` blackens stone with soot and leans the small houses, `models/gothic.blood`
   makes needles of the spires (`NEEDLE`), and `ground.blood` has the colours of the ashen ground.

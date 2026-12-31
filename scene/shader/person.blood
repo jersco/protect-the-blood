@@ -172,6 +172,84 @@ fn on_bone(p: bgpu.Vec3, n: bgpu.Vec3, a: bgpu.Vec3, long: f32, from_: bgpu.Vec3
     h
 }
 
+/// `v` turned about `axis`.
+fn about(v: bgpu.Vec3, axis: bgpu.Vec3, a: f32) -> bgpu.Vec3 { v.scale(a.cos()).add(axis.cross(v).scale(a.sin())).add(axis.scale(axis.dot(v) * (1.0 - a.cos()))) }
+
+/// How something on an arm that hangs is turned when that arm goes along `to`: by the shortest way, but over where arms are at work, ahead
+/// and out, so that the one way in which that would flip is behind the other shoulder, where no arm gets to.
+fn arm_way(k: Pose, v: bgpu.Vec3, s: f32, to: bgpu.Vec3) -> bgpu.Vec3 {
+    let hangs = chest_way(k, bgpu.v3(0.0, -1.0, 0.0))
+    let works = chest_way(k, bgpu.v3(0.6219, -0.7021, 0.3470 * s))
+    swung(swung(chest_way(k, v), hangs, works), works, to)
+}
+
+/// An arm: where shoulder, elbow and hand are, which way it bends, and how far its flesh is turned about the bone at the elbow and at
+/// the wrist.
+@derive(Copy)
+struct Arm {
+    pub shoulder: bgpu.Vec3 = bgpu.v3s(0.0), pub elbow: bgpu.Vec3 = bgpu.v3s(0.0), pub hand: bgpu.Vec3 = bgpu.v3s(0.0)
+    pub upper: bgpu.Vec3 = bgpu.v3s(0.0), pub fore: bgpu.Vec3 = bgpu.v3s(0.0)
+    pub twist: f32 = 0.0, pub wrist: f32 = 0.0
+}
+const UPPER: f32 = 0.155
+const FORE: f32 = 0.165
+/// The elbow of an arm that hangs is behind it, of one that reaches under it, of one that is raised beside the face and ahead: it goes
+/// with the arm as a joint does. `relbow` and `lelbow` lift it out from there, about the line from the shoulder to the hand.
+fn arm_of(k: Pose, s: f32, broad: f32) -> Arm {
+    let a = Arm {}
+    let right = s > 0.0
+    a.hand = bgpu.select3(k.lh, k.rh, right)
+    a.shoulder = k.hips.add(chest_way(k, bgpu.v3(0.0, 0.282, 0.106 * s * broad).add(girdle(k, s, broad, a.hand))))
+    let u = a.hand.sub(a.shoulder).normalize()
+    let out = 0.12 + 1.5 * bgpu.select_f32(k.lelbow, k.relbow, right).clamp(-0.4, 1.0)
+    let points = about(arm_way(k, bgpu.v3(-1.0, 0.0, 0.0), s, u), u, -s * out)
+    a.elbow = bent(a.shoulder, a.hand, UPPER, FORE, points)
+    a.upper = a.elbow.sub(a.shoulder).normalize()
+    a.fore = a.hand.sub(a.elbow).normalize()
+    // The inside of the elbow looks where the forearm folds to.
+    let folds = a.upper.scale(points.dot(a.upper)).sub(points).normalize()
+    let looks = arm_way(k, bgpu.v3(1.0, 0.0, 0.0), s, a.upper)
+    a.twist = a.upper.dot(looks.cross(folds)).atan2(looks.dot(folds))
+    // The wrist goes round with what the fist holds, and the forearm with it.
+    let thumb = fore_way(k, a, bgpu.v3(1.0, 0.0, 0.0), s)
+    let held = k.tool.sub(a.fore.scale(k.tool.dot(a.fore)))
+    let round = a.fore.dot(thumb.cross(held)).atan2(thumb.dot(held))
+    a.wrist = round.clamp(-1.5, 1.5) * bgpu.smoothstep(0.10, 0.45, held.length()) * bgpu.select_f32(k.lgrip, k.rgrip, right).clamp(0.0, 1.0)
+    a
+}
+/// How something on the forearm is turned by shoulder and elbow.
+fn fore_way(k: Pose, a: Arm, v: bgpu.Vec3, s: f32) -> bgpu.Vec3 { swung(about(arm_way(k, v, s, a.upper), a.upper, a.twist), a.upper, a.fore) }
+
+/// How far `q` has to go along `back` to lie on a limb from `a` to `b`, `deep` thick, over which cloth is a tent `wide` to each side.
+fn over_limb(q: bgpu.Vec3, back: bgpu.Vec3, a: bgpu.Vec3, b: bgpu.Vec3, deep: f32, wide: f32) -> f32 {
+    let along = b.sub(a)
+    let flat = along.sub(back.scale(along.dot(back)))
+    let o = q.sub(a)
+    let off = o.sub(back.scale(o.dot(back)))
+    let u = (off.dot(flat) / flat.dot(flat).max(0.0004)).clamp(0.0, 1.0)
+    let far = off.sub(flat.scale(u)).length() / wide
+    if far > 1.5 { return -1.0 }
+    along.dot(back) * u + deep * (1.0 - far * far) - o.dot(back)
+}
+/// How far a cloak at `q` has to go back so as to lie on whoever wears it: on back, hips, legs and the arms that hang.
+fn over_body(k: Pose, q: bgpu.Vec3, back: bgpu.Vec3, l: f32, broad: f32) -> f32 {
+    let w = 1.0 + 0.9 * l
+    let neck = k.hips.add(chest_way(k, bgpu.v3(0.0, 0.290, 0.0)))
+    let seat = k.hips.add(hips_way(k, bgpu.v3(-0.006, -0.110, 0.0)))
+    let far = over_limb(q, back, k.hips, neck, 0.116 + 0.07 * (k.lean - k.tip).max(0.0), 0.180 * w).max(over_limb(q, back, k.hips, seat, 0.118, 0.160 * w))
+    for i in 0u32..2 {
+        let s = bgpu.select_f32(-1.0, 1.0, i == 1)
+        let hip = k.hips.add(hips_way(k, bgpu.v3(0.0, -0.01, 0.042 * s)))
+        let foot = bgpu.select3(k.lf, k.rf, i == 1)
+        let knee = bent(hip, foot, 0.2275, 0.2275, hips_way(k, bgpu.v3(1.0, k.knee, 0.12 * s)))
+        far = far.max(over_limb(q, back, hip, knee, 0.066, 0.085 * w)).max(over_limb(q, back, knee, foot, 0.052, 0.070 * w))
+        let arm = arm_of(k, s, broad)
+        let hangs = bgpu.smoothstep(0.35, 0.85, chest_way(k, bgpu.v3(0.0, -1.0, 0.0)).dot(arm.upper))
+        far = far.max(over_limb(q, back, arm.shoulder, arm.elbow, 0.046, 0.075) - 0.30 * (1.0 - hangs)).max(over_limb(q, back, arm.elbow, arm.hand, 0.040, 0.065) - 0.30 * (1.0 - hangs))
+    }
+    far
+}
+
 /// A corner of somebody as it hangs on bone `b`.
 fn hung(own: u32, p: bgpu.Vec3, n: bgpu.Vec3, loose: f32, k: Pose, seed: f32, clock: f32, broad: f32) -> Hung {
     let h = Hung {}
@@ -226,10 +304,24 @@ fn hung(own: u32, p: bgpu.Vec3, n: bgpu.Vec3, loose: f32, k: Pose, seed: f32, cl
             let bends = (k.lean - k.tip.max(0.0)).clamp(-0.5, 1.2) * still
             let lean = k.lean - bends * 0.92 * bgpu.smoothstep(0.05, 0.55, loose)
             let top = bgpu.v3(0.0, 0.300, 0.0)
-            h.p = k.hips.add(chest_way(k, top)).add(pitched(yawed(rolled(o.sub(belt).sub(top), k.side * (1.0 - l * still)), k.turn), -lean)).add(bgpu.v3(bgpu.px(d), rises, bgpu.py(d)))
+            // The hem goes round with the hips more than with the shoulders.
+            let goes_round = bgpu.mix(k.turn, bgpu.mix(k.yaw, k.turn, 0.35), bgpu.smoothstep(0.05, 0.85, l) * still)
+            h.p = k.hips.add(chest_way(k, top)).add(pitched(yawed(rolled(o.sub(belt).sub(top), k.side * (1.0 - l * still)), goes_round), -lean)).add(bgpu.v3(bgpu.px(d), rises, bgpu.py(d)))
+            // It lies on whoever wears it and never goes into them: it is held off by back, hips, legs and elbows, and as long as it is
+            // it comes up where it has to go round them.
+            if still > 0.5 {
+                let back = pitched(yawed(bgpu.v3(-1.0, 0.0, 0.0), goes_round), -k.tip)
+                let upright = 1.0 - bgpu.smoothstep(0.3, 1.0, k.tip.abs())
+                let lies_on = bgpu.smoothstep(0.0, 0.05, l)
+                let hangs_at = h.p
+                let first = over_body(k, hangs_at, back, l, broad).max(0.0).min(long * 0.85) * lies_on
+                hangs_at.y += (long - (long * long - first * first).max(0.0).sqrt()) * upright
+                h.p = hangs_at.add(back.scale(over_body(k, hangs_at, back, l, broad).max(0.0).min(long * 0.85) * lies_on))
+                h.p.y = h.p.y.max(0.012)
+            }
             // On whoever lies it sinks to the ground beside them.
             h.p.y = bgpu.mix((h.p.y - 0.16 * l * l).max(0.010 + 0.010 * l), h.p.y, still)
-            h.n = pitched(yawed(m, k.turn), -lean)
+            h.n = pitched(yawed(m, goes_round), -lean)
             // The outside of it looks up as it lifts.
             h.n = h.n.add(bgpu.v3(-bgpu.px(away), 1.0, -bgpu.py(away)).scale(out_ / long).scale(0.55).scale(l).mul(bgpu.v3(0.3, 1.0, 0.3))).normalize()
             return h
@@ -258,11 +350,13 @@ fn hung(own: u32, p: bgpu.Vec3, n: bgpu.Vec3, loose: f32, k: Pose, seed: f32, cl
         let ahead = (p.x / 0.045).clamp(-1.0, 1.0)
         let most = bgpu.mix(l.x.min(r.x), l.x.max(r.x), ahead * 0.5 + 0.5)
         mine.x = bgpu.mix(mine.x, most, 0.60 * bgpu.smoothstep(0.0, 0.25, low))
-        h.p = mine.add(hips_way(k, bgpu.v3(p.x * 1.05, 0.0, p.z - bgpu.mix(-0.042, 0.042, side))))
-        // Over a thigh that is lifted it lies, and does not let the knee through.
+        // Round a thigh that is lifted it stays round: what was before the leg is over it then.
         let thigh = lk.sub(ls).mix(rk.sub(rs), side).normalize()
+        let round = bgpu.smoothstep(0.0, 0.18, low) * (1.0 - bgpu.smoothstep(1.0, 1.35, low) * 0.6)
+        let about_leg = hips_way(k, bgpu.v3(p.x * 1.05, 0.0, p.z - bgpu.mix(-0.042, 0.042, side)))
+        h.p = mine.add(about_leg.mix(swung(about_leg, bgpu.v3(0.0, -1.0, 0.0), thigh), round))
         let lies = thigh.x.max(0.0) * bgpu.smoothstep(0.0, 0.30, low) * (1.0 - bgpu.smoothstep(1.05, 1.60, low)) * (p.x / 0.045).clamp(0.0, 1.0)
-        h.p = h.p.add(bgpu.v3(0.022, 0.075, 0.0).scale(lies))
+        h.p = h.p.add(bgpu.v3(0.012, 0.020, 0.0).scale(lies))
         // It is cloth too, though short: it swings after them.
         h.p.x += loose * (0.010 * (clock * 1.9 + p.z * 20.0 + seed * 20.0).sin() + 0.24 * bgpu.px(k.hem) + 0.02 * bgpu.len2(k.hem) * (clock * 6.0 + p.z * 24.0 + seed * 40.0).sin())
         h.p.z += loose * 0.26 * bgpu.py(k.hem)
@@ -294,21 +388,30 @@ fn hung(own: u32, p: bgpu.Vec3, n: bgpu.Vec3, loose: f32, k: Pose, seed: f32, cl
     }
     let hand = bgpu.select3(k.lh, k.rh, right)
     if b < 13 {
-        let shoulder = k.hips.add(chest_way(k, bgpu.v3(0.0, 0.282, 0.106 * s * broad).add(girdle(k, s, broad, hand))))
-        let out = bgpu.select_f32(k.lelbow, k.relbow, right)
-        let elbow = bent(shoulder, hand, 0.155, 0.165, chest_way(k, bgpu.v3(-0.75, -0.55 + 1.3 * out, (0.45 + 0.6 * out.abs()) * s).normalize()))
-        if b < 11 { return on_bone(p, n, bgpu.v3(0.0, 0.782, 0.106 * s), 0.155, shoulder, elbow) }
-        if own >= 53 {
-            // The fist goes on from the arm, and turns in the wrist until it is closed about what it holds.
-            let down = bgpu.v3(0.0, -1.0, 0.0)
-            let fore = hand.sub(elbow).normalize()
-            let thumb = swung(bgpu.v3(1.0, 0.0, 0.0), down, fore)
-            let to = thumb.mix(k.tool, bgpu.select_f32(k.lgrip, k.rgrip, right)).normalize()
-            h.p = hand.add(swung(swung(p.sub(bgpu.v3(0.0, 0.462, 0.106 * s)), down, fore), thumb, to))
-            h.n = swung(swung(n, down, fore), thumb, to)
+        let arm = arm_of(k, s, broad)
+        if b < 11 {
+            // The shoulder's cap stays with the shoulder, and further down the flesh goes round with the bone.
+            let from_top = p.sub(bgpu.v3(0.0, 0.782, 0.106 * s))
+            let round = arm.twist * bgpu.smoothstep(0.0, 0.09, -from_top.y)
+            if from_top.y < 0.0 { from_top.y *= arm.elbow.sub(arm.shoulder).length() / UPPER }
+            h.p = arm.shoulder.add(about(arm_way(k, from_top, s, arm.upper), arm.upper, round))
+            h.n = about(arm_way(k, n, s, arm.upper), arm.upper, round)
             return h
         }
-        return on_bone(p, n, bgpu.v3(0.0, 0.627, 0.106 * s), 0.165, elbow, hand)
+        if own >= 53 {
+            // The fist goes on from the arm, and turns in the wrist until it is closed about what it holds.
+            let thumb = about(fore_way(k, arm, bgpu.v3(1.0, 0.0, 0.0), s), arm.fore, arm.wrist)
+            let to = thumb.mix(k.tool, bgpu.select_f32(k.lgrip, k.rgrip, right)).normalize()
+            h.p = hand.add(swung(about(fore_way(k, arm, p.sub(bgpu.v3(0.0, 0.462, 0.106 * s)), s), arm.fore, arm.wrist), thumb, to))
+            h.n = swung(about(fore_way(k, arm, n, s), arm.fore, arm.wrist), thumb, to)
+            return h
+        }
+        let from_elbow = p.sub(bgpu.v3(0.0, 0.627, 0.106 * s))
+        let goes = arm.wrist * bgpu.smoothstep(0.02, 0.15, -from_elbow.y)
+        if from_elbow.y < 0.0 { from_elbow.y *= arm.hand.sub(arm.elbow).length() / FORE }
+        h.p = arm.elbow.add(about(fore_way(k, arm, from_elbow, s), arm.fore, goes))
+        h.n = about(fore_way(k, arm, n, s), arm.fore, goes)
+        return h
     }
     let up = bgpu.v3(0.0, 1.0, 0.0)
     let o = p.sub(bgpu.v3(0.0, 0.462, bgpu.select_f32(-0.106, 0.106, b == 13)))

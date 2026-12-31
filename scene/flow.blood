@@ -90,20 +90,14 @@ const LEG_LONG: f32 = 0.455
 @derive(Copy)
 pub struct Flow {
     known: bool = false
-    /// Where the back of the neck was over the ground, and how fast it went.
-    x: f32 = 0.0, y: f32 = 0.0, vx: f32 = 0.0, vy: f32 = 0.0
-    /// How far the hem of a cloak is from under it over the ground, and how fast it goes itself.
-    hem_x: f32 = 0.0, hem_y: f32 = 0.0, go_x: f32 = 0.0, go_y: f32 = 0.0
+    /// What hangs from their neck.
+    cloak: Cloth = Cloth {}
     /// The pace they had a moment ago: what they have more now they lean into.
     slow_x: f32 = 0.0, slow_y: f32 = 0.0, lean: f32 = 0.0, side: f32 = 0.0
     /// Where what they hold points, and how fast that turns.
     tool: Spot = Spot { x: 0.0, y: 1.0, z: 0.0 }, whip: Spot = Spot { x: 0.0, y: 0.0, z: 0.0 }
 }
 
-/// How hard a cloak wants to hang straight, how much air holds it, and how far it can be from that.
-priv const HANGS: f32 = 30.0
-priv const AIR: f32 = 3.4
-priv const FLIES: f32 = 0.40
 /// How stiffly what is held follows the hand, and how soon it is still.
 priv const STIFF_HAND: f32 = 32.0
 priv const STILLS: f32 = 0.50
@@ -114,25 +108,10 @@ pub fn Flow.goes(mut f: Flow, p: Pose, x: f32, y: f32, way: f32, vx: f32, vy: f3
     // The back of the neck: by the lean before the hips, by the turn of the shoulders round to the side.
     let (ax, az) = (p.hips.x + 0.30 * std.f32.sin(p.lean) - 0.07 * std.f32.cos(p.turn), p.hips.z + 0.28 * std.f32.sin(p.side) - 0.07 * std.f32.sin(p.turn))
     let (nx, ny) = (x + c * ax - s * az, y + s * ax + c * az)
-    if !f.known || secs <= 0.0 { f = Flow { known: true, x: nx, y: ny, slow_x: vx, slow_y: vy, tool: p.tool }; return }
-    let (mx, my) = (std.num.clamp<f32>((nx - f.x) / secs, -6.0, 6.0), std.num.clamp<f32>((ny - f.y) / secs, -6.0, 6.0))
-    f.x = nx
-    f.y = ny
-    // The hem in the world: it is pulled back under the neck, and the air holds it where it is.
-    f.go_x += (0.0 - HANGS * f.hem_x - AIR * f.go_x) * secs
-    f.go_y += (0.0 - HANGS * f.hem_y - AIR * f.go_y) * secs
-    f.hem_x += (f.go_x - mx) * secs
-    f.hem_y += (f.go_y - my) * secs
-    // It cannot go through who wears it, and it is only so long.
-    let (fore, right) = (c * f.hem_x + s * f.hem_y, c * f.hem_y - s * f.hem_x)
-    let (go_fore, go_right) = (c * f.go_x + s * f.go_y, c * f.go_y - s * f.go_x)
-    if fore > 0.015 { fore = 0.015; if go_fore > c * mx + s * my { go_fore = (c * mx + s * my) * 1.0 - 0.10 } }
-    let far = std.f32.sqrt(fore * fore + right * right)
-    if far > FLIES { fore *= FLIES / far; right *= FLIES / far; go_fore *= 0.7; go_right *= 0.7 }
-    f.hem_x = c * fore - s * right
-    f.hem_y = s * fore + c * right
-    f.go_x = c * go_fore - s * go_right
-    f.go_y = s * go_fore + c * go_right
+    // The hem goes round with the hips more than with the shoulders.
+    let faces = way + p.yaw + 0.35 * (p.turn - p.yaw)
+    if !f.known || secs <= 0.0 { f = Flow { known: true, slow_x: vx, slow_y: vy, tool: p.tool }; f.cloak.goes(nx, ny, faces, 0.0); return }
+    f.cloak.goes(nx, ny, faces, secs)
     // Into where they set off to, and into a bend.
     let soft = std.num.min<f32>(secs * 4.2, 1.0)
     f.slow_x += (vx - f.slow_x) * soft
@@ -152,7 +131,7 @@ pub fn Flow.goes(mut f: Flow, p: Pose, x: f32, y: f32, way: f32, vx: f32, vy: f3
 pub fn Flow.on(f: Flow, p: Pose, way: f32) -> Pose {
     if !f.known { return p }
     let (c, s) = (std.f32.cos(way), std.f32.sin(way))
-    let out = p
+    let out = f.cloak.on(p, c, s)
     out.lean += f.lean
     out.side += f.side
     // The hands go with the chest, and the head stays up.
@@ -161,16 +140,30 @@ pub fn Flow.on(f: Flow, p: Pose, way: f32) -> Pose {
     out.lh = out.lh.plus(at(up, 0.0, over))
     let far = std.f32.sqrt(f.tool.x * f.tool.x + f.tool.y * f.tool.y + f.tool.z * f.tool.z)
     if far > 0.3 { out.tool = way_of(f.tool) }
-    out.hem = f.hem_x * c + f.hem_y * s
-    out.sways = f.hem_y * c - f.hem_x * s
     out
 }
 
 /// How a cloak hangs of somebody of whom nothing is known but how they go: left behind, and swinging with the steps.
 fn Pose.trails(p: Pose, t: f32) -> Pose {
     let m = std.num.clamp<f32>(p.moves, 0.0, 1.8)
-    Pose { hem: 0.0 - m * (0.125 + 0.020 * std.f32.sin(t * 2.0 * TAU - 0.8)), sways: m * 0.034 * std.f32.sin(t * TAU - 1.0), ..p }
+    Pose {
+        hem: 0.0 - m * (0.125 + 0.020 * std.f32.sin(t * 2.0 * TAU - 0.8)), sways: m * 0.034 * std.f32.sin(t * TAU - 1.0)
+        mid: 0.0 - m * (0.060 + 0.010 * std.f32.sin(t * 2.0 * TAU)), mid_sways: m * 0.017 * std.f32.sin(t * TAU - 0.2), ..p
+    }
 }
+
+/// What a movement is like `secs` after it began, with all that comes after it: for whoever sees only this one moment of it, as a
+/// film or a room of models does. `held` says how they hold themselves so many seconds after the beginning; they go at `pace`.
+pub fn flowing(held: |f32| -> Pose, secs: f32, pace: f32) -> Pose {
+    let f = Flow {}
+    for k in 0u64..=FELT {
+        let t = secs - (FELT - k).to_f32() / 60.0
+        f.goes(held(t), pace * t, 0.0, 0.0, pace, 0.0, 1.0 / 60.0)
+    }
+    f.on(held(secs), 0.0)
+}
+/// So many sixtieths of a second what came before is still felt.
+priv const FELT: u64 = 100
 
 /// `p`, whose hind hand was `grip` behind the fore one on what both hold as `to` had it, with that hand on it still.
 pub fn Pose.keeps_hold(p: Pose, to: Pose, grip: f32) -> Pose { Pose { lh: p.lh.plus(to.tool.times(grip)).plus(p.tool.times(0.0 - grip)), ..p } }

@@ -32,7 +32,7 @@ Everything seen in the game is modelled and painted by the code in this folder. 
   middle of their line (`hhea` and `OS/2`), and figures are as tall as capitals (`cmap` leads to those of `lnum`).
 - **Moves:** how people walk, stand on guard, strike and fall is written in `moves/` (`gaits.blood`, `fights.blood`, on the body of
   `body.blood`); `realm.art.main -- moves scene/moves.gen.blood` tells them to the game.
-- **The studio's icon:** `casket.film`, a chest with one eye, made and lit as the emblem is; built with Bloodshot it gives `studio/icon.png`.
+- **The studio's icon:** `mark.film`, a drop of blood cast in thick glass with a pale keep set through it; built with Bloodshot it gives `studio/icon.png`.
 - **The emblem:** `emblem.film` is one tower that wears a crown and weeps blood. Built with Bloodshot it gives `icon.png`
   (`EMBLEM_LOOK=0`), the emblem alone (`1`) and its mask (`2`); `icon-dark.png` and `icon-tinted.png` are made of those two.
   The picture that stands while the game loads, `launch.png` and `launch.webp`, is `launch.html` taken with a browser.

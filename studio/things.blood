@@ -1,0 +1,126 @@
+/// The things of the map room: what can be set down one by one at the left, and at the right the one that is chosen, with how it looks,
+/// is turned and how large it is. How they are put on the land is the game's (app/bench/placing.blood), and the desk does the same
+/// by words (studio/desk/things.blood).
+namespace realm.studio
+
+pub enum ThingMsg {
+    /// A kind is taken in hand, or laid away again.
+    Take(realm.rules.Thing)
+    /// One that stands on the land is chosen, and the eye goes to it.
+    Choose(u64)
+    /// The chosen one, or the one in hand.
+    Look(f32), Turn(f32), Size(f32)
+    /// A little to the right or the left, by key.
+    TurnBy(i64)
+    Copy, Remove
+    /// Nothing in hand and nothing chosen.
+    LayAway
+}
+
+/// What the kinds are listed under, and how many of `rules.things` each has.
+priv const KINDS_BY: [(str, u64); 4] = [("Trees", 6u64), ("Stones", 5u64), ("Old days", 7u64), ("Plants", 4u64)]
+/// How far a key turns a thing, in degrees.
+const KEY_TURN: i64 = 15i64
+
+/// The marks of what a slider sends, so that all of one pull is one step for Undo.
+priv const BY_LOOK: u64 = 2u64
+priv const BY_TURN: u64 = 3u64
+priv const BY_SIZE: u64 = 4u64
+
+/// What is chosen, or else in hand.
+priv fn meant(k: realm.Charting) -> Option<realm.rules.Prop> { if k.chosen != 0u64 { k.chart.thing(k.chosen) } else if k.placing { .Some(k.next) } else { .None } }
+
+fn App.things(mut s: App, m: ThingMsg, mut cmds: ui.Cmds<Msg>) {
+    // The keys are for the thing now, and no longer for a field that was typed in.
+    cmds.focus(ui.Id.none())
+    let .Some(k) = s.game.charting() else { return }
+    match m {
+        .Take(what) => s.game.takes_thing(if k.placing && k.next.what == what { .None } else { .Some(what) })
+        .LayAway => s.game.takes_thing(.None)
+        .Choose(id) => {
+            s.game.takes_thing(.None)
+            s.game.chooses_thing(id)
+            if k.chart.thing(id) is .Some(p) { s.sends(.Go(.Tile(p.tile().0, p.tile().1)), mut cmds) }
+        }
+        .Copy => s.game.copies_thing()
+        .Remove => if k.chosen != 0u64 { s.game.removes_thing() }
+        .Look(x) => if meant(k) is .Some(p) { s.game.sets_thing(realm.rules.Prop { look: std.f32.round(x).to_u64(), ..p }, BY_LOOK) }
+        .Turn(x) => if meant(k) is .Some(p) { s.game.sets_thing(realm.rules.Prop { turn: std.f32.round(x).to_u64(), ..p }, BY_TURN) }
+        .Size(x) => if meant(k) is .Some(p) { s.game.sets_thing(realm.rules.Prop { size: std.f32.round(x * 20.0).to_u64() * 5u64, ..p }, BY_SIZE) }
+        .TurnBy(by) => if meant(k) is .Some(p) { s.game.sets_thing(realm.rules.Prop { turn: ((p.turn.to_i64() + 360i64 + by) % 360i64).to_u64(), ..p }, BY_TURN) }
+    }
+}
+
+/// What can be set down, two beside each other, under the maps.
+fn things_shelf(mut v: ui.View<Msg>, e: vein.Env, k: realm.Charting) {
+    let all = realm.rules.things()
+    let from = 0u64
+    for (name, many) in KINDS_BY {
+        v.col("shelf$from", ui.Box { w: .Fill, gap: 1.0, pad: ui.Insets { left: 6.0, top: 4.0, right: 6.0, bottom: 2.0 } }) { mut v =>
+            v.col("name", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, top: 2.0, right: 0.0, bottom: 2.0 } }) { mut v => vein.span(mut v, e, "t", name, .Caption2, .Tertiary) }
+            for row in 0..(many + 1u64) / 2u64 {
+                v.row("row$row", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    for i in 0u64..2u64 {
+                        v.col("half$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                            let at = row * 2u64 + i
+                            if at < many {
+                                let what = all[from + at]
+                                life.studio.line_key(mut v, e, what.word(), what.name(), "", k.placing && k.next.what == what, .Things(.Take(what)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        from += many
+    }
+}
+
+/// The chosen thing in the dock at the right. All of it is there always, and dim where it says nothing.
+fn App.thing_part(s: App, mut v: ui.View<Msg>, e: vein.Env, k: realm.Charting) {
+    let it = meant(k)
+    let p = it ?? k.next
+    let off = it is .None
+    let chosen = k.chosen != 0u64
+    let named = if off { "No thing" } else if chosen { p.what.name() } else { "New ${p.what.word()}" }
+    life.studio.part(mut v, e, "thing", named, if chosen { "${tiles_said(p.x)}, ${tiles_said(p.y)}" } else { "" }, s.map.open("thing"), .Map(.Part("thing"))) { mut v =>
+        let looks = p.what.looks()
+        life.studio.dragged(mut v, e, "look", "Look", p.look.to_f32(), 1.0, std.num.max<u64>(looks, 2u64).to_f32(), "${p.look} of $looks", { x => .Things(.Look(x)) }, off || looks == 1u64)
+        life.studio.dragged(mut v, e, "turn", "Turn", p.turn.to_f32(), 0.0, 359.0, "${p.turn}°", { x => .Things(.Turn(x)) }, off)
+        life.studio.dragged(mut v, e, "size", "Size", p.size.to_f32() / 100.0, realm.rules.SIZES.0.to_f32() / 100.0, 3.0, "${p.size}%", { x => .Things(.Size(x)) }, off)
+        v.row("do", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            vein.button(mut v, e, "copy", "Duplicate", .Things(.Copy), life.studio.wide_key(.Bordered, !chosen))
+            vein.button(mut v, e, "remove", "Remove", .Things(.Remove), life.studio.wide_key(.Bordered, !chosen))
+        }
+    }
+    if chosen {
+        vein.bare.shortcut(mut v, "backspace", .Things(.Remove))
+        vein.bare.shortcut(mut v, "delete", .Things(.Remove))
+        vein.bare.shortcut(mut v, "cmd+d", .Things(.Copy))
+    }
+    if chosen || k.placing {
+        vein.bare.shortcut(mut v, "escape", .Things(.LayAway))
+        vein.bare.shortcut(mut v, "[", .Things(.TurnBy(0i64 - KEY_TURN)))
+        vein.bare.shortcut(mut v, "]", .Things(.TurnBy(KEY_TURN)))
+    }
+}
+
+/// Everything that was set down, to be found again.
+fn App.things_part(s: App, mut v: ui.View<Msg>, e: vein.Env, k: realm.Charting) {
+    life.studio.part(mut v, e, "placed", "Set down here", "${k.chart.placed.len()}", s.map.open("placed"), .Map(.Part("placed"))) { mut v =>
+        if k.chart.placed.len() == 0u64 { vein.text(mut v, e, "none", "Nothing yet. Take a thing at the left and click the land.", .Footnote, .Secondary, 2u64) }
+        v.col("all", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            for p in k.chart.placed { life.studio.line_key(mut v, e, "thing${p.id}", p.what.name(), "${tiles_said(p.x)}, ${tiles_said(p.y)}", p.id == k.chosen, .Things(.Choose(p.id))) }
+        }
+    }
+}
+
+/// Hundredths of a tile, to one place after the point.
+priv fn tiles_said(n: u64) -> str { "${n / 100u64}.${n / 10u64 % 10u64}" }
+
+/// What the line along the foot says of things, or nothing.
+fn things_say(k: realm.Charting) -> str {
+    if k.placing { return "Click the land to put a ${k.next.what.word()} there, as often as you like. [ and ] turn it, Esc lays it away." }
+    if k.chosen != 0u64 { return "Pull the ring to move it. [ and ] turn it, Cmd D makes another, Delete takes it away." }
+    ""
+}

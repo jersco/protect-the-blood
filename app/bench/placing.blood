@@ -1,0 +1,138 @@
+/// Single things set down in the map room (charting.blood): one kind is taken in hand and put where the land is clicked; one that
+/// stands there is chosen by a click, pulled to another place by the ring at its foot, and turned, sized or taken away with the keys
+/// and numbers beside the land, which are the studio's (studio/things.blood). What stands where is kept by the map itself
+/// (rules/land/placed.blood), so the same can be said in words: `draw:place boulder 44.1 46.6 look 3 turn 54`.
+namespace realm
+
+/// Nothing chosen and nothing in hand.
+priv const NEAR_ENOUGH: f32 = 1.2
+
+/// Takes a kind of thing in hand, to put down as often as the land is clicked; or lays it away. No other tool is in hand then.
+pub fn App.takes_thing(mut s: App, what: Option<rules.Thing>) {
+    let was = s.dev.charting.take()
+    let .Some(k) = was else { return }
+    let k = k
+    k.tool = .None
+    k.line = []
+    k.placing = what is .Some(_)
+    if what is .Some(t) && t != k.next.what { k.next = rules.Prop { what: t } }
+    k.chosen = 0u64
+    s.dev.charting = .Some(k)
+}
+
+/// Chooses the thing of this number, or none with 0; what is put down next is as it is.
+pub fn App.chooses_thing(mut s: App, id: u64) {
+    let was = s.dev.charting.take()
+    let .Some(k) = was else { return }
+    let k = k
+    k.chosen = if k.chart.thing(id) is .Some(p) { k.next = p; id } else { 0u64 }
+    s.dev.charting = .Some(k)
+}
+
+/// The chosen thing, or else the one in hand, becomes as this one. `mark` as for `rules.Chart.changes`.
+pub fn App.sets_thing(mut s: App, p: rules.Prop, mark: u64 = 0u64) {
+    let was = s.dev.charting.take()
+    let .Some(k) = was else { return }
+    let k = k
+    let chosen = k.chosen != 0u64
+    k.next = p.held(s.play.land.size)
+    if chosen { k.chart.changes(rules.Prop { id: k.chosen, ..p }, mark) }
+    s.dev.charting = .Some(k)
+    if chosen { s.sets_down_anew() }
+}
+
+/// Takes the chosen thing away.
+pub fn App.removes_thing(mut s: App) {
+    let was = s.dev.charting.take()
+    let .Some(k) = was else { return }
+    let k = k
+    k.chart.removes(k.chosen)
+    k.chosen = 0u64
+    s.dev.charting = .Some(k)
+    s.sets_down_anew()
+}
+
+/// One more like the chosen thing, a step to its right, and that one is chosen.
+pub fn App.copies_thing(mut s: App) {
+    let .Some(k) = s.dev.charting else { return }
+    let .Some(p) = k.chart.thing(k.chosen) else { return }
+    s.puts_thing(rules.Prop { x: p.x + 100u64, y: p.y.saturating_sub(100u64), ..p })
+}
+
+priv fn App.puts_thing(mut s: App, p: rules.Prop) {
+    let was = s.dev.charting.take()
+    let .Some(k) = was else { return }
+    let k = k
+    k.chosen = k.chart.places(p)
+    s.dev.charting = .Some(k)
+    s.sets_down_anew()
+}
+
+/// The land bears what its map says now. Nothing else of it is made again, so this is done while a thing is being pulled.
+fn App.sets_down_anew(mut s: App) {
+    let .Some(k) = s.dev.charting else { return }
+    let all = k.chart.placed.clone()
+    s.play.land.sets_down(all)
+    s.play.room.world.placed = all
+    s.dirty = true
+}
+
+/// Where a tap falls on the land, between its tiles.
+fn App.ground_at(s: App, x: f32, y: f32, turn: f32) -> Option<(f32, f32)> {
+    let (px, py) = s.map.under.surface.relief.under(s.map.frame.tiles(), x, y, turn)
+    if s.map.frame.tile(px, py) is .None { return .None }
+    .Some(s.map.frame.at(px, py))
+}
+priv fn whole(x: f32) -> u64 { std.f32.round(std.num.max<f32>(x, 0.0) * 100.0).to_u64() }
+
+/// A tap in the map room with no brush in hand: the thing in hand is put there, or the one that stands there is chosen.
+fn App.things_tapped(mut s: App, tap: life.Tap) {
+    let .Some(k) = s.dev.charting else { return }
+    let at = s.ground_at(tap.x, tap.y, tap.turn)
+    if k.placing {
+        if at is .Some((x, y)) { s.puts_thing(rules.Prop { x: whole(x), y: whole(y), ..k.next }) }
+        return
+    }
+    let hit: u64 = if s.at(tap).sprite is .Some((_, .Placed(id))) { id } else { 0u64 }
+    if hit == 0u64 && at is .Some((x, y)) {
+        let least = NEAR_ENOUGH
+        for p in k.chart.placed {
+            let (px, py) = p.at()
+            let far = std.f32.sqrt((px - x) * (px - x) + (py - y) * (py - y))
+            if far < least { least = far; hit = p.id }
+        }
+    }
+    s.chooses_thing(hit)
+}
+
+/// The chosen thing has been pulled to a place, in tiles; or is let go, and what comes next is a step of its own for `undo`.
+fn App.thing_pulled(mut s: App, to: Option<(f32, f32)>) {
+    let .Some(k) = s.dev.charting else { return }
+    let .Some(p) = k.chart.thing(k.chosen) else { return }
+    if to is .Some((x, y)) { s.sets_thing(rules.Prop { x: whole(x), y: whole(y), ..p }, 1u64 + k.pulls * 8u64) }
+    else if s.dev.charting is .Some(k) { s.dev.charting = .Some(Charting { pulls: k.pulls + 1u64, ..k.clone() }) }
+}
+
+/// How wide the ring at the foot of the chosen thing is on the screen, at least.
+priv const FOOT_RING: f32 = 56.0
+
+/// The ring at the foot of the chosen thing, which it is pulled by.
+fn App.thing_marks(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
+    let .Some(k) = s.dev.charting else { return }
+    // With a thing in hand a click here is one more, close by, and no box lies over the land.
+    if k.placing { return }
+    let .Some(p) = k.chart.thing(k.chosen) else { return }
+    let (tx, ty) = p.at()
+    let foot = s.map.frame.place(tx, ty)
+    let wide = std.num.max<f32>(p.size.to_f32() / 100.0 * 46.0 * camera.scale.x, FOOT_RING)
+    let gilt = ui.Color.from_rgb(GILT, 1.0)
+    v.col("thing", ui.Box { w: .Fixed(wide), h: .Fixed(wide * 0.5), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(GILT, 0.12)), border_w: 2.0, border: .Some(gilt), radius: wide * 0.25, pad: ui.Insets.zero() }) }) { mut v =>
+        v.pin(camera, foot.0, foot.1 * life.DEEP, s.map.under.surface.lift_at(s.map.frame, foot.0, foot.1) * life.STANDS, 0.5, 0.5)
+        // Only the finger that came down on the ring: `View.finger` would be any there is.
+        let moved = v.pan(.Any)
+        let heard = if moved is .Some(_) { moved } else { v.pan(.Hold) }
+        let goes = s.carry(mut v, camera, heard, foot, true, LEASH)
+        if heard is .Some(ev) && (ev.kind is .End || ev.kind is .Cancel) { v.answer(.Dev(.LetGo)) }
+        else if goes is .Some((x, y)) { let (tx, ty) = s.map.frame.at(x, y); v.answer(.Dev(.Pulled(tx, ty))) }
+    }
+}

@@ -3,7 +3,8 @@
 /// drawn fits in: rivers find their way, slopes ease, and no town is shut in. What is drawn is a `rules.Chart`; the tools and the
 /// numbers beside the land are the studio's (studio/map.blood).
 ///
-/// By words, as in dev.blood: `chart` opens the room on the land that is there, `draw:lake 120 200 size 8`, `undo`.
+/// By words, as in dev.blood: `chart` opens the room on the land that is there, `map:the-realm` on a map that is kept,
+/// `draw:lake 120 200 size 8`, `draw:place boulder 44 46.6 turn 30`, `undo`.
 namespace realm
 
 pub struct Charting {
@@ -17,6 +18,13 @@ pub struct Charting {
     pub wrong: Vec<str> = []
     /// How long it took to make, in thousandths of a second.
     pub ms: u64 = 0
+    /// Whether a kind of thing is in hand, what it is and how it will stand, and the number of the one that is chosen, or 0
+    /// (placing.blood).
+    pub placing: bool = false
+    pub next: rules.Prop = rules.Prop {}
+    pub chosen: u64 = 0
+    /// How often one was pulled and let go.
+    pulls: u64 = 0
     /// The line being drawn, in tiles.
     line: Vec<(f32, f32)> = []
 }
@@ -27,9 +35,10 @@ priv const DOTS_MOST: u64 = 48u64
 /// Whether a step was one of the map room's, and what it says done.
 fn App.chart_by_words(mut s: App, w: Vec<str>) -> bool {
     match w[0u64].clone() {
-        "chart" => s.charts(rules.Chart { seed: s.world().seed, kings: s.world().towns.len(), strokes: s.world().strokes.clone() })
+        "chart" => s.charts(rules.Chart { seed: s.world().seed, kings: s.world().towns.len(), strokes: s.world().strokes.clone(), placed: s.world().placed.clone() })
         // The small land on which the studio tries how a land is to look.
-        "vale" => s.charts(rules.Chart { seed: rules.VALE, kings: 1u64, strokes: [] })
+        "vale" => s.charts(rules.vale_chart())
+        "map" => if w.len() > 1u64 && rules.map_named(w[1u64]) is .Some(c) { s.charts(c) }
         "draw" => if w.len() > 1u64 { let _ = s.chart_adds(w[1u64]) }
         "undo" => { let _ = s.chart_adds("undo") }
         _ => return false
@@ -44,10 +53,23 @@ pub fn App.charts(mut s: App, move chart: rules.Chart) {
     let was = s.dev.charting.take()
     let next = if was is .Some(k) { k } else { Charting {} }
     next.chart = move chart
+    next.chosen = 0u64
     s.dev.charting = .Some(next)
     s.dev.hour = .Some(show.NOON)
     s.all = true
     s.remakes()
+}
+
+/// The open map becomes this one, and the eye stays where it is. Only what is another is made again.
+pub fn App.chart_becomes(mut s: App, move chart: rules.Chart) {
+    let was = s.dev.charting.take()
+    let .Some(k) = was else { return }
+    let k = k
+    let same = k.chart.seed == chart.seed && k.chart.kings == chart.kings && std.json.encode(k.chart.strokes) == std.json.encode(chart.strokes)
+    k.chart = move chart
+    k.chosen = 0u64
+    s.dev.charting = .Some(k)
+    if same { s.sets_down_anew() } else { s.remakes() }
 }
 
 /// The room is left, and a game begins on that land.
@@ -63,7 +85,7 @@ pub fn App.charting(s: App) -> Option<Charting> { s.dev.charting.clone() }
 
 /// Takes a tool up, or puts it down.
 pub fn App.takes_tool(mut s: App, tool: Option<rules.Brush>, reach: u64, high: u64) {
-    if s.dev.charting is .Some(k) { s.dev.charting = .Some(Charting { tool, reach, high, line: [], ..k.clone() }) }
+    if s.dev.charting is .Some(k) { s.dev.charting = .Some(Charting { tool, reach, high, line: [], placing: false, chosen: 0u64, ..k.clone() }) }
 }
 
 /// Does strokes told in words, or `undo`; says what is wrong with the words.
@@ -71,9 +93,14 @@ pub fn App.chart_adds(mut s: App, words: str) -> str {
     let was = s.dev.charting.take()
     let .Some(k) = was else { return "No map is open" }
     let k = k
+    let (seed, kings, strokes, last) = (k.chart.seed, k.chart.kings, k.chart.strokes.len(), k.chart.placed.len())
     let wrong = k.chart.adds(words)
+    // What was set down last is chosen, and what is gone is not.
+    if k.chart.placed.len() > last { k.chosen = k.chart.placed[k.chart.placed.len() - 1u64].id }
+    if k.chart.thing(k.chosen) is .Some(p) { k.next = p } else { k.chosen = 0u64 }
+    let same = seed == k.chart.seed && kings == k.chart.kings && strokes == k.chart.strokes.len()
     s.dev.charting = .Some(k)
-    s.remakes()
+    if same { s.sets_down_anew() } else { s.remakes() }
     wrong
 }
 
@@ -113,6 +140,7 @@ fn App.drawing_hand(s: App, mut v: ui.View<Msg>, camera: ui.Zoom) {
 fn App.drawing_marks(s: App, mut v: ui.View<Msg>, e: vein.Env, camera: ui.Zoom) {
     let .Some(k) = s.dev.charting else { return }
     if k.shares.len() > 1u64 { for one in k.shares { s.king_mark(mut v, e, camera, one) } }
+    s.thing_marks(mut v, camera)
     if k.line.len() == 0u64 { return }
     let wide = std.num.max<f32>((k.reach.to_f32() * 2.0 + 1.0) * ACROSS * camera.scale.x, 5.0)
     let every = k.line.len() / DOTS_MOST + 1u64
@@ -167,3 +195,6 @@ fn App.drawn_at(mut s: App, tap: life.Tap) {
         s.drawn_to(.End, x.to_f32(), y.to_f32())
     }
 }
+
+/// Whether a click in the map room does something to the land: two quick ones are then two, and no zoom.
+fn App.draws_or_places(s: App) -> bool { if s.dev.charting is .Some(k) { k.tool is .Some(_) || k.placing } else { false } }

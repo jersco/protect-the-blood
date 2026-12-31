@@ -78,9 +78,26 @@ image content. Several agents can run servers at once; the trials, facts and fli
 
 ## Maps
 
-A map is a few lines of words: the number its land is made from, for how many kings, and what was drawn on it (`maps/*.land`). In the window, `Map` draws them: take a tool, pull it over the land, and the land is made again at once; `Keep it` writes the file and it is the map every new game for as many kings is played on: there is one for each number. The same by words:
+A map is a few lines of words: the number its land is made from, for how many kings, and what was drawn on it (`maps/*.land`). In the window, `Map` draws them: take a tool, pull it over the land, and the land is made again at once; `Save` writes the file and it is the map every new game for as many kings is played on: there is one for each number. The same by words:
 
     land maps/the-long-range.land --out range.png
     land maps/the-long-range.land --do "river 40 200 to 160 230 size 3; mountain 90 90 size 12 high 12; town 92 49 to 110 60" --keep
 
-Both say what every king has within a walk of his hall, and what is unfair. `mountain`, `level`, `road`, `river`, `lake`, `land`, `forest` and `glade` shape the ground, `gold`, `stone` and `berries` put a heap there, `town` and `shrine` move the nearest one, and `undo` takes the last back. `rules/land/maps.gen.blood` is written from the files: change those.
+Both say what every king has within a walk of his hall, and what is unfair. `mountain`, `level`, `road`, `river`, `lake`, `land`, `forest` and `glade` shape the ground, `gold`, `stone` and `berries` put a heap there, `town` and `shrine` move the nearest one, and `undo` takes the last back. `rules/land/maps.gen.blood` is written from the files: change those. An open desk tells every window of a changed file at once, and writes the table when nobody has changed one for twenty seconds, for that is a new build.
+
+### Single things
+
+Trees, boulders, ruins and the like are set down one by one: for the eye alone, people walk past them, and no tree of the land's own
+grows where one stands. In the window: take one at the left and click the land; click one that stands there to choose it, pull its
+ring to move it, and set look, turn and size at the right. `[` and `]` turn it, Cmd D makes another, Delete takes it away, Cmd Z
+takes the last step back. By words, and as the MCP tools `things` and `place`:
+
+    things the-vale                                                    what there is to place, and what stands there, by number
+    place the-vale --do "place boulder 44.1 46.6 look 3 turn 54 size 1.2; move 3 to 50 51; change 4 turn 90; remove 5"
+    place the-vale --do "place pine 48 50" --see --near 200 --hour dusk --out pine.png
+    place the-vale --see --at "44 47"                                  only looks
+
+`place` writes the map's file, and every window that has that map open and unchanged shows it at once. Its picture comes from a seat
+of its own. In a window or a seat, `/?room=map=the-vale` opens a map with the docks and `/?room=land=the-vale` without them.
+The lines are kept in the map's file as they are written here. A new kind of thing is a name in `rules/land/placed.blood` and a
+picture in `show/land/set_down.blood`.

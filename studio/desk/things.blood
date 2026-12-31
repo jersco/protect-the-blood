@@ -1,0 +1,109 @@
+/// Single things on a map, by words: what can be set down, what stands there, and the setting down, moving and taking away. The map's
+/// file is what counts: a studio window that is open shows it at once, and the picture comes from a seat of its own, so nobody's
+/// window is moved.
+namespace realm.studio.desk
+
+/// The seat the pictures are taken from.
+priv const SEAT: str = "things"
+
+priv fn named_map(given: Vec<str>) -> str { if given.len() > 0u64 && !given[0u64].starts_with("--") { given[0u64].clone() } else { realm.rules.VALE_NAME.clone() } }
+/// The map as its file has it, or what is wrong.
+priv fn map_read(name: str) -> (realm.rules.Chart, str) needs { std.sys.Fs } {
+    for one in maps_kept().all(".") { if one.name == name { return realm.rules.chart_read(one.words) } }
+    (realm.rules.Chart {}, "There is no map \"$name\": ${std.text.join([one.name.clone() for one in maps_kept().all(".")], ", ")}")
+}
+priv fn wrongly(words: str) -> life.studio.desk.Outcome { life.studio.desk.Outcome { words: words.clone(), failed: true } }
+
+/// `things`: the kinds there are, and what stands on a map, each with its number.
+priv fn things_of(given: Vec<str>) -> life.studio.desk.Outcome needs { std.sys.Fs } {
+    let name = named_map(given)
+    let (c, wrong) = map_read(name)
+    if wrong != "" { return wrongly(wrong) }
+    let out = "What can be placed, and how many looks it has:\n"
+    for t in realm.rules.things() { out.push("  ${t.word()} ${t.looks()}\n") }
+    out.push("\nOn $name, ${c.sides().1} tiles a side, by number:\n")
+    for p in c.placed { out.push("  ${p.id}  ${p.told()}\n") }
+    if c.placed.len() == 0u64 { out.push("  nothing\n") }
+    life.studio.desk.Outcome { words: out }
+}
+
+/// `place`: does lines about things on a map and keeps it; answers what became of it, and with `see` a picture.
+priv fn place_of(given: Vec<str>) -> life.studio.desk.Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let name = named_map(given)
+    let (c, wrong) = map_read(name)
+    if wrong != "" { return wrongly(wrong) }
+    let c = c
+    let was = c.placed.clone()
+    let words = value_after(given, "--do")
+    let near = value_after(given, "--at")
+    if words == "" && near == "" { return wrongly("place needs --do LINES, such as \"place boulder 44 46.6 turn 30 size 1.2; move 3 to 50 51; remove 4\", or --see --at \"X Y\" to look only") }
+    let wrong = c.adds(words)
+    if wrong != "" { return wrongly("$wrong\nNothing was changed.") }
+    let out = ""
+    // Where the eye goes: to the last that was touched.
+    let eye: Option<(u64, u64)> = .None
+    for p in was { if c.thing(p.id) is .None { out.push("gone: ${p.told()}\n"); eye = .Some(p.tile()) } }
+    // The numbers are those they have from now on: the order of their lines.
+    for i in 0..c.placed.len() {
+        let p = c.placed[i]
+        if was.any({ w => w == p }) { continue }
+        out.push("${i + 1u64}  ${p.told()}\n")
+        eye = .Some(p.tile())
+    }
+    if words != "" {
+        let note = maps_kept().keeps(".", name, c.told())
+        if note.starts_with("Not") { return wrongly(note) }
+        out.push("$note, ${c.placed.len()} things\n")
+    }
+    if near != "" {
+        let w: Vec<str> = [p.clone() for p in std.text.split(near, " ") if p != ""]
+        if w.len() < 2u64 { return wrongly("at takes two numbers, in tiles, such as \"44 47\"") }
+        let to: fn(str) -> u64 = { w => std.num.max<f64>(std.num.parse_f64(w) ?? 0.0, 0.0).to_u64() }
+        eye = .Some((to(w[0u64]), to(w[1u64])))
+    }
+    let file = value_after(given, "--out")
+    if !given.contains("--see") { return life.studio.desk.Outcome { words: out } }
+    let (tx, ty) = eye ?? (c.sides().1 / 2u64, c.sides().1 / 2u64)
+    let hour = value_after(given, "--hour")
+    let close = value_after(given, "--near")
+    let steps = "/?room=land=$name;hour:${if hour == "" { "noon" } else { hour }};look:$tx:$ty:${if close == "" { "120" } else { close }}"
+    let (bytes, wrong) = map_seen(steps, c.told())
+    if wrong != "" { return wrongly("$out$wrong") }
+    if file == "" { return life.studio.desk.Outcome { words: out, pictures: [bytes] } }
+    std.sys.Fs.write_atomic(file, bytes) ?? ()
+    life.studio.desk.Outcome { words: "${out}Seen in $file\n" }
+}
+
+/// Words said to the open studio from the seat, and what it answered; none where that failed.
+priv fn in_seat(words: [str]) -> (str, bool) needs { std.sys.Process, std.sys.Env } {
+    let c = std.sys.command(std.sys.Env.var("VEIN") ?? "../vein/vein")
+    for w in ["do", "--app", "realm.studio", "--on", "mac", "--seat", SEAT.clone()] { std.sys.arg(mut c, w) }
+    for w in words { std.sys.arg(mut c, w) }
+    let ran: Option<std.sys.Output> = (try std.sys.Process.run_status(c)).ok()
+    let .Some(o) = ran else { return ("vein could not be run. Is it where VEIN says? Without VEIN it is ../vein/vein.", false) }
+    ("${o.stdout}${o.stderr}", o.status is .Code(0))
+}
+
+/// So often it is looked whether the seat has the map as it was just written, with a quarter of a second between.
+priv const TRIES: u64 = 40u64
+
+/// The picture of an address in the seat, once its map says these words.
+priv fn map_seen(address: str, told: str) -> (Vec<u8>, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    life.studio.desk.makes_folder("build/studio")
+    let (said, ok) = in_seat(["--size", "1200x800", "open_address", address.clone()])
+    if !ok { return ([], if said.contains("No app is running") { NO_WINDOW.clone() } else { "vein do: $said" }) }
+    let map = std.json.encode(told)
+    let there = for i in 0..TRIES {
+        if in_seat(["state"]).0.contains(map) { break true }
+        std.time.sleep(std.time.millis(250))
+    } else { false }
+    if !there { return ([], "The studio does not show the map as it is now. Is the desk open? sh scripts/open-studio.sh opens both.") }
+    let _ = in_seat(["wait", "--seconds", "1"])
+    let part = "build/studio/things-${std.sys.Process.pid()}.png"
+    let (said, ok) = in_seat(["picture", "--out", part.clone()])
+    if !ok { return ([], "vein do: $said") }
+    let bytes = std.sys.Fs.read(part) ?? []
+    std.sys.Fs.remove(part) ?? ()
+    if bytes.len() == 0u64 { return ([], "The picture could not be read.") }
+    (bytes, "")
+}

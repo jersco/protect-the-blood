@@ -71,7 +71,7 @@ It goes into the project itself, so it goes to GitHub with the code:
 
     kept/APP/NAME.kept/state          everything the app saves; passwords and keys are emptied first
     kept/APP/NAME.kept/picture.jpg    what it looked like
-    kept/APP/NAME.kept/about.json     what it shows, when, and at which commit the game, life, osmosis, bgpu and vein were
+    kept/APP/NAME.kept/about.json     what it shows, when, and at which commit the game, life and vein were (osmosis and bgpu follow from the lock)
 
 By words, through the desk (or its MCP), `--project NAME` for another than this game:
 

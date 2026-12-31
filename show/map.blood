@@ -237,6 +237,9 @@ struct Stays {
     pub stirred: Vec<(u64, f64, u64, u64)> = []
     /// What of the map is kept from one drawing to the next, and what is still to be made: see keeping.blood.
     pub keep: Keeping = Keeping {}
+    /// The fields of a surface that depend only on where a tile lies, kept so that a surface
+    /// patched for a redrawn land need not work them out again: see `kept_ground`.
+    kept: Surface = Surface {}
 }
 
 /// Where the gothic things of a town are, and where its first companies drill, one beside the other.
@@ -357,11 +360,55 @@ pub struct Show { pub all: bool = false, pub speed: u64 = 1, pub watch: Option<W
 /// The map as it is drawn, on the surface of its land.
 pub fn draw_map(l: realm.rules.Land, move under: Ground, w: realm.rules.World, show: Show) -> Map { redraw(l, move under, w, show, Before {}, BUDGET_ALL) }
 
+/// Each number become the largest of it and those beside it, for the swell of a patched surface.
+priv fn swell_widest(d: Vec<f32>, wide: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(d.len())
+    for at in 0..d.len() {
+        let l = if at % wide == 0u64 { d[at] } else { d[at - 1u64] }
+        let r = if at % wide == wide - 1u64 { d[at] } else { d[at + 1u64] }
+        let u = if at < wide { d[at] } else { d[at - wide] }
+        let below = if at + wide >= d.len() { d[at] } else { d[at + wide] }
+        out.push(std.num.max<f32>(d[at], std.num.max<f32>(std.num.max<f32>(l, r), std.num.max<f32>(u, below))))
+    }
+    out
+}
+
+/// A surface for `l` over the fields a kept surface has for its size: its kinds are told
+/// afresh from the land and its relief worked out anew, as `Surface.new` does, but the
+/// fields that depend only on where a tile lies are taken as they stand.
+priv fn patched_surface(move from: Surface, l: realm.rules.Land) -> Surface {
+    let wide = l.size + 24u64
+    for ty in 0..l.size {
+        for tx in 0..l.size { from.kinds.of[(ty + 12u64) * wide + tx + 12u64] = code(l.at(tx, ty)) }
+    }
+    from.relief = life.Relief.of(l.size, { tx, ty =>
+        let g = l.at(tx, ty)
+        life.Tile { high: l.height(tx, ty).to_f32(), water: g == realm.rules.Ground.Water || g == realm.rules.Ground.Ford, rock: g == realm.rules.Ground.Rock }
+    }, rock(wide))
+    from.swell = field(swell_widest(swell_widest(from.relief.shore.of, wide), wide), wide)
+    from.spanned = 0u64
+    from
+}
+
+/// The ground of a land of this map's size, patched over its kept surface, or none when
+/// no surface of that size was ever drawn: a land made anew by strokes keeps its size,
+/// so its ground need not work out the fields that lie only on where tiles lie.
+pub fn Map.kept_ground(m: Map, l: realm.rules.Land) -> Option<Ground> {
+    if m.stays.kept.size == 0u64 || m.stays.kept.size != l.size { return .None }
+    .Some(Ground { surface: patched_surface(move m.stays.kept.clone(), l), seed: l.seed })
+}
+
 /// The map drawn anew as the world is now. It takes over from itself what is still so, and everybody goes on from where they
 /// are, or from where they `stood` if that is told. `budget` is how much is made at once: the rest is `pending`. Another land
 /// has other people, and is drawn from nothing.
 pub fn Map.next(mut m: Map, l: realm.rules.Land, w: realm.rules.World, show: Show, budget: u64 = BUDGET_ALL, move stood: Option<Whereabouts> = .None) {
-    if m.under.seed != l.seed { m = redraw(l, Ground.new(l), w, show, Before {}, budget); return }
+    if m.under.seed != l.seed {
+        // A ground let go of whole (the map room after a stroke) is patched over the kept
+        // surface when one of this size stands, and drawn from nothing as before either way.
+        let ground = if m.under.surface.size == 0u64 { m.kept_ground(l) ?? Ground.new(l) } else { Ground.new(l) }
+        m = redraw(l, move ground, w, show, Before {}, budget)
+        return
+    }
     let from = stood ?? m.stood(show.clock)
     let old = m.hand_over(show.clock, move from)
     let under = std.mem.replace(mut m.under, Ground {})
@@ -388,6 +435,10 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     // The map is all of the land from the start, and what is not known lies under the veil: so the eye can go up as far
     // as it likes, and nothing moves under it when more is seen.
     let f = old.frame ?? whole_frame(l.size)
+    // The fields of this surface that lie only on where tiles lie, kept for a land made anew at this size.
+    if old.stays.kept.size != under.surface.size && under.surface.size > 0u64 {
+        old.stays.kept = Surface { size: under.surface.size, kinds: under.surface.kinds.clone(), loose_x: under.surface.loose_x.clone(), loose_y: under.surface.loose_y.clone(), meadow: under.surface.meadow.clone(), tone: under.surface.tone.clone() }
+    }
     let banners = std.mem.replace(mut old.banners, Banners {})
     let fog = std.mem.replace(mut old.fog, .None) ?? Fog {}
     fog.sync(l, w, show, show.clock.to_f32(), f.tiles())
@@ -399,10 +450,9 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     let bypass = show.watch is .Some(_)
     // The tiles nobody walks on, kept while nothing that shuts a tile has moved: remaking the list scans every lot and ring.
     let walls_key = walls_stamp_of(w, l.seed)
-    let walls: Vec<(u64, u64)> = if walls_key != 0u64 && old.stays.keep.walls_stamp == walls_key { old.stays.keep.walls.clone() } else { w.walls() }
-    old.stays.keep.walls = walls.clone()
+    if walls_key == 0u64 || old.stays.keep.walls_stamp != walls_key { old.stays.keep.walls = w.walls() }
     old.stays.keep.walls_stamp = walls_key
-    let ways_off = off_limits(l, w, walls)
+    let ways_off = off_limits(l, w, old.stays.keep.walls)
     let files = files_of(l, w, old.files, show.clock)
     let fresh: Vec<realm.rules.Unit> = [m.unit for m in files.men if m.fresh && m.town == w.me && !m.unit.built()]
     let rings: Vec<(u64, u64, u64)> = [(t.tx, t.ty, t.ring()) for t in w.towns if t.wall > 0u64]
@@ -410,7 +460,7 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     under.surface.span(w)
     // The streets first, since no tree stands in one.
     old.ways.ready(l, w, ways_off, seen)
-    old.stays.carve(w, l, f, walls, old.ways.ground.clone())
+    old.stays.carve(w, l, f, old.stays.keep.walls, old.ways.ground.clone())
     // What each part depends on, in one stamp each (keeping.blood); the patches are hashed once and handed round.
     let fog_stamp = fog.stamp
     let patches_stamp = stamp_of(4242u64)
@@ -420,7 +470,7 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     }
     let centers = 0u64
     for t in w.towns { if grown[t.ty * l.size + t.tx] != 0u8 { centers = realm.rules.mix(centers, t.tx * 65536u64 + t.ty, 43u64) } }
-    let w_stamp = ways_stamp(w, walls, centers)
+    let w_stamp = ways_stamp(w, old.stays.keep.walls, centers)
     let carved_by = old.stays.carved_by
     let b_stamps: Vec<u64> = []
     let wall_stamps: Vec<u64> = []
@@ -469,7 +519,7 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
         }
         let seen_local = seen_val_mix(seen_local, seen, l.size, val_tiles)
         let walls_local = 0u64
-        for (x, y) in walls { if far_of((x, y), (w.towns[i].tx, w.towns[i].ty)) <= w.towns[i].ring() + 20u64 { walls_local = realm.rules.mix(walls_local, x * 65536u64 + y, 3u64) } }
+        for (x, y) in old.stays.keep.walls { if far_of((x, y), (w.towns[i].tx, w.towns[i].ty)) <= w.towns[i].ring() + 20u64 { walls_local = realm.rules.mix(walls_local, x * 65536u64 + y, 3u64) } }
         wallco_stamps.push(town_wallco_stamp(w, l, i, files, battles_stamp(w, i), b_stamps[i], wall_stamps[i], grounds_by, walls_local, seen_local))
         drawn_stamps.push(town_drawn_stamp(w, i, b_stamps[i], wall_stamps[i], grown, l.size))
         let spots = if i < old.stays.grounds.len() { old.stays.grounds[i].gloom.clone() } else { [] }
@@ -478,7 +528,7 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
         // The blood stands still but for the second in which some of it is spent.
         let stirs = has_fountain && (w.towns[i].fountain != (if i < old.stays.fills.len() { old.stays.fills[i] } else { 0u64 }) || (for st in old.stays.stirred { if st.0 == i { break true } } else { false }))
         gloom_stamps.push(if has_fountain { realm.rules.mix(town_gloom_stamp(i, grounds_by, gloom_seen), w.towns[i].fountain * 2u64 + (if w.towns[i].oath > w.now { 1u64 } else { 0u64 }), if stirs { (show.clock * 16.0).to_u64() } else { 17u64 }) } else { town_gloom_stamp(i, grounds_by, gloom_seen) })
-        let fs = town_folk_stamp(w, i, walls, grown, old.stays.carved, show.speed, l.size, grounds_by) ^ (if show.evening { 0x5EE1u64 } else { 0u64 })
+        let fs = town_folk_stamp(w, i, old.stays.keep.walls, grown, old.stays.carved, show.speed, l.size, grounds_by) ^ (if show.evening { 0x5EE1u64 } else { 0u64 })
         folk_stamps.push(fs)
         folk_clean.push(!bypass && i < old.stays.keep.towns.len() && old.stays.keep.towns[i].folk.stamp == fs && fs != 0u64)
     }
@@ -489,7 +539,7 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     let bear_s = bear_stamp(l, w, fog_stamp, year, clearing, w_stamp, patches_stamp ^ grown_stamp(l, w))
     // What is kept, sized to this land and these towns; another land keeps nothing.
     let keep = std.mem.replace(mut old.stays.keep, Keeping {})
-    if keep.land != l.seed { keep = Keeping { land: l.seed } }
+    if keep.land != l.seed { let kept_stamp = keep.walls_stamp; let kept_walls = keep.walls; keep = Keeping { land: l.seed }; keep.walls = kept_walls; keep.walls_stamp = kept_stamp }
     while keep.towns.len() < w.towns.len() { keep.towns.push(TownKeep {}) }
     if keep.towns.len() > w.towns.len() { keep.towns.truncate(w.towns.len()) }
     if keep.roll.made == 0u64 && keep.roll.gangs.len() == 0u64 { keep.roll = old.roll.again() }
@@ -632,12 +682,12 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     for i in 0..keep.towns.len() {
         let base_bends = world.bends.len()
         let from = keep.towns[i].folk.bends_from
-        for walk in keep.towns[i].folk.walks.clone() {
+        for walk in keep.towns[i].folk.walks {
             let bend = (walk.bend.to_i64() + base_bends.to_i64() - from.to_i64()).to_u32()
             world.walks.push(life.Walk { bend, ..walk })
         }
-        for bend in keep.towns[i].folk.bends.clone() { world.bends.push(bend) }
-        for one in keep.towns[i].folk.walkers.clone() { walkers.push(move one) }
+        for bend in keep.towns[i].folk.bends { world.bends.push(bend) }
+        for one in keep.towns[i].folk.walkers { walkers.push(one) }
     }
     let gates = great_gates(mut world, mut walkers, keep.doors, keep.crumbling, l, w, seen, f, show.clock)
     keep.crumbling.scaffolds(mut world, mut walkers, w, l.size, seen, f, show.clock)
@@ -654,30 +704,30 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
     let standing_all: Vec<Standing> = Vec.with_capacity<Standing>(all_standing)
     let fields_all: Vec<life.Sprite> = Vec.with_capacity<life.Sprite>(all_fields)
     for i in 0..keep.towns.len() {
-        for s in keep.towns[i].buildings.standing.clone() { standing_all.push(move s) }
-        for s in keep.towns[i].buildings.fields.clone() { fields_all.push(move s) }
+        for s in keep.towns[i].buildings.standing { standing_all.push(s) }
+        for s in keep.towns[i].buildings.fields { fields_all.push(s) }
     }
     for i in 0..keep.towns.len() {
-        for s in keep.towns[i].gloom.standing.clone() { standing_all.push(move s) }
-        for s in keep.towns[i].gloom.fields.clone() { fields_all.push(move s) }
+        for s in keep.towns[i].gloom.standing { standing_all.push(s) }
+        for s in keep.towns[i].gloom.fields { fields_all.push(s) }
     }
     if show.look { cluttered(mut standing_all, w, grown, f) }
     spilled(mut standing_all, w, grown, f)
-    for s in keep.hearths.standing.clone() { standing_all.push(move s) }
-    for s in keep.hearths.fields.clone() { fields_all.push(move s) }
+    for s in keep.hearths.standing { standing_all.push(s) }
+    for s in keep.hearths.fields { fields_all.push(s) }
     for i in 0..keep.towns.len() {
-        for s in keep.towns[i].wallco.standing.clone() { standing_all.push(move s) }
+        for s in keep.towns[i].wallco.standing { standing_all.push(s) }
     }
-    for s in keep.dens.standing.clone() { standing_all.push(move s) }
+    for s in keep.dens.standing { standing_all.push(s) }
     herald_banner(mut standing_all, l, w, f, show.speed)
     rally_flags(mut standing_all, l, w, grown, f, show.rally, show.marks)
     for i in 0..keep.towns.len() {
-        for s in keep.towns[i].drawn.standing.clone() { standing_all.push(move s) }
+        for s in keep.towns[i].drawn.standing { standing_all.push(s) }
     }
-    for s in keep.shrines.standing.clone() { standing_all.push(move s) }
-    for s in keep.shrines.fields.clone() { fields_all.push(move s) }
-    for s in keep.crossings.standing.clone() { standing_all.push(move s) }
-    for s in keep.crossings.fields.clone() { fields_all.push(move s) }
+    for s in keep.shrines.standing { standing_all.push(s) }
+    for s in keep.shrines.fields { fields_all.push(s) }
+    for s in keep.crossings.standing { standing_all.push(s) }
+    for s in keep.crossings.fields { fields_all.push(s) }
     let shots: Vec<Dart> = []
     if show.watch is .Some(watch) { battle(mut world, mut shots, mut standing_all, mut walkers, w, watch, f, show.clock) }
     else {
@@ -702,7 +752,7 @@ priv fn redraw(l: realm.rules.Land, move under: Ground, w: realm.rules.World, sh
         stand_up(mut world, mut walkers, mut files, posted_all)
         // Standing up gives each place to the nearest: who has it now has it at the next drawing too.
         for (i, j) in given { keep.towns[i].posted[j].who = files.men[keep.towns[i].posted[j].man].who }
-        road(mut world, mut walkers, mut files, l, w, seen, under.surface, f, show.speed, solid, walls)
+        road(mut world, mut walkers, mut files, l, w, seen, under.surface, f, show.speed, solid, keep.walls)
         rangers_road(mut world, mut walkers, mut files, l, w, f, show.speed)
         // Whoever has set out since is on the road already; the rest stand where they stood until their part is made.
         for i in 0..keep.towns.len() {

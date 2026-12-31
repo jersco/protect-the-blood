@@ -2,6 +2,7 @@
 /// that anybody may have on, and `wears` says which pieces of it this one has. How they stand and go follows from what
 /// they do and how far they are in it: that is worked out once for each of them (pose.blood, doing.blood) and comes with
 /// their record, and here their shape is hung on it, by the rules of art/moves/body.blood. It needs a depth buffer.
+/// `folk.blood` paints them, `folk_shadow.blood` the same laid on the ground.
 namespace realm.scene.shader.person
 
 /// A person's record (`Person`) is in `records.blood`.
@@ -15,7 +16,7 @@ pub struct Corner {
     @bgpu.location(12) @bgpu.packed(unorm8) pub c: simd<f32, 4>
     /// the two bones it hangs on, how much on the second, and the piece it is of
     @bgpu.location(13) @bgpu.packed(uint8) pub b: simd<u32, 4>
-    /// what dyes it, what it is made of
+    /// what dyes it, what it is made of, and which layer of their shadow it is in
     @bgpu.location(14) @bgpu.packed(uint8) pub d: simd<u32, 4>
 }
 @derive(Copy)
@@ -23,7 +24,7 @@ pub struct Varying {
     @bgpu.builtin(position) pub position: simd<f32, 4> = bgpu.v4s(0.0)
     @bgpu.location(0) pub c: bgpu.Vec3 = bgpu.v3s(0.0)
     @bgpu.location(1) pub n: simd<f32, 4> = bgpu.v4s(0.0)
-    /// on the screen; what it is made of, or 20 for a shadow; how much of it there is
+    /// on the screen; what it is made of; how much of it there is
     @bgpu.location(2) pub at: simd<f32, 4> = bgpu.v4s(0.0)
     /// where on them, and which of many they are
     @bgpu.location(3) pub own: simd<f32, 4> = bgpu.v4s(0.0)
@@ -737,15 +738,8 @@ fn told_of(told: i32) -> Told {
     o
 }
 
-/// @vertex
-pub fn vs(
-    s: realm.scene.shader.Person,
-    shape: Corner,
-    @bgpu.group(0) @bgpu.binding(3) numbers: life.LandNumbers,
-    @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door,
-    @bgpu.group(0) @bgpu.binding(11) cast: bgpu.DepthTex2D,
-    @bgpu.group(0) @bgpu.binding(12) nearest: bgpu.DepthSampler,
-) -> Varying {
+/// Where a corner of them is seen; `laid`: where its shadow is.
+pub fn seen(s: realm.scene.shader.Person, shape: Corner, numbers: life.LandNumbers, door: bgpu.Door, cast: bgpu.DepthTex2D, nearest: bgpu.DepthSampler, laid: bool) -> Varying {
     let out = Varying {}
     let told = (bgpu.w(s.how) * 65535.0 + 0.5).to_i32()
     let seed = bgpu.z(s.how)
@@ -759,71 +753,14 @@ pub fn vs(
     let piece = bgpu.uw(shape.b)
     let lost = (bgpu.x(s.was) * 255.0 + 0.5).to_u32()
     let bone = root_of(bgpu.ux(shape.b))
-    if lost != 0 && (bone < 20 && !there(bone, lost) || bone == 255 && lost >= 128 && lost != HORSE_ALONE || bone >= 20 && lost >= 128 && lost != HORSE_ALONE) || piece != ALWAYS && ((s.wears >> piece) & 1) == 0 || life.shader.beside(life.shader.on_screen(bgpu.xy(s.place), door) - bgpu.v2(0.0, bgpu.z(s.place) * door.zoom), 5.0 * bgpu.w(s.place), door) {
+    // What of the body is hidden by what they wear throws its shadow all the same.
+    if lost != 0 && (bone < 20 && !there(bone, lost) || bone >= 20 && lost >= 128 && lost != HORSE_ALONE) || piece != ALWAYS && !(laid && bone < 20 && piece >= 3 && piece < 11) && ((s.wears >> piece) & 1) == 0 || life.shader.beside(life.shader.on_screen(bgpu.xy(s.place), door) - bgpu.v2(0.0, bgpu.z(s.place) * door.zoom), 5.0 * bgpu.w(s.place), door) {
         out.position = bgpu.v4(0.0, 0.0, 2.0, 1.0)
         return out
     }
     // The shadow of a wall climbs whoever walks into it.
-    out.sun = life.shader.over_ridge(bgpu.x(s.own), numbers.hour) * life.shader.past_corner(bgpu.xy(s.place), bgpu.z(s.place) + 1.0 + (bgpu.iy(shape.p).to_f32() / 16384.0).max(0.0) * bgpu.w(s.place), numbers.cast, cast, nearest)
+    out.sun = life.shader.over_ridge(bgpu.x(s.own), numbers.hour) * life.shader.past_corner(bgpu.xy(s.place), bgpu.z(s.place) + 1.0 + bgpu.select_f32((bgpu.iy(shape.p).to_f32() / 16384.0).max(0.0) * bgpu.w(s.place), 0.0, laid), numbers.cast, cast, nearest)
     let rides = kind == 9 || kind == 10 || kind == 19
-    if bgpu.ux(shape.b) == 255 {
-        // Their shadow: from under their feet away from the sun, as long as that is low.
-        let c = bgpu.v2(bgpu.ix(shape.p).to_f32(), bgpu.iz(shape.p).to_f32()) / 16384.0
-        let low = (0.62 / bgpu.w(numbers.hour.sun).max(0.28)).clamp(0.30, 1.9)
-        // Whoever falls or lies has it under them.
-        let k = pose_in(s)
-        if told >= 82 && told <= 84 {
-            // Under it and away from the sun, as broad as it is; a ladder has next to none.
-            let half_ = bgpu.select2(bgpu.select2(bgpu.v2(0.62, 0.52), bgpu.v2(0.95, 0.50), told == 83), bgpu.v2(0.30, 0.05), told == 82)
-            let away = bgpu.v2(0.877, -0.481) * bgpu.select_f32(low * bgpu.select_f32(0.55, 0.22, told == 83), 0.02, told == 82)
-            let o = ahead * (bgpu.px(c) * bgpu.px(half_) + k.hips.x) + bgpu.v2(-bgpu.py(ahead), bgpu.px(ahead)) * (bgpu.py(c) * bgpu.py(half_) + k.hips.z) + away * (bgpu.px(c) * 0.5 + 0.5)
-            let g = bgpu.xy(s.place) + o * bgpu.v2(1.0, 0.5) * bgpu.w(s.place)
-            let screen = life.shader.on_screen(g, door) - bgpu.v2(0.0, bgpu.z(s.place) * door.zoom)
-            out.position = bgpu.door_place(door, screen)
-            out.position = bgpu.with_z(out.position, life.shader.how_deep(g, bgpu.z(s.place) + 0.7, door))
-            out.n = bgpu.v4p(c * 0.9, bgpu.v2(1.0, 0.0))
-            out.at = bgpu.v4p(screen, bgpu.v2(20.0, bgpu.w(s.tint) * bgpu.select_f32(1.0, 0.35, told == 82)))
-            return out
-        }
-        let slack = limp(k)
-        let down = bgpu.select_f32(bgpu.smoothstep(0.40, 0.16, k.hips.y) * bgpu.smoothstep(0.3, 1.2, k.tip.abs()).max(slack), 0.0, rides && slack < 0.5)
-        let long = bgpu.mix(bgpu.select_f32(low, low * 1.35, rides), 0.45, down)
-        let wide = bgpu.mix(bgpu.select_f32(0.135, 0.30, rides), 0.24, down)
-        // The sun is at (-0.877, 0.481) of the ground, y counted twice.
-        let from_sun = bgpu.v2(0.877, -0.481)
-        // In a mood the lamps throw it, longer the farther off they are; `lamp.x` tells the shadow's shader so.
-        out.lamp = bgpu.v3s(0.0)
-        if bgpu.x(numbers.hour.mood) > 0.0 && bgpu.w(numbers.sheet) > 0.5 {
-            let lamps = life.shader.lamps_from(bgpu.xy(s.place), numbers.lit, lamps_now(numbers), door)
-            let by = bgpu.smoothstep(0.008, 0.06, lamps.z) * bgpu.x(numbers.hour.mood)
-            from_sun = bgpu.normalize2(bgpu.mix2(from_sun, lamps.xy(), by) + bgpu.v2(0.0001, 0.0))
-            long = bgpu.mix(long, bgpu.mix((0.70 + 0.10 / lamps.z.max(0.04)).clamp(0.8, 2.3), 0.45, down), by)
-            wide = bgpu.mix(wide, wide * 1.35, by)
-            out.lamp = bgpu.v3(by, down, 0.0)
-        }
-        let o = from_sun * (bgpu.px(c) * (long + 0.30) * 0.5 + (long - 0.30) * 0.5) + bgpu.v2(-bgpu.py(from_sun), bgpu.px(from_sun)) * bgpu.py(c) * wide
-        // Under where they are in a lunge, not where they set out from.
-        o += ahead * k.hips.x + bgpu.v2(-bgpu.py(ahead), bgpu.px(ahead)) * k.hips.z
-        if slack > 0.5 {
-            // Along how they lie.
-            let up = chest_way(k, bgpu.v3(0.0, 1.0, 0.0))
-            let l = ahead * up.x + bgpu.v2(-bgpu.py(ahead), bgpu.px(ahead)) * up.z
-            o = bgpu.mix2(o, l * (bgpu.px(c) * 0.50 + 0.06) + bgpu.v2(-bgpu.py(l), bgpu.px(l)) * bgpu.py(c) * 0.20, down)
-        } else if down > 0.0 {
-            o = bgpu.mix2(o, ahead * (k.hips.x + bgpu.px(c) * 0.60) + bgpu.v2(-bgpu.py(ahead), bgpu.px(ahead)) * (k.hips.z + bgpu.py(c) * 0.24), down)
-        }
-        // A horse on its side has it all along it, as far as its legs lie out.
-        if lost == HORSE_ALONE && k.tip > 0.0 {
-            o = bgpu.mix2(o, ahead * (bgpu.px(c) * 0.62 + 0.06) + bgpu.v2(-bgpu.py(ahead), bgpu.px(ahead)) * (bgpu.py(c) * 0.36 - 0.12 * bgpu.sign(k.side)), k.tip)
-        }
-        let g = bgpu.xy(s.place) + o * bgpu.v2(1.0, 0.5) * bgpu.w(s.place)
-        let screen = life.shader.on_screen(g, door) - bgpu.v2(0.0, bgpu.z(s.place) * door.zoom)
-        out.position = bgpu.door_place(door, screen)
-        out.position = bgpu.with_z(out.position, life.shader.how_deep(g, bgpu.z(s.place) + 0.7, door))
-        out.n = bgpu.v4p(c, bgpu.v2(long, 0.0))
-        out.at = bgpu.v4p(screen, bgpu.v2(20.0, bgpu.w(s.tint)))
-        return out
-    }
     let rest = bgpu.v3(bgpu.ix(shape.p).to_f32(), bgpu.iy(shape.p).to_f32(), bgpu.iz(shape.p).to_f32()).over(16384.0)
     let loose = bgpu.iw(shape.p).to_f32() / 16384.0
     let p = rest
@@ -904,6 +841,16 @@ pub fn vs(
     let m = ahead * h.n.x + bgpu.v2(-bgpu.py(ahead), bgpu.px(ahead)) * h.n.z
     let on = bgpu.xy(s.place) + q * bgpu.v2(1.0, 0.5) * bgpu.w(s.place)
     let high = bgpu.z(s.place) + h.p.y * bgpu.w(s.place) * 0.8660254
+    if laid {
+        let falls = life.shader.shade_of(bgpu.xy(s.place), h.p.y.max(0.0) * bgpu.w(s.place) * 0.8660254, out.sun, numbers, door)
+        let g = on + falls.xy()
+        let there_ = life.shader.on_screen(g, door) - bgpu.v2(0.0, bgpu.z(s.place) * door.zoom)
+        out.position = bgpu.door_place(door, there_)
+        out.position = bgpu.with_z(out.position, life.shader.shade_deep(g, bgpu.z(s.place), bgpu.uz(shape.d).to_f32(), door))
+        out.at = bgpu.v4p(there_, bgpu.v2(0.0, bgpu.w(s.tint)))
+        out.sun = falls.z
+        return out
+    }
     let screen = life.shader.on_screen(on, door) - bgpu.v2(0.0, high * door.zoom)
     out.position = bgpu.door_place(door, screen)
     out.position = bgpu.with_z(out.position, life.shader.how_deep(on, high, door))

@@ -317,13 +317,11 @@ priv fn open_sky(p: simd<f64, 4>, n: simd<f64, 4>, bone: u8) -> f64 {
 /// A corner as the shader reads it.
 @derive(Copy)
 struct Worn { p: [i16; 4], n: [i8; 4], c: [u8; 4], b: [u8; 4], d: [u8; 4] }
-/// Somebody ready: the first four corners and two triangles are the shadow under them.
-pub struct Body { corners: Vec<Worn>, pub tris: Vec<[u32; 3]> }
+/// Somebody ready; `shade`: the triangles, among the same corners, that are laid on the ground as their shadow.
+pub struct Body { corners: Vec<Worn>, pub tris: Vec<[u32; 3]>, pub shade: Vec<[u32; 3]> = [] }
 
 fn Folk.packed(f: Folk) -> Body {
-    let out = Body { corners: [], tris: [[0u32, 2u32, 1u32], [0u32, 3u32, 2u32]] }
-    let far = STEPS.to_i16()
-    for (x, z) in [(-1i16, -1i16), (1i16, -1i16), (1i16, 1i16), (-1i16, 1i16)] { out.corners.push(Worn { p: [x * far, 0i16, z * far, 0i16], n: [0i8; 4], c: [0u8; 4], b: [255u8, 0u8, 0u8, ALWAYS], d: [0u8; 4] }) }
+    let out = Body { corners: [], tris: f.tris.clone() }
     let saved: fn(f64) -> i16 = { a => (a * STEPS).round_ties_even().to_i16() }
     let small: fn(f64) -> i8 = { a => (a * 127.0).round_ties_even().to_i8() }
     let light: fn(f64) -> u8 = { a => (a.clamp(0.0, 1.99) * 127.5).round_ties_even().to_u8() }
@@ -342,7 +340,19 @@ fn Folk.packed(f: Folk) -> Body {
             d: [d.dye ?? o.dye, o.stuff, 0u8, 0u8]
         })
     }
-    for t in f.tris { out.tris.push([t[0] + 4u32, t[1] + 4u32, t[2] + 4u32]) }
+    out
+}
+
+/// `left` of all the triangles, but whole again whatever lost four tenths of its skin: a thigh of a few flat faces is gone in no time.
+priv fn Body.held(b: Body, places: [simd<f64, 4>], all: [[u32; 3]], left: [[u32; 3]]) -> Vec<[u32; 3]> {
+    let part: fn(Worn) -> u64 = { c => c.b[3].to_u64() * 256u64 + c.b[0].to_u64() }
+    let (had, has): (Vec<f64>, Vec<f64>) = (Vec.filled(65536u64, 0.0f64), Vec.filled(65536u64, 0.0f64))
+    let skin: fn(simd<f64, 4>, simd<f64, 4>, simd<f64, 4>) -> f64 = { a, b, c => norm(cross(b - a, c - a)) }
+    for t in all { had[part(b.corners[t[0].to_u64()])] += skin(places[t[0].to_u64()], places[t[1].to_u64()], places[t[2].to_u64()]) }
+    for t in left { has[part(b.corners[t[0].to_u64()])] += skin(places[t[0].to_u64()], places[t[1].to_u64()], places[t[2].to_u64()]) }
+    let out: Vec<[u32; 3]> = []
+    for t in left { let p = part(b.corners[t[0].to_u64()]); if has[p] >= had[p] * 0.6 { out.push(t) } }
+    for t in all { let p = part(b.corners[t[0].to_u64()]); if has[p] < had[p] * 0.6 { out.push(t) } }
     out
 }
 
@@ -366,16 +376,26 @@ fn Body.fewer(b: Body, most: f64, room: u64, cloaks: bool, rise: f64 = 1.0) -> B
         limit *= 1.04
         left = life.craft.fewer(what, place, many, kind, body, limit)
     }
-    // The four corners of the shadow stay the first.
     let out = Body { corners: [], tris: [] }
     let new: Vec<u32> = Vec.filled(b.corners.len(), 4294967295u32)
-    let all: Vec<[u32; 3]> = [[0u32, 2u32, 1u32], [0u32, 3u32, 2u32]]
-    for t in left { if t[0] > 3u32 { all.push(t) } }
+    let all = b.held(places, body, left)
     for t in cloak { all.push(t) }
     for t in all {
         for i in t { if new[i.to_u64()] == 4294967295u32 { new[i.to_u64()] = out.corners.len().to_u32(); out.corners.push(b.corners[i.to_u64()]) } }
         out.tris.push([new[t[0].to_u64()], new[t[1].to_u64()], new[t[2].to_u64()]])
     }
+    out
+}
+
+/// With its shadow: without what moves its outline by less than `most`, in the layers from `first` on, `many` of them.
+fn Body.shaded(b: Body, first: u64, many: u64, most: f64) -> Body {
+    let places: Vec<simd<f64, 4>> = Vec.from_fn(b.corners.len(), { i => let p = b.corners[i].p; v(p[0].to_f64(), p[1].to_f64(), p[2].to_f64()) / STEPS })
+    let (place, count) = life.craft.at_one_place(places, 8192.0)
+    let what: Vec<[f64; 12]> = [ [px(p), py(p), pz(p), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] for p in places ]
+    let kind: Vec<u64> = [ c.b[0].to_u64() << 16u32 | c.b[1].to_u64() << 8u32 | c.b[3].to_u64() for c in b.corners ]
+    let (layer, shade) = life.craft.layered(places, b.held(places, b.tris, life.craft.fewer(what, place, count, kind, b.tris, most)), many)
+    let out = Body { shade, corners: b.corners.clone(), tris: b.tris.clone() }
+    for i in 0u64..out.corners.len() { out.corners[i].d[2] = (first + layer[i].to_u64()).to_u8() }
     out
 }
 

@@ -39,7 +39,10 @@ fn Field.company_for(s: Field, f: Fighter) -> Option<u64> {
     if !(f.is.who is .Soldier(_)) { return .None }
     s.company_at(f.is.side, f.is.group)
 }
-fn Field.my_company(s: Field, i: u64) -> Option<u64> { s.company_for(s.all[i]) }
+fn Field.my_company(s: Field, i: u64) -> Option<u64> {
+    if !(s.all[i].is.who is .Soldier(_)) { return .None }
+    s.company_at(s.all[i].is.side, s.all[i].is.group)
+}
 
 /// What a company is at, for whoever watches.
 pub fn Field.company_drill(s: Field, side: u64, company: u64) -> Option<Drill> {
@@ -104,6 +107,9 @@ fn Field.dresses_companies(mut s: Field, clock: f64) {
         let c0 = s.companies[ci]
         let members = s.members_of(ci)
         if members.len() == 0u64 { continue }
+        // Who is foot among them, worked out once: the file-counting below asks it for every pair.
+        let feet: Vec<bool> = []
+        for idx in members { feet.push(match s.all[idx].is.who { .Soldier(u) => u.hero() is .None && !u.mounted() && !u.engine(), _ => false }) }
         // Places for whoever has none yet, from formation as it stands now.
         let needs = for idx in members { if !s.all[idx].home_set { break true } } else { false }
         if needs {
@@ -124,30 +130,43 @@ fn Field.dresses_companies(mut s: Field, clock: f64) {
             if s.companies[ci].started == 0u64 {
                 let front = 0.0f32
                 let any = false
-                for idx in members {
-                    let foot1 = match s.all[idx].is.who { .Soldier(u) => u.hero() is .None && !u.mounted() && !u.engine(), _ => false }
-                    if foot1 && (!any || s.all[idx].home_back < front) { front = s.all[idx].home_back; any = true }
+                for n in 0..members.len() {
+                    let idx = members[n]
+                    if feet[n] && (!any || s.all[idx].home_back < front) { front = s.all[idx].home_back; any = true }
                 }
                 s.companies[ci].front_back = front
             }
         }
+        // The foot in the order of their place to the side: whoever counts his file below looks only in his window of it,
+        // for files stand wider apart than the 0.01 below, and whoever is outside the window counted by neither test.
+        let by_aside: Vec<u64> = Vec.with_capacity<u64>(members.len())
+        for n in 0..members.len() { if feet[n] { by_aside.push(n) } }
+        by_aside.sort_by({ a, b => if s.all[members[a]].home_aside < s.all[members[b]].home_aside { std.Ordering.Less } else if s.all[members[a]].home_aside > s.all[members[b]].home_aside { std.Ordering.Greater } else { std.Ordering.Equal } })
         let (halfw, depth, pace) = (0.0f32, 0.0f32, 0.0f32)
         for n in 0..members.len() {
             let i = members[n]
             if s.all[i].roster == 0u64 { s.all[i].roster = s.roster_next(c0.side, c0.company) }
-            let foot = match s.all[i].is.who { .Soldier(u) => u.hero() is .None && !u.mounted() && !u.engine(), _ => false }
+            let foot = feet[n]
             // Open order for melee (eased in `drills_go`): the foot who fight by hand stand wider between
             // files and between ranks as the foe comes close, so each man is seen by himself and the front
             // stays one front. Ranks behind the hand-fighters keep the same spacing chain.
             let op = s.companies[ci].open
             s.all[i].slot_aside = if foot && s.all[i].closes() { s.all[i].home_aside * (1.0 + 0.45 * op) } else { s.all[i].home_aside }
             if foot {
-                // His file: how many who stand in it are before him now.
+                // His file: how many who stand in it are before him now. In his window of `by_aside` (a hair wider than
+                // the test, so nobody the test would count is outside it), with the same test.
                 let ahead = 0u64
-                for oidx in members {
-                    if oidx == i || !s.all[oidx].home_set { continue }
-                    let ofoot = match s.all[oidx].is.who { .Soldier(u) => u.hero() is .None && !u.mounted() && !u.engine(), _ => false }
-                    if ofoot && std.f32.abs(s.all[oidx].home_aside - s.all[i].home_aside) < 0.01 && s.all[oidx].home_back < s.all[i].home_back - 0.01 { ahead += 1u64 }
+                let (my_aside, my_back) = (s.all[i].home_aside, s.all[i].home_back)
+                let (lo_bound, hi_bound) = (my_aside - 0.011, my_aside + 0.011)
+                let (lo, hi) = (0u64, by_aside.len())
+                while lo < hi {
+                    let mid = (lo + hi) / 2u64
+                    if s.all[members[by_aside[mid]]].home_aside < lo_bound { lo = mid + 1u64 } else { hi = mid }
+                }
+                for w in lo..by_aside.len() {
+                    let oidx = members[by_aside[w]]
+                    if s.all[oidx].home_aside > hi_bound { break }
+                    if oidx != i && s.all[oidx].home_set && std.f32.abs(s.all[oidx].home_aside - my_aside) < 0.01 && s.all[oidx].home_back < my_back - 0.01 { ahead += 1u64 }
                 }
                 s.all[i].slot_back = s.companies[ci].front_back + ahead.to_f32() * (11.6 / TILE_POINTS) * (1.0 + 0.3 * op)
             } else { s.all[i].slot_back = s.all[i].home_back }
@@ -202,13 +221,10 @@ priv fn Field.face_mean(s: Field, members: Vec<u64>) -> (f32, f32) {
 
 /// Where somebody's place is: so far to the right of the anchor and behind its first rank.
 fn Field.slot_pos(s: Field, i: u64) -> (f32, f32) {
-    let me = s.all[i]
-    if me.place is .Some(at) { return at }
-    let .Some(ci) = s.my_company(i) else { return (me.is.post_x, me.is.post_y) }
-    s.companies[ci].place_of(me)
-}
-priv fn Company.place_of(c: Company, me: Fighter) -> (f32, f32) {
-    (c.ax - c.dy * me.slot_aside - c.dx * me.slot_back, c.ay + c.dx * me.slot_aside - c.dy * me.slot_back)
+    if s.all[i].place is .Some(at) { return at }
+    let .Some(ci) = s.my_company(i) else { return (s.all[i].is.post_x, s.all[i].is.post_y) }
+    let c = s.companies[ci]
+    (c.ax - c.dy * s.all[i].slot_aside - c.dx * s.all[i].slot_back, c.ay + c.dx * s.all[i].slot_aside - c.dy * s.all[i].slot_back)
 }
 
 /// Everybody's place in the ranks for this step. One that lies in a house, or behind a wall as the company stands, is on the
@@ -217,7 +233,7 @@ fn Field.places_go(mut s: Field) {
     for i in 0..s.all.len() {
         s.all[i].place = if s.my_company(i) is .Some(ci) {
             let c = s.companies[ci]
-            let (x, y) = c.place_of(s.all[i])
+            let (x, y) = (c.ax - c.dy * s.all[i].slot_aside - c.dx * s.all[i].slot_back, c.ay + c.dx * s.all[i].slot_aside - c.dy * s.all[i].slot_back)
             .Some(if s.around(c.fight) is .Some(b) { s.blocks[b].1.as_far(c.ax, c.ay, x, y, s.bodies[i].wide) } else { (x, y) })
         } else { .None }
     }
@@ -265,9 +281,9 @@ priv const CASTS_FROM: f32 = 5.5
 priv const RAZES_FROM: f32 = 5.0
 /// Whether `k` is within `i`'s full range, by the square count of the tiles, a third farther from high ground.
 fn Field.bow_in_range(s: Field, i: u64, k: u64) -> bool {
-    let (me, it) = (s.all[i], s.all[k])
-    let diff_m = higher_by(me, it)
-    let range = if diff_m >= 2.5 { bow_range_of(me) * realm.rules.FROM_ABOVE.to_f32() / 100.0 } else { bow_range_of(me) }
+    let diff_m = (s.all[i].is.lift + s.all[i].is.rise - s.all[k].is.lift - s.all[k].is.rise) / 19.0 * BODY_LONG
+    let range0 = if s.all[i].arms == .Bow && s.all[i].is.who == .Beast(.Outlaw) { AXE_FLIES } else if s.all[i].is.lift > 8.0 || s.all[i].arms != .Crossbow { BOW_FLIES } else { BOLT_FLIES }
+    let range = if diff_m >= 2.5 { range0 * realm.rules.FROM_ABOVE.to_f32() / 100.0 } else { range0 }
     let cheb = std.num.max<f32>(std.f32.abs(s.bodies[k].x - s.bodies[i].x), std.f32.abs(s.bodies[k].y - s.bodies[i].y))
     cheb <= range
 }
@@ -275,21 +291,19 @@ fn Field.bow_in_range(s: Field, i: u64, k: u64) -> bool {
 /// in the line of it, with the shot still below his head there, waits for the volley rather than be hit.
 fn Field.bow_clear(s: Field, i: u64, k: u64) -> bool {
     let bow = s.bow_of(i)
-    let it = s.all[k]
-    let (tx, ty, tz) = (s.bodies[k].x * TILE_M, s.bodies[k].y * TILE_M, it.is.lift / 19.0 * BODY_LONG + body_top_m(it) * 0.62)
+    let (tx, ty, tz) = (s.bodies[k].x * TILE_M, s.bodies[k].y * TILE_M, s.all[k].is.lift / 19.0 * BODY_LONG + body_top_m(s.all[k].is.who) * 0.62)
     let (dx, dy) = (tx - bow.x, ty - bow.y)
     let len2 = dx * dx + dy * dy
     if len2 < 0.01 { return true }
     let cross = s.all[i].arms == .Crossbow
     for j in 0..s.all.len() {
-        let o = s.all[j]
-        if j == i || j == k || o.is.side != s.all[i].is.side || o.is.fight != s.all[i].is.fight || o.over > 0.0 || !o.closes() { continue }
+        if j == i || j == k || s.all[j].is.side != s.all[i].is.side || s.all[j].is.fight != s.all[i].is.fight || s.all[j].over > 0.0 || !s.all[j].closes() { continue }
         let t = std.num.clamp<f32>(((s.bodies[j].x * TILE_M - bow.x) * dx + (s.bodies[j].y * TILE_M - bow.y) * dy) / len2, 0.0, 1.0)
         if t < 0.04 || t > 0.92 { continue }
         let (px, py) = (bow.x + dx * t - s.bodies[j].x * TILE_M, bow.y + dy * t - s.bodies[j].y * TILE_M)
         if px * px + py * py > 0.36 { continue }
         let h_at = bow.z + (tz - bow.z) * t + (if cross { 0.05 } else { 0.85 }) * std.f32.sin(t * 3.14159)
-        if h_at < o.is.lift / 19.0 * BODY_LONG + body_top_m(o) { return false }
+        if h_at < s.all[j].is.lift / 19.0 * BODY_LONG + body_top_m(s.all[j].is.who) { return false }
     }
     true
 }
@@ -323,7 +337,7 @@ priv const CORNERED: f32 = 4.0
 /// Whether somebody runs with his company, or has given up with it. Whoever of them turns and fights is met like anybody.
 fn Field.foe_broken(s: Field, k: u64) -> bool {
     if s.all[k].mind.is == .Fights { return false }
-    if s.company_for(s.all[k]) is .Some(ci) { return s.companies[ci].runs() }
+    if s.my_company(k) is .Some(ci) { return s.companies[ci].runs() }
     false
 }
 
@@ -433,7 +447,7 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
         let near_home = c.stance != .Guard || !(meet is .Some((mx, my, _, _)) && far2(c.hx, c.hy, mx, my) > (if c.drill.is == .Advance || c.drill.is == .Melee { leash + 2.5 } else { leash }))
         if !near_home && (c.drill.is == .Advance || c.drill.is == .Melee) { s.companies[ci].spares_till = clock + LEASH_REST }
         let auto = foe_near && near_home && clock >= c.spares_till && c.stance != .Stand && !(c.bidding is .Fight { .. } | .Storm { .. }) && !(c.bidding is .Raze { .. })
-        let way_open = if s.around(c.fight) is .Some(b) && meet is .Some((mx, my, _, _)) { s.blocks[b].1.clear(c.ax, c.ay, mx, my, 0.3) || s.blocks[b].1.ways(c.ax, c.ay).long(s.blocks[b].1, mx, my) is .Some(long) && long < far2(c.ax, c.ay, mx, my) * WAY_ROUND } else { true }
+        let way_open = if s.around(c.fight) is .Some(b) && meet is .Some((mx, my, _, _)) { s.block_open(b) || s.blocks[b].1.clear(c.ax, c.ay, mx, my, 0.3) || s.blocks[b].1.ways(c.ax, c.ay).long(s.blocks[b].1, mx, my) is .Some(long) && long < far2(c.ax, c.ay, mx, my) * WAY_ROUND } else { true }
         // A broken foe is not cut down for sport, unless this company was told to chase.
         let foe_broken = foe_co is .Some(fci) && s.companies[fci].runs() && c.stance != .Chase && !(c.bidding is .Storm { .. } | .Raze { .. })
         if !c.yields && c.drill.is != .Broken && c.broke_at > c.order_at && s.fair(ci) { s.companies[ci].broke_at = -999.0; c.broke_at = -999.0 }
@@ -457,7 +471,10 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
         // What it is at, from what befalls it now.
         let lay = Lay { foe_d, near: foe_near, runs: foe_broken, meets: at_meet, wants: wants_fight, alive, far: far2(c.ax, c.ay, desx, desy) }
         let befell = s.befalls_company(ci, all_members[ci], lay, clock)
-        if s.companies[ci].drill.hears(drills_table(), befell, clock) && s.companies[ci].drill.is == .Broken { s.companies[ci].broke_at = clock }
+        let dtable = if s.drill_table.len() == 0u64 { drills_table() } else { std.mem.take(mut s.drill_table) }
+        let heard = s.companies[ci].drill.hears(dtable, befell, clock)
+        if s.drill_table.len() == 0u64 { s.drill_table = dtable }
+        if heard && s.companies[ci].drill.is == .Broken { s.companies[ci].broke_at = clock }
         let drill = s.companies[ci].drill.is
         // Open order comes on as the advance nears the foe and stays through melee, easing over about a
         // second and a half either way; marching and reforming close it again.
@@ -517,7 +534,14 @@ fn Field.drills_go(mut s: Field, clock: f64, secs: f32) {
     }
 }
 /// How many of a company stand.
-fn Field.alive_of(s: Field, ci: u64) -> u64 { s.members_of(ci).len() }
+fn Field.alive_of(s: Field, ci: u64) -> u64 {
+    let c = s.companies[ci]
+    let n = 0u64
+    for i in 0..s.all.len() {
+        if s.all[i].is.side == c.side && s.all[i].is.group == c.company && s.all[i].is.who is .Soldier(_) && s.all[i].over == 0.0 && s.all[i].is.key != 0u64 { n += 1u64 }
+    }
+    n
+}
 /// Whether every man of a company is within half a tile of his place.
 fn Field.dressed(s: Field, ci: u64, members: Vec<u64>) -> bool {
     for idx in members {
@@ -540,13 +564,11 @@ const HELPED_BY: u64 = 2u64
 /// Whoever is at it already stays until it is over.
 priv fn Field.calls_for_help(s: Field, c: Company, x: f32, y: f32, at_it: bool) -> bool {
     let (ours, foes, fights) = (0u64, 0u64, false)
-    for k in s.nearby(x, y, 5.0) {
-        let o = s.all[k]
-        if o.is.fight != c.fight || !s.stands(k) { continue }
-        if o.is.side != c.side { foes += 1u64; continue }
-        if o.is.group == c.company { continue }
-        ours += 1u64
-        if o.mind.is == .Fights { fights = true }
+    s.near.about(x, y, 5.0) { k =>
+        if k < s.bodies.len() && far2(x, y, s.bodies[k].x, s.bodies[k].y) <= 5.0 && s.all[k].is.fight == c.fight && s.stands(k) {
+            if s.all[k].is.side != c.side { foes += 1u64 }
+            else if s.all[k].is.group != c.company { ours += 1u64; if s.all[k].mind.is == .Fights { fights = true } }
+        }
     }
     fights && foes > 0u64 && (at_it || ours < foes * HELPED_BY)
 }
@@ -577,7 +599,7 @@ fn Field.drilled_wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
     let (sx, sy) = s.slot_pos(i)
     let busy = me.does is .At(_) | .Strikes
     // Hands with nobody to fight are at their place; whom they fight they choose themselves (mind.blood).
-    let foe: Option<u64> = if me.hands() && !me.rides() { .None } else { s.has(me.foe) }
+    let foe: Option<u64> = if me.hands() && !me.rides() { .None } else { s.foe_index(i) }
     let far = if foe is .Some(k) { s.off(i, k) } else { 99.0f32 }
     // Struck, he finds his feet before he runs.
     if c.drill.is == .Broken && me.does is .At(.Hit | .Jolt) { return (0.0, 0.0) }

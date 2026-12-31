@@ -84,93 +84,136 @@ fn Field.signs_of(s: Field, i: u64, k: u64, far: f32, clock: f64) -> u64 {
     out
 }
 /// How much room there is at one of the other side: one man, more where one man is not enough.
-fn room_at_foe(o: Fighter) -> u64 { o.is.who.make().room }
+fn room_at_foe(who: Who) -> u64 { who.make().room }
 
 /// How many of the same side are after `k` already, who go by hand.
 fn Field.after_one(s: Field, k: u64, foe_key: u64) -> u64 {
     let n = 0u64
-    let is = s.all[k].is
+    let (key, side, fight) = (s.all[k].is.key, s.all[k].is.side, s.all[k].is.fight)
     s.near.about(s.bodies[k].x, s.bodies[k].y, 2.5) { idx =>
-        if s.all[idx].foe == is.key && far2(s.bodies[idx].x, s.bodies[idx].y, s.bodies[k].x, s.bodies[k].y) <= 2.5 && s.all[idx].is.key != foe_key && s.all[idx].is.side == is.side && s.all[idx].is.fight == is.fight && s.all[idx].closes() && s.all[idx].over == 0.0 { n += 1u64 }
+        if s.all[idx].foe == key && far2(s.bodies[idx].x, s.bodies[idx].y, s.bodies[k].x, s.bodies[k].y) <= 2.5 && s.all[idx].is.key != foe_key && s.all[idx].is.side == side && s.all[idx].is.fight == fight && s.all[idx].closes() && s.all[idx].over == 0.0 { n += 1u64 }
     }
     n
 }
-/// How many of `i`'s side are after `k` and nearer to him than `i`, who stands `far` from him.
-fn Field.nearer_to(s: Field, k: u64, i: u64, far: f32) -> u64 {
+/// How many of `i`'s side are after `k` and nearer to him than `i`, who stands `far` from him, counted only up to
+/// `cap`: whoever has seen `cap` of them compares them the same and need not look for more.
+fn Field.nearer_to(s: Field, k: u64, i: u64, far: f32, cap: u64) -> u64 {
+    if cap == 0u64 { return 0u64 }
     let n = 0u64
-    let (foe, me) = (s.all[k].is.key, s.all[i].is)
-    s.near.about(s.bodies[k].x, s.bodies[k].y, 2.5) { idx =>
-        if s.all[idx].foe == foe && far2(s.bodies[idx].x, s.bodies[idx].y, s.bodies[k].x, s.bodies[k].y) <= 2.5 && idx != i && s.all[idx].is.side == me.side && s.all[idx].is.fight == me.fight && s.all[idx].closes() && s.all[idx].over == 0.0 && s.off(idx, k) < far { n += 1u64 }
+    let (foe, side, fight) = (s.all[k].is.key, s.all[i].is.side, s.all[i].is.fight)
+    // Enough seen: the rest are not looked through, for the count is only compared with `cap`.
+    s.near.about_until(s.bodies[k].x, s.bodies[k].y, 2.5) { idx =>
+        if s.all[idx].foe == foe && idx != i && s.all[idx].is.side == side && s.all[idx].is.fight == fight && s.all[idx].closes() && s.all[idx].over == 0.0 {
+            let d = far2(s.bodies[idx].x, s.bodies[idx].y, s.bodies[k].x, s.bodies[k].y)
+            if d <= 2.5 && s.off(idx, k) < far { n += 1u64 }
+        }
+        n >= cap
+    }
+    n
+}
+/// How many of `chasers` ((foe key, man), in the order of the keys) are after `k` and nearer to him than `i`, who stands
+/// `far` from him, counted only up to `cap`: as `nearer_to` counts, for whoever is already among those about.
+fn Field.among_chasers(s: Field, chasers: Vec<(u64, u64)>, k: u64, i: u64, far: f32, cap: u64) -> u64 {
+    if cap == 0u64 { return 0u64 }
+    let n = 0u64
+    let key_k = s.all[k].is.key
+    let (lo, hi) = (0u64, chasers.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        if chasers[mid].0 < key_k { lo = mid + 1u64 } else { hi = mid }
+    }
+    for w in lo..chasers.len() {
+        let (foe_key, j) = chasers[w]
+        if foe_key != key_k { break }
+        if n < cap && j != i && far2(s.bodies[j].x, s.bodies[j].y, s.bodies[k].x, s.bodies[k].y) <= 2.5 && s.off(j, k) < far { n += 1u64 }
     }
     n
 }
 /// A soldier of a company looks about: whom he is sent against first, then whoever is at blows with his own, then whoever
 /// stands before his place, keeping whom he has. One against one, and a second where there is nobody else for him.
 fn Field.drilled_thinks(mut s: Field, i: u64, clock: f64) {
-    let me = s.all[i]
     let .Some(ci) = s.my_company(i) else { return }
     let c = s.companies[ci]
-    s.all[i].thinks = clock + (if me.closes() { 0.30 + ((i * 37u64) % 10u64).to_f64() * 0.025 } else { 0.5 + ((i * 53u64) % 10u64).to_f64() * 0.04 })
+    s.all[i].thinks = clock + (if s.all[i].closes() { 0.30 + ((i * 37u64) % 10u64).to_f64() * 0.025 } else { 0.5 + ((i * 53u64) % 10u64).to_f64() * 0.04 })
+    let wheels_was = s.all[i].wheels
     if c.drill.is != .Melee { s.all[i].wheels = 0.0 }
     if s.at_work(i) { s.all[i].foe = 0u64; return }
-    let razes = me.shoots() && c.bidding is .Raze { .. }
+    let razes = s.all[i].shoots() && c.bidding is .Raze { .. }
     let storms = c.bidding is .Storm { .. }
-    let on_wall = !storms && me.is.lift > 8.0 && s.siege_at(me.is.fight) is .Some(_)
-    let taste = taste_of(if on_wall { if me.shoots() { .BowOnWall } else { .OnWall } } else if me.shoots() { .Bow } else if me.casts() { .Staff } else if me.rides() { .Rider } else { .Foot })
+    let on_wall = !storms && s.all[i].is.lift > 8.0 && s.siege_at(s.all[i].is.fight) is .Some(_)
+    let taste = taste_of(if on_wall { if s.all[i].shoots() { .BowOnWall } else { .OnWall } } else if s.all[i].shoots() { .Bow } else if s.all[i].casts() { .Staff } else if s.all[i].rides() { .Rider } else { .Foot })
     // Whoever goes round the end of their line is past his place, and whoever is sent out alone has none: the nearest is his.
-    let in_place = me.wheels == 0.0 && !s.sent_out(i)
+    let in_place = wheels_was == 0.0 && !s.sent_out(i)
     let pick = life.Pick {}
-    for k in s.before(i, c) {
-        let o = s.all[k]
-        if k == i || o.is.fight != me.is.fight || o.is.side == me.is.side || o.over > 0.0 || o.is.key == 0u64 { continue }
-        let far = s.off(i, k)
-        if !storms && !on_wall && !(c.bidding is .Fight { .. }) && far > 14.0 { continue }
-        // Whoever shoots at a house lets it be for those he can reach, and goes after nobody.
-        if razes && !s.bow_in_range(i, k) { continue }
-        let signs = s.signs_of(i, k, far, clock)
-        // At the company told against first; at another only when it is upon him.
-        if c.at is .Some((ts, tc)) && !(o.is.side == ts && o.is.group == tc && o.is.who is .Soldier(_)) { if far > 2.2 { continue }; signs |= OTHERS }
-        if c.stance == .Chase { signs &= ~FLEES }
-        if if me.shoots() { !s.bow_in_range(i, k) } else { on_wall && o.is.lift > 8.0 && !s.walk_leads(i, k) } { signs |= NO_REACH }
-        // Before his place: how far to the side of the anchor this foe stands, against his own place there. Against men up on
-        // a wall every bow aims at the one nearest the anchor: a volley at a mark.
-        let lateral = (s.bodies[k].x - c.ax) * (0.0 - c.dy) + (s.bodies[k].y - c.ay) * c.dx
-        let want = if me.shoots() && o.is.lift > 8.0 { me.slot_aside * 0.15 } else { me.slot_aside }
-        // Whoever stands nearer to him has the better claim: nobody at the front is kept waiting by the ranks behind.
-        let taken = s.nearer_to(k, i, far)
-        if taken >= room_at_foe(o) || o.is.key == me.barred { signs |= FULL; taken = 0u64 }
-        let rank = if storms { s.rank_of_stormed(k, c) } else if on_wall { s.rank_from_wall(k, me) } else { 0u64 }
-        pick.weighs(o.is.key, taste.much(life.Choice { far, aside: if in_place { std.f32.abs(lateral - want) } else { 0.0 }, taken, rank, signs }))
+    // Everybody somebody of a company may go for: who is about, and the company it was told against, however far.
+    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
+    // Whoever is after somebody of this side who stands near here, worked out once for those about below, in the order
+    // of the keys they are after: they are within 15, and whoever is after them within the 2.5 of `nearer_to`, so within
+    // both here. Whoever is gone for however far is counted as before, candidate by candidate.
+    let chasers = std.mem.take(mut s.chasers)
+    chasers.clear()
+    s.near.about(x, y, 17.51) { j =>
+        if j < s.bodies.len() && far2(x, y, s.bodies[j].x, s.bodies[j].y) <= 17.51 && s.all[j].foe != 0u64 && s.all[j].is.side == s.all[i].is.side && s.all[j].is.fight == s.all[i].is.fight && s.all[j].closes() && s.all[j].over == 0.0 { chasers.push((s.all[j].foe, j)) }
     }
+    chasers.sort_by({ a, b => a.0.cmp(b.0) })
+    s.near.about(x, y, 15.0) { k =>
+        if k < s.bodies.len() && far2(x, y, s.bodies[k].x, s.bodies[k].y) <= 15.0 { pick = s.drilled_consider(i, k, ci, clock, taste, in_place, razes, storms, on_wall, pick, chasers, true) }
+    }
+    if c.at is .Some((ts, tc)) && s.company_at(ts, tc) is .Some(fci) {
+        let fc = s.companies[fci]
+        for k in 0..s.all.len() {
+            if s.all[k].is.side == fc.side && s.all[k].is.group == fc.company && s.all[k].is.who is .Soldier(_) && s.all[k].over == 0.0 && s.all[k].is.key != 0u64 && far2(x, y, s.bodies[k].x, s.bodies[k].y) > 15.0 { pick = s.drilled_consider(i, k, ci, clock, taste, in_place, razes, storms, on_wall, pick, chasers, false) }
+        }
+    }
+    s.chasers = chasers
     s.all[i].foe = pick.who ?? 0u64
 }
-/// Everybody somebody of a company may go for: who is about, and the company it was told against, however far.
-priv fn Field.before(s: Field, i: u64, c: Company) -> Vec<u64> {
-    let (x, y) = (s.bodies[i].x, s.bodies[i].y)
-    let out: Vec<u64> = [k for k in s.nearby(x, y, 15.0)]
-    if c.at is .Some((ts, tc)) && s.company_at(ts, tc) is .Some(fci) { for k in s.members_of(fci) { if far2(x, y, s.bodies[k].x, s.bodies[k].y) > 15.0 { out.push(k) } } }
-    out
+/// One candidate of `drilled_thinks` weighed in `pick`: of the other side, whoever it is who may be gone for.
+priv fn Field.drilled_consider(s: Field, i: u64, k: u64, ci: u64, clock: f64, taste: life.Taste, in_place: bool, razes: bool, storms: bool, on_wall: bool, pick: life.Pick, chasers: Vec<(u64, u64)>, about: bool) -> life.Pick {
+    let p = pick
+    if k == i || s.all[k].is.fight != s.all[i].is.fight || s.all[k].is.side == s.all[i].is.side || s.all[k].over > 0.0 || s.all[k].is.key == 0u64 { return p }
+    let far = s.off(i, k)
+    if !storms && !on_wall && !(s.companies[ci].bidding is .Fight { .. }) && far > 14.0 { return p }
+    // Whoever shoots at a house lets it be for those he can reach, and goes after nobody.
+    if razes && !s.bow_in_range(i, k) { return p }
+    let signs = s.signs_of(i, k, far, clock)
+    // At the company told against first; at another only when it is upon him.
+    if s.companies[ci].at is .Some((ts, tc)) && !(s.all[k].is.side == ts && s.all[k].is.group == tc && s.all[k].is.who is .Soldier(_)) { if far > 2.2 { return p }; signs |= OTHERS }
+    if s.companies[ci].stance == .Chase { signs &= ~FLEES }
+    if if s.all[i].shoots() { !s.bow_in_range(i, k) } else { on_wall && s.all[k].is.lift > 8.0 && !s.walk_leads(i, k) } { signs |= NO_REACH }
+    // Before his place: how far to the side of the anchor this foe stands, against his own place there. Against men up on
+    // a wall every bow aims at the one nearest the anchor: a volley at a mark.
+    let c = s.companies[ci]
+    let lateral = (s.bodies[k].x - c.ax) * (0.0 - c.dy) + (s.bodies[k].y - c.ay) * c.dx
+    let want = if s.all[i].shoots() && s.all[k].is.lift > 8.0 { s.all[i].slot_aside * 0.15 } else { s.all[i].slot_aside }
+    // Whoever stands nearer to him has the better claim: nobody at the front is kept waiting by the ranks behind.
+    let room = room_at_foe(s.all[k].is.who)
+    let taken = if about { s.among_chasers(chasers, k, i, far, room) } else { s.nearer_to(k, i, far, room) }
+    let full = taken >= room || s.all[k].is.key == s.all[i].barred
+    let signs = if full { signs | FULL } else { signs }
+    let taken = if full { 0u64 } else { taken }
+    let rank = if storms { s.rank_of_stormed(k, ci) } else if on_wall { s.rank_from_wall(k, i) } else { 0u64 }
+    p.weighs(s.all[k].is.key, taste.much(life.Choice { far, aside: if in_place { std.f32.abs(lateral - want) } else { 0.0 }, taken, rank, signs }))
+    p
 }
 /// Who comes first for those who storm a wall: who stands on that piece of it and one on either side, then who else is on
 /// the wall, then who is at its foot, then the rest. Arrows do not harm a wall: a bow is never pointed at stone.
-priv fn Field.rank_of_stormed(s: Field, k: u64, c: Company) -> u64 {
-    let o = s.all[k]
-    let .Storm { tx, ty } = c.bidding else { return 0u64 }
-    if o.is.lift > 8.0 {
-        let .Some(w) = s.siege_at(o.is.fight) else { return 1u64 }
+priv fn Field.rank_of_stormed(s: Field, k: u64, ci: u64) -> u64 {
+    let .Storm { tx, ty } = s.companies[ci].bidding else { return 0u64 }
+    if s.all[k].is.lift > 8.0 {
+        let .Some(w) = s.siege_at(s.all[k].is.fight) else { return 1u64 }
         let (piece, there) = (s.sieges[w].is.of(tx.to_f32(), ty.to_f32()).0, s.sieges[w].is.of(s.bodies[k].x, s.bodies[k].y).0)
         return if std.f32.abs(there - piece) <= 1.5 { 0u64 } else { 1u64 }
     }
-    if far2(s.bodies[k].x, s.bodies[k].y, tx.to_f32(), ty.to_f32()) < 4.0 || o.stair > 0u64 { 2u64 } else { 3u64 }
+    if far2(s.bodies[k].x, s.bodies[k].y, tx.to_f32(), ty.to_f32()) < 4.0 || s.all[k].stair > 0u64 { 2u64 } else { 3u64 }
 }
 /// Who comes first for those who hold a wall. For bows: rams, ladders and climbers, then who is at its foot, then who is up
 /// already. For hands: who is up here with them, then who climbs.
-priv fn Field.rank_from_wall(s: Field, k: u64, me: Fighter) -> u64 {
-    let o = s.all[k]
-    let engine = o.stair > 0u64 || o.up is .Climbs(_, _) || o.is.who is .Soldier(.Ram | .SiegeTower | .Catapult | .Ladderman)
-    if !me.shoots() { return if o.is.lift > 8.0 { 0u64 } else if engine { 1u64 } else { 2u64 } }
-    let at_foot = o.is.lift <= 8.0 && s.siege_at(me.is.fight) is .Some(w) && s.sieges[w].is.of(s.bodies[k].x, s.bodies[k].y).1 < 3.0
-    if engine { 0u64 } else if at_foot { 1u64 } else if o.is.lift > 8.0 { 2u64 } else { 3u64 }
+priv fn Field.rank_from_wall(s: Field, k: u64, i: u64) -> u64 {
+    let engine = s.all[k].stair > 0u64 || s.all[k].up is .Climbs(_, _) || s.all[k].is.who is .Soldier(.Ram | .SiegeTower | .Catapult | .Ladderman)
+    if !s.all[i].shoots() { return if s.all[k].is.lift > 8.0 { 0u64 } else if engine { 1u64 } else { 2u64 } }
+    let at_foot = s.all[k].is.lift <= 8.0 && s.siege_at(s.all[i].is.fight) is .Some(w) && s.sieges[w].is.of(s.bodies[k].x, s.bodies[k].y).1 < 3.0
+    if engine { 0u64 } else if at_foot { 1u64 } else if s.all[k].is.lift > 8.0 { 2u64 } else { 3u64 }
 }
 
 /// A beast against a line meets it along its front: whoever stands before it, by its place, not all at one end.
@@ -186,18 +229,23 @@ fn Field.beast_line_thinks(mut s: Field, i: u64, clock: f64) -> bool {
         if d < near { near = d; line = .Some(ci) }
     }
     let .Some(ci) = line else { return false }
-    // What he came for is nearer to his heart than they are.
-    if me.is.wary > 0.0 && !(for k in s.members_of(ci) { if s.heeds(i, k) { break true } } else { false }) { return false }
     let c = s.companies[ci]
+    // What he came for is nearer to his heart than they are.
+    if me.is.wary > 0.0 {
+        let heeded = false
+        for k in 0..s.all.len() {
+            if s.all[k].is.side == c.side && s.all[k].is.group == c.company && s.all[k].is.who is .Soldier(_) && s.all[k].over == 0.0 && s.all[k].is.key != 0u64 && s.heeds(i, k) { heeded = true }
+        }
+        if !heeded { return false }
+    }
     s.all[i].thinks = clock + 0.30 + ((i * 41u64) % 10u64).to_f64() * 0.025
     let lateral = (s.bodies[i].x - c.ax) * (0.0 - c.dy) + (s.bodies[i].y - c.ay) * c.dx
     let taste = taste_of(.Beast)
     let pick = life.Pick {}
-    for k in s.members_of(ci) {
-        let o = s.all[k]
-        if !(o.is.who is .Soldier(_)) || o.over > 0.0 || o.is.key == 0u64 { continue }
+    for k in 0..s.all.len() {
+        if s.all[k].is.side != c.side || s.all[k].is.group != c.company || !(s.all[k].is.who is .Soldier(_)) || s.all[k].over > 0.0 || s.all[k].is.key == 0u64 { continue }
         let far = s.off(i, k)
-        pick.weighs(o.is.key, taste.much(life.Choice { far, aside: std.f32.abs(lateral - o.slot_aside), taken: s.after_one(k, me.is.key), signs: s.signs_of(i, k, far, clock) }))
+        pick.weighs(s.all[k].is.key, taste.much(life.Choice { far, aside: std.f32.abs(lateral - s.all[k].slot_aside), taken: s.after_one(k, me.is.key), signs: s.signs_of(i, k, far, clock) }))
     }
     s.all[i].foe = pick.who ?? 0u64
     true

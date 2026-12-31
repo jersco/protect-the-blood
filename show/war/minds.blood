@@ -18,7 +18,7 @@ priv fn Field.stand(s: Field, i: u64) -> (f32, f32) {
     let .Some(k) = s.front(me.is.fight) else { return (x, y) }
     if !me.closes() || !s.fronts[k].armies { return (x, y) }
     let (bx, by) = (x - me.is.dx * STANDS_OFF, y - me.is.dy * STANDS_OFF)
-    if s.around(me.is.fight) is .Some(b) && !s.blocks[b].1.clear(x, y, bx, by, 0.2) { return (x, y) }
+    if s.around(me.is.fight) is .Some(b) && !s.block_open(b) && !s.blocks[b].1.clear(x, y, bx, by, 0.2) { return (x, y) }
     (bx, by)
 }
 
@@ -98,7 +98,7 @@ fn Field.thinks(mut s: Field, i: u64, clock: f64) {
         let signs = s.signs_of(i, k, s.off(i, k), clock)
         // One more than in a company, where each has a place of his own.
         let taken = for (key, many) in foe_counts { if key == o.is.key { break many } } else { 0u64 }
-        if taken > room_at_foe(o) { signs |= FULL }
+        if taken > room_at_foe(o.is.who) { signs |= FULL }
         let aside: f32 = if line is .Some(f) { std.f32.abs(f.aside(s.bodies[k].x, s.bodies[k].y) - mine) } else { 0.0 }
         pick.weighs(o.is.key, taste.much(life.Choice { far, aside, taken, signs }))
     }
@@ -186,7 +186,7 @@ fn Field.wants(mut s: Field, i: u64, clock: f64) -> (f32, f32) {
     // riders keep their charge below.
     if s.at_work(i) { return s.works_on(i, clock) }
     if !me.rides() && s.my_company(i) is .Some(_) { return s.drilled_wants(i, clock) }
-    let foe = s.has(me.foe)
+    let foe = s.foe_index(i)
     if me.is.roams && foe is .None && !busy { return s.strides(i, clock) }
     let far = if foe is .Some(k) { s.off(i, k) } else { 99.0f32 }
     if !me.closes() { return s.keeps_off(i, foe, far, clock) }
@@ -238,9 +238,10 @@ fn Field.goes_at(mut s: Field, i: u64, k: u64, far: f32, clock: f64) -> (f32, f3
     }
     // How many of their own are nearer to that one than they are.
     if me.is.who == .Villager && me.hale < 0.6 && !busy && far < 1.7 && clock - me.hurt < CATCHES_BREATH { return (0.0 - dx * me.pace() * 0.7, 0.0 - dy * me.pace() * 0.7) }
+    let room = room_at_foe(s.all[k].is.who) + 1u64
+    // Counted only up to `room`: whoever has seen `room` of them is behind the others either way.
     let before = 0u64
-    for j in 0..s.all.len() { if j != i && s.all[j].foe == me.foe && s.all[j].closes() && s.off(j, k) < far { before += 1u64 } }
-    let room = room_at_foe(s.all[k]) + 1u64
+    for j in 0..s.all.len() { if before < room && j != i && s.all[j].foe == me.foe && s.all[j].closes() && s.off(j, k) < far { before += 1u64 } }
     if before >= room {
         // Behind the others, ready to go in where one of them falls.
         let gap = far - reach - 0.45
@@ -298,7 +299,9 @@ priv fn Field.keeps_off(mut s: Field, i: u64, foe: Option<u64>, far: f32, clock:
     if !me.is.stays && me.is.lift <= 0.0 {
         let near = 99.0f32
         let who = 0u64
-        for k in s.nearby(x, y, 2.0) { let o = s.all[k]; if o.is.fight == me.is.fight && o.is.side != me.is.side && o.over == 0.0 && o.closes() { let d = s.off(i, k); if d < near { near = d; who = k } } }
+        s.near.about(x, y, 2.0) { k =>
+            if k < s.bodies.len() && far2(x, y, s.bodies[k].x, s.bodies[k].y) <= 2.0 && s.all[k].is.fight == me.is.fight && s.all[k].is.side != me.is.side && s.all[k].over == 0.0 && s.all[k].closes() { let d = s.off(i, k); if d < near { near = d; who = k } }
+        }
         // From a horse that comes at them they run, each a little to their own side.
         if near < RUNS_FROM && s.all[who].rides() && s.all[who].goes() > 0.9 && home < 4.5 {
             if me.does != .Ready { s.turns_to(i, .Ready, clock) }
@@ -414,12 +417,11 @@ fn Field.rides_back(mut s: Field, i: u64, clock: f64) {
 const CAREFUL: f32 = 0.55
 /// Which way they turn. Whoever wants to get on looks where they go; else as `looks_to` has it.
 fn Field.faces(s: Field, i: u64, clock: f64) -> f32 {
-    let me = s.all[i]
     let to = s.looks_to(i, clock)
-    if me.rides() || me.up != .Ground && me.up != .Aloft || clock < me.passes { return to }
-    if me.eyes is .Some(way) && me.goes() < CAREFUL { return way }
-    let want = std.f32.sqrt(me.wants_x * me.wants_x + me.wants_y * me.wants_y)
-    if want > CAREFUL * 1.1 && me.wants_x * std.f32.cos(to) + me.wants_y * std.f32.sin(to) < want * 0.1 { std.f32.atan2(me.wants_y, me.wants_x) } else { to }
+    if s.all[i].rides() || s.all[i].up != .Ground && s.all[i].up != .Aloft || clock < s.all[i].passes { return to }
+    if s.all[i].eyes is .Some(way) && s.all[i].goes() < CAREFUL { return way }
+    let want = std.f32.sqrt(s.all[i].wants_x * s.all[i].wants_x + s.all[i].wants_y * s.all[i].wants_y)
+    if want > CAREFUL * 1.1 && s.all[i].wants_x * std.f32.cos(to) + s.all[i].wants_y * std.f32.sin(to) < want * 0.1 { std.f32.atan2(s.all[i].wants_y, s.all[i].wants_x) } else { to }
 }
 /// Nobody runs backward: how much of the pace they want they get, by how far they have turned to where they go.
 fn Fighter.turned_pace(f: Fighter, x: f32, y: f32, clock: f64) -> f32 {
@@ -433,9 +435,10 @@ fn Fighter.turned_pace(f: Fighter, x: f32, y: f32, clock: f64) -> f32 {
 fn Field.mark_way(s: Field, i: u64) -> Option<f32> {
     let me = s.all[i]
     let (x, y) = (s.bodies[i].x, s.bodies[i].y)
-    if me.shoots() && !me.throws() && s.has(me.foe) is .None && s.my_company(i) is .Some(ci) && s.companies[ci].bidding is .Raze { x: hx, y: hy, .. } { return .Some(std.f32.atan2(hy - y, hx - x)) }
+    let foe = s.foe_index(i)
+    if me.shoots() && !me.throws() && foe is .None && s.my_company(i) is .Some(ci) && s.companies[ci].bidding is .Raze { x: hx, y: hy, .. } { return .Some(std.f32.atan2(hy - y, hx - x)) }
     if s.at_work(i) { return .Some(std.f32.atan2(me.is.dy, me.is.dx)) }
-    let .Some(k) = s.has(me.foe) else { return .None }
+    let .Some(k) = foe else { return .None }
     // Who fights by hand and has his foe far off strikes at what is before him, as at a gate.
     if me.closes() && s.off(i, k) > 2.0 { return .None }
     .Some(std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x))
@@ -448,57 +451,61 @@ fn short_turn(from: f32, to: f32) -> f32 { let t = (to - from) / 6.2831853; (t -
 
 /// To whom they fight, on a longer way ahead of them, in the line where the foe will come from.
 priv fn Field.looks_to(s: Field, i: u64, clock: f64) -> f32 {
-    let me = s.all[i]
+    let foe = s.foe_index(i)
     let (x, y) = (s.bodies[i].x, s.bodies[i].y)
-    if me.up is .Climbs(_, _) { return std.f32.atan2(me.is.dy, me.is.dx) }
-    if me.up is .Steps(_, _) { return if me.goes() > 0.2 { std.f32.atan2(me.gy, me.gx) } else { me.way } }
-    if s.at_work(i) { return if me.goes() > 0.4 { std.f32.atan2(me.gy, me.gx) } else { s.mark_way(i) ?? std.f32.atan2(me.is.dy, me.is.dx) } }
+    if s.all[i].up is .Climbs(_, _) { return std.f32.atan2(s.all[i].is.dy, s.all[i].is.dx) }
+    if s.all[i].up is .Steps(_, _) { return if s.all[i].goes() > 0.2 { std.f32.atan2(s.all[i].gy, s.all[i].gx) } else { s.all[i].way } }
+    if s.at_work(i) { return if s.all[i].goes() > 0.4 { std.f32.atan2(s.all[i].gy, s.all[i].gx) } else { s.mark_way(i) ?? std.f32.atan2(s.all[i].is.dy, s.all[i].is.dx) } }
     // Withdrawing, a soldier steps back facing the foe; otherwise his company's facing is his when he stands.
-    if s.my_company(i) is .Some(ci) && !me.rides() {
+    if s.my_company(i) is .Some(ci) && !s.all[i].rides() {
         let c = s.companies[ci]
-        if c.drill.is == .Withdraw && s.has(me.foe) is .Some(k) { return std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x) }
-        if c.drill.is == .Rests { return if me.goes() > 0.4 { std.f32.atan2(me.gy, me.gx) } else { std.f32.atan2(c.dy, c.dx) } }
+        if c.drill.is == .Withdraw && foe is .Some(k) { return std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x) }
+        if c.drill.is == .Rests { return if s.all[i].goes() > 0.4 { std.f32.atan2(s.all[i].gy, s.all[i].gx) } else { std.f32.atan2(c.dy, c.dx) } }
         if c.drill.is == .Ready || c.drill.is == .Melee {
-            if s.has(me.foe) is .Some(k) && s.foe_off(i) < std.num.max<f32>(9.0, bow_range_of(me)) { return std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x) }
+            if foe is .Some(k) && s.foe_off(i) < std.num.max<f32>(9.0, bow_range_of(s.all[i])) { return std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x) }
             return std.f32.atan2(c.dy, c.dx)
         }
     }
-    if me.rides() && me.over == 0.0 {
-        if clock < me.passes { return std.f32.atan2(me.off_y - y, me.off_x - x) }
-        if me.via is .Some((vx, vy)) { return std.f32.atan2(vy - y, vx - x) }
-        if s.waits(me, clock) { return if me.goes() > 0.4 { std.f32.atan2(me.gy, me.gx) } else { std.f32.atan2(me.is.dy, me.is.dx) } }
-        if s.has(me.foe) is .Some(k) { return std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x) }
+    if s.all[i].rides() && s.all[i].over == 0.0 {
+        if clock < s.all[i].passes { return std.f32.atan2(s.all[i].off_y - y, s.all[i].off_x - x) }
+        if s.all[i].via is .Some((vx, vy)) { return std.f32.atan2(vy - y, vx - x) }
+        if s.waits(s.all[i], clock) { return if s.all[i].goes() > 0.4 { std.f32.atan2(s.all[i].gy, s.all[i].gx) } else { std.f32.atan2(s.all[i].is.dy, s.all[i].is.dx) } }
+        if foe is .Some(k) { return std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x) }
     }
-    let pace = me.goes()
+    let pace = s.all[i].goes()
     let far = s.foe_off(i)
-    if pace > 0.62 && (me.over > 0.0 || far > 1.25 || !me.closes()) && !(me.is.who is .Beast(.Wolf) && clock < me.passes) { return std.f32.atan2(me.gy, me.gx) }
-    if me.over == 0.0 && (!me.is.stays || me.shoots()) && (!s.waits(me, clock) || me.shoots() || far < 1.6) { if s.has(me.foe) is .Some(k) { return std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x) } }
-    std.f32.atan2(me.is.dy, me.is.dx)
+    if pace > 0.62 && (s.all[i].over > 0.0 || far > 1.25 || !s.all[i].closes()) && !(s.all[i].is.who is .Beast(.Wolf) && clock < s.all[i].passes) { return std.f32.atan2(s.all[i].gy, s.all[i].gx) }
+    if s.all[i].over == 0.0 && (!s.all[i].is.stays || s.all[i].shoots()) && (!s.waits(s.all[i], clock) || s.all[i].shoots() || far < 1.6) { if foe is .Some(k) { return std.f32.atan2(s.bodies[k].y - y, s.bodies[k].x - x) } }
+    std.f32.atan2(s.all[i].is.dy, s.all[i].is.dx)
 }
 
 /// Past their own who are in the way, a step to the side in time and not into their backs.
 fn Field.steers(s: Field, i: u64, wx: f32, wy: f32) -> (f32, f32) {
     let much = std.f32.sqrt(wx * wx + wy * wy)
-    let me = s.all[i]
-    if much < 0.30 || me.rides() { return (wx, wy) }
+    if much < 0.30 || s.all[i].rides() { return (wx, wy) }
     let (ux, uy) = (wx / much, wy / much)
     let side = 0.0f32
     let slows = 1.0f32
-    for k in s.nearby(s.bodies[i].x, s.bodies[i].y, 1.2) {
-        if k == i || s.all[k].is.fight != me.is.fight || s.all[k].is.key == me.foe { continue }
-        let (dx, dy) = (s.bodies[k].x - s.bodies[i].x, s.bodies[k].y - s.bodies[i].y)
-        let on = dx * ux + dy * uy
-        if on <= 0.0 || on > 0.95 { continue }
-        let off = dy * ux - dx * uy
-        let room = s.bodies[i].wide + s.bodies[k].wide + 0.05
-        if std.f32.abs(off) > room { continue }
-        // Who goes the same way as fast is no hindrance.
-        let same = (s.all[k].gx * ux + s.all[k].gy * uy) / much
-        if same > 0.85 { continue }
-        let near = (1.0 - on / 0.95) * (1.0 - std.f32.abs(off) / room) * (1.0 - std.num.max<f32>(same, 0.0))
-        let away: f32 = if std.f32.abs(off) < 0.04 { me.round } else if off > 0.0 { -1.0 } else { 1.0 }
-        side += away * near * 1.7
-        slows = std.num.min<f32>(slows, 1.0 - 0.45 * near)
+    s.near.about(s.bodies[i].x, s.bodies[i].y, 1.2) { k =>
+        if k < s.bodies.len() && k != i {
+            let (dx, dy) = (s.bodies[k].x - s.bodies[i].x, s.bodies[k].y - s.bodies[i].y)
+            let on = dx * ux + dy * uy
+            // Ahead of him, and plainly within the sides, before the square root and his record are asked for.
+            if on > 0.0 && on <= 0.95 && dx <= 1.201 && dx >= 0.0 - 1.201 && dy <= 1.201 && dy >= 0.0 - 1.201 && far2(s.bodies[i].x, s.bodies[i].y, s.bodies[k].x, s.bodies[k].y) <= 1.2 && s.all[k].is.fight == s.all[i].is.fight && s.all[k].is.key != s.all[i].foe {
+                let off = dy * ux - dx * uy
+                let room = s.bodies[i].wide + s.bodies[k].wide + 0.05
+                if std.f32.abs(off) <= room {
+                    // Who goes the same way as fast is no hindrance.
+                    let same = (s.all[k].gx * ux + s.all[k].gy * uy) / much
+                    if same <= 0.85 {
+                        let near = (1.0 - on / 0.95) * (1.0 - std.f32.abs(off) / room) * (1.0 - std.num.max<f32>(same, 0.0))
+                        let away: f32 = if std.f32.abs(off) < 0.04 { s.all[i].round } else if off > 0.0 { -1.0 } else { 1.0 }
+                        side += away * near * 1.7
+                        slows = std.num.min<f32>(slows, 1.0 - 0.45 * near)
+                    }
+                }
+            }
+        }
     }
     if side == 0.0 { return (wx, wy) }
     side = std.num.clamp<f32>(side, -1.1, 1.1)

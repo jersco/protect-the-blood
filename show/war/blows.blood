@@ -212,7 +212,8 @@ fn Field.strikes(mut s: Field, i: u64, clock: f64) {
     if me.shaped() || me.rides() || me.casts() || me.arms == .Crossbow { s.turns_to(i, .Strikes, clock) }
     else {
         let n = s.throws()
-        let blow = me.arms.blow(n)
+        // An axe that is thrown leaves the hand as one that comes down over the head.
+        let blow = if me.throws() { realm.scene.Move.Over } else { me.arms.blow(n) }
         // A blow that will earn a feat is swung longer: the wind-up you can see coming.
         let predicted: Option<realm.rules.Feat> = if s.has(me.foe) is .Some(fk) { s.feat_for(me.is.key, fk, me.edge()) } else { .None }
         let blow = if s.decides_for(me.is.fight) && predicted is .Some(_) { realm.scene.Move.Over } else { blow }
@@ -338,7 +339,7 @@ priv const HEAVY_SHOCK: f64 = 0.10
 /// Somebody stands for a moment as they are, for the blow they gave or took. Only people: a beast is drawn by its own clock.
 priv fn Field.shocks(mut s: Field, i: u64, heavy: bool, clock: f64) {
     let me = s.all[i]
-    if me.is.who is .Beast(_) || me.down || me.iced(clock) || clock < me.holds { return }
+    if me.shaped() || me.down || me.iced(clock) || clock < me.holds { return }
     s.all[i].shock = if heavy { HEAVY_SHOCK } else { SHOCK }
     s.all[i].holds = clock + s.all[i].shock
 }
@@ -371,7 +372,7 @@ fn Field.staggers(mut s: Field, k: u64, dx: f32, dy: f32, much: f32, clock: f64)
     let me = s.all[k]
     if me.down { return }
     s.shoves(k, dx, dy, if me.is.who == .Beast(.Troll) || me.rides() { 0.2 } else { much })
-    if me.is.who is .Beast(_) || me.rides() || me.iced(clock) || me.up != .Ground { return }
+    if me.shaped() || me.rides() || me.iced(clock) || me.up != .Ground { return }
     s.turns_to(k, .At(.Jolt), clock)
     s.all[k].next = std.f64.max(me.next, clock + 1.0)
 }
@@ -435,7 +436,7 @@ fn Field.is_struck_by(mut s: Field, k: u64, by: u64, ax: f32, ay: f32, edge: Bit
     s.feels(k, by, clock)
     let it = s.all[k]
     let (x, y) = (s.bodies[k].x, s.bodies[k].y)
-    let dry = it.is.who == .Beast(.Dead) || it.is.bones
+    let dry = it.dry()
     if it.led_hero() { s.gore.sparks(x - ax * 0.2, y - ay * 0.2, 1.15, ax, ay); s.sounds(.Clash, x, y); s.strikes_light(x, y, clock); return }
     if it.iced(clock) {
         s.gore.shards(x, y, 1.0, ax, ay, 2.2, 7u64)
@@ -473,6 +474,12 @@ fn Field.is_struck_by(mut s: Field, k: u64, by: u64, ax: f32, ay: f32, edge: Bit
         s.turns_to(k, .At(if it.arms == .Sword || it.arms == .Spear { .Block } else { .Parry }), clock)
         s.all[k].next = std.f64.min(it.next, clock + 0.42)
     }
+    // Those of the wilds put a shield before it now and then; it wins them no time.
+    if it.savage() && !busy0 && it.shielded() && edge != .Arrow && edge != .Bolt && edge != .Fire && s.throws() % 2u64 == 0u64 {
+        s.gore.sparks(x - ax * 0.2, y - ay * 0.2, gy, ax, ay)
+        s.sounds(.Shield, x, y)
+        s.turns_to(k, .At(.Block), clock)
+    }
     s.all[k].wound = spot
     s.all[k].wound_at = clock
     s.all[k].wound_up = up
@@ -490,8 +497,8 @@ fn Field.is_struck_by(mut s: Field, k: u64, by: u64, ax: f32, ay: f32, edge: Bit
     if feat is .Some(_) {
         s.all[k].feat_at = clock
         // Both bodies hold for a moment, only the two: about sixty milliseconds.
-        if !(it.is.who is .Beast(_)) && !it.down && !it.iced(clock) { s.all[k].shock = 0.06; s.all[k].holds = clock + 0.06 }
-        if s.has(by) is .Some(a) && !(s.all[a].is.who is .Beast(_)) && !s.all[a].down && !s.all[a].iced(clock) { s.all[a].shock = 0.06; s.all[a].holds = clock + 0.06 }
+        if !it.shaped() && !it.down && !it.iced(clock) { s.all[k].shock = 0.06; s.all[k].holds = clock + 0.06 }
+        if s.has(by) is .Some(a) && !s.all[a].shaped() && !s.all[a].down && !s.all[a].iced(clock) { s.all[a].shock = 0.06; s.all[a].holds = clock + 0.06 }
         s.gore.sparks(x - ax * 0.2, y - ay * 0.2, gy, ax, ay)
         s.strikes_light(x, y, clock)
     }
@@ -519,12 +526,13 @@ fn Field.is_struck_by(mut s: Field, k: u64, by: u64, ax: f32, ay: f32, edge: Bit
         s.falls(k, ax, ay, hard, edge, clock, great)
         return
     }
-    let foot = !it.shaped() && !it.rides() && !it.casts() && !it.shoots() && !it.is.bones
+    let foot = !it.shaped() && !it.rides() && !it.casts() && !it.shoots() && !it.dry()
     // Struck while striking, they strike back: a blow that lands does not cancel the swing it interrupts.
     if foot && !(it.does is .At(_) | .Strikes) {
         s.turns_to(k, .At(if heavy { .Jolt } else { .Hit }), clock)
-        s.all[k].next = std.f64.max(it.next, clock + 0.6)
+        if !it.savage() { s.all[k].next = std.f64.max(it.next, clock + 0.6) }
     }
+    if it.savage() { return }
     // A hurt leg, weapon arm or head slows the next blow: the stagger is by the place of the wound. In the line
     // whoever is in the middle of his swing goes on with it.
     if drilled_foot && it.does is .At(_) | .Strikes { return }
@@ -537,7 +545,7 @@ fn Field.is_struck_by(mut s: Field, k: u64, by: u64, ax: f32, ay: f32, edge: Bit
 fn Field.is_struck_ruled(mut s: Field, k: u64, ax: f32, ay: f32, edge: Bite, heavy: bool, clock: f64, great: bool = false) {
     let it = s.all[k]
     let (x, y) = (s.bodies[k].x, s.bodies[k].y)
-    let dry = it.is.who == .Beast(.Dead) || it.is.bones
+    let dry = it.dry()
     if it.iced(clock) {
         s.gore.shards(x, y, 1.0, ax, ay, 2.2, 7u64)
         s.sounds(.Shatters, x, y)
@@ -560,7 +568,7 @@ fn Field.is_struck_ruled(mut s: Field, k: u64, ax: f32, ay: f32, edge: Bite, hea
         return
     }
     // Bones hold for a few blows. Whoever raised them raises others.
-    if it.is.bones && it.hale < 0.30 { s.sounds(.Bone, x, y); for _ in 0..3u64 { s.gore.dusts(x, y, 9.0, clock) }; s.falls(k, ax, ay, if great { 4.6 } else { 2.2 }, edge, clock, great); return }
+    if it.dry() && it.hale < 0.30 { s.sounds(.Bone, x, y); for _ in 0..3u64 { s.gore.dusts(x, y, 9.0, clock) }; s.falls(k, ax, ay, if great { 4.6 } else { 2.2 }, edge, clock, great); return }
     if it.is.led { s.gore.sparks(x - ax * 0.2, y - ay * 0.2, high, ax, ay); s.sounds(.Clash, x, y); s.strikes_light(x, y, clock); return }
     // In the middle of a blow of their own nobody wards one off.
     let open = it.does is .At(.Cut | .Back | .Thrust | .Bash | .Jab | .Stab | .Push | .Chop | .Kick | .Over | .Shoot) || it.does is .Strikes
@@ -622,7 +630,7 @@ fn Field.falls(mut s: Field, k: u64, dx: f32, dy: f32, hard: f32, edge: Bite, cl
     }
     let gone = 0u32
     let luck = s.chance()
-    let iced = me.iced(clock) || me.ice > 0.0 && !me.is.bones
+    let iced = me.iced(clock) || me.ice > 0.0 && !me.dry()
     let up = me.foot() / 19.0 * BODY_LONG
     let bleeds = 0.0f32
     // Nothing whole is left of some of those whom a great fire takes, or a troll, nor of whom ice breaks.
@@ -664,7 +672,7 @@ fn Field.falls(mut s: Field, k: u64, dx: f32, dy: f32, hard: f32, edge: Bite, cl
     let black = edge == .Bolt
     let burns = if edge == .Fire { 3.5 + 5.0 * s.chance() } else { 0.0f32 }
     let fight = me.is.fight
-    if (if me.is.bones || iced { Option<Dying>.None } else { s.last_throe(me, gone, edge, dx, dy, hard, clock) }) is .Some(d) {
+    if (if me.dry() || iced { Option<Dying>.None } else { s.last_throe(me, gone, edge, dx, dy, hard, clock) }) is .Some(d) {
         let drift = realm.scene.Drift.new(s.held(k, clock - 0.02), whose.from, realm.scene.dying(d.throe, 0.0, d.secs, me.steps, me.seed(), clock), 0.02)
         s.fallen.push(Corpse { who: Fighter { drift, ..whose }, doll: .None, body, gone, at: clock, bleeds, burns: if burns > 0.0 { burns + d.secs } else { 0.0 }, dying: .Some(d), fight, black })
         s.takes_out(k)
@@ -680,7 +688,7 @@ fn Field.falls(mut s: Field, k: u64, dx: f32, dy: f32, hard: f32, edge: Bite, cl
         legs.holds = 0.45
         s.fallen.push(Corpse { who: Fighter { is: Enters { key: 0u64, ..whose.is }, ..whose }, doll: .Some(move legs), body, gone: realm.scene.NO_CHEST, at: clock })
     }
-    s.fallen.push(Corpse { who: whose, doll: .Some(move doll), body, gone, at: if me.is.bones { clock - s.bare_for(me) } else { clock }, bleeds: if me.is.bones || iced { 0.0 } else { bleeds }, burns, fight, black, iced })
+    s.fallen.push(Corpse { who: whose, doll: .Some(move doll), body, gone, at: if me.dry() { clock - s.bare_for(me) } else { clock }, bleeds: if me.dry() || iced { 0.0 } else { bleeds }, burns, fight, black, iced })
     s.takes_out(k)
 }
 /// The body of somebody as a blow along `dx`, `dy` throws it, or what bursts beside them.

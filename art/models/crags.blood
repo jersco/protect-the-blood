@@ -1,0 +1,173 @@
+/// Cut stone: what a cliff is faced with, blocks fallen from it, and flagstones. Each block is a box whose edges and corners were struck
+/// off by flat blows, so that it has a few large calm faces and pale worn edges; turf and ivy lie on it in leaves.
+namespace realm.art
+
+/// How many there are: 0 and 1 stand against a cliff, tall and broad; 2 is a ledge, 3 and 4 lie fallen, 5 and 6 are flagstones, 7 a pillar.
+const CRAGS: i64 = 8
+
+/// A plane that a block ends at: which way is out, and how far from its middle.
+@derive(Copy)
+priv struct Blow { n: simd<f64, 4>, far: f64 }
+
+/// What of the convex face `f` lies on the inner side of a plane.
+priv fn struck(f: Vec<simd<f64, 4>>, b: Blow) -> Vec<simd<f64, 4>> {
+    let out: Vec<simd<f64, 4>> = []
+    for i in 0u64..f.len() {
+        let (p, q) = (f[i], f[(i + 1u64) % f.len()])
+        let (a, c) = (dot(p, b.n) - b.far, dot(q, b.n) - b.far)
+        if a <= 0.0 { out.push(p) }
+        if a < 0.0 && c > 0.0 || a > 0.0 && c < 0.0 { out.push(p + (q - p) * (a / (a - c))) }
+    }
+    out
+}
+
+struct Block {
+    turn: f64 = 0.0
+    /// How far it leans, along its breadth and its depth.
+    lean_x: f64 = 0.0
+    lean_z: f64 = 0.0
+    /// How deep its edges and corners are struck, as a share of its least side.
+    worn: f64 = 0.16
+    stuff: str = "rock"
+    /// Turf lies on its head.
+    turf: bool = false
+    /// How narrow its head is beside its foot, less one.
+    tapers: f64 = 0.06
+}
+
+/// Where a place of the upright block is in the leaning and turned one about `c`.
+priv fn Block.set(o: Block, c: simd<f64, 4>, p: simd<f64, 4>) -> simd<f64, 4> {
+    let (s, k) = o.turn.sin_cos()
+    let q = p + v(py(p) * o.lean_x, 0.0, py(p) * o.lean_z)
+    c + v(px(q) * k - pz(q) * s, py(q), px(q) * s + pz(q) * k)
+}
+
+/// A block about `c`, `size` across, up and deep. Gives the middle of its head.
+fn hewn(mut m: life.craft.Shape, c: simd<f64, 4>, size: simd<f64, 4>, seed: i64, o: Block = Block {}) -> simd<f64, 4> {
+    let g = dice([seed, 91])
+    let half = size * 0.5
+    let least = px(half).min(py(half)).min(pz(half))
+    let blows: Vec<Blow> = []
+    for (x, z) in [(1.0f64, 0.0f64), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        let n = unit(v(x + z * g.uniform(-0.09, 0.09), o.tapers + g.uniform(-0.03, 0.05), z + x * g.uniform(-0.09, 0.09)))
+        blows.push(Blow { n, far: (px(half) * x.abs() + pz(half) * z.abs()) * g.uniform(0.94, 1.0) })
+    }
+    blows.push(Blow { n: unit(v(g.uniform(-0.10, 0.10), 1.0, g.uniform(-0.10, 0.10))), far: py(half) })
+    blows.push(Blow { n: -UP, far: py(half) })
+    // Its upright edges, those of its head, and here and there a whole corner.
+    for (x, z) in [(1.0f64, 1.0f64), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let k = g.uniform(0.5, 1.7) * o.worn * least
+        let n = unit(v(x, 0.05, z * g.uniform(0.8, 1.25)))
+        blows.push(Blow { n, far: dot(v(x * px(half), 0.0, z * pz(half)), n) - k })
+        if g.random() < 0.6 {
+            let n = unit(v(x, g.uniform(0.7, 1.2), z))
+            blows.push(Blow { n, far: dot(v(x * px(half), py(half), z * pz(half)), n) - g.uniform(1.2, 3.4) * o.worn * least })
+        }
+    }
+    for (x, z) in [(1.0f64, 0.0f64), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        let n = unit(v(x, g.uniform(0.8, 1.3), z))
+        blows.push(Blow { n, far: dot(v(x * px(half), py(half), z * pz(half)), n) - g.uniform(0.45, 1.1) * o.worn * least })
+    }
+    let big = (px(size) + py(size) + pz(size)) * 2.0
+    for i in 0u64..blows.len() {
+        let b = blows[i]
+        let across = unit(cross(b.n, if py(b.n).abs() > 0.8 { v(1.0, 0.0, 0.0) } else { UP }))
+        let along = cross(b.n, across)
+        let mid = b.n * b.far
+        let face: Vec<simd<f64, 4>> = [mid + (across + along) * big, mid + (along - across) * big, mid - (across + along) * big, mid + (across - along) * big]
+        for j in 0u64..blows.len() { if j != i && face.len() > 2u64 { face = struck(face, blows[j]) } }
+        if face.len() < 3u64 { continue }
+        let at: Vec<simd<f64, 4>> = [o.set(c, p) for p in face]
+        m.poly(if o.turf && py(b.n) > 0.9 { "turf" } else { o.stuff }, at, out: .Some(middle(at) - c))
+    }
+    o.set(c, v(0.0, py(half), 0.0))
+}
+
+/// Blocks one on the other from the ground up to `high`, each smaller and a little aside. Gives the middle of the head.
+priv fn pile(mut m: life.craft.Shape, at: simd<f64, 4>, wide: f64, deep: f64, high: f64, seed: i64, stuff: str, turf: bool = false) -> simd<f64, 4> {
+    let g = dice([seed, 92])
+    let (y, w, d) = (-0.45f64, wide, deep)
+    let head = at
+    let k = 0i64
+    while y < high - 0.12 {
+        let h = std.num.min<f64>(g.uniform(0.62, 1.10) * (0.7 + wide * 0.45), high - y)
+        head = hewn(mut m, at + v(g.uniform(-0.05, 0.05), y + h * 0.5, g.uniform(-0.05, 0.05)), v(w, h + 0.03, d), seed * 31 + k, Block { turn: g.uniform(-0.16, 0.16), stuff: stuff.clone(), turf: turf && y + h > high - 0.12 })
+        y += h
+        w *= g.uniform(0.84, 0.97)
+        d *= g.uniform(0.84, 0.97)
+        k += 1
+    }
+    head
+}
+
+/// Ivy that hangs down all round from a head at `at`, `r` wide.
+priv fn overgrown(mut m: life.craft.Shape, at: simd<f64, 4>, r: f64, seed: i64) {
+    let g = dice([seed, 93])
+    for _ in 0i64..6 {
+        let a = g.uniform(0.0, 2.0 * PI)
+        ivy(mut m, at + v(a.cos() * r * 0.92, 0.0, a.sin() * r * 0.92), v(a.cos(), 0.0, a.sin()), g.uniform(0.25, 0.95), seed + 7)
+    }
+}
+/// A string of leaves down a face that looks to `out`, `long` from its head.
+priv fn ivy(mut m: life.craft.Shape, from: simd<f64, 4>, out: simd<f64, 4>, long: f64, seed: i64) {
+    let g = dice([seed, (px(from) * 512.0).round().to_i64(), (pz(from) * 512.0).round().to_i64()])
+    let side = unit(cross(UP, out))
+    let y = 0.0f64
+    while y < long {
+        let mid = from + out * 0.045 - UP * y + side * g.uniform(-0.08, 0.08)
+        let r = g.uniform(0.045, 0.075) * (1.15 - 0.5 * y / long)
+        let tip = mid - UP * r * 1.3 + out * 0.02
+        m.mesh("ivy", [mid + UP * r * 0.7, mid + side * r, tip, mid - side * r], Vec.filled(4u64, unit(out + UP * 0.6)), [(0.0, 0.0), (0.1, 0.1), (0.0, 0.2), (-0.1, 0.1)], [(0, 1, 2), (0, 2, 3)])
+        y += r * 0.95
+    }
+}
+
+fn crag(n: i64) -> life.craft.Shape {
+    let m = life.craft.Shape {}
+    let seed = 5200 + n * 17
+    let g = dice([seed])
+    match n {
+        0 | 1 => {
+            let of: Vec<(f64, f64, f64, f64, f64)> = if n == 0 { [(0.0f64, 0.0f64, 1.05f64, 0.95f64, 3.05f64), (0.78, 0.12, 0.80, 0.80, 2.25), (-0.74, 0.16, 0.84, 0.75, 2.62), (0.35, 0.62, 0.66, 0.60, 1.25), (-0.42, 0.66, 0.56, 0.52, 0.80)].to_vec() }
+                else { [(0.0f64, 0.0f64, 1.25f64, 0.85f64, 2.15f64), (0.95, 0.05, 0.90, 0.75, 1.55), (-0.96, 0.10, 0.92, 0.80, 1.82), (0.45, 0.58, 0.72, 0.56, 0.82), (-0.50, 0.62, 0.62, 0.50, 0.55)].to_vec() }
+            for k in 0u64..of.len() {
+                let (x, z, w, d, h) = of[k]
+                let head = pile(mut m, v(x, 0.0, z), w, d, h, seed + k.to_i64() * 5, if k % 3u64 == 1u64 { "rock_brown" } else { "rock" }, k != 1u64)
+                if k != 1u64 { overgrown(mut m, head, w * 0.42, seed + k.to_i64()) }
+            }
+        }
+        2 => {
+            for k in 0i64..3 {
+                let head = pile(mut m, v(k.to_f64() * 0.62 - 0.62, 0.0, g.uniform(-0.08, 0.10)), g.uniform(0.62, 0.80), 0.66, g.uniform(0.62, 1.05), seed + k * 5, "rock", k != 1)
+                if k != 1 { overgrown(mut m, head, 0.30, seed + k) }
+            }
+        }
+        3 | 4 => {
+            for k in 0i64..(if n == 3 { 4 } else { 5 }) {
+                let big = if k == 0 { g.uniform(0.62, 0.78) } else { g.uniform(0.20, 0.42) }
+                let a = k.to_f64() * 2.4 + g.uniform(-0.4, 0.4)
+                let at = if k == 0 { v(0.0, 0.0, 0.0) } else { v(a.cos(), 0.0, a.sin()) * g.uniform(0.52, 0.80) }
+                let size = v(big * g.uniform(0.9, 1.25), big * g.uniform(0.62, 0.95), big * g.uniform(0.75, 1.05))
+                let _ = hewn(mut m, at + UP * py(size) * 0.34, size, seed + k * 3, Block { turn: g.uniform(0.0, 3.1), lean_x: g.uniform(-0.28, 0.28), lean_z: g.uniform(-0.28, 0.28), worn: 0.20, stuff: if k % 2 == 0 { "rock" } else { "rock_pale" } })
+            }
+        }
+        5 | 6 => {
+            // Flat stones fitted loosely, with grass between them.
+            for k in 0i64..(if n == 5 { 5 } else { 4 }) {
+                let a = k.to_f64() * 2.0 * PI / 4.0 + g.uniform(-0.25, 0.25)
+                let far = if k == 4 { 0.0 } else { g.uniform(0.40, 0.52) }
+                let size = v(g.uniform(0.38, 0.56), 0.16, g.uniform(0.34, 0.48))
+                let _ = hewn(mut m, v(a.cos() * far, 0.0, a.sin() * far), size, seed + k * 3, Block { turn: g.uniform(0.0, 3.1), lean_x: g.uniform(-0.04, 0.04), worn: 0.55, tapers: 0.12, stuff: "rock_pale" })
+            }
+        }
+        _ => {
+            // A pillar of a hall that fell, its head beside it.
+            let head = pile(mut m, v(0.0, 0.0, 0.0), 0.44, 0.44, 1.35, seed, "rock_pale")
+            let _ = hewn(mut m, head + UP * 0.10, v(0.72, 0.26, 0.50), seed + 1, Block { turn: 0.3, lean_x: 0.10, stuff: "rock_pale" })
+            let _ = hewn(mut m, v(0.62, 0.10, 0.42), v(0.50, 0.40, 0.42), seed + 2, Block { turn: 1.1, lean_x: 0.3, stuff: "rock_pale" })
+            ivy(mut m, v(0.0, 1.1, 0.20), v(0.0, 0.0, 1.0), 0.9, seed)
+            ivy(mut m, v(0.18, 0.9, 0.0), v(1.0, 0.0, 0.0), 0.7, seed)
+        }
+    }
+    m
+}

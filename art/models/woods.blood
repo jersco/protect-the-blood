@@ -63,8 +63,9 @@ fn bough(mut m: life.craft.Shape, pts: [simd<f64, 4>], radii: [f64], sides: i64 
 fn laid(p: simd<f64, 4>) -> (f64, f64) { (px(p) + py(p) * 0.5, pz(p) + py(p) * 0.5) }
 
 /// Leaves whose corners are each as `bright` as it says.
-fn leaves(mut m: life.craft.Shape, places: [simd<f64, 4>], ways: [simd<f64, 4>], uv: [(f64, f64)], tris: [(i64, i64, i64)], bright: [f64]) {
+fn leaves(mut m: life.craft.Shape, places: [simd<f64, 4>], ways: [simd<f64, 4>], uv: [(f64, f64)], tris: [(i64, i64, i64)], bright: [f64], marked: bool = true) {
     m.mesh(LEAF, places, ways, uv, tris)
+    if !marked { return }
     let marks: Vec<u8> = []
     for b in bright { marks.push((b.clamp(0.02, 1.0) * 255.0).to_u8()) }
     m.mark(LEAF, marks)
@@ -137,18 +138,64 @@ fn leaf_face(mut m: life.craft.Shape, f: [simd<f64, 4>], c: simd<f64, 4>, r: sim
     leaves(mut m, at, [way, way, way], uv, [tri], [shine, shine, shine])
 }
 
+/// A head of leaves about `c`, `rx` wide and `ry` high: a cap over a cap, whose hems hang down in points that catch the light, and are
+/// dark between them. Leaves that are not `marked` keep the colour of their stuff, whatever tint the shape is given.
+fn tuft(mut m: life.craft.Shape, c: simd<f64, 4>, rx: f64, ry: f64, seed: i64, level: i64, bright: f64, marked: bool = true) {
+    let g = dice([seed, 57])
+    let count = if level == 0 { 7i64 } else if level == 1 { 6 } else { 5 }
+    let turn = g.uniform(0.0, 2.0 * PI)
+    // How wide and how high each ring is, from the lower cap's hem to its crest and so on, how deep its notches go, and how bright its points and they are.
+    let caps: Vec<(f64, f64, f64, f64)> = if level < 2 { [(1.16f64, -0.62f64, 0.62f64, 0.78f64), (0.80, 0.10, 1.16, 1.06)].to_vec() } else { [(1.14f64, -0.45f64, 1.10f64, 0.95f64)].to_vec() }
+    for (wide, hem_y, peak_y, light) in caps {
+        let own = turn + g.uniform(0.0, 2.0)
+        let peak = c + v(g.uniform(-0.10, 0.10) * rx, peak_y * ry, g.uniform(-0.10, 0.10) * rx)
+        let places: Vec<simd<f64, 4>> = [peak]
+        let ways: Vec<simd<f64, 4>> = [UP]
+        let shine: Vec<f64> = [bright * light * 1.12]
+        // A shoulder between crest and hem, so that it bulges.
+        for k in 0i64..count {
+            let a = own + (k.to_f64() + 0.5) * 2.0 * PI / count.to_f64() + g.uniform(-0.12, 0.12)
+            let out = v(a.cos(), 0.0, a.sin())
+            places.push(c + out * rx * wide * 0.66 * g.uniform(0.90, 1.12) + v(0.0, ry * (hem_y + (peak_y - hem_y) * 0.62), 0.0))
+            ways.push(unit(out * 0.7 + UP))
+            shine.push(bright * light * g.uniform(0.84, 1.10))
+        }
+        for k in 0i64..count * 2 {
+            let a = own + k.to_f64() * PI / count.to_f64()
+            let out = v(a.cos(), 0.0, a.sin())
+            let point = k % 2 == 0
+            let far = if point { g.uniform(0.96, 1.18) } else { g.uniform(0.70, 0.80) }
+            places.push(c + out * rx * wide * far + v(0.0, ry * (hem_y + (if point { g.uniform(-0.22, 0.02) } else { 0.20 })), 0.0))
+            ways.push(unit(out + UP * 0.5))
+            shine.push(bright * light * (if point { 1.24 } else { 0.62 }))
+        }
+        let tris: Vec<(i64, i64, i64)> = []
+        for k in 0i64..count {
+            let (a, b) = (1 + k, 1 + (k + 1) % count)
+            let hem = 1 + count
+            tris.push((0, b, a))
+            tris.push((a, hem + k * 2 + 1, hem + k * 2))
+            tris.push((a, hem + (k * 2 + 2) % (count * 2), hem + k * 2 + 1))
+            tris.push((a, b, hem + (k * 2 + 2) % (count * 2)))
+        }
+        let uv: Vec<(f64, f64)> = []
+        for p in places { uv.push(laid(p)) }
+        leaves(mut m, places, ways, uv, tris, shine)
+    }
+}
+
 /// Lumps as one crown: where each is, how wide and how high.
 fn crown(mut m: life.craft.Shape, heads: [(simd<f64, 4>, f64, f64)], seed: i64, level: i64, o: Lump = Lump {}) {
     if level == 3 {
         // From afar the whole crown is one mass.
         let (low, high) = (v(9.0, 9.0, 9.0), v(-9.0, -9.0, -9.0))
         for (p, rx, ry) in heads { low = low.min(p - v(rx, ry, rx)); high = high.max(p + v(rx, ry, rx)) }
-        lump(mut m, (low + high) * 0.5 - v(0.0, 0.05, 0.0), (high - low) * v(0.46, 0.56, 0.46), seed * 13, level, bright: o.bright * 0.74, rough: o.rough)
+        tuft(mut m, (low + high) * 0.5 - v(0.0, 0.05, 0.0), px(high - low) * 0.46, py(high - low) * 0.56, seed * 13, level, o.bright * 0.80)
         return
     }
     let k = 0i64
     for (p, rx, ry) in heads {
-        lump(mut m, p, v(rx, ry, rx) * (if level == 2 { 1.12f64 } else { 1.0 }), seed * 13 + k, level, bright: o.bright * (if level == 2 { 0.86f64 } else { 1.0 }), rough: o.rough)
+        tuft(mut m, p, rx * 1.10, ry * 1.25, seed * 13 + k, level, o.bright * (if level == 2 { 0.9f64 } else { 1.0 }))
         k += 1
     }
 }
@@ -348,7 +395,7 @@ fn bush(seed: i64, r: f64, level: i64, berries: bool = false) -> life.craft.Shap
         let a = i.to_f64() * 2.2 + g.uniform(-0.4, 0.4)
         let p = v(a.cos() * r * 0.75, r * g.uniform(0.4, 0.7), a.sin() * r * 0.75)
         let q = r * g.uniform(0.66, 0.9)
-        lump(mut m, p, v(q, q * 0.8, q), seed * 23 + i, level, bright: 0.6)
+        tuft(mut m, p, q * 1.05, q * 0.95, seed * 23 + i, level, 0.6)
         if berries && level < 2 {
             for _ in 0i64..7 {
                 let x = g.uniform(-1.0, 1.0)

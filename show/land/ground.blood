@@ -15,8 +15,19 @@ priv const L_WATER: u64 = 7u64
 /// Cobbles, over all else.
 priv const L_COBBLES: u64 = 8u64
 priv const LAYERS: u64 = 9u64
-/// How many tiles one copy of what repeats on each covers.
+/// Which picture of `ground.webp` each is painted with, and how many tiles one copy of it covers.
+priv const TEXTURE: [u32; 9] = [0u32, 1u32, 2u32, 3u32, 3u32, 4u32, 5u32, 7u32, 8u32]
+/// And the setts of the dark tale (`mood.blood`).
+priv const SETTS: u32 = 9u32
 priv const COPY: [f32; 9] = [7.0, 7.0, 7.0, 5.0, 7.0, 7.0, 7.0, 9.0, 2.8]
+
+/// The land is low poly with paint on it: an uneven net (`life.Net`), whose triangles are this many tiles wide at most, and wide as
+/// they are lie nowhere farther off the ground's true height than this many steps.
+priv const WIDEST: f32 = 3.4
+priv const OFF: f32 = 0.05
+/// How flat a triangle is, 0 for as round as the land; and how far one that lies level leans its own way.
+priv const FLAT: f32 = 0.85
+priv const LEANS: f32 = 0.20
 
 /// Ground trodden bare, or laid with cobbles where `paved`: wholly within `near` tiles of the line from `a` to `b`, not at
 /// all past `far`.
@@ -76,7 +87,7 @@ priv fn Ground.fingerprint(g: Ground, piece: life.Area) -> u64 {
 priv fn Ground.make(mut g: Ground, a: life.Area) {
     let p = g.points(a)
     let made = g.fingerprint(a)
-    g.land.put(a, g.piece(a, p), made, .Some(g.still(a, p)))
+    g.land.put(a, g.piece(p), made, .Some(g.still(p)))
 }
 
 /// Brings the mesh up to the frame `f`, with what is `seen` and `worn` in it, at a time of the year in thousandths.
@@ -95,7 +106,7 @@ pub fn Ground.follow(mut g: Ground, f: Frame, seen: Vec<u8>, move worn: Vec<Worn
     let view: Option<life.MeshView> = if g.view is .Some(v) { .Some(life.MeshView { x: v.x + g.frame.left - f.left, y: v.y + g.frame.top - f.top, ..v }) } else { .None }
     g.frame = f
     g.land = life.Ground.new(g.surface.size, f.tiles(), life.Mesh.new(f.wide, f.high))
-    g.land.facets()
+    g.land.mesh.textures = life.Textures { source: "asset:ground.webp", side: 512u32, across: 3u32, down: 4u32 }
     for layer in 0..LAYERS { g.land.mesh.paints.push(paint_of(layer)) }
     season(mut g.land.mesh, year, dark_tale)
     // The open sea to the edges of the world, under the clouds that end it.
@@ -107,7 +118,7 @@ pub fn Ground.follow(mut g: Ground, f: Frame, seen: Vec<u8>, move worn: Vec<Worn
 /// Nothing but turf, for whoever lays a floor of it: its pictures and, as paint 0, grass at a time of the year.
 pub fn turf(year: u64) -> life.Mesh {
     let m = life.Mesh.new(0.0, 0.0)
-    m.facets = .Some(life.Facets { x: 0.0, y: 0.0, wide: life.Tiles {}.wide })
+    m.textures = life.Textures { source: "asset:ground.webp", side: 512u32, across: 3u32, down: 4u32 }
     for layer in 0..LAYERS { m.paints.push(paint_of(layer)) }
     season(mut m, year)
     m
@@ -142,24 +153,59 @@ pub fn Ground.trodden(g: Ground, near: Vec<Worn>, x: f32, y: f32) -> (f32, f32) 
     (most, laid)
 }
 
-/// How far each layer covers each point of a piece, and what else its points are made of.
+/// The net of a piece, how far each layer covers each point of it, and what else its points are made of.
 priv struct Points {
-    x: Vec<f32>, y: Vec<f32>, high: Vec<f32>, lean_x: Vec<f32>, lean_y: Vec<f32>, dark: Vec<f32>, open: Vec<f32>, out: Vec<f32>, tone: Vec<f32>, waves: Vec<f32>
+    net: life.Net
+    high: Vec<f32>, lean_x: Vec<f32>, lean_y: Vec<f32>, dark: Vec<f32>, open: Vec<f32>, out: Vec<f32>, tone: Vec<f32>, waves: Vec<f32>
     /// One run of numbers a layer.
     cover: Vec<Vec<f32>>
+}
+
+/// Whether something ends about here: `much` is neither all of it nor nothing.
+priv fn ends(much: f32) -> bool { much > 0.06 && much < 0.94 }
+
+/// How wide the triangles of a piece are to be at each point of its squares: small where the ground bends, where a kind of ground
+/// ends, on shores and beside ways.
+priv fn Ground.wide(g: Ground, piece: life.Area, water: life.Field, wood: life.Field, sand: life.Field, rock: life.Field, worn: Vec<Worn>) -> Vec<f32> {
+    let s = g.surface
+    let (across, down, apart) = (piece.across + 1u64, piece.down + 1u64, piece.apart)
+    let row = across + 2u64
+    let heights: Vec<f32> = Vec.with_capacity<f32>(row * (down + 2u64))
+    for j in 0..(down + 2u64) {
+        for i in 0..row { heights.push(s.relief.height(piece.x + (i.to_f32() - 1.0) * apart, piece.y + (j.to_f32() - 1.0) * apart)) }
+    }
+    let out: Vec<f32> = Vec.with_capacity<f32>(across * down)
+    for j in 0..down {
+        for i in 0..across {
+            let (x, y) = (piece.x + i.to_f32() * apart, piece.y + j.to_f32() * apart)
+            let at = (j + 1u64) * row + i + 1u64
+            let h = heights[at] * 2.0
+            let bend = std.num.max<f32>((heights[at - 1u64] + heights[at + 1u64] - h).abs(), (heights[at - row] + heights[at + row] - h).abs()) / (apart * apart)
+            let wide = std.num.min<f32>(WIDEST * (0.72 + 0.5 * life.wavy(x, y, 5.0, 97u64)), std.f32.sqrt(8.0 * OFF / std.num.max<f32>(bend, 0.001)))
+            if piece.level <= 2u64 {
+                let (wx, wy) = life.warped(x, y)
+                let w = water.at(wx, wy)
+                if w > 0.02 && w < 0.98 { wide = 0.5 }
+                else if w > 0.5 { wide = std.num.min<f32>(wide, 1.0) }
+                else {
+                    if ends(rock.at(wx, wy)) || ends(sand.at(wx, wy)) { wide = std.num.min<f32>(wide, 1.0) }
+                    if ends(wood.at(wx, wy)) { wide = std.num.min<f32>(wide, 1.5) }
+                    if worn.len() > 0u64 {
+                        let (trodden, laid) = g.trodden(worn, x, y)
+                        if trodden > 0.0 || laid > 0.0 { wide = std.num.min<f32>(wide, 0.71) }
+                    }
+                }
+            }
+            out.push(wide)
+        }
+    }
+    out
 }
 
 /// What the points of a piece are made of.
 pub fn Ground.points(g: Ground, piece: life.Area) -> Points {
     let s = g.surface
-    let (x0, y0, across, down, level, apart) = (piece.x, piece.y, piece.across + 1u64, piece.down + 1u64, piece.level, piece.apart)
-    let n = across * down
-    // Heights go one point past the piece on every side, for the light on its edges.
-    let row = across + 2u64
-    let heights: Vec<f32> = Vec.with_capacity<f32>(row * (down + 2u64))
-    for j in 0..(down + 2u64) {
-        for i in 0..row { heights.push(s.relief.height(x0 + (i.to_f32() - 1.0) * apart, y0 + (j.to_f32() - 1.0) * apart)) }
-    }
+    let (x0, y0, level) = (piece.x, piece.y, piece.level)
     // Near at hand the kinds of ground are fields that curve between tiles; far out a tile's own kind will do.
     let near = level <= 2u64
     let (water, dry, wood, soil, sand, rock) = if near {
@@ -168,73 +214,73 @@ pub fn Ground.points(g: Ground, piece: life.Area) -> Points {
     } else { (life.Field {}, life.Field {}, life.Field {}, life.Field {}, life.Field {}, life.Field {}) }
     let worn: Vec<Worn> = []
     if near {
-        let (x1, y1) = (x0 + apart * across.to_f32(), y0 + apart * down.to_f32())
         for w in g.worn {
-            if std.num.max<f32>(w.ax, w.bx) + w.far < x0 || std.num.min<f32>(w.ax, w.bx) - w.far > x1 { continue }
-            if std.num.max<f32>(w.ay, w.by) + w.far < y0 || std.num.min<f32>(w.ay, w.by) - w.far > y1 { continue }
+            if std.num.max<f32>(w.ax, w.bx) + w.far < x0 || std.num.min<f32>(w.ax, w.bx) - w.far > piece.to_x { continue }
+            if std.num.max<f32>(w.ay, w.by) + w.far < y0 || std.num.min<f32>(w.ay, w.by) - w.far > piece.to_y { continue }
             worn.push(w)
         }
     }
-    let p = Points { x: Vec.with_capacity<f32>(n), y: Vec.with_capacity<f32>(n), high: Vec.with_capacity<f32>(n), lean_x: Vec.with_capacity<f32>(n), lean_y: Vec.with_capacity<f32>(n),
+    let net = piece.net(g.wide(piece, water, wood, sand, rock, worn))
+    let n = net.places.len()
+    let p = Points { net, high: Vec.with_capacity<f32>(n), lean_x: Vec.with_capacity<f32>(n), lean_y: Vec.with_capacity<f32>(n),
         dark: Vec.with_capacity<f32>(n), open: Vec.with_capacity<f32>(n), out: Vec.with_capacity<f32>(n), tone: Vec.with_capacity<f32>(n), waves: Vec.with_capacity<f32>(n), cover: [] }
     for layer in 0..LAYERS { p.cover.push(Vec.with_capacity<f32>(if layer == L_GRASS { 0u64 } else { n })) }
-    for j in 0..down {
-        for i in 0..across {
-            let (x, y) = (x0 + i.to_f32() * apart, y0 + j.to_f32() * apart)
-            let (wx, wy) = life.warped(x, y)
-            let at = (j + 1u64) * row + i + 1u64
-            let h = heights[at]
-            // Dry ground lies in large loose patches, and meadows turn here and there on their own.
-            let (lx, ly) = (s.loose_x.straight(x, y), s.loose_y.straight(x, y))
-            let (w, patch, trees, hills, beach, stone) = if near {
-                (water.at(wx, wy), dry.at(wx + lx, wy + ly), wood.at(wx, wy), soil.at(wx, wy), sand.at(wx, wy), rock.at(wx, wy))
-            } else {
-                let k = s.kinds.at(wx, wy)
-                (one(k, IN_WATER), one(s.kinds.at(wx + lx, wy + ly), IN_DRY), one(k, IN_WOOD), one(k, IN_HILLS), one(k, IN_SAND), one(k, IN_ROCK))
-            }
-            let meadow = s.meadow.straight(x, y)
-            // From far off a point stands for much ground, and leans as the ground just about it does: ridges stay ridges.
-            let (across_slope, down_slope) = if level < 2u64 {
-                ((heights[at + 1u64] - heights[at - 1u64]) / (2.0 * apart), (heights[at + row] - heights[at - row]) / (2.0 * apart))
-            } else {
-                ((s.relief.height(x + 0.8, y) - s.relief.height(x - 0.8, y)) / 1.6, (s.relief.height(x, y + 0.8) - s.relief.height(x, y - 0.8)) / 1.6)
-            }
-            // Under water nothing leans.
-            let flat = 1.0 - smooth(0.25, 0.5, w)
-            let steep = std.f32.sqrt(across_slope * across_slope + down_slope * down_slope)
-            p.x.push(x)
-            p.y.push(y)
-            p.high.push(h)
-            p.lean_x.push(across_slope * life.RISE * flat)
-            p.lean_y.push(down_slope * life.RISE * flat)
-            p.dark.push(s.relief.dark(x, y))
-            p.open.push(s.relief.open(x, y))
-            p.out.push(if w > 0.0 { s.relief.shore.at(wx, wy) } else { 0.0 })
-            p.tone.push(s.tone.straight(x, y))
-            // Waves are only where there is water, and far from land nothing says how far.
-            let run = if w > 0.0 { smooth(1.3, 2.6, s.swell.straight(wx, wy)) } else { 0.0 }
-            p.waves.push(if run > 0.0 { run * smooth(-0.15, 0.07, life.wavy(x, y, 1.6, 71u64)) } else { 0.0 })
-            let (trodden, laid): (f32, f32) = if worn.len() > 0u64 { g.trodden(worn, x, y) } else { (0.0, 0.0) }
-            p.cover[L_DRY].push(std.num.max<f32>(patch, meadow))
-            p.cover[L_WOOD].push(trees)
-            p.cover[L_WORN].push(trodden)
-            // Scree lies round rock and where hills climb.
-            p.cover[L_SOIL].push(std.num.max<f32>(hills, smooth(3.0, 4.2, h) * 0.9))
-            // Sand lies on the rules' beaches and in a strip round all water; rock shows where it is high or steep.
-            p.cover[L_SAND].push(std.num.max<f32>(beach - 0.08, std.num.clamp<f32>(w * 1.7 - 0.08, 0.0, 1.0)))
-            p.cover[L_ROCK].push(std.num.max<f32>(stone, std.num.max<f32>(smooth(4.2, 5.8, h) * 0.95, smooth(0.9, 1.5, steep) * smooth(2.6, 3.2, h))))
-            p.cover[L_WATER].push(w)
-            p.cover[L_COBBLES].push(laid * (1.0 - smooth(0.05, 0.3, w)))
+    // From far off a point stands for much ground, and leans as the ground just about it does: ridges stay ridges.
+    let step: f32 = if level < 2u64 { piece.apart } else { 0.8 }
+    for k in 0..n {
+        let (x, y) = p.net.places[k]
+        let (wx, wy) = life.warped(x, y)
+        // Dry ground lies in large loose patches, and meadows turn here and there on their own.
+        let (lx, ly) = (s.loose_x.straight(x, y), s.loose_y.straight(x, y))
+        let (w, patch, trees, hills, beach, stone) = if near {
+            (water.at(wx, wy), dry.at(wx + lx, wy + ly), wood.at(wx, wy), soil.at(wx, wy), sand.at(wx, wy), rock.at(wx, wy))
+        } else {
+            let k = s.kinds.at(wx, wy)
+            (one(k, IN_WATER), one(s.kinds.at(wx + lx, wy + ly), IN_DRY), one(k, IN_WOOD), one(k, IN_HILLS), one(k, IN_SAND), one(k, IN_ROCK))
         }
+        let (across_slope, down_slope) = ((s.relief.height(x + step, y) - s.relief.height(x - step, y)) / (2.0 * step), (s.relief.height(x, y + step) - s.relief.height(x, y - step)) / (2.0 * step))
+        // Under water nothing leans.
+        let flat = 1.0 - smooth(0.25, 0.5, w)
+        p.high.push(s.relief.height(x, y))
+        p.lean_x.push(across_slope * life.RISE * flat)
+        p.lean_y.push(down_slope * life.RISE * flat)
+        p.dark.push(s.relief.dark(x, y))
+        p.open.push(s.relief.open(x, y))
+        p.out.push(if w > 0.0 { s.relief.shore.at(wx, wy) } else { 0.0 })
+        p.tone.push(s.tone.straight(x, y))
+        // Waves are only where there is water, and far from land nothing says how far.
+        let run = if w > 0.0 { smooth(1.3, 2.6, s.swell.straight(wx, wy)) } else { 0.0 }
+        p.waves.push(if run > 0.0 { run * smooth(-0.15, 0.07, life.wavy(x, y, 1.6, 71u64)) } else { 0.0 })
+        let (trodden, laid): (f32, f32) = if worn.len() > 0u64 { g.trodden(worn, x, y) } else { (0.0, 0.0) }
+        p.cover[L_DRY].push(std.num.max<f32>(patch, s.meadow.straight(x, y)))
+        p.cover[L_WOOD].push(trees)
+        p.cover[L_WORN].push(trodden)
+        p.cover[L_SOIL].push(hills)
+        // Sand lies on the rules' beaches and in a strip round all water.
+        p.cover[L_SAND].push(std.num.max<f32>(beach - 0.08, std.num.clamp<f32>(w * 1.7 - 0.08, 0.0, 1.0)))
+        p.cover[L_ROCK].push(stone)
+        p.cover[L_WATER].push(w)
+        p.cover[L_COBBLES].push(laid * (1.0 - smooth(0.05, 0.3, w)))
     }
     p
+}
+
+/// How far a layer covers a triangle.
+priv fn Points.much(p: Points, layer: u64, t: [u64; 3]) -> f32 { (p.cover[layer][t[0u64]] + p.cover[layer][t[1u64]] + p.cover[layer][t[2u64]]) / 3.0 }
+/// One of the six numbers in a chance, half below nought and half above.
+priv fn chanced(chance: u64, n: u64) -> f32 { (chance >> (n * 10u64) & 1023u64).to_f32() / 1023.0 - 0.5 }
+
+/// Whether a triangle is rock, all of it: where it is steep or among rocks, but not on a ledge between them. No chance has a say: its
+/// edge would only be ragged.
+priv fn Points.rock(p: Points, t: [u64; 3], steep: f32) -> bool {
+    p.much(L_WATER, t) < 0.3 && p.much(L_ROCK, t) + smooth(0.45, 0.95, steep) * 0.75 - (1.0 - smooth(0.10, 0.34, steep)) * 0.34 > 0.5
 }
 
 pub fn one(kind: u8, of: u8) -> f32 { if kind == of { 1.0 } else { 0.0 } }
 
 /// A point of layer `layer`, the one at `at` of a piece's.
 pub fn Ground.point(g: Ground, p: Points, layer: u64, at: u64) -> life.Point {
-    let (x, y) = (p.x[at], p.y[at])
+    let (x, y) = p.net.places[at]
     let (px, py) = g.frame.place(x, y)
     let cover: f32 = if layer == L_GRASS { 1.0 } else { std.num.clamp<f32>(p.cover[layer][at], 0.0, 1.0) }
     let color = if layer == L_WATER { ui.Color { r: p.out[at] / 9.0, g: p.waves[at], b: 0.0, a: cover } }
@@ -249,60 +295,73 @@ pub fn Ground.point(g: Ground, p: Points, layer: u64, at: u64) -> life.Point {
 /// Whether nothing under the water shows at a point.
 priv fn Points.drowned(p: Points, at: u64) -> bool { p.cover[L_WATER][at] >= 0.85 && p.out[at] >= 1.0 }
 
-/// All of a piece but its water, painted at once.
-priv fn Ground.still(g: Ground, a: life.Area, p: Points) -> life.Mixed {
-    let covers: Vec<f32> = Vec.with_capacity<f32>(a.points() * 8u64)
-    let hidden: Vec<bool> = Vec.with_capacity<bool>(a.points())
-    for at in 0..a.points() {
-        for layer in 1..LAYERS { covers.push(std.num.clamp<f32>(p.cover[layer][at], 0.0, 1.0)) }
-        hidden.push(p.drowned(at))
-    }
-    a.mixed(covers, hidden, { at => g.point(p, L_GRASS, at) })
-}
-
-/// The patch of a piece's water, over the squares that it covers anywhere.
-priv fn Ground.piece(g: Ground, a: life.Area, p: Points) -> Vec<life.Patch> {
-    let layers: Vec<Vec<u8>> = []
-    for layer in 0..LAYERS {
-        let of: Vec<u8> = Vec.with_capacity<u8>(a.points())
-        for at in 0..a.points() {
-            of.push(if layer == L_WATER && p.cover[L_WATER][at] > 0.4 { 1u8 } else { 0u8 })
+/// All of a piece but its water, painted at once. Every triangle has its corners to itself, so that it is flat, and rock is all of it
+/// or none; the kinds of soft ground go over into one another across them.
+priv fn Ground.still(g: Ground, p: Points) -> life.Mixed {
+    let out = life.Mixed { points: [], covers: [], triangles: [] }
+    for t in p.net.triangles {
+        if p.drowned(t[0u64]) && p.drowned(t[1u64]) && p.drowned(t[2u64]) { continue }
+        let (a, b, c) = (p.net.places[t[0u64]], p.net.places[t[1u64]], p.net.places[t[2u64]])
+        let (ux, uy, uh) = (b.0 - a.0, b.1 - a.1, p.high[t[1u64]] - p.high[t[0u64]])
+        let (vx, vy, vh) = (c.0 - a.0, c.1 - a.1, p.high[t[2u64]] - p.high[t[0u64]])
+        let twice = ux * vy - uy * vx
+        let (slope_x, slope_y) = ((uh * vy - vh * uy) / twice * life.RISE, (vh * ux - uh * vx) / twice * life.RISE)
+        let chance = realm.rules.mix(((a.0 + b.0 + c.0) * 64.0 + 4096.0).to_u64(), ((a.1 + b.1 + c.1) * 64.0 + 4096.0).to_u64(), g.seed)
+        let rock = p.rock(t, std.f32.sqrt(slope_x * slope_x + slope_y * slope_y))
+        for k in 0..3u64 {
+            let at = t[k]
+            let laid = std.num.clamp<f32>(std.num.max<f32>(p.cover[L_WORN][at], std.num.max<f32>(p.cover[L_COBBLES][at], p.cover[L_WATER][at] * 1.6)), 0.0, 1.0)
+            let flat = FLAT * (1.0 - 0.8 * laid)
+            let q = g.point(p, if rock { L_GRASS } else { L_SAND }, at)
+            q.lean_x += (slope_x + chanced(chance, 2u64) * LEANS - q.lean_x) * flat
+            q.lean_y += (slope_y + chanced(chance, 3u64) * LEANS - q.lean_y) * flat
+            q.color.r = std.num.clamp<f32>(q.color.r * (1.0 + chanced(chance, 4u64) * 0.22 * flat), 0.0, 1.0)
+            q.color.g = std.num.clamp<f32>(q.color.g + chanced(chance, 5u64) * 0.24 * flat, 0.0, 1.0)
+            out.triangles.push(out.points.len().to_u16())
+            out.points.push(q)
+            for layer in 1..LAYERS {
+                out.covers.push(if layer == L_ROCK { if rock { 1.0 } else { 0.0 } } else { std.num.clamp<f32>(p.cover[layer][at], 0.0, 1.0) })
+            }
         }
-        layers.push(move of)
     }
-    a.patches(layers, { layer, at => g.point(p, layer, at) })
+    out
 }
 
-/// The colours of its facets, one here and the other there, before the season's tint.
-priv const PLAIN: [((u8, u8, u8), (u8, u8, u8)); 9] = [
-    ((86u8, 98u8, 64u8), (114u8, 112u8, 80u8)), ((146u8, 136u8, 98u8), (118u8, 108u8, 80u8)), ((58u8, 50u8, 40u8), (74u8, 76u8, 48u8))
-    ((104u8, 98u8, 84u8), (88u8, 82u8, 71u8)), ((112u8, 98u8, 82u8), (90u8, 82u8, 74u8)), ((156u8, 146u8, 122u8), (132u8, 122u8, 102u8))
-    ((106u8, 103u8, 101u8), (78u8, 77u8, 80u8)), ((60u8, 70u8, 80u8), (60u8, 70u8, 80u8)), ((114u8, 110u8, 106u8), (86u8, 84u8, 86u8))
-]
-priv fn plain(of: (u8, u8, u8)) -> ui.Color { ui.Color { r: of.0.to_f32() / 255.0, g: of.1.to_f32() / 255.0, b: of.2.to_f32() / 255.0, a: 1.0 } }
-
-priv fn paint_of(layer: u64) -> life.Paint {
-    life.Paint { copies: if layer == L_WATER { 1.0 } else { COPY[L_GRASS] / COPY[layer] }, plain: plain(PLAIN[layer].0), plain_too: plain(PLAIN[layer].1) }
+/// The patch of a piece's water, over the triangles that it covers anywhere.
+priv fn Ground.piece(g: Ground, p: Points) -> Vec<life.Patch> {
+    let out = life.Patch { paint: L_WATER.to_u32(), points: [], triangles: [] }
+    let places: Vec<u16> = Vec.filled<u16>(p.high.len(), 65535u16)
+    for t in p.net.triangles {
+        if p.cover[L_WATER][t[0u64]] <= 0.4 && p.cover[L_WATER][t[1u64]] <= 0.4 && p.cover[L_WATER][t[2u64]] <= 0.4 { continue }
+        for at in t {
+            if places[at] == 65535u16 { places[at] = out.points.len().to_u16(); out.points.push(g.point(p, L_WATER, at)) }
+            out.triangles.push(places[at])
+        }
+    }
+    if out.triangles.len() == 0u64 { return [] }
+    [out].to_vec()
 }
+
+priv fn paint_of(layer: u64) -> life.Paint { life.Paint { texture: TEXTURE[layer], copies: if layer == L_WATER { 1.0 } else { COPY[L_GRASS] / COPY[layer] } } }
 
 /// A layer with an edge is left out of the squares where its cover is nought, so none may show there: `cover` less a
 /// half, with half of `ragged` and all of `soft`, comes to nought or less.
 ///
 /// Sets the paints for a time of the year, in thousandths of it from the first day of spring. No point is sent again.
 pub fn season(mut m: life.Mesh, year: u64, dark_tale: bool = false) {
-    let red: [f32; 4] = [0.70, 0.72, 0.96, 0.86]
-    let green: [f32; 4] = [0.74, 0.69, 0.73, 0.84]
-    let blue: [f32; 4] = [0.74, 0.72, 0.62, 0.90]
+    let red: [f32; 4] = [0.66, 0.70, 0.98, 0.86]
+    let green: [f32; 4] = [0.84, 0.80, 0.76, 0.84]
+    let blue: [f32; 4] = [0.56, 0.52, 0.50, 0.90]
     let tint = ui.Color { r: through_year(red, year), g: through_year(green, year), b: through_year(blue, year), a: 1.0 }
     m.paints[L_GRASS] = life.Paint { tint, vary: 0.45, meadow: true, ..paint_of(L_GRASS) }
-    m.paints[L_DRY] = life.Paint { tint: ui.Color { r: tint.r * 0.93, g: tint.g * 0.99, b: tint.b * 1.06, a: 0.72 }, soft: 0.36, ragged: 0.22, cover: 0.02, vary: 0.4, ..paint_of(L_DRY) }
+    m.paints[L_DRY] = life.Paint { tint: ui.Color { r: tint.r * 1.02, g: tint.g * 0.98, b: tint.b * 0.86, a: 0.55 }, soft: 0.5, ragged: 0.12, cover: 0.0, vary: 0.4, ..paint_of(L_DRY) }
     m.paints[L_WOOD] = life.Paint { tint, soft: 0.22, ragged: 0.46, cover: 0.04, vary: 0.35, ..paint_of(L_WOOD) }
-    m.paints[L_WORN] = life.Paint { tint: ui.Color { r: 0.72, g: 0.68, b: 0.68, a: 1.0 }, soft: 0.2, ragged: 0.6, cover: 0.08, vary: 0.3, tufts: .Some(0u32), gleams: 0.45, ..paint_of(L_WORN) }
-    m.paints[L_SOIL] = life.Paint { tint: ui.Color { r: 0.84, g: 0.78, b: 0.78, a: 1.0 }, soft: 0.16, ragged: 0.58, cover: 0.05, vary: 0.4, tufts: .Some(0u32), gleams: 0.35, ..paint_of(L_SOIL) }
-    m.paints[L_SAND] = life.Paint { tint: ui.Color { r: 0.74, g: 0.70, b: 0.70, a: 1.0 }, soft: 0.07, ragged: 0.45, vary: 0.3, wets: .Some(L_WATER.to_u32()), gleams: 0.4, ..paint_of(L_SAND) }
-    m.paints[L_ROCK] = life.Paint { tint: ui.Color { r: 0.78, g: 0.77, b: 0.84, a: 1.0 }, soft: 0.1, ragged: 0.8, vary: 0.4, rock: true, gleams: 0.5, ..paint_of(L_ROCK) }
-    m.paints[L_WATER] = life.Paint { soft: 0.025, ragged: 0.09, cover: -0.02, drift_x: -0.008, drift_y: 0.006, vary: 0.35, water: true, ..paint_of(L_WATER) }
+    m.paints[L_WORN] = life.Paint { tint: ui.Color { r: 0.72, g: 0.68, b: 0.68, a: 0.85 }, soft: 0.2, ragged: 0.6, vary: 0.3, tufts: .Some(TEXTURE[L_GRASS]), gleams: 0.45, ..paint_of(L_WORN) }
+    m.paints[L_SOIL] = life.Paint { tint: ui.Color { r: 0.84, g: 0.78, b: 0.78, a: 1.0 }, soft: 0.16, ragged: 0.58, cover: 0.05, vary: 0.4, tufts: .Some(TEXTURE[L_GRASS]), gleams: 0.35, ..paint_of(L_SOIL) }
+    m.paints[L_SAND] = life.Paint { tint: ui.Color { r: 0.74, g: 0.70, b: 0.70, a: 1.0 }, soft: 0.16, ragged: 0.24, vary: 0.3, wets: .Some(L_WATER.to_u32()), gleams: 0.4, ..paint_of(L_SAND) }
+    m.paints[L_ROCK] = life.Paint { tint: ui.Color { r: 0.78, g: 0.77, b: 0.84, a: 1.0 }, soft: 0.1, ragged: 0.3, vary: 0.4, rock: true, gleams: 0.5, ..paint_of(L_ROCK) }
+    m.paints[L_WATER] = life.Paint { soft: 0.025, ragged: 0.09, cover: -0.02, drift_x: -0.008, drift_y: 0.006, vary: 0.35, water: true, bed: TEXTURE[L_SAND], ..paint_of(L_WATER) }
     m.paints[L_COBBLES] = life.Paint { tint: ui.Color { r: 0.90, g: 0.91, b: 0.92, a: 1.0 }, soft: 0.1, ragged: 0.95, vary: 0.25, gleams: 1.0, ..paint_of(L_COBBLES) }
     // In the dark tale streets are laid with setts, which have no light painted on them: the lamps bring it.
-    if dark_tale { m.paints[L_COBBLES].vary = 0.0 }
+    if dark_tale { m.paints[L_COBBLES].texture = SETTS; m.paints[L_COBBLES].vary = 0.0 }
 }

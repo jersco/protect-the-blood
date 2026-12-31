@@ -1,0 +1,127 @@
+/// What runs through a stone: cracks, and veins of another stone. Neither is painted on. A seam is a line with corners in it that goes
+/// through the block from one side to the other, so on every face it comes out where it went in, and two blocks side by side can share
+/// one. A crack is a groove that the shade lies in; a vein lies flush.
+namespace realm.art
+
+/// A line through a block. Its corners are (how far along, how far aside, half its breadth there): with a breadth of nought it ends.
+struct Seam {
+    /// From where, which way it goes, and which way aside is.
+    at: simd<f64, 4>
+    along: simd<f64, 4>
+    aside: simd<f64, 4>
+    corners: Vec<(f64, f64, f64)>
+    stuff: str
+    /// How deep its middle lies, in tiles: 0 is flush.
+    deep: f64 = 0.0
+}
+
+/// One flat piece of a block's skin.
+struct Scrap { stuff: str, at: Vec<simd<f64, 4>> }
+
+/// Whether anything can be seen of it.
+priv fn seen_scrap(f: Vec<simd<f64, 4>>) -> bool {
+    if f.len() < 3u64 { return false }
+    let all = v(0.0, 0.0, 0.0)
+    for i in 1u64..f.len() - 1u64 { all = all + cross(f[i] - f[0], f[i + 1u64] - f[0]) }
+    norm(all) > 0.00012
+}
+priv fn keep_scrap(mut out: Vec<Scrap>, stuff: str, at: Vec<simd<f64, 4>>) { if seen_scrap(at) { out.push(Scrap { stuff: stuff.clone(), at: at.clone() }) } }
+
+/// Lays a scrap on the shape, told from its broadest corner, for a corner that is none says nothing of which way it looks.
+fn laid_on(mut m: life.craft.Shape, one: Scrap, c: simd<f64, 4>) {
+    if !seen_scrap(one.at) { return }
+    let many = one.at.len()
+    let (best, big) = (0u64, 0.0f64)
+    for i in 0u64..many {
+        let size = norm(cross(one.at[(i + 1u64) % many] - one.at[i], one.at[(i + 2u64) % many] - one.at[i]))
+        if size > big { big = size; best = i }
+    }
+    let at: Vec<simd<f64, 4>> = []
+    for i in 0u64..many { at.push(one.at[(best + i) % many]) }
+    m.poly(one.stuff, at, out: .Some(middle(at) - c))
+}
+
+/// The scraps of a block about `c` once a seam runs through them.
+fn seamed(all: Vec<Scrap>, s: Seam, c: simd<f64, 4>) -> Vec<Scrap> {
+    let out: Vec<Scrap> = []
+    let last = s.corners.len() - 1u64
+    let foot = dot(s.at, s.along)
+    for one in all {
+        // Turf and what lies in another seam stay whole.
+        if one.stuff == "turf" || one.stuff == s.stuff { out.push(one.clone()); continue }
+        keep_scrap(mut out, one.stuff, struck(one.at, Blow { n: s.along, far: foot + s.corners[0].0 }))
+        keep_scrap(mut out, one.stuff, struck(one.at, Blow { n: -s.along, far: 0.0 - foot - s.corners[last].0 }))
+        for i in 0u64..last {
+            let (a, b) = (s.corners[i], s.corners[i + 1u64])
+            let part = struck(struck(one.at, Blow { n: -s.along, far: 0.0 - foot - a.0 }), Blow { n: s.along, far: foot + b.0 })
+            if part.len() < 3u64 { continue }
+            // Its left rim, its middle and its right rim, each a plane that looks aside.
+            let left = rim_of(s, (a.0, a.1 - a.2), (b.0, b.1 - b.2))
+            let mid = rim_of(s, (a.0, a.1), (b.0, b.1))
+            let right = rim_of(s, (a.0, a.1 + a.2), (b.0, b.1 + b.2))
+            keep_scrap(mut out, one.stuff, struck(part, left))
+            keep_scrap(mut out, one.stuff, struck(part, turned_about(right)))
+            let inner = struck(struck(part, turned_about(left)), right)
+            if inner.len() < 3u64 { continue }
+            if s.deep <= 0.0 { keep_scrap(mut out, s.stuff, inner); continue }
+            // One wall of it lies in the dark, and the other catches a little light.
+            for (which, half) in [(0u64, struck(inner, mid)), (1, struck(inner, turned_about(mid)))] {
+                if half.len() < 3u64 { continue }
+                let sunk: Vec<simd<f64, 4>> = []
+                for p in half {
+                    let in_ = (dot(p, mid.n) - mid.far).abs() < 0.00001
+                    let to = v(px(c) - px(p), (py(c) - py(p)) * 0.4, pz(c) - pz(p))
+                    sunk.push(if in_ && norm(to) > 0.0001 { p + unit(to) * s.deep } else { p })
+                }
+                keep_scrap(mut out, if which == 0u64 { s.stuff } else { "boulder_low" }, sunk)
+            }
+        }
+    }
+    out
+}
+priv fn turned_about(b: Blow) -> Blow { Blow { n: -b.n, far: 0.0 - b.far } }
+/// The plane through two corners of a seam, that looks aside.
+priv fn rim_of(s: Seam, a: (f64, f64), b: (f64, f64)) -> Blow {
+    let n = unit(s.aside * (b.0 - a.0) - s.along * (b.1 - a.1))
+    Blow { n, far: dot(s.at + s.along * a.0 + s.aside * a.1, n) }
+}
+
+/// A crack that comes down from `high` over the middle of a block to `low`, broad at its head and gone at its foot, with a few sharp
+/// turns; `way` is which way round the block it opens, in radians.
+fn crack(at: simd<f64, 4>, high: f64, low: f64, wide: f64, way: f64, seed: i64) -> Seam {
+    let g = dice([seed, 141])
+    let turns = 5i64
+    let corners: Vec<(f64, f64, f64)> = []
+    let side: f64 = if g.random() < 0.5 { 1.0 } else { -1.0 }
+    let aside = g.uniform(-0.05, 0.05)
+    for i in 0i64..=turns {
+        let t = i.to_f64() / turns.to_f64()
+        corners.push((low + (high - low) * t, aside, wide * 0.5 * (if i == 0 { 0.0 } else { t * t * 0.8 + 0.2 + g.uniform(-0.10, 0.10) })))
+        side = 0.0 - side
+        aside += side * (high - low) * g.uniform(0.02, 0.12)
+    }
+    Seam { at, along: UP, aside: v(way.cos(), 0.0, way.sin()), corners, stuff: "rock_crack", deep: wide * 1.1 }
+}
+
+/// A vein that goes right through, `wide` broad here and less there, `rise` steep; `way` as of a crack.
+fn vein_of(at: simd<f64, 4>, long: f64, wide: f64, rise: f64, way: f64, stuff: str, seed: i64) -> Seam {
+    let g = dice([seed, 142])
+    let along = unit(v(way.cos(), rise, way.sin()))
+    let level = v(0.0 - way.sin(), 0.0, way.cos())
+    let aside = unit(cross(level, along))
+    let turns = 9i64
+    let corners: Vec<(f64, f64, f64)> = []
+    for i in 0i64..=turns {
+        let t = i.to_f64() / turns.to_f64()
+        // It swells and thins, and runs out at both its ends.
+        let ends = 1.0 - (2.0 * t - 1.0).abs().pow(3.0)
+        corners.push(((t - 0.5 + (if i == 0 || i == turns { 0.0 } else { g.uniform(-0.03, 0.03) })) * long, g.uniform(-0.05, 0.05) * long.sqrt(), wide * ends * (if i % 2 == 0 { g.uniform(0.12, 0.34) } else { g.uniform(0.45, 0.80) })))
+    }
+    Seam { at, along, aside, corners, stuff: stuff.clone() }
+}
+
+/// A level layer of another stone, `thick`, at `high`.
+fn layer_at(high: f64, thick: f64, tilt: f64, stuff: str) -> Seam {
+    let along = unit(v(1.0, tilt, 0.0))
+    Seam { at: v(0.0, high, 0.0), along, aside: unit(v(0.0 - tilt, 1.0, 0.0)), corners: [(-20.0, 0.0, thick * 0.5), (20.0, 0.0, thick * 0.5)], stuff: stuff.clone() }
+}

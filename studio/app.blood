@@ -31,6 +31,12 @@ pub enum Msg {
     Loud(bool)
     /// The desk is there, has answered, or is not there.
     Desk(http.Event)
+    /// Who else is in the studio (`studio/seat.blood`); one of them is looked at, or nobody; and their time goes on meanwhile, or not.
+    Seats(seats.Event), Watch(str), Runs(bool)
+    /// The steps of an address: `/?do=…`.
+    Go(str)
+    /// New code may have come: the stand is made again when its shapes are others.
+    Anew
 }
 
 @derive(Copy, Eq)
@@ -87,6 +93,10 @@ pub struct App {
     said: str = ""
     /// What was open when the studio was left, until it is opened again: see `studio/kept.blood`.
     was: Option<Kept> = .None
+    /// Who else is in the studio.
+    pub others: Others = Others {}
+    made_of: u64 = 0
+    asks_mark: bool = false
 }
 
 /// How often what is beside the game is drawn, and how long before a fault a replay goes slowly.
@@ -109,6 +119,9 @@ impl ui.App<Msg> for App {
         let took = (f.time - s.time).to_f32() * 1000.0
         s.time = f.time
         if s.mode == .Models { s.shelf_frame(mut f) } else { ui.App.frame(mut s.game, mut f) }
+        // While somebody else is looked at, what is here stands still, and is judged no further.
+        if s.others.at != "" { return }
+        if s.others.stood is .Some(at) { s.since = s.time - at; s.others.stood = .None; return }
         // The first after a start has no picture before it.
         if took <= 0.0 || took > 10000.0 { return }
         if s.takes.len() >= TAKES { s.takes.remove(0u64) ?? 0.0 }
@@ -117,10 +130,12 @@ impl ui.App<Msg> for App {
     }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
         s.system.follow(mut w, ev)
+        if ev.kind == ui.ios.EV_TRAITS { s.asks_mark = true }
         s.game.follows(s.around_game(), ev)
     }
     fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
         if id == s.desk { let r = native.Reply.read(id, bytes); return if http.heard(mut r) is .Some(e) { .Some(.Desk(e)) } else { .None } }
+        if id == s.others.asked && id != 0u64 { let r = native.Reply.read(id, bytes); return if seats.heard(mut r) is .Some(e) { .Some(.Seats(e)) } else { .None } }
         if ui.App.reply(s.game, id, bytes) is .Some(m) { .Some(.Game(m)) } else { .None }
     }
 }
@@ -146,7 +161,7 @@ priv fn App.shelf_frame(mut s: App, mut f: ui.Frame) {
 }
 
 fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if !(msg is .Tick | .Desk(_) | .Game(_)) { s.dirty = true }
+    if !(msg is .Tick | .Desk(_) | .Game(_) | .Seats(_) | .Watch(_) | .Runs(_) | .Anew) { s.dirty = true }
     match msg {
         .Game(m) => s.sends(m, mut cmds)
         .Mode(to) => s.opens(to, mut cmds)
@@ -169,12 +184,13 @@ fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.says("meter:0", mut cmds)
                 s.sounds(false, mut cmds)
                 s.calls = 1u64
+                if !s.system.look.seat { s.others.asked = seats.watch(mut cmds) }
                 s.begins("", ALWAYS)
                 s.comes_back(mut cmds)
             }
             if s.mode == .Models && s.models is .Some(all) && all.is_effect(s.room.shown.thing) { let other = all.repainted(s.room.shown.thing); s.room.repainted(other) }
             if s.calls > 0u64 { s.calls -= 1u64; if s.calls == 0u64 { s.desk = http.socket(mut cmds, "ws://127.0.0.1:${life.studio.PORT}/") } }
-            if s.until is .Some(at) && s.at() >= at { s.until = .None; s.goes_slowly(true, mut cmds) }
+            if s.until is .Some(at) && s.others.at == "" && s.at() >= at { s.until = .None; s.goes_slowly(true, mut cmds) }
             if s.moved is .Some((i, to)) { if s.rests { s.moved = .None; s.writes(i, to, mut cmds) } else { s.rests = true } }
             cmds.after(TICK, .Tick)
         }
@@ -194,6 +210,11 @@ fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.until = .Some(std.num.max<f64>(f.from - BEFORE, 0.0))
         }
         .Step(words) => s.says(words, mut cmds)
+        .Go(words) => s.goes(words, mut cmds)
+        .Anew => s.looks_anew()
+        .Seats(e) => if e is .All(those) { s.others.there = those.seats.clone(); if s.others.at != "" && s.looked_on() is .None { s.watches_other("", mut cmds) } }
+        .Watch(name) => s.watches_other(name, mut cmds)
+        .Runs(on) => s.others.runs = on
         .Under(name) => s.under = name.clone()
         .Moved(i, to) => { s.moved = .Some((i, to)); s.rests = false }
         .PutBack(i) => if s.first_of(i) is .Some(was) { s.moved = .None; s.writes(i, was, mut cmds) }
@@ -235,6 +256,31 @@ fn App.opens(mut s: App, to: Mode, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
+/// What stands in the model room is made of the shapes and shaders of the code that opened it. With others it is made anew, and what
+/// is on the stand, and how it is seen, stays.
+priv fn App.looks_anew(mut s: App) {
+    s.asks_mark = false
+    let now = realm.show.shapes_mark()
+    let old = s.made_of != 0u64 && s.made_of != now
+    s.made_of = now
+    let k = s.models.take()
+    let .Some(was) = k else { return }
+    if !old { s.models = .Some(was); return }
+    let (all, room) = models()
+    let all = all
+    let same = std.text.join(all.names, "|") == std.text.join(was.names, "|")
+    if !same {
+        // There are more things, or fewer: the shelves are made again too.
+        let at = std.text.split(s.room.address(), ":")
+        let side = s.room.side
+        s.room = room
+        if at.len() > 1u64 { let _ = s.room.take(at[0u64], at[1u64]); let _ = s.room.on(.Side(side)) }
+    }
+    all.at_level(s.room.shown.level)
+    s.models = .Some(all)
+    s.judges()
+}
+
 /// What is wrong in what is done on the stand now.
 priv fn App.judges(mut s: App) { if s.models is .Some(all) { s.room.faults = all.faults(s.room) } }
 
@@ -261,6 +307,8 @@ fn App.sends(mut s: App, m: realm.Msg, mut cmds: ui.Cmds<Msg>) {
 fn App.says(mut s: App, words: str, mut cmds: ui.Cmds<Msg>) { s.sends(realm.steps(words), mut cmds) }
 
 fn App.sounds(mut s: App, on: bool, mut cmds: ui.Cmds<Msg>) {
+    // Only the window is heard, however many work here.
+    let on = on && !s.system.look.seat
     s.loud = on
     s.sends(.Set(.Music(on)), mut cmds)
     s.sends(.Set(.Sounds(on)), mut cmds)
@@ -284,7 +332,7 @@ fn App.begins(mut s: App, name: str, secs: f64) {
 fn App.goes_slowly(mut s: App, on: bool, mut cmds: ui.Cmds<Msg>) { s.slow = on; s.says("speed:${if on { SLOW } else { PACE }}", mut cmds) }
 
 /// How far the trial is, or how long the town has been watched, in seconds of the clock everybody moves by.
-pub fn App.at(s: App) -> f64 { s.time - s.since }
+pub fn App.at(s: App) -> f64 { s.others.stood ?? (s.time - s.since) }
 
 /// Looks at everybody in this picture. A trial that has had its time is not judged further.
 priv fn App.watches(mut s: App) {

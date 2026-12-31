@@ -57,8 +57,8 @@ fn App.maps(mut s: App, m: MapMsg, mut cmds: ui.Cmds<Msg>) {
             let (chart, _) = realm.rules.chart_read(words)
             s.charts(move chart, mut cmds)
         }
-        .Scene => s.charts(realm.rules.Chart { seed: realm.rules.VALE, kings: 1u64, strokes: [] }, mut cmds)
-        .Next => s.charts(realm.rules.Chart { seed: k.chart.seed + 1u64, kings: k.chart.kings, strokes: [] }, mut cmds)
+        .Scene => { s.map.name = ""; s.charts(realm.rules.Chart { seed: realm.rules.VALE, kings: 1u64, strokes: [] }, mut cmds) }
+        .Next => { s.map.name = ""; s.charts(realm.rules.Chart { seed: k.chart.seed + 1u64, kings: k.chart.kings, strokes: [] }, mut cmds) }
         .Kings(n) => s.charts(realm.rules.chart_of(k.chart.seed, n), mut cmds)
         .King(i) => if i < k.shares.len() { s.sends(.Go(.Tile(k.shares[i].tx, k.shares[i].ty)), mut cmds) }
         .Name(words) => s.map.name = words.clone()
@@ -99,29 +99,38 @@ fn App.map_says(s: App) -> str {
 fn App.map_room(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let .Some(k) = s.game.charting() else { return }
     v.row("map", ui.Box.fill()) { mut v =>
-        s.maps_side(mut v, e, k)
-        life.studio.upright(mut v, "left_line")
+        if s.docks.left { s.maps_side(mut v, e, k); life.studio.upright(mut v, "left_line") }
         s.middle(mut v) { mut v =>
-            v.col("over", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.all(life.studio.OFF) }) { mut v => hands(mut v, e, k, s.map.before != "") }
+            v.col("over", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets.all(life.studio.OFF) }) { mut v => hands(mut v, e, k, s.map.before != "") }
         }
-        life.studio.upright(mut v, "right_line")
-        s.land_side(mut v, e, k)
+        if s.docks.right { life.studio.upright(mut v, "right_line"); s.land_side(mut v, e, k) }
     }
 }
 
 /// The tools of the hand, over the land they are for.
 priv fn hands(mut v: ui.View<Msg>, e: vein.Env, k: realm.Charting, before: bool) {
+    // Where they do not fit beside each other they are two rows, parted where a group ends.
+    let narrow = v.width() < 620.0
+    let all = realm.rules.brushes()
+    let half = if narrow { for i in 0..all.len() { if all[i] == .Forest { break i } } else { all.len() } } else { all.len() }
     life.studio.tools(mut v, "tools", .Hug) { mut v =>
         life.studio.tool(mut v, e, "hand", "Look around", "hand.raised.fill", k.tool is .None, .Map(.Hand))
-        let all = realm.rules.brushes()
-        for i in 0..all.len() {
-            let b = all[i]
-            if b == .Mountain || b == .River || b == .Forest || b == .Gold || b == .Town { life.studio.parted(mut v, "before$i") }
-            life.studio.tool(mut v, e, "tool$i", b.name(), tool_mark(b), if k.tool is .Some(now) { now == b } else { false }, .Map(.Tool(b)))
-        }
-        life.studio.parted(mut v, "last")
-        life.studio.tool(mut v, e, "undo", "Undo", "arrow.uturn.backward", false, .Map(.Undo), "", k.chart.strokes.len() == 0u64 && !before)
+        for i in 0..half { brush_key(mut v, e, k, all[i], i, true) }
+        if !narrow { undo_key(mut v, e, k, before) }
     }
+    if narrow { life.studio.tools(mut v, "more", .Hug) { mut v =>
+        for i in half..all.len() { brush_key(mut v, e, k, all[i], i, i > half) }
+        undo_key(mut v, e, k, before)
+    } }
+}
+priv fn brush_key(mut v: ui.View<Msg>, e: vein.Env, k: realm.Charting, b: realm.rules.Brush, i: u64, parts: bool) {
+    if parts && (b == .Mountain || b == .River || b == .Forest || b == .Gold || b == .Town) { life.studio.parted(mut v, "before$i") }
+    life.studio.tool(mut v, e, "tool$i", b.name(), tool_mark(b), if k.tool is .Some(now) { now == b } else { false }, .Map(.Tool(b)))
+}
+priv fn undo_key(mut v: ui.View<Msg>, e: vein.Env, k: realm.Charting, before: bool) {
+    life.studio.parted(mut v, "last")
+    life.studio.tool(mut v, e, "undo", "Undo", "arrow.uturn.backward", false, .Map(.Undo), "cmd+z", k.chart.strokes.len() == 0u64 && !before)
+    vein.bare.shortcut(mut v, "cmd+z", .Map(.Undo))
 }
 priv fn tool_mark(b: realm.rules.Brush) -> str {
     match b {
@@ -136,16 +145,20 @@ priv fn App.maps_side(s: App, mut v: ui.View<Msg>, e: vein.Env, k: realm.Chartin
     life.studio.dock(mut v, e, "maps", "Maps", "${all.len()}", SIDE) { mut v =>
         life.studio.listed(mut v, "list") { mut v =>
             life.studio.line_key(mut v, e, "scene", "The vale", "scene", vale, .Map(.Scene))
+            let now = k.chart.told()
             for i in 0..all.len() {
-                let kings = realm.rules.chart_read(all[i].1).0.kings
-                life.studio.line_key(mut v, e, "map$i", realm.rules.map_said(all[i].0), "$kings kings", !vale && all[i].0 == s.map.name, .Map(.Open(i)))
+                let chart = realm.rules.chart_read(all[i].1).0
+                // The one that is open, by its name or, when none was given, by what is drawn on it.
+                let same = chart.told() == now
+                let on = !vale && (all[i].0 == s.map.name && chart.seed == k.chart.seed || s.map.name == "" && same)
+                life.studio.line_key(mut v, e, "map$i", realm.rules.map_said(all[i].0), if on && !same { "changed" } else { "${chart.kings} kings" }, on, .Map(.Open(i)))
             }
         }
         life.studio.settled(mut v, "keeping") { mut v =>
             vein.field(mut v, e, "name", vein.FieldOptions { hint: "Name of the map", name: "Name of the map", height: 30.0, size: 13.0 }, s.map.name) { move x => .Map(.Name(move x)) }
             v.row("do", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
                 vein.button(mut v, e, "play", "Play it", .Map(.Play), life.studio.wide_key())
-                vein.button(mut v, e, "keep", "Save", .Map(.Keep), life.studio.wide_key(.Prominent))
+                vein.button(mut v, e, "keep", "Save", .Map(.Keep), life.studio.wide_key(.Prominent, s.map.name == "" || vale))
             }
         }
     }
@@ -157,8 +170,8 @@ priv fn App.land_side(s: App, mut v: ui.View<Msg>, e: vein.Env, k: realm.Chartin
             let (reaches, rises) = (k.tool is .Some(b) && b != .Town && b != .Shrine, k.tool is .Some(b) && b == .Mountain)
             life.studio.part(mut v, e, "tool", if k.tool is .Some(b) { b.name() } else { "No tool" }, "", s.map.open("tool"), .Map(.Part("tool"))) { mut v =>
                 // Both are there with every tool, and dim where they say nothing.
-                life.studio.dragged(mut v, e, "reach", "Reach", k.reach.to_f32(), 1.0, 30.0, if reaches { "${k.reach} tiles" } else { "" }, { x => .Map(.Reach(x)) }, !reaches)
-                life.studio.dragged(mut v, e, "high", "Height", k.high.to_f32(), 0.0, HIGHEST, if !rises { "" } else if k.high == 0u64 { "as wide" } else { "${k.high} steps" }, { x => .Map(.High(x)) }, !rises)
+                life.studio.dragged(mut v, e, "reach", "Reach", k.reach.to_f32(), 1.0, 30.0, "${k.reach} tiles", { x => .Map(.Reach(x)) }, !reaches)
+                life.studio.dragged(mut v, e, "high", "Height", k.high.to_f32(), 0.0, HIGHEST, if k.high == 0u64 { "as wide" } else { "${k.high} steps" }, { x => .Map(.High(x)) }, !rises)
             }
             life.studio.part(mut v, e, "land", "Land", "", s.map.open("land"), .Map(.Part("land"))) { mut v =>
                 let at = for i in 0..CROWDS.len() { if CROWDS[i] == k.chart.kings { break i } } else { 0u64 }
@@ -202,9 +215,9 @@ priv fn tool_words(b: realm.rules.Brush) -> str {
     }
 }
 
-priv fn row_of(mut v: ui.View<Msg>, e: vein.Env, key: str, cells: [str; 6], ink: vein.Ink) {
+priv fn row_of(mut v: ui.View<Msg>, e: vein.Env, key: str, cells: [str], ink: vein.Ink) {
     v.row(key, ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center }) { mut v =>
-        for i in 0..6u64 { v.col("c$i", ui.Box { w: .Fill, h: .Hug }) { mut v => vein.text(mut v, e, "t", cells[i], .Footnote, ink) } }
+        for i in 0..cells.len() { v.col("c$i", ui.Box { w: .Fill, h: .Hug }) { mut v => vein.text(mut v, e, "t", cells[i], .Footnote, ink) } }
     }
 }
 

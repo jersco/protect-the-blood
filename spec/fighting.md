@@ -92,5 +92,5 @@ In the code: `life.Blocks.toward` (A*), asked by `Field.turn_for`, the one place
 | His company's banner goes round a house | It takes the same way round as a man would, and its ranks follow |
 | His place in the ranks lies in or behind a wall | His place is on this side of it, as near as is open |
 
-A company that storms goes for the piece of wall it was sent to while that stands. When it is down, it goes up to the hall and
-stops before it.
+A company that storms goes for the piece of wall it was sent to while that stands. When it is down, it goes up to the keep and
+batters it down.

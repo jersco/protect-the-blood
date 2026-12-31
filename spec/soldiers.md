@@ -15,8 +15,6 @@ In the code: life and what a soldier is good against `rules/army/battle.blood`, 
 | Crossbowman | 25 food, 28 gold | Barracks | Crossbow | 14 s | Leather | Bolt | 340 |
 | Rider | 60 food, 50 gold | Stable | - | 13 s | Leather | Point | 660 |
 | Knight | 90 food, 120 gold | Stable | Sword, Armour | 35 s | Metal | Weight | 1600 |
-| King | not made here | - | - | - | Metal | Edge | 9000 |
-| Assassin | not made here | - | - | - | Leather | Edge | 6000 |
 | Ladder man | 30 wood, 15 food | Barracks | - | 6 s | Cloth | Edge | 240 |
 | Ram | 160 wood, 20 gold, 8 iron | Barracks | - | 25 s | timber | - | 4200 |
 | Siege tower | 260 wood, 40 gold, 10 iron | Barracks | - | 35 s | timber | - | 6000 |
@@ -47,8 +45,6 @@ The three blows are what one blow does to a man clad so, with what the soldier i
 | Crossbowman | 9.00 | 1.35 | 5.6 | 300 | 240 | 200 |
 | Rider | 0.74 | 2.50 | 1.9 | 48 | 74 | 37 |
 | Knight | 0.74 | 2.50 | 2.0 | 120 | 120 | 100 |
-| King | 0.78 | 1.35 | 1.6 | 300 | 240 | 168 |
-| Assassin | 0.62 | 1.75 | 1.3 | 216 | 294 | 121 |
 | Ladder man | 0.70 | 1.35 | 1.8 | 18 | 15 | 10 |
 | Mender | 4.20 | 1.35 | 5.0 | 0 | 0 | 0 |
 | Pyromancer | 4.20 | 1.35 | 5.0 | 177 | 141 | 99 |
@@ -97,7 +93,6 @@ What one arrow or bolt does:
 | Crossbowman | Pikeman, Swordsman, Knight | their shots, see above |
 | Rider | Archer, Crossbowman | x1.70 |
 | Knight | Spearman, Archer, Crossbowman | x1.50 |
-| Assassin | Archer, Crossbowman, King, Mender, Pyromancer, Warder, Gravecaller, Cryomancer, Stormcaller | x1.70 |
 | Pyromancer | Ram, Siege tower, Catapult | x1.70 |
 | Stormcaller | Pikeman, Swordsman, Knight | x1.70 |
 
@@ -109,17 +104,15 @@ Two whole men on flat ground, with no blow that is worth more. Nothing is rolled
 
 <!-- table blows-to-fell -->
 
-| Blows or shots of ... to fell | Spearman | Pikeman | Swordsman | Archer | Crossbowman | Rider | Knight | King | Assassin |
-|---|---|---|---|---|---|---|---|---|---|
-| Spearman | 13 | 25 | 38 | 10 | 12 | 9 | 26 | 360 | 200 |
-| Pikeman | 9 | 18 | 27 | 7 | 9 | 6 | 16 | 258 | 143 |
-| Swordsman | 4 | 10 | 25 | 5 | 6 | 12 | 42 | 231 | 106 |
-| Archer | 6 | 16 | 24 | 4 | 6 | 11 | 40 | 225 | 100 |
-| Crossbowman | 2 | 4 | 5 | 1 | 2 | 3 | 8 | 45 | 25 |
-| Rider | 9 | 17 | 26 | 4 | 5 | 15 | 44 | 244 | 137 |
-| Knight | 4 | 7 | 10 | 3 | 3 | 9 | 16 | 90 | 75 |
-| King | 2 | 4 | 6 | 1 | 2 | 3 | 10 | 54 | 25 |
-| Assassin | 2 | 6 | 8 | 1 | 2 | 4 | 14 | 44 | 35 |
+| Blows or shots of ... to fell | Spearman | Pikeman | Swordsman | Archer | Crossbowman | Rider | Knight |
+|---|---|---|---|---|---|---|---|
+| Spearman | 13 | 25 | 38 | 10 | 12 | 9 | 26 |
+| Pikeman | 9 | 18 | 27 | 7 | 9 | 6 | 16 |
+| Swordsman | 4 | 10 | 25 | 5 | 6 | 12 | 42 |
+| Archer | 6 | 16 | 24 | 4 | 6 | 11 | 40 |
+| Crossbowman | 2 | 4 | 5 | 1 | 2 | 3 | 8 |
+| Rider | 9 | 17 | 26 | 4 | 5 | 15 | 44 |
+| Knight | 4 | 7 | 10 | 3 | 3 | 9 | 16 |
 
 <!-- end -->
 
@@ -148,17 +141,11 @@ Up to three steps of each. The second step costs 2.5 times the first and the thi
 
 | Craft | Each step gives | First step costs | Takes |
 |---|---|---|---|
-| Dagger | Blows cut 15% deeper | 30 iron | 3 min 0 s |
-| Cloak | Seen a quarter less on the way and in town | 80 food, 50 gold | 3 min 0 s |
-| Boots | Travels 12% faster | 60 food, 40 gold | 2 min 0 s |
-| Climbing hooks | Caught a quarter less on a wall | 40 wood, 80 stone, 30 gold | 2 min 0 s |
-| King's sword | The king strikes 15% harder | 40 iron | 3 min 0 s |
-| King's mail | The king bears 20% more | 60 iron | 4 min 0 s |
 | Spears | Spearmen, pikemen and riders hit 12% harder | 100 wood, 40 iron | 3 min 0 s |
 | Bows | Archers, crossbowmen and towers hit 12% harder | 140 wood, 40 food, 20 iron | 3 min 0 s |
 | Shields | Soldiers take 10% less | 120 wood, 40 iron | 4 min 0 s |
 | Axes | 15% more wood from each hand | 60 wood, 80 stone | 2 min 0 s |
-| Picks | 15% more stone and gold from each hand | 100 wood, 60 stone | 2 min 0 s |
+| Picks | 15% more stone and iron from each hand | 100 wood, 60 stone | 2 min 0 s |
 | Ploughs | 15% more from every field | 120 wood, 40 stone | 2 min 0 s |
 | Battlements | The wall holds 30% longer | 80 wood, 200 stone | 5 min 0 s |
 | Swords | Swordsmen and knights deal 10% more | 50 iron | 3 min 0 s |

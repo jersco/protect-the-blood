@@ -467,10 +467,8 @@ test "a guard stops who is at war with its town, and strangers walk by" {
     let again = send(mut w, l, 1u64, realm.rules.Troops { spearmen: 2u64 }, .Tile(spot.0, spot.1))
     rest(mut w, l, 1u64)
     assert w.reports.len() == 1u64 && w.group_at(1u64, again) is .None
-    // A pact holds it off, and time does too.
-    assert w.order(l, 0u64, .Court(.Welcome(1u64, true))) is .None && w.at_war(0u64, 1u64)
-    assert w.order(l, 1u64, .Court(.Welcome(0u64, true))) is .None && !w.at_war(0u64, 1u64)
-    assert w.order(l, 0u64, .Court(.Welcome(1u64, false))) is .None
+    // Time ends it.
+    assert w.at_war(0u64, 1u64)
     w.advance(l, w.now + realm.rules.FEUD)
     assert !w.at_war(0u64, 1u64)
 }
@@ -587,8 +585,6 @@ test "a way goes round water and never across it" {
 priv fn random_month(seed: u64) -> realm.rules.World {
     let l = land()
     let w = realm.rules.new_world(l)
-    // The month is played out: no season ends it early.
-    w.ends = 40u64 * realm.rules.DAY
     let n = 0u64
     for hour in 1..=(30u64 * 24u64) {
         w.advance(l, hour * realm.rules.HOUR)
@@ -602,7 +598,7 @@ priv fn random_month(seed: u64) -> realm.rules.World {
                 let (id, troops) = (w.towns[town].groups[k].id, w.towns[town].groups[k].troops)
                 let _ = w.take(l, realm.rules.Sent { id: n + 1000000u64, town, order: .Send(.Group(id), troops, .Home) })
             }
-            let _ = w.take(l, realm.rules.Sent { id: n + 2000000u64, town, order: .Court(random_deed(w, town, realm.rules.mix(seed, n, 2u64))) })
+            let _ = w.take(l, realm.rules.Sent { id: n + 2000000u64, town, order: random_raze(w, town, realm.rules.mix(seed, n, 2u64)) })
             let order: realm.rules.Order = match (r >> 8u64) % 7u64 {
                 0u64 => .Work(res, (r >> 16u64) % 12u64)
                 1u64 => .Build(rules_kind((r >> 16u64) % 7u64), (w.towns[town].tx + (r >> 24u64) % 19u64).saturating_sub(9u64), (w.towns[town].ty + (r >> 32u64) % 19u64).saturating_sub(9u64))
@@ -644,56 +640,16 @@ priv fn random_goal(w: realm.rules.World, town: u64, r: u64) -> realm.rules.Goal
     }
 }
 
+/// Any company at all against any building, a keep now and then.
+priv fn random_raze(w: realm.rules.World, town: u64, r: u64) -> realm.rules.Order {
+    let other = (r >> 4u64) % 6u64
+    let all = w.towns[other].buildings
+    let b = all[if r % 4u64 == 0u64 { 0u64 } else { (r >> 16u64) % all.len() }]
+    .Send(random_source(w, town, r >> 20u64), realm.rules.Troops { spearmen: (r >> 40u64) % 6u64 }, .Raze(other, b.tx, b.ty))
+}
+
 priv fn rules_kind(k: u64) -> realm.rules.Kind {
     match k { 0u64 => .House, 1u64 => .Farm, 2u64 => .LumberCamp, 3u64 => .Quarry, 4u64 => .Storehouse, 5u64 => .Barracks, _ => .Stable }
-}
-
-/// Any deed at all, on any house, legal or not.
-priv fn random_deed(w: realm.rules.World, town: u64, r: u64) -> realm.rules.Deed {
-    let other = (r >> 40u64) % w.towns.len()
-    let house = w.towns[(if r % 5u64 == 0u64 { other } else { town })].buildings
-    let b = house[(r >> 16u64) % house.len()]
-    let room = if (r >> 24u64) % 3u64 == 0u64 { realm.rules.ANY } else { (r >> 24u64) % 8u64 }
-    let spot = realm.rules.Spot { tx: b.tx, ty: b.ty, room, place: (r >> 32u64) % 128u64 }
-    let unit = [realm.rules.Unit.Spearman, .Archer, .Rider][(r >> 48u64) % 3u64]
-    let troops = realm.rules.Troops { spearmen: (r >> 16u64) % 5u64, archers: (r >> 20u64) % 3u64 }
-    match (r >> 8u64) % 16u64 {
-        0u64 => .Put(.King, spot)
-        1u64 | 2u64 => .Put(.Guard(unit), spot)
-        3u64 => .Put(if (r >> 50u64) % 2u64 == 0u64 { .Servant } else { .Double }, spot)
-        4u64 => .Put(.Nobody, spot)
-        5u64 => .Refuge(spot)
-        6u64 => .Welcome(other, (r >> 50u64) % 3u64 != 0u64)
-        7u64 => .Shelter(other)
-        8u64 => .Ride(other, troops)
-        9u64 => .Gates((r >> 50u64) % 2u64 == 0u64)
-        10u64 => .Quiet(if (r >> 50u64) % 2u64 == 0u64 { .Some((r >> 52u64) % 24u64) } else { .None })
-        11u64 => if (r >> 50u64) % 2u64 == 0u64 { .Swear(if (r >> 51u64) % 2u64 == 0u64 { .Some(other) } else { .None }) } else { .Hire(other, troops) }
-        _ => random_blade(w, town, spot, r)
-    }
-}
-
-/// Any deed of an assassin: mostly the one that takes them further.
-priv fn random_blade(w: realm.rules.World, town: u64, spot: realm.rules.Spot, r: u64) -> realm.rules.Deed {
-    let other = (r >> 40u64) % w.towns.len()
-    let pick = (r >> 52u64) % 8u64
-    if pick == 0u64 { return .Rout }
-    if pick == 1u64 { return .Withdraw }
-    let .Some(a) = w.view(town).assassin else { return .Raise(spot) }
-    match a.doing {
-        .Ready => .Send(other, if pick % 2u64 == 0u64 { .Highway } else { .Woods })
-        .Outside => .Enter(if pick % 2u64 == 0u64 { .Gate } else { .Wall })
-        _ => {
-            let there = w.towns[a.target].buildings
-            let b = there[(r >> 24u64) % there.len()]
-            if a.seen.len() > 0u64 && pick % 2u64 == 0u64 {
-                let room = a.seen[(r >> 28u64) % a.seen.len()]
-                .Strike(realm.rules.Aim { spot: realm.rules.Spot { tx: room.tx, ty: room.ty, room: room.room, place: 0u64 }, entry: realm.rules.entries()[(r >> 60u64) % 3u64] })
-            } else {
-                .Probe(realm.rules.Spot { tx: b.tx, ty: b.ty }, if pick > 4u64 { .Careful } else { .Hasty })
-            }
-        }
-    }
 }
 
 priv fn check(w: realm.rules.World, l: realm.rules.Land) -> str { std.text.join(w.faults(l), "\n") }
@@ -725,7 +681,7 @@ test "fights come out the same on every machine" {
     assert sum == 991844563406820565u64
 }
 
-test "a shrine is taken, gives its gift to who holds it, and is stormed or given up" {
+test "a shrine is taken, gives its blood to who holds it, and is stormed or given up" {
     let l = land()
     let w = at_war(l, realm.rules.Troops { spearmen: 8u64 }, realm.rules.Troops { spearmen: 20u64 })
     // They are paid, and nobody lies in wait on the road.
@@ -737,7 +693,7 @@ test "a shrine is taken, gives its gift to who holds it, and is stormed or given
     assert w.shrines[0u64].holder is .Some(h) && h == 0u64 && w.guard(0u64).spearmen == 3u64
     assert w.towns[0u64].armed() == 8u64 && w.towns[0u64].soldiers() == 5u64
     w.advance(l, there + 10u64 * realm.rules.HOUR)
-    assert w.has_gift(0u64, realm.rules.shrine_gift(0u64)) && !w.has_gift(1u64, realm.rules.shrine_gift(0u64))
+    assert w.towns[0u64].fountain > 40u64 && w.towns[1u64].fountain == 40u64
     // More of its own join the guard; a stronger army takes it from them.
     let _ = send(mut w, l, 0u64, realm.rules.Troops { spearmen: 2u64 }, .Shrine(0u64))
     rest(mut w, l, 0u64)
@@ -757,18 +713,17 @@ test "a shrine is taken, gives its gift to who holds it, and is stormed or given
 test "a realm that is over stands still and takes no orders" {
     let l = land()
     let w = realm.rules.new_world(l)
-    // A short realm, by its own ends field: somebody goes for a shrine at some time or other.
-    w.ends = 30u64 * realm.rules.DAY
+    // Somebody goes for a shrine at some time or other.
     let held = 0u64
-    while !w.over() && w.now < w.ends {
+    while held == 0u64 && w.now < 30u64 * realm.rules.DAY {
         w.advance(l, w.now + realm.rules.DAY)
         for s in w.shrines { if s.holder is .Some(_) { held += 1u64 } }
     }
     assert held > 0u64
-    w.advance(l, 2u64 * w.ends)
-    assert w.over() && w.done && w.now <= realm.rules.REALM
+    for t in 1..w.towns.len() { w.keep_falls(l, t, .Some(0u64)) }
+    assert w.over() && w.done && w.wins(0u64)
     let was = print(w)
-    w.advance(l, 3u64 * realm.rules.REALM)
+    w.advance(l, w.now + 30u64 * realm.rules.DAY)
     assert print(w) == was
     assert w.order(l, 0u64, .Train(.Villager)) is .Some(.Over)
 }

@@ -23,15 +23,13 @@ so use 24 worlds for them. `raiding/` tells one town's nights in words.
 
 ## How the neighbours think
 - **Growing** (`rules/minds/bots.blood`): so many buildings of each kind for a town of that size (`quota`), and a store for the next one.
-- **War** (`rules/minds/warlords.blood`): every town in reach is a prize with a worth (what is in it, how strong its lord is, whether
-  the king is wounded) and a price (who would fall). `rules/minds/foresight.blood` plays the battle out before anybody sets out. The
-  bold do not count who may come to help, the careful count a king in his rage. Nobody sends more than it takes. From
+- **War** (`rules/minds/warlords.blood`): every town in reach is a prize with a worth (what is in it, how strong its lord is) and a price (who would fall). `rules/minds/foresight.blood` plays the battle out before anybody sets out. The
+  bold do not count who may come to help. Nobody sends more than it takes. From
   the fifth day on up to three march together against whoever is strongest; weak players are robbed, and then left alone for a while.
 - **Nights** (`rules/wilds/omens.blood`): in the afternoon it shows who comes at dusk, and from which den. Clear the den and nobody
   comes. The wilds grow bolder when a night cost a town nothing, and shyer when it bled.
-- **Kings** (`rules/court/king.blood`): victors search the hall, then the houses a guard gives away, then the nearest, one for every
-  two soldiers who are left. No dice. A king found for the first time is wounded and gets away, if he has another house;
-  caught again before it heals, he dies.
+- **Keeps** (`rules/army/keep.blood`): an army that has stormed a town goes on to its keep and batters it down. The town falls with
+  it, its treasury goes to the victor, and the last keep that stands wins.
 
 ## What came of it for the player
 - **Visitors** (`rules/wilds/callers.blood`; `app/wilds/gate.blood`, `show/people/visitors.blood`): traders, swords for hire, people looking for a home, a

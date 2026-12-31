@@ -130,10 +130,9 @@ How near a raider is, in tiles by the way he would have to go, says what townsfo
 | Breakers | trolls; outlaws with a ram from the 6th night | gate, tower | the van keeps close behind |
 | Burners | two to four outlaws | farms, camps, stores outside | torches; off as soon as it burns |
 | Wolves | wolves | whoever is alone | round the flank, spring and back; never at a line's points |
-| Knife | one, from the 8th night | the king | waits until the wall is open |
 
 **They break**: wolves and outlaws at a third left, the dead and trolls never. Those who run are not cut down
-unless the player says so. Neighbours' armies follow the same five parts and break by company at a third. The player's own
+unless the player says so. Neighbours' armies follow the same parts and break by company at a third. The player's own
 soldiers fall back, form up and go in again; only the player calls them home.
 
 ## 10. What is seen and heard
@@ -198,7 +197,6 @@ The practice ground of `arena/` runs the field alone, for what it costs:
 | storm | thirty with ladders at a stone wall held by fourteen |
 | high, volley | bows up and down, at those who stand, walk and run |
 | raid | outlaws and wolves in a street against a company |
-| duel | one against one, ten times the same |
 
 To come with the work they are for: `night` (a whole raid from its gathering), `breach`, `gap`, `flight` (townsfolk), `rout`, `same` (30, 60 and 120
 pictures a second). `trials/` and `raiding/` play whole worlds, for the numbers of section 9.

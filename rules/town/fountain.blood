@@ -1,14 +1,15 @@
 /// The blood fountain: blood shed on a town's land gathers in the basin by its hall, and spent from it heals the
-/// hurt who are at home or on the wall, swears the town's soldiers to strike harder and never break, or is the
-/// king's own blood, given at a wound to him. The basin stands in the land (`show`): the rules know only its town
+/// hurt who are at home or on the wall, or swears the town's soldiers to strike harder and never break. A shrine
+/// that is held gives a little at every meal. The basin stands in the land (`show`): the rules know only its town
 /// and how full it is, and another town's fill is veiled from everyone else (`seats.blood`).
 namespace realm.rules
 
-/// Blood a healing costs, and blood an oath costs, of the hundred the basin holds; blood the king gives at once,
+/// Blood a healing costs, and blood an oath costs, of the hundred the basin holds,
 /// and how long the oath holds.
 pub const FOUNTAIN_HEAL: u64 = 40u64
 pub const FOUNTAIN_OATH: u64 = 70u64
-pub const FOUNTAIN_KING: u64 = 40u64
+/// What each shrine a town holds puts in at every meal.
+pub const SHRINE_BLOOD: u64 = 1u64
 pub const FOUNTAIN_OATH_FOR: u64 = 2u64 * HOUR
 /// How much of the hundred one who falls puts in: a usual night's raid, beasts and soldiers fallen together, fills
 /// about a third of the basin, and a real siege all of it. It does not run out by itself.
@@ -20,7 +21,7 @@ pub const FOUNTAIN_MANY_HURT: u64 = 4u64
 
 /// What the blood in the basin is spent on.
 @derive(Copy, Eq, std.Json)
-pub enum FountainUse { Heal, Oath, King }
+pub enum FountainUse { Heal, Oath }
 
 /// The town whose land a tile is on, counting a little past it for the wall: the nearest such, or none.
 fn World.fountain_town(w: World, tx: u64, ty: u64) -> Option<u64> {
@@ -42,6 +43,13 @@ pub fn World.fountain_fill(mut w: World, tx: u64, ty: u64, fallen: u64) {
     w.towns[town].fountain = std.num.min<u64>(100u64, held + fallen * PER_FALLEN)
 }
 
+/// What the shrines a town holds give it, at a meal.
+fn World.shrine_blood(mut w: World, town: u64) {
+    let held = 0u64
+    for s in w.shrines { if s.holder == .Some(town) { held += SHRINE_BLOOD } }
+    w.towns[town].fountain = std.num.min<u64>(100u64, w.towns[town].fountain + held)
+}
+
 /// Whether the town's blood oath holds now.
 pub fn World.sworn(w: World, town: u64) -> bool { w.towns[town].oath > w.now }
 
@@ -53,19 +61,11 @@ priv fn sore_of(sore: Vec<u64>) -> u64 {
     n
 }
 
-/// Whether a hero of the town is with its soldiers at home or on its wall, where the fountain's healing reaches.
-fn World.fountain_hero_home(w: World, town: u64, who: Hero) -> bool {
-    match w.company_of(town, who) {
-        .Some(id) => if w.group_at(town, id) is .Some(i) { w.towns[town].holds(w.towns[town].groups[i]) } else { false }
-        .None => w.stray(town, who) is .None
-    }
-}
-
 /// Whether what is fought here is fought on this town's land: at its wall, or within it.
 fn World.fountain_here(w: World, town: u64, tx: u64, ty: u64) -> bool { w.fountain_town(tx, ty) == .Some(town) }
 
 /// How many soldiers' worth of hurt the town's soldiers at home, on its wall and in the fight at it still bear:
-/// what has been dealt them and not yet felled anyone, and what hurts their heroes.
+/// what has been dealt them and not yet felled anyone.
 pub fn World.fountain_hurt(w: World, town: u64) -> u64 {
     let t = w.towns[town]
     let n = 0u64
@@ -82,14 +82,11 @@ pub fn World.fountain_hurt(w: World, town: u64) -> u64 {
     for h in w.hordes {
         if h.town == town && h.fighting > 0u64 && t.steps(h.tx, h.ty) <= t.tended() + AT_THE_WALL { n += sore_of(h.sore) }
     }
-    for who in heroes() {
-        if w.fountain_hero_home(town, who) { n += (109u64 - w.hale(town, who)) / 10u64 }
-    }
     n
 }
 
 /// The hurt of the town's soldiers at home and on its walls made whole: the fight at the town keeps none of what
-/// was dealt it, the horde at it likewise, and a hero who is there hurts no more.
+/// was dealt it, the horde at it likewise.
 fn World.fountain_heal(mut w: World, town: u64) {
     w.towns[town].healed = w.now
     for k in 0..w.battles.len() {
@@ -103,25 +100,6 @@ fn World.fountain_heal(mut w: World, town: u64) {
         let h = w.hordes[k]
         if h.town == town && h.fighting > 0u64 && t.steps(h.tx, h.ty) <= t.tended() + AT_THE_WALL { w.hordes[k].sore = unhurt() }
     }
-    for who in heroes() {
-        if !w.fountain_hero_home(town, who) { continue }
-        let m = w.might(town, who)
-        if m.sore == 0u64 { continue }
-        let healed = Might { sore: 0u64, at: w.now, ..m }
-        match who {
-            .King => w.kings[town].might = healed
-            .Assassin => if w.blade_of(town) is .Some(i) { w.blades[i].might = healed }
-        }
-    }
-}
-
-/// What keeps the king from giving his blood: he must be whole, at home in his own town, and not fighting.
-fn World.fountain_king_refusal(w: World, town: u64) -> Option<Refused> {
-    if !w.crowned(town) { return .Some(.Court(.NoKing)) }
-    let k = w.kings[town]
-    if k.wounded > w.now { return .Some(.Court(.Wounded)) }
-    if k.host != town || k.moving > w.now || k.riding > 0u64 || k.camp || k.out is .Some(_) || w.company_of(town, .King) is .Some(_) { return .Some(.Court(.Away)) }
-    .None
 }
 
 /// Why the blood may not be spent so now, if it may not.
@@ -129,7 +107,6 @@ fn World.fountain_refusal(w: World, town: u64, spend: FountainUse) -> Option<Ref
     match spend {
         .Heal => if w.towns[town].fountain < FOUNTAIN_HEAL { .Some(.Dry) } else if w.fountain_hurt(town) == 0u64 { .Some(.Whole) } else { .None }
         .Oath => if w.sworn(town) { .Some(.Sworn) } else if w.towns[town].fountain < FOUNTAIN_OATH { .Some(.Dry) } else { .None }
-        .King => w.fountain_king_refusal(town)
     }
 }
 
@@ -143,12 +120,6 @@ pub fn World.use_fountain(mut w: World, town: u64, spend: FountainUse) {
         .Oath => {
             w.towns[town].fountain -= FOUNTAIN_OATH
             w.towns[town].oath = w.now + FOUNTAIN_OATH_FOR
-        }
-        .King => {
-            let held = w.towns[town].fountain
-            w.towns[town].fountain = std.num.min<u64>(100u64, held + FOUNTAIN_KING)
-            // Given over the basin, he takes the wound a blow gives him, and heals as after one.
-            w.kings[town].wounded = w.now + w.heal_time(town)
         }
     }
 }

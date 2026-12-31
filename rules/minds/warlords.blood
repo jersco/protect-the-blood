@@ -14,8 +14,8 @@ priv const BAND: u64 = 6u64
 /// How many tiles off a town is worth half.
 priv const MARCH: u64 = 60u64
 
-/// How long a town that was stormed is left alone: there is nothing left to carry off, unless its king lies there wounded.
-/// A person has longer to get up again, and one who is weaker than the others long enough for a wounded king to heal: the
+/// How long a town that was stormed is left alone: there is nothing left to carry off.
+/// A person has longer to get up again, and one who is weaker than the others longest: the
 /// weak are robbed, and only the strong are hunted down.
 priv const SPARED: u64 = DAY
 priv const SPARED_PERSON: u64 = 3u64 * DAY / 2u64
@@ -51,7 +51,7 @@ fn World.standing_of(w: World, town: u64) -> u64 {
 fn World.neighbours(w: World, town: u64) -> Vec<u64> {
     let all: Vec<(u64, u64)> = []
     for i in 0..w.towns.len() {
-        if i != town { all.push((far_sq(w.towns[town].tx, w.towns[town].ty, w.towns[i].tx, w.towns[i].ty), i)) }
+        if i != town && w.crowned(i) { all.push((far_sq(w.towns[town].tx, w.towns[town].ty, w.towns[i].tx, w.towns[i].ty), i)) }
     }
     all.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
     [p.1 for p in all]
@@ -65,7 +65,7 @@ priv fn World.left_alone(w: World, town: u64) -> bool {
     let t = w.towns[town]
     if t.sacked == 0u64 { return false }
     if !t.bot { return w.now < t.sacked + (if w.standing_of(town) < WEAK { SPARED_WEAK } else { SPARED_PERSON }) }
-    w.now < t.sacked + SPARED && !(w.crowned(town) && w.kings[town].wounded > w.now)
+    w.now < t.sacked + SPARED
 }
 
 /// All there is to go for: every town, and of each what lies before its wall or, where it has none, all of it.
@@ -75,22 +75,19 @@ priv fn World.prizes(w: World, town: u64) -> Vec<Prize> {
         let them = w.towns[t]
         let far = nearer(w.towns[town].steps(them.tx, them.ty), MARCH)
         let anger = if w.at_war(town, t) { 170u64 } else { 100u64 }
-        if w.pact(town, t) || w.paid_off(town, t) || w.left_alone(t) { continue }
+        if w.paid_off(town, t) || w.left_alone(t) { continue }
         let goods = 0u64
         for r in resources() { goods += them.has(r, w.now) }
         let worth = weigh(weigh(weigh(WEIGHT, 60u64 + std.num.min<u64>(goods / 40u64, 240u64)), far), anger)
-        // A town with a king in it is what the realm is about, a wounded one cannot run far, and who towers over all the
-        // others is everybody's foe.
-        if w.crowned(t) {
-            worth = weigh(worth, if w.kings[t].wounded > w.now { 450u64 } else { 150u64 })
-            worth = weigh(worth, std.num.clamp<u64>(w.standing_of(t), 40u64, 250u64))
-        }
+        // A keep is what the realm is about, and who towers over all the others is everybody's foe.
+        worth = weigh(worth, 150u64)
+        worth = weigh(worth, std.num.clamp<u64>(w.standing_of(t), 40u64, 250u64))
         out.push(Prize { town: t, house: .None, worth, foes: 0u64 })
         let walled = them.wall_left(w.now) > 0u64
         for b in them.buildings {
             if walled && them.steps(b.tx, b.ty) <= them.ring() || spoils(b.kind) == 0u64 || !w.frail(t, b) { continue }
             // Those at home come out for it when they are more.
-            out.push(Prize { town: t, house: .Some((b.tx, b.ty)), worth: weigh(weigh(weigh(WEIGHT * 7u64 / 10u64, spoils(b.kind)), far), anger), foes: w.guards_by(t, b.tx, b.ty) + if walled { 0u64 } else { them.garrison().total() * 2u64 / 3u64 } })
+            out.push(Prize { town: t, house: .Some((b.tx, b.ty)), worth: weigh(weigh(weigh(WEIGHT * 7u64 / 10u64, spoils(b.kind)), far), anger), foes: w.guards_by(t, b.tx, b.ty) + them.garrison().total() * (if walled { 1u64 } else { 2u64 }) / 3u64 })
         }
     }
     // The dearest first: see `World.choose`.
@@ -145,14 +142,51 @@ priv fn Troops.band(t: Troops) -> Troops { Troops { riders: t.riders, knights: t
 /// How often a ruler with soldiers at hand thinks of war: once in so many looks.
 priv fn Temper.warlike(t: Temper) -> u64 { match t { .Bold => 8u64, .Treacherous => 12u64, .Careful => 18u64 } }
 
+/// Whether only two keeps are left: then everything is about the other one.
+fn World.last_war(w: World) -> bool { w.king_count() == 2u64 }
+
+/// Whether no keep has fallen for so long that the rulers have had enough of it. No shrine is worth a guard to them then.
+fn World.restless(w: World) -> bool {
+    let since = if w.deaths.len() > 0u64 { w.deaths[w.deaths.len() - 1u64].at } else { FIRST_FALL - SITS_STILL }
+    w.last_war() || w.now >= since + SITS_STILL
+}
+
+/// How long the realm stays quiet, no keep falling, before a ruler has had enough of it; and when they first think so.
+priv const SITS_STILL: u64 = 2u64 * DAY
+priv const FIRST_FALL: u64 = 6u64 * DAY
+
+/// Nobody waits for ever: some days after the last keep fell a ruler goes with everybody against the weakest of the others,
+/// though it may not be enough. Whoever is beaten off is weak then, and the next one comes for them.
+priv fn World.stakes_all(mut w: World, land: Land, town: u64, army: Troops) -> bool {
+    if !w.restless() || army.total() < ARMY { return false }
+    let least: Option<(u64, u64)> = .None
+    for t in w.neighbours(town) {
+        if w.paid_off(town, t) || w.left_alone(t) && !w.last_war() { continue }
+        let force = w.all_of(t).force()
+        if least is .None || force < (least ?? (0u64, 0u64)).0 { least = .Some((force, t)) }
+    }
+    let .Some((force, other)) = least else { return false }
+    if army.force() * 10u64 < force * 7u64 { return false }
+    w.war_on(land, town, other, army)
+    true
+}
+
+/// Those who guard shrines come home for it.
+priv fn World.leaves_shrines(mut w: World, land: Land, town: u64) {
+    let away: Vec<u64> = [g.id for g in w.towns[town].groups if g.goal is .Shrine(_) && g.battle == 0u64 && !g.afield]
+    for id in away { if w.group_at(town, id) is .Some(i) { let troops = w.towns[town].groups[i].troops; let _ = w.order(land, town, .Send(.Group(id), troops, .Home)) } }
+}
+
 /// Now and then, with soldiers enough and none of them out, most of them go against what is worth the most to them: a town
 /// they should beat, its wall and all, or what lies open. What nobody can take alone two of them take together.
 fn World.raid_habit(mut w: World, land: Land, town: u64) {
+    if w.restless() && !w.out(town) { w.leaves_shrines(land, town) }
     if w.now < PEACE || w.out(town) || w.towns[town].garrison().total() < BAND || w.roll(w.temper(town).warlike()) != 0u64 { return }
     let at = w.towns[town].garrison()
     let (army, band) = (at.army(), at.band())
     let all = w.prizes(town)
     let .Some(k) = w.choose(town, all, army, band.total(), []) else {
+        if w.stakes_all(land, town, army) { return }
         let _ = w.league_habit(land, town, all, army)
         return
     }
@@ -231,7 +265,7 @@ priv fn World.league_habit(mut w: World, land: Land, town: u64, all: Vec<Prize>,
 /// grown stronger than the rest.
 priv fn World.worth_a_league(w: World, p: Prize, friends: Vec<u64>) -> bool {
     if p.house is .Some(_) || !w.towns[p.town].bot && w.standing_of(p.town) < TOWERS_OVER { return false }
-    for f in friends { if f == p.town || w.pact(f, p.town) || w.paid_off(f, p.town) { return false } }
+    for f in friends { if f == p.town || w.paid_off(f, p.town) { return false } }
     true
 }
 
@@ -291,7 +325,6 @@ fn World.foe_within(w: World, town: u64) -> Option<Goal> {
 /// are called to arms while a horde comes, and the guard (guard.blood) sends those with nothing to do in the town
 /// against foes at it, as it does for a ruler who looks on.
 fn World.defence_habit(mut w: World, land: Land, town: u64) {
-    w.champion_habit(land, town, w.in_danger(town))
     if !w.in_danger(town) {
         if w.towns[town].roused && !w.beset(town) { let _ = w.order(land, town, .Arms(false)) }
         w.guard_town(land, town)

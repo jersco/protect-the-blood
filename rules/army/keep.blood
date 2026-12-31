@@ -1,0 +1,159 @@
+/// How a king is beaten: their keep, the hall of the town, is battered down. The whole town falls with it, and the last keep
+/// that stands wins the realm. Nobody goes for a keep unasked but an army that has stormed the town it stands in.
+namespace realm.rules
+
+@derive(std.Json)
+priv struct King {
+    /// Their keep has fallen.
+    priv dead: bool = false
+}
+
+/// A keep that has fallen, when, and by whose army.
+@derive(Copy, std.Json)
+pub struct Death { pub town: u64, pub at: u64, pub by: Option<u64> }
+
+/// Whether a town's keep still stands.
+pub fn World.crowned(w: World, town: u64) -> bool { town < w.kings.len() && !w.kings[town].dead }
+
+/// The towns whose keeps do.
+pub fn World.crowns(w: World) -> Vec<u64> { [k for k in 0..w.kings.len() if w.crowned(k)] }
+
+/// Whether a town has won the realm.
+pub fn World.wins(w: World, town: u64) -> bool { w.winner == .Some(town) }
+
+/// The keeps that have fallen, in the order they did.
+pub fn World.fallen_keeps(w: World) -> Vec<Death> { w.deaths.clone() }
+
+/// How many of them fell to a town.
+fn World.keeps_taken(w: World, town: u64) -> u64 { let n = 0u64; for d in w.deaths { if d.by == .Some(town) { n += 1u64 } }; n }
+
+/// Where a town's keep stands: its lowest tile.
+pub fn World.keep_at(w: World, town: u64) -> (u64, u64) { let b = w.towns[town].buildings[0u64]; (b.tx, b.ty) }
+
+/// So few hands do nothing to a keep in an hour that a ruler of the computer's leaves them at it.
+priv const FEW: u64 = 15u64
+
+/// An army that has stormed a town goes on to its keep, if it came for the town. The men of a computer king go home when
+/// too few of them are left for it.
+fn World.on_to_the_keep(mut w: World, attacker: u64, id: u64, defender: u64) {
+    let .Some(i) = w.group_at(attacker, id) else { return }
+    let g = w.towns[attacker].groups[i]
+    if g.goal != .Town(defender) || !w.crowned(defender) || g.troops.total() == 0u64 { return }
+    if w.towns[attacker].bot && g.troops.wreck(w.arms(attacker)) < FEW { return }
+    let (x, y) = w.keep_at(defender)
+    w.towns[attacker].groups[i].goal = .Raze(defender, x, y)
+}
+
+/// Whoever has taken a wall opens it behind them: without a gap in it every step into the town would be a storm anew.
+fn World.opens_wall(mut w: World, land: Land, town: u64, from: (u64, u64)) {
+    if w.towns[town].wall_left(w.now) == 0u64 || w.towns[town].gapped() { return }
+    if w.nearest_wall(town, from, 2u64 * w.towns[town].ring()) is .Some((x, y)) { let _ = w.batter_wall(land, town, x, y, ALL_OF_IT) }
+}
+/// More than any piece of a wall withstands.
+priv const ALL_OF_IT: u64 = 1000000u64
+
+/// A keep is down. What was in the treasury goes to whoever did it, everything else of the town falls with it, and
+/// nothing more happens there: its hall stays among the buildings as the ruin that marks the place.
+pub fn World.keep_falls(mut w: World, land: Land, town: u64, by: Option<u64>) {
+    if !w.crowned(town) { return }
+    let now = w.now
+    w.towns[town].settle(now)
+    if by is .Some(t) && t != town {
+        w.towns[t].settle(now)
+        w.towns[t].stock[Res.Gold.index()] += w.towns[town].stock[Res.Gold.index()] + CROWN_GOLD * PART
+        w.towns[town].stock[Res.Gold.index()] = 0u64
+    }
+    w.kings[town].dead = true
+    w.deaths.push(Death { town, at: now, by })
+    w.lays_waste(land, town)
+    w.tell_all(.Fell(town, by))
+    w.crown_check()
+}
+
+/// All that was a town's is gone, and nobody is after it any more.
+priv fn World.lays_waste(mut w: World, land: Land, town: u64) {
+    // Whoever fights its soldiers has nobody left to fight.
+    let over: Vec<u64> = [b.id for b in w.battles if b.attacker == town || b.defender == town]
+    for t in 0..w.towns.len() {
+        for i in 0..w.towns[t].groups.len() {
+            let g = w.towns[t].groups[i].clone()
+            if g.battle != 0u64 && over.contains(g.battle) { w.towns[t].groups[i].battle = 0u64 }
+            if t == town || g.goal.against() != .Some(town) && !(g.goal is .Group(o, _) && o == town) { continue }
+            w.towns[t].groups[i].goal = .Tile(g.tx, g.ty)
+            w.towns[t].groups[i].way = []
+            w.towns[t].groups[i].next = 0u64
+            w.towns[t].groups[i].hacks = 0u64
+        }
+    }
+    w.battles.retain({ b => b.attacker != town && b.defender != town })
+    w.parties.retain({ p => p.town != town })
+    w.rangers.retain({ r => r.town != town })
+    w.hordes.retain({ h => h.town != town })
+    w.feuds.retain({ f => f.a != town && f.b != town })
+    for k in 0..w.shrines.len() { if w.shrines[k].holder == .Some(town) { w.hand(k, .None) } }
+    w.towns[town].groups = []
+    w.towns[town].queue = []
+    w.towns[town].pieces = []
+    w.towns[town].stairs = []
+    w.towns[town].wall_hurts = []
+    w.towns[town].clears = []
+    w.towns[town].callers = []
+    w.towns[town].omens = []
+    w.towns[town].digs = []
+    w.towns[town].wall = 0u64
+    w.towns[town].walling = 0u64
+    w.towns[town].moving_wall = 0u64
+    w.towns[town].claiming = 0u64
+    w.towns[town].raising = 0u64
+    w.towns[town].closed = 0u64
+    w.towns[town].villagers = 0u64
+    w.towns[town].scouts = 0u64
+    w.towns[town].carts = 0u64
+    w.towns[town].carting = 0u64
+    w.towns[town].called = 0u64
+    w.towns[town].drafted = 0u64
+    w.towns[town].fountain = 0u64
+    w.towns[town].roused = false
+    w.towns[town].spanning = .None
+    w.towns[town].making = .None
+    w.towns[town].fletching = .None
+    w.towns[town].smithing = .None
+    w.towns[town].masons = Crew {}
+    w.towns[town].lift = Crew {}
+    for r in 0..w.towns[town].work.len() { w.towns[town].work[r] = 0u64 }
+    let hall = w.towns[town].buildings[0u64]
+    w.towns[town].buildings = [Building { ready: 0u64, crew: Crew {}, hurt: hall.kind.toughness() - 1u64, hurt_at: w.now, ..hall }]
+    w.next_storms(land, town)
+}
+
+/// With one keep left the realm is won. With none left of the people who play, only of the computer's, it is lost.
+fn World.crown_check(mut w: World) {
+    if w.done { return }
+    let left = w.crowns()
+    let people: Vec<u64> = [t for t in 0..w.towns.len() if !w.towns[t].bot]
+    let lost = people.len() > 0u64 && !people.any({ t => w.crowned(t) })
+    if left.len() > 1u64 && !lost { return }
+    w.done = true
+    if left.len() == 1u64 {
+        w.winner = .Some(left[0u64])
+        w.tell_all(.Won(left[0u64]))
+    } else { w.tell_all(.Lost) }
+}
+
+/// A realm from before a king was beaten by their keep: whoever still has one goes on with it, and those who stood guard
+/// in the king's house are spearmen at home.
+fn World.carry_keeps(mut w: World) {
+    if w.rules >= 36u64 { return }
+    for t in 0..w.kings.len() {
+        if !w.done { w.kings[t].dead = false }
+        let guard = w.towns[t].drafted
+        w.towns[t].drafted = 0u64
+        if guard > 0u64 { w.enlist(t, Troops { spearmen: guard }) }
+        w.prune(t)
+    }
+    // What was dealt to a king and an assassin stood among the hurts of the rest.
+    for k in 0..w.battles.len() { w.battles[k].attackers_sore = common(w.battles[k].attackers_sore); w.battles[k].defenders_sore = common(w.battles[k].defenders_sore) }
+    for k in 0..w.hordes.len() { w.hordes[k].sore = common(w.hordes[k].sore) }
+}
+
+priv fn common(sore: Vec<u64>) -> Vec<u64> { if sore.len() < 19u64 { sore.clone() } else { [sore[k] for k in 0..sore.len() if k != 7u64 && k != 8u64] } }

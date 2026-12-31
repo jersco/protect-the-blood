@@ -36,11 +36,8 @@ _Avoid_: worker, citizen, peon
 **Company**: soldiers who stand and go together. In the code a `Group`.
 _Avoid_: squad, unit
 
-**Heroes**: a town's king and its assassin.
-
-**Assassin**: the one who is sent by night. Never "blade" where a player can read it.
-
-**Double**: somebody who looks like the king and dies in his place.
+**Keep**: the building a town begins with and stands or falls by. In the code `Kind.Hall`. The last one standing wins.
+_Avoid_: town hall, castle
 
 **Neighbour**: a town led by the computer.
 _Avoid_: bot, AI, enemy (where a player can read it)
@@ -63,8 +60,6 @@ _Avoid_: fight (for that)
 
 **Afield**: a company or horde that is in the field, where its soldiers decide the fight man by man; while it is afield the rules do not walk it, fight with it, hack, shoot or rally for it, and the guard leaves it alone.
 _Avoid_: active, in combat
-
-**Duel**: a fight between single fighters, beat by beat, that can be played by hand.
 
 **Truce**: hours in which nobody may attack a town that lost much while its ruler was away.
 
@@ -113,8 +108,6 @@ _Avoid_: command, action
 **Wall clock**: the time where the player is; the world has seconds of its own.
 
 **Tempo**: how fast a world's seconds go by.
-
-**Beat**: a twentieth of a second of a duel.
 
 **Room**: one match with its seats and its clock, on the server or on one's own device.
 _Avoid_: lobby, session

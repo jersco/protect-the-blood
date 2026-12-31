@@ -1,10 +1,10 @@
 # Protect the Blood
 
-A strategy game for a few friends on one living map. Everybody has a king. Gather, build a castle, raise an army, or
-send an assassin by night. The last king alive wins.
+A strategy game for a few friends on one living map. Everybody has a keep. Gather, build a castle, raise an army and
+bring the others down. The last keep standing wins.
 
-From above it is a land with towns, woods, mountains and lakes. From near by you are your king or your assassin, on the
-open land and inside every house, and you fight whoever is there yourself.
+From above it is a land with towns, woods, mountains and lakes. From near by you see everybody at their work
+and every soldier in a fight.
 
 It is made in the open, in [Blood](https://blood-lang.org), with [Vein](https://github.com/jersco/vein), and its land, light and
 crowds are painted by [Life](https://github.com/jersco/life).
@@ -39,7 +39,7 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 - `art/`: what makes every picture and every model, our own; and the sounds, with their sources in `art/sounds/README.md`
 - `trials/`: plays whole worlds by itself and tells day by day how they go: `notes/trials.md`; `raiding/` tells one town's nights in words
 - `studio/`: the game inside an app that names what moves wrongly in it, and has its numbers on sliders: `notes/studio.md`
-- `notes/`: how each part works; `PLAN.md`, `KING.md` and `COURT.md` say what it was planned as
+- `notes/`: how each part works; `PLAN.md` says what it was planned as
 
 ## Music
 
@@ -86,7 +86,7 @@ land there is none of the work or of the place, only warnings, the player's acts
 
 What the player does is heard at once and never held back: a company that is chosen or sent, a building that is taken up,
 turned and set down (`app/sound/acts.blood`). A company chosen shifts its gear and, by turns with gear alone, a grunt with
-it, at most once in 2 seconds; the king and the assassin are heard without one. From close by those at work in the middle
+it, at most once in 2 seconds. From close by those at work in the middle
 of the picture are heard, each blow as it is seen to fall (`app/sound/work.blood`). A piggery or a fire is heard again
 only after 15 to 30 seconds, and a tree comes down with the tree on the screen. The order of loudness: warnings, the
 player's own acts, what happens near the middle, the place, and music under all of it.

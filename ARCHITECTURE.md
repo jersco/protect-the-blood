@@ -21,7 +21,7 @@ direction does not compile. `rules` names nothing: no screen, no clock, no file,
 | `rules/` | the world, its orders, its events, how the computer's kings think | who is asking, what time it is on the wall, what anything looks like |
 | `room/` | one match: who sits where, how fast time goes, which orders count | sockets, disks, screens |
 | `show/` | a world and an hour as things to draw: ground, houses, people, fights | buttons, sound, the player's finger |
-| `scene/` | the shaders of the game's own people, beasts and heroes | the rules |
+| `scene/` | the shaders of the game's own people and beasts | the rules |
 | `app/` | what the player is at, and every screen | how a rule is decided |
 | `line/` | web sockets and the files of a page on one port | this game |
 | `host/` | many matches in one program, and what is written down | how a match is played |
@@ -80,7 +80,6 @@ go of (`app/games.blood`).
 | `Board`, `Masonry` | what is being placed, and walls | `app/build/` |
 | `Troops` | those chosen on the map: soldiers, riders, scouts, carts | `app/army/orders.blood` |
 | `Barter`, `Watch` | goods for goods, and a fight looked at | `app/army/warroom.blood` |
-| `Roam`, `Fray`, `Inside` | a hero on the land, a fight in a house, looking into one | `app/wilds/`, `app/army/`, `app/house/` |
 | `Go` | the eye sent somewhere | `App.goes`, `app/eye.blood` |
 | `Set` | how the player wants the game | `App.sets`, `app/saved.blood` |
 | `Noise` | time to play what was heard; nothing on the screen changes by it | `App.listens`, `app/sound/noises.blood` |
@@ -90,15 +89,11 @@ go of (`app/games.blood`).
 ## What the app keeps
 
 `App` (`app/app.blood`) has the `Play`, what is saved, the picture of the map, and what the player is at, in parts that
-each belong to one file: `hand` (who is chosen), `builds` (what is being placed), `eye` (where one looks), `house` (inside
-a building), `played` (a fight or a walk by hand), `sheets`, `answers` (what shakes, flies up and flashes). Another
+each belong to one file: `hand` (who is chosen), `builds` (what is being placed), `eye` (where one looks), `sheets`, `answers` (what shakes, flies up and flashes). Another
 land lets go of a part by putting a new one in its place, so nothing can be forgotten. The card at the foot is one value,
 `Card`; what is on the screen follows from it.
 
 `s.world()` is the world and `s.town()` the player's town.
-
-What is played by hand is saved with the realm (`app/by_hand.blood`): a walk, a fight in a house and the house looked into, never
-with friends. Opened again it waits for a tap like the realm itself (`app/coming.blood`), and no beat of it goes by while nobody is there.
 
 ## A fight in sight
 

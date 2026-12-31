@@ -63,11 +63,10 @@ The player's machine is theirs: assume they can send anything and read everythin
 | Foretell the dice | the server's dice have a seed that never leaves it |
 | Change their clock | only the server's counts |
 | Flood it | thirty orders a second, 64 KB a message |
-| Say they won a fight they played by hand | not taken: with friends the king and the assassin go where they are sent |
 
 ## Still to come
 
-Push messages when an army comes, walking the king or the assassin by hand in a shared realm.
+Push messages when an army comes.
 
 ## To decide
 

@@ -377,7 +377,7 @@ They are no machine: what they are at follows from how the world stands just now
 | What is so | They |
 |---|---|
 | A horde is among the houses, and there is room for one more against it | Take up arms |
-| Somebody who came for the town is within 7 tiles of them or their way, and no wall is between | Run into the hall or a tower, or crouch |
+| Somebody who came for the town is within 7 tiles of them or their way, and no wall is between | Run into the keep or a tower, or crouch |
 | They belong to a gang | Go to their work and back |
 | By day, with nothing to do and no seat: every third | Go about the town |
 | There is a seat for them by the fire | Sit by the fire |

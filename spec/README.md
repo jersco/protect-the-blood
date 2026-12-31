@@ -1,6 +1,6 @@
 # The rules and their numbers
 
-Every number the game is played by, on eleven pages. The words are written by hand; **the tables are written by the game's own code**, so they cannot say something else than what happens.
+Every number the game is played by, on ten pages. The words are written by hand; **the tables are written by the game's own code**, so they cannot say something else than what happens.
 
 | Page | What is on it |
 |---|---|
@@ -14,7 +14,6 @@ Every number the game is played by, on eleven pages. The words are written by ha
 | [town.md](town.md) | Buildings, the hall's levels, gathering, arms, food and people |
 | [economy.md](economy.md) | What a town lives on: what work, food, gold and soldiers are worth, what grows back, how the computer keeps house |
 | [people.md](people.md) | How those who are no soldiers go about, and what they do when raiders come |
-| [duel.md](duel.md) | The fight by hand of king and assassin: each fighter, the heavy blows and their answers, skills, wrath and focus |
 
 [COMBAT.md](../COMBAT.md) says what is still to be made better in the fighting.
 

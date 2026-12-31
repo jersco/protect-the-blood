@@ -117,8 +117,9 @@ waits outside, in plain sight, and strikes when they end. A town can be raided o
 war with the other.
 
 **Shrines and the end.** A shrine is taken by sending soldiers to it; who has soldiers standing by it holds it, and
-keeps it while they fight for it. Each gives its holder a gift: seeing farther, healing faster or a better hidden
-assassin. The last king alive wins, with those sworn to them ([KING.md](KING.md)).
+keeps it while they fight for it. Each gives its holder a gift: seeing farther or healing faster.
+The last keep standing wins: a king whose keep is battered down is out, and their whole town falls with it
+(`rules/army/keep.blood`).
 
 **While you were away.** After a night or more, the first thing shown is three lines of what happened, the weightiest
 first; each leads to its place on the map, and a fight to its replay.

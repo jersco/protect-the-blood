@@ -4,6 +4,8 @@
 ///     land                                      the land the game comes with
 ///     land maps/ridge.land --out ridge.png      one from a file: its first line is "land 66 kings 10", then a stroke a line
 ///     land maps/ridge.land --do "river 40 200 to 160 230; town 92 349 to 110 330" --keep
+///     land --vale --out vale.png                the vale the studio tries looks on, large, with a line every ten tiles and every
+///                                               tree and set thing marked: to find the place of what is set there by hand
 namespace realm.studio.desk
 
 /// The maps of the game: a file each, and all of them the table `rules.maps` that a new game chooses from.
@@ -11,6 +13,15 @@ fn maps_kept() -> life.studio.desk.Texts { life.studio.desk.Texts { folder: "map
 
 /// The word.
 priv fn land_of(given: Vec<str>) -> life.studio.desk.Outcome needs { std.sys.Fs, std.sys.Clock } {
+    if given.any({ g => g == "--vale" || g == "vale" }) {
+        let l = realm.rules.land_for(realm.rules.VALE, 1u64)
+        let to = value_after(given, "--out")
+        if to == "" { return life.studio.desk.Outcome { words: "Say where the picture goes: --out vale.png", failed: true } }
+        let png: Option<Vec<u8>> = try image.png_encode(from_above(l, 8u64, 10u64))
+        let .Some(png) = png else { return life.studio.desk.Outcome { words: "The picture could not be made.", failed: true } }
+        std.sys.Fs.write(to, png) ?? ()
+        return life.studio.desk.Outcome { words: "The vale, ${l.size} tiles a side, eight dots a tile: x to the right, y down. Drawn in $to.\n" }
+    }
     let file = if given.len() > 0u64 && !given[0u64].starts_with("--") { given[0u64].clone() } else { "" }
     let d = realm.rules.chart_of(realm.rules.SEED, realm.rules.TOWNS)
     if file != "" {
@@ -47,8 +58,10 @@ priv const LINES: u64 = 50u64
 priv const DIGITS: [u64; 10] = [0b111101101101111u64, 0b010110010010111u64, 0b111001111100111u64, 0b111001111001111u64, 0b101101111001001u64, 0b111100111001111u64, 0b111100111101111u64, 0b111001010010010u64, 0b111101111101111u64, 0b111101111001111u64]
 
 /// The land from straight above: what the ground is, lit from the upper left, what lies on it, the halls by number and the shrines.
-fn from_above(l: realm.rules.Land) -> image.Image {
-    let wide = l.size * DOTS
+/// `grain` dots are a tile, with a line `every` so many tiles; drawn larger than usual, every tree is a dark dot and what was set
+/// down a pale one (stone), a red one (what older days left) or an orange one (a dead tree of the vale).
+fn from_above(l: realm.rules.Land, grain: u64 = DOTS, every: u64 = LINES) -> image.Image {
+    let wide = l.size * grain
     let dots: Vec<u8> = Vec.with_capacity<u8>(wide * wide * 4u64)
     let marks: Vec<u32> = Vec.filled<u32>(l.size * l.size, 0u32)
     for it in l.items {
@@ -56,26 +69,31 @@ fn from_above(l: realm.rules.Land) -> image.Image {
     }
     for py in 0..wide {
         for px in 0..wide {
-            let (tx, ty) = (px / DOTS, py / DOTS)
+            let (tx, ty) = (px / grain, py / grain)
             let base: u32 = match l.at(tx, ty) { .Water => 0x24486au32, .Ford => 0x6f9ab0u32, .Sand => 0xcbb98au32, .Grass => 0x6c8a4au32, .Dry => 0x9a8a58u32, .Wood => 0x2f5230u32, .Hills => 0x8a8f60u32, .Rock => 0x8c8480u32 }
             let high = l.height(tx, ty).to_i64()
             let from = l.height(tx.saturating_sub(1u64), ty.saturating_sub(1u64)).to_i64()
             let light = std.num.clamp<i64>(88i64 + high * 2i64 + (high - from) * 14i64, 40i64, 150i64)
             let mark = marks[ty * l.size + tx]
-            let line = tx % LINES == 0u64 && px % DOTS == 0u64 || ty % LINES == 0u64 && py % DOTS == 0u64
+            let line = tx % every == 0u64 && px % grain == 0u64 || ty % every == 0u64 && py % grain == 0u64
             let (c, light) = if mark != 0u32 { (mark, 100i64) } else { (base, if line { light * 3i64 / 4i64 } else { light }) }
             for shift in [16u32, 8u32, 0u32] { dots.push(std.num.min<i64>(((c >> shift) & 255u32).to_i64() * light / 100i64, 255i64).to_u8()) }
             dots.push(255u8)
         }
     }
-    for at in 0..l.size / LINES {
+    for at in 0..l.size / every {
         if at == 0u64 { continue }
-        number_on(mut dots, wide, at * LINES, at * LINES * DOTS + 3u64, 3u64, 2u64, (255u8, 255u8, 255u8))
-        number_on(mut dots, wide, at * LINES, 3u64, at * LINES * DOTS + 3u64, 2u64, (255u8, 255u8, 255u8))
+        number_on(mut dots, wide, at * every, at * every * grain + 3u64, 3u64, 2u64, (255u8, 255u8, 255u8))
+        number_on(mut dots, wide, at * every, 3u64, at * every * grain + 3u64, 2u64, (255u8, 255u8, 255u8))
     }
-    for (x, y) in l.shrines { disc_on(mut dots, wide, x * DOTS, y * DOTS, 9u64, (150u8, 90u8, 220u8)) }
+    if grain > 3u64 {
+        for it in l.items { if it.what == .Tree { disc_on(mut dots, wide, it.tx * grain + grain / 2u64, it.ty * grain + grain / 2u64, grain / 4u64, (18u8, 44u8, 22u8)) } }
+        if l.seed == realm.rules.VALE { for (_, x, y, _, _) in realm.rules.VALE_DEAD { disc_on(mut dots, wide, (x * grain.to_f32()).to_u64() + grain / 2u64, (y * grain.to_f32()).to_u64() + grain / 2u64, grain / 3u64, (250u8, 150u8, 30u8)) } }
+        for (what, x, y) in l.set { disc_on(mut dots, wide, x * grain + grain / 2u64, y * grain + grain / 2u64, grain / 3u64, if what >= 100u64 { (236u8, 230u8, 214u8) } else { (200u8, 60u8, 50u8) }) }
+    }
+    for (x, y) in l.shrines { disc_on(mut dots, wide, x * grain, y * grain, 9u64, (150u8, 90u8, 220u8)) }
     for k in 0..l.sites.len() {
-        let (x, y) = (l.sites[k].tx * DOTS + 1u64, l.sites[k].ty * DOTS + 1u64)
+        let (x, y) = (l.sites[k].tx * grain + 1u64, l.sites[k].ty * grain + 1u64)
         disc_on(mut dots, wide, x, y, 17u64, (20u8, 16u8, 16u8))
         disc_on(mut dots, wide, x, y, 15u64, (176u8, 32u8, 32u8))
         number_on(mut dots, wide, k + 1u64, if k + 1u64 > 9u64 { x.saturating_sub(10u64) } else { x.saturating_sub(4u64) }, y.saturating_sub(7u64), 3u64, (255u8, 255u8, 255u8))

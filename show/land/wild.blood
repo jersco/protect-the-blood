@@ -111,16 +111,16 @@ pub fn leaves(n: u64, year: u64, dark: f32) -> ui.Color {
 /// How large a tree has grown, by its number: some stand over their wood.
 fn stature(n: u64) -> f32 { 0.88 + ((n >> 12u64) % 32u64).to_f32() / 100.0 + (if (n >> 17u64) % 9u64 == 0u64 { 0.16 } else { 0.0 }) }
 
-/// The picture of what is on a tile, as it stands or as it has become. `n` picks one of the few of its kind.
-fn wild_cut(what: realm.rules.Wild, stage: realm.rules.Stage, n: u64) -> life.Cut {
+/// The picture of what is on a tile, as it stands or as it has become. `n` picks one of the few of its kind; `bare` is a tree that
+/// is dead (`bare_tree`).
+fn wild_cut(what: realm.rules.Wild, stage: realm.rules.Stage, n: u64, bare: bool = false) -> life.Cut {
     match stage {
         .Young => sapling_cut(n % 4u64)
         .Pit => pit_cut(if what == .Gold { 1u64 } else { 0u64 })
         // Of a worked vein and of a hunted herd a few stones are left, for the herd as pale as bones.
         .Spent => match what { .Tree => stump_cut(n % 3u64), .Berries => berry_picked_cut(n % 2u64), .Fish => fish_cut(n % 4u64), _ => boulder_cut(n % 3u64) }
         _ => match what {
-            // One in six is dead, but the conifers.
-            .Tree => if (n >> 40u64) % 6u64 == 0u64 && n % 10u64 != 1u64 && n % 10u64 != 4u64 && n % 10u64 != 7u64 { dead_cut(n >> 44u64) } else { tree_cut(n) }
+            .Tree => if bare { dead_cut(n >> 44u64) } else { tree_cut(n) }
             .Gold => gold_cut(n)
             .Stone => stone_cut(n)
             .Berries => berry_cut(n % 2u64)
@@ -143,10 +143,13 @@ pub fn thing(mut all: Vec<Standing>, l: realm.rules.Land, tile: u64, what: realm
     let n = tree_number(l, tx, ty)
     let tint = dim(k)
     let (jx, jy) = if what == .Tree { off_middle(n) } else { (0.0f32, 0.0f32) }
-    let cut = wild_cut(what, stage, n)
+    let bare = tree && bare_tree(l, n)
+    let cut = wild_cut(what, stage, n, bare)
     // Trees are darker than the ground they stand on by night, so that the wood reads as a wood.
     let shade = 1.0
-    let hue = if what == .Tree && stage != .Spent {
+    let hue = if bare {
+        bare_tint(tint.r)
+    } else if what == .Tree && stage != .Spent {
         // Where nobody sees now it is only darker: what is seen through is dear to draw.
         leaves(n, year, shade * tint.r)
     } else if stage == .Spent && what == .Game {
@@ -166,7 +169,7 @@ pub fn thing(mut all: Vec<Standing>, l: realm.rules.Land, tile: u64, what: realm
     let hue = if what == .Berries { ui.Color { r: 0.30 * tint.r, g: 0.38 * tint.r, b: 0.20 * tint.r, a: 1.0 } } else { hue }
     // No wave goes over the backs of fish.
     let ahead: f32 = if what == .Fish { 9.0 } else { 0.0 }
-    let sprite = life.Sprite { cut, x: x + jx, y: y + jy, ahead, tint: hue, sways: tree || what == .Berries || what == .Fish || what == .Tree && stage == .Young, afar: if tree { .Grows } else { .Stays }, size }
+    let sprite = life.Sprite { cut, x: x + jx, y: y + jy, ahead, tint: hue, sways: tree && !bare || what == .Berries || what == .Fish || what == .Tree && stage == .Young, afar: if tree { .Grows } else { .Stays }, size }
     if tree { thicket(mut all, l, tile, seen, f, year, n, grow) }
     put(mut all, .Wild(tile), sprite)
 }
@@ -214,7 +217,8 @@ priv fn thicket(mut all: Vec<Standing>, l: realm.rules.Land, tile: u64, seen: Ve
             continue
         }
         // Thinner than the first tree's: three on a tile would make the ground of a wood black.
-        put(mut all, .Wild(tile), life.Sprite { cut: wild_cut(.Tree, .Stands, kind), x, y, size: stature(kind) * 0.92, tint: own, sways: true, afar: .Goes })
+        let bare = bare_tree(l, kind)
+        put(mut all, .Wild(tile), life.Sprite { cut: wild_cut(.Tree, .Stands, kind, bare), x, y, size: stature(kind) * 0.92, tint: if bare { bare_tint(lit) } else { own }, sways: !bare, afar: .Goes })
     }
     if step == 0u64 && n % 3u64 == 0u64 {
         let (x, y) = f.place(tx.to_f32() + 0.42, ty.to_f32() + 0.1)
@@ -255,6 +259,7 @@ fn growth(mut all: Vec<Standing>, l: realm.rules.Land, land: Surface, tile: u64,
     let warm = year >= 20u64 && year < 560u64
     let n = realm.rules.mix(tx, ty, l.seed + 23u64)
     let ground = l.at(tx, ty)
+    if vale_dead(mut all, l, tx, ty, seen, f) { return }
     if cliffs(mut all, l, land, tx, ty, n, seen, f) { return }
     if ground == .Rock { pines(mut all, l, land, tx, ty, n, seen, f, winter); return }
     if ground != .Grass && ground != .Dry && ground != .Sand { return }
@@ -286,12 +291,16 @@ fn growth(mut all: Vec<Standing>, l: realm.rules.Land, land: Surface, tile: u64,
         return
     }
     // What older days have left standing.
-    if relic_at(l, tx, ty, n) { put(mut all, .Air, life.Sprite { cut: relic_cut(n >> 48u64), x, y, tint }); return }
+    if relic_at(l, tx, ty, n) {
+        // Two of them are dead trees: not in the vale, where those are set by hand.
+        let which = (n >> 48u64) % 8u64
+        if l.seed != realm.rules.VALE || which != 4u64 && which != 7u64 { put(mut all, .Air, life.Sprite { cut: relic_cut(which), x, y, tint }); return }
+    }
     if odd && (n >> 24u64) % 11u64 == 0u64 {
-        // A bush, or a thorn that is as dead as the trees.
+        // A bush, or a thorn that is as dead as the trees: but none of those in the vale, where what is dead is set by hand.
         let thorn = (n >> 36u64) % 2u64 == 0u64
-        put(mut all, .Air, life.Sprite { size: if thorn { 0.46 } else { UNDERWOOD }, cut: if thorn { dead_cut(n >> 32u64) } else { bush_cut(n >> 32u64) }, x, y, tint: leaves(n >> 16u64, year, tint.a), sways: true, afar: .Goes })
-        return
+        if !thorn { put(mut all, .Air, life.Sprite { size: UNDERWOOD, cut: bush_cut(n >> 32u64), x, y, tint: leaves(n >> 16u64, year, tint.a), sways: true, afar: .Goes }); return }
+        if l.seed != realm.rules.VALE { put(mut all, .Air, life.Sprite { size: 0.46, cut: dead_cut(n >> 32u64), x, y, tint: bare_tint(tint.r), afar: .Goes }); return }
     }
     if !high { return }
     // Flowers stand together, bed by bed.

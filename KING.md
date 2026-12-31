@@ -53,7 +53,9 @@ kill the king yourself"; the strategy from above and the fight from close by in 
   target that falls, is out of sight or more than twelve metres off gives way to the nearest who is after them. The
   target's life stands at the top; one's own at the foot, over the skills, with a line that fills from one blow to the next.
 - Seen from above and close: tap to walk, or hold and lead; tap somebody to strike them. A **leap** gets out from under a
-  blow. **Sneaking** is slow and hardly seen.
+  blow: short, low and fast, with a rest after it. Where nothing threatens on open land the same key is a **jump**: over
+  half a second in the air, as fast as one walked or straight up from standing, and again as soon as one lands. Whoever
+  leaps or jumps is seen to leave the ground. **Sneaking** is slow and hardly seen.
 - **Skills** (`rules/duel/skills.blood`), each with a rest of its own: a heavy blow for both; the assassin throws a knife and
   vanishes, the king raises his shield and calls the guard; both bar doors, and have two draughts, which a blow spills.
 - **Wrath and focus** (`rules/duel/spirit.blood`) are what skills are paid with, up to 100, and stand beside one's life. The

@@ -103,14 +103,8 @@ priv fn Duel.go_on(mut d: Duel, i: u64) {
                 d.turn_to(i, x, z)
                 let p = prowess(d.all[i].who)
                 if d.beat >= d.all[i].ready && p.blow > 0i64 && d.has_turn(i, foe) {
+                    if d.heavy_now(i, foe) is .Some(h) { d.wind_up(i, h, x, z); return }
                     d.all[i].blows += 1u64
-                    if d.all[i].who == .Beast(.Troll) && d.all[i].blows % 3u64 == 0u64 {
-                        // High over his head: it comes down where they stand now.
-                        d.begin(i, .Batter, CLUB + p.after)
-                        d.slams.push(Slam { by: i, x, z, reach: CLUB_REACH, since: d.beat, lands: d.beat + CLUB })
-                        d.all[i].ready = d.beat + CLUB + p.after
-                        return
-                    }
                     let great = d.all[i].great
                     if great { d.all[i].great = false; d.all[i].cool.from[Skill.Heavy.number()] = d.beat + Skill.Heavy.rest() }
                     let before = p.before + (if great { GREAT_BEFORE } else { 0u64 })
@@ -222,8 +216,10 @@ priv fn Duel.head(mut d: Duel, i: u64, floor: u64, x: i64, z: i64) {
 
 /// The beats before a blow that somebody is striking lands.
 pub fn Fighter.windup(b: Fighter) -> u64 {
-    if b.who == .Beast(.Troll) && b.act == .Batter { return CLUB }
-    prowess(b.who).before + (if b.act is .Smash(_) { GREAT_BEFORE } else { 0u64 })
+    let p = prowess(b.who)
+    // Blows at a barred door are plain ones, and over sooner than a heavy one.
+    if b.act == .Batter && b.until > b.since + p.before + p.after && heavy_of(b.who) is .Some(h) { return h.windup }
+    p.before + (if b.act is .Smash(_) { GREAT_BEFORE } else { 0u64 })
 }
 fn Duel.windup(d: Duel, i: u64) -> u64 { d.all[i].windup() }
 
@@ -266,7 +262,7 @@ priv fn Duel.land(mut d: Duel, i: u64, foe: u64, great: bool) {
         if keen && how == .Plain { d.strike(foe, blow * (if great { 3i64 } else { 4i64 }) / 2i64, .Riposte) }
         else { d.strike(foe, blow * times, if how == .Plain && (great || last) { .Great } else { how }) }
         if !d.standing(foe) { d.drive(foe, dx, dz, if great || last { 190i64 } else { 90i64 }) }
-        else if great || last { d.throw_back(foe, dx, dz) }
+        else if great || last { d.throw_back(i, foe, dx, dz) }
         else if played && d.all[foe].who != .King { d.drive(foe, dx, dz, 26i64) }
     } else {
         // On the shield: whoever struck is thrown off.
@@ -277,14 +273,15 @@ priv fn Duel.land(mut d: Duel, i: u64, foe: u64, great: bool) {
     d.all[i].veiled = std.num.min<u64>(d.all[i].veiled, d.beat)
     let took = d.all[foe].life < had
     if took { d.stirs(i, DEALT) }
-    // On open land a king's sword sweeps: whoever else of them is before him and within its reach is struck as well.
+    // On open land a king's sword sweeps: whoever else of them is before him and within its reach is struck as well, half as
+    // hard.
     if !d.open || i > 0u64 || d.all[i].who != .King { return }
     for k in 1..d.all.len() {
         if k == foe || !d.standing(k) { continue }
         let (kx, kz) = (d.all[k].x - d.all[i].x, d.all[k].z - d.all[i].z)
         if far(kx, kz, 0i64, 0i64) <= d.reach(i, k) + 40i64 && kx * dx + kz * dz > 0i64 {
             let had = d.all[k].life
-            d.strike(k, blow, if great { .Great } else { .Plain })
+            d.strike(k, blow / 2i64, if great { .Great } else { .Plain })
             d.drive(k, kx, kz, if d.standing(k) { 40i64 } else { 110i64 })
             // However many it hits, it stirs him once.
             if !took && d.all[k].life < had { took = true; d.stirs(i, DEALT) }
@@ -293,33 +290,22 @@ priv fn Duel.land(mut d: Duel, i: u64, foe: u64, great: bool) {
 }
 
 /// Whether somebody has leapt since a beat.
-priv fn Duel.leapt_since(d: Duel, i: u64, beat: u64) -> bool { d.all[i].rested >= beat + LEAP_REST && d.all[i].act != .Reel }
+fn Duel.leapt_since(d: Duel, i: u64, beat: u64) -> bool { d.all[i].rested >= beat + LEAP_REST && d.all[i].act != .Reel }
 
 /// Whoever leapt out of a blow has seen an opening.
-priv fn Duel.opens(mut d: Duel, i: u64) {
+fn Duel.opens(mut d: Duel, i: u64) {
     d.all[i].keen = d.beat + OPENING
     d.all[i].ready = d.beat
     d.note(i, 0i64, .Opening)
 }
 
-/// A great blow drives whoever it hits a step and a half away.
-priv fn Duel.throw_back(mut d: Duel, foe: u64, dx: i64, dz: i64) {
+/// A great blow drives whoever it hits a step and a half away, and out of a heavy blow of their own.
+priv fn Duel.throw_back(mut d: Duel, by: u64, foe: u64, dx: i64, dz: i64) {
     if d.all[foe].who == .Beast(.Troll) || d.all[foe].act == .Dodge { return }
     d.drive(foe, dx, dz, 150i64)
-    if d.all[foe].act != .Climb { d.begin(foe, .Reel, 12u64) }
-}
-
-/// A troll's club comes down: whoever is still there feels it.
-fn Duel.come_down(mut d: Duel) {
-    if d.slams.len() == 0u64 { return }
-    let now = d.beat
-    let due = [s for s in d.slams if s.lands == now]
-    let still: Vec<Slam> = [s for s in d.slams if s.lands + 16u64 > now && (d.standing(s.by) || s.lands <= now)]
-    d.slams = move still
-    for s in due {
-        if d.standing(s.by) && d.standing(0u64) && d.leapt_since(0u64, s.since) && far(d.all[0u64].x, d.all[0u64].z, s.x, s.z) <= s.reach * 3i64 { d.opens(0u64); continue }
-        if d.standing(s.by) && d.standing(0u64) && far(d.all[0u64].x, d.all[0u64].z, s.x, s.z) <= s.reach { d.blame_x = s.x; d.blame_z = s.z; d.strike(0u64, prowess(d.all[s.by].who).blow * 2i64, .Great) }
-    }
+    if d.all[foe].act == .Climb { return }
+    d.breaks_into(by, foe)
+    d.begin(foe, .Reel, 12u64)
 }
 
 fn Duel.strike(mut d: Duel, foe: u64, hurt: i64, how: Blow) {
@@ -333,6 +319,7 @@ fn Duel.strike(mut d: Duel, foe: u64, hurt: i64, how: Blow) {
     if hurt > 0i64 { d.stirs(foe, TAKEN) }
     if d.all[foe].life <= 0i64 {
         d.all[foe].life = 0i64
+        d.lets_go(foe)
         d.begin(foe, .Fallen, 0u64)
         return
     }
@@ -342,8 +329,8 @@ fn Duel.strike(mut d: Duel, foe: u64, hurt: i64, how: Blow) {
     if d.all[foe].act == .Climb { return }
     // A draught is spilt by any blow.
     if d.all[foe].act == .Drink { d.begin(foe, .Reel, 5u64); return }
-    // A blow throws one off their own, but not twice in a row, and never a king.
-    if d.all[foe].who != .King && d.all[foe].who != .Beast(.Troll) && now >= d.all[foe].steady {
+    // A blow throws one off their own, but not twice in a row, never a king, and nobody off a heavy one.
+    if d.all[foe].who != .King && d.all[foe].who != .Beast(.Troll) && now >= d.all[foe].steady && d.winding(foe) is .None {
         d.begin(foe, .Reel, 5u64)
         d.all[foe].steady = now + 30u64
     }
@@ -370,8 +357,11 @@ fn Duel.fly(mut d: Duel) {
         if !d.standing(k) { continue }
         if d.all[k].act == .Brace && s.dx * d.all[k].fx + s.dz * d.all[k].fz < 0i64 { d.note(k, 0i64, .Blocked); continue }
         let unseen = k > 0u64 && d.all[k].wary < SURE
-        // A knife breaks into whatever they were about to do.
-        if d.all[s.by].who == .Assassin { d.all[k].steady = 0u64 }
+        // A knife breaks into whatever they were about to do, but nothing a troll does.
+        if d.all[s.by].who == .Assassin {
+            d.all[k].steady = 0u64
+            if d.all[k].who != .Beast(.Troll) { d.breaks_into(s.by, k) }
+        }
         d.blame_x = s.x - s.dx
         d.blame_z = s.z - s.dz
         d.strike(k, s.hurt * (if unseen { SLY } else { 1i64 }), if unseen { .Unseen } else { .Plain })

@@ -60,6 +60,10 @@ kill the king yourself"; the strategy from above and the fight from close by in 
   king begins without wrath: each blow of his that takes life brings 6, each that he takes 4, and on open land it fades where
   nothing threatens. A heavy blow costs him 30, the call 20. The assassin begins with full focus, and 10 come back every
   second: a heavy blow costs 40, vanishing 35, a knife 25, a stone 15. Shield, bar, draught and leap are free.
+- **Heavy blows** (`rules/duel/heavy.blood`): every foe who fights hand to hand winds one up now and then against whoever is
+  played, one at a time. A ring on the ground fills until it comes down, and so does a line under the target's life. One walks
+  out of the ring; or leaps, and finds an opening; or holds the shield towards them, and they reel; or throws them out of it
+  with a great blow, a knife or, on open land, the king's cry, which brings a king 10 wrath. A plain blow does not stop it.
 - **Doors** are the way out of a fight. Nobody is hit in the moment they come through one, and whoever is after them
   is held up. Then the door can be barred, which costs them time to break or a way round; or one waits beside it: who comes
   through is struck twice as hard.
@@ -87,10 +91,11 @@ you left them.
 
 - Wolves, outlaws, the dead of the barrows and trolls have their lairs away from the towns, more of them on a larger
   land: one or two wolves or outlaws near a town, whole packs, the dead and the trolls far out. They are fought as in a
-  house: tap one to strike it, hold and lead to walk, leap out of the way of a blow. A troll's club comes down
-  in a ring that shows first. Who
-  sneaks, or comes from behind, is noticed late, and strikes three times as hard until then. A king's sword sweeps everybody
-  before him.
+  house: tap one to strike it, hold and lead to walk, leap out of the way of a blow. Each of
+  them winds up a heavy blow now and then, a troll the widest, and it comes down in a ring that shows first: walk out of it,
+  leap, hold the shield against it, or break it. They last: three outlaws are a fight of about 25 seconds, and a king who
+  only stands and strikes loses it. Who sneaks, or comes from behind, is noticed late, and strikes three times as hard until
+  then. A king's sword sweeps everybody before him, the others half as hard as the one he means.
 - A lair cleared pays your town in goods. After three days something lives there again.
 - From above, either of them is tapped and sent: over the land, round every lair, or into a house of yours.
 - Time in the realm goes on with the way that is walked, not while you stand or fight.

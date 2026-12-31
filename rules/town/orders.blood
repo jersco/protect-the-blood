@@ -180,24 +180,151 @@ pub enum Refused {
 /// No order names more of anything than this.
 const MUCH: u64 = 1000000u64
 
-/// The largest number an order names.
-priv fn Order.most(o: Order) -> u64 {
+
+/// A number larger than any order may name, so that the one check in `refusal` refuses it.
+priv const TOO_MUCH: u64 = MUCH + 1u64;
+
+/// A place on the land, or `TOO_MUCH` when it is not.
+priv fn at_most(land: Land, x: u64, y: u64) -> u64 {
+    if x >= land.size || y >= land.size { TOO_MUCH } else { std.num.max<u64>(x, y) }
+}
+
+/// A town number that is one of the world's, or `TOO_MUCH` when it is not.
+priv fn town_most(w: World, t: u64) -> u64 { if t < w.towns.len() { t } else { TOO_MUCH } }
+
+fn goal_most(w: World, land: Land, g: Goal) -> u64 {
+    match g {
+        .Home => 0u64,
+        .Tile(x, y) | .Wall(x, y) => at_most(land, x, y),
+        .Town(t) => town_most(w, t),
+        .Shrine(k) => if k < w.shrines.len() { k } else { TOO_MUCH },
+        .Group(t, id) => std.num.max<u64>(town_most(w, t), id),
+        .Horde(id) => id,
+        .Raze(t, x, y) => std.num.max<u64>(town_most(w, t), at_most(land, x, y)),
+    }
+}
+
+fn duty_most(land: Land, d: Duty) -> u64 {
+    match d {
+        .Gang(_) | .Rest => 0u64,
+        .Site(x, y) => at_most(land, x, y),
+    }
+}
+
+fn keep_most(land: Land, k: Keep) -> u64 {
+    let most = std.num.max<u64>(std.num.max<u64>(k.pace, k.face), k.wait)
+    if k.by == STRAIGHT { most } else if k.by < land.size * land.size { std.num.max<u64>(most, k.by) } else { TOO_MUCH }
+}
+
+fn fence_most(land: Land, f: Fence) -> u64 {
+    let most = std.num.max<u64>(at_most(land, f.x0, f.y0), at_most(land, f.x1, f.y1))
+    let most = std.num.max<u64>(most, at_most(land, f.bx0, f.by0))
+    let most = std.num.max<u64>(most, at_most(land, f.bx1, f.by1))
+    let most = std.num.max<u64>(most, at_most(land, f.bx2, f.by2))
+    let most = std.num.max<u64>(most, at_most(land, f.bx3, f.by3))
+    let most = std.num.max<u64>(most, at_most(land, f.bx4, f.by4))
+    let most = std.num.max<u64>(most, at_most(land, f.bx5, f.by5))
+    if f.bend > MAX_BEND { TOO_MUCH } else { std.num.max<u64>(most, f.bend) }
+}
+
+fn goods_most(g: Goods) -> u64 {
+    let most = 0u64
+    for r in resources() { most = std.num.max<u64>(most, g.of(r)) }
+    most
+}
+
+fn afield_most(a: Afield) -> u64 {
+    let most = 0u64
+    for t in a.companies {
+        most = std.num.max<u64>(most, std.num.max<u64>(t.town, t.id))
+        most = std.num.max<u64>(most, std.num.max<u64>(t.tx, t.ty))
+        most = std.num.max<u64>(most, t.fallen.largest())
+        most = std.num.max<u64>(most, t.by ?? 0u64)
+        most = std.num.max<u64>(most, t.horde ?? 0u64)
+        most = std.num.max<u64>(most, std.num.max<u64>(t.king ?? 0u64, t.blade ?? 0u64))
+    }
+    for c in a.hordes {
+        most = std.num.max<u64>(most, std.num.max<u64>(c.id, std.num.max<u64>(c.tx, c.ty)))
+        most = std.num.max<u64>(most, std.num.max<u64>(c.fallen, c.by))
+    }
+    for b in a.blows {
+        most = std.num.max<u64>(most, std.num.max<u64>(b.town, std.num.max<u64>(b.tx, b.ty)))
+        most = std.num.max<u64>(most, std.num.max<u64>(b.points, std.num.max<u64>(b.by, b.horde)))
+    }
+    most
+}
+
+fn spot_most(land: Land, s: Spot) -> u64 {
+    let most = std.num.max<u64>(at_most(land, s.tx, s.ty), std.num.max<u64>(s.room, s.place))
+    most
+}
+
+/// The largest number a deed names, or `TOO_MUCH` when it names a place or town that is not there.
+fn deed_most(w: World, land: Land, d: Deed) -> u64 {
+    match d {
+        .Put(_, s) | .Refuge(s) | .Raise(s) | .Probe(s, _) => spot_most(land, s),
+        .Strike(aim) => spot_most(land, aim.spot),
+        .Shelter(t) | .Welcome(t, _) | .Send(t, _) => town_most(w, t),
+        .Ride(t, troops) | .Hire(t, troops) => std.num.max<u64>(town_most(w, t), troops.largest()),
+        .Gates(_) | .Rout | .Enter(_) | .StandBack | .Withdraw | .Stay(_) => 0u64,
+        .Quiet(h) => h ?? 0u64,
+        .Swear(liege) => match liege { .Some(t) => town_most(w, t), .None => 0u64 },
+        .Fought(o) => std.num.max<u64>(o.fallen.largest(), o.rooms),
+        .Out(_) | .Fell(_) | .Home(_) | .Halt(_) | .Field(_) | .Rage(_) => 0u64,
+        .Walked(_, x, y) | .Indoors(_, x, y) | .Headed(_, x, y) => at_most(land, x, y),
+        .Slew(k) => k,
+        .Lurk(t) | .Cut(t, _) | .Felled(t) => town_most(w, t),
+        .Slain => 0u64,
+        .Camp(_) => 0u64,
+        .Break(t, x, y, _, _) => std.num.max<u64>(town_most(w, t), at_most(land, x, y)),
+        .Ring(_, to) => match to { .Some(k) => k, .None => 0u64 },
+    }
+}
+
+/// The largest number an order names, with every place on the land and every town number among the towns. Every
+/// order is written out: an order added later does not compile without saying what it may name.
+priv fn Order.most(o: Order, w: World, land: Land) -> u64 {
     match o {
-        .Send(_, t, _) => t.largest()
-        .Trade(_, give, asked) => {
-            let most = 0u64
-            for r in resources() { most = std.num.max<u64>(most, std.num.max<u64>(give.of(r), asked.of(r))) }
-            most
+        .Work(_, count) => count,
+        .Build(_, tx, ty) => at_most(land, tx, ty),
+        .Move(k, tx, ty) => std.num.max<u64>(k, at_most(land, tx, ty)),
+        .Turn(tx, ty, quarters) => std.num.max<u64>(quarters, at_most(land, tx, ty)),
+        .Upgrade | .Train(_) | .Feed(_) | .Share(_) | .Wall | .Claim | .WallOut | .Arms(_) | .Explore(_) => 0u64,
+        .Levy(_, many) => many,
+        .Plant(_, at) => match at { .Some(a) => at_most(land, a.tx, a.ty), .None => 0u64 },
+        .Clear(ax, ay, bx, by) => std.num.max<u64>(at_most(land, ax, ay), at_most(land, bx, by)),
+        .Fence(f) => fence_most(land, f),
+        .Send(from, troops, goal) => {
+            let most = std.num.max<u64>(troops.largest(), goal_most(w, land, goal))
+            match from { .Home => most, .Group(id) => std.num.max<u64>(most, id) }
         }
-        .Work(_, count) => count
-        .Levy(_, many) => many
-        .Plant(_, at) => match at { .Some(a) => std.num.max<u64>(a.tx, a.ty), .None => 0u64 }
-        .Crew(_, _, hands) => hands
-        .Masons(hands) => hands
-        .Shift(from, many, _) => std.num.max<u64>(from, many)
-        .Clear(a, b, c, d) => std.num.max<u64>(std.num.max<u64>(a, b), std.num.max<u64>(c, d))
-        .Court(deed) => deed.most()
-        _ => 0u64
+        .Together(id, goal, keep) => std.num.max<u64>(id, std.num.max<u64>(goal_most(w, land, goal), keep_most(land, keep))),
+        .WaitHidden(id, _) => id,
+        .Bear(id, _) => id,
+        .Mark(id, at, _) => std.num.max<u64>(id, at_most(land, at.tx, at.ty)),
+        .Trade(to, give, asked) => std.num.max<u64>(town_most(w, to), std.num.max<u64>(goods_most(give), goods_most(asked))),
+        .Court(deed) => deed_most(w, land, deed),
+        .Cancel(tx, ty) | .Raze(tx, ty) | .Mend(tx, ty) | .Nod(tx, ty) | .Trod(tx, ty) | .Unstretch(tx, ty) | .Stairs(tx, ty) | .NoStairs(tx, ty) => at_most(land, tx, ty),
+        .Crew(tx, ty, hands) => std.num.max<u64>(hands, at_most(land, tx, ty)),
+        .Masons(hands) => hands,
+        .Leave(tx, ty, many) => std.num.max<u64>(many, at_most(land, tx, ty)),
+        .Shift(from, many, duty) => std.num.max<u64>(std.num.max<u64>(from, many), duty_most(land, duty)),
+        .Untrain(k) => k,
+        .Tax(_) => 0u64,
+        .Deal(d) => match d {
+            .Sell(_, n) | .Buy(_, n) => n,
+            .Keep(_, much) => much ?? 0u64,
+        },
+        .Rack(_, goal) => goal,
+        .Craft(_) => 0u64,
+        .Span(_, tx, ty) => at_most(land, tx, ty),
+        .Answer(id, _) => id,
+        .Stretch(s) => {
+            let most = std.num.max<u64>(at_most(land, s.x0, s.y0), at_most(land, s.x1, s.y1))
+            std.num.max<u64>(most, at_most(land, s.tx, s.ty))
+        }
+        .Fountain(_) => 0u64,
+        .Field(a) => afield_most(a),
     }
 }
 
@@ -295,7 +422,7 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
     if w.over() { return .Some(.Over) }
     // An order comes from anyone's machine: numbers are bounded before anything is added up, or one order could stop a
     // shared world for good.
-    if order.most() > MUCH { return .Some(.TooMuch) }
+    if order.most(w, land) > MUCH { return .Some(.TooMuch) }
     match order {
         .Work(res, count) => {
             let more = count.saturating_sub(w.towns[town].working(res))
@@ -393,7 +520,7 @@ pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Re
             .None => .Some(.Gone),
             .Some(price) => if w.foes_at_gap(town, tx, ty) { .Some(.FoesNear) } else { w.towns[town].lacks(price, w.now) },
         }
-        .Field(a) => w.field_news_refusal(town, a),
+        .Field(a) => w.field_news_refusal(land, town, a),
     }
 }
 

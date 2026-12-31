@@ -307,6 +307,42 @@ priv fn World.way_blocked(w: World, land: Land, town: u64, t: Town, f: Fence) ->
     bad
 }
 
+/// Whether a heap entry comes before another: the smaller score, then the earlier one put in.
+priv fn heap_above(sa: u64, qa: u64, sb: u64, qb: u64) -> bool { sa < sb || sa == sb && qa < qb }
+
+/// Lifts an entry of a binary heap until its parent is not after it.
+priv fn heap_lift(mut st: Vec<u64>, mut sc: Vec<u64>, mut sq: Vec<u64>, mut at: Vec<i64>, from: u64) {
+    let i = from
+    while i > 0u64 {
+        let up = (i - 1u64) / 2u64
+        if !heap_above(sc[i], sq[i], sc[up], sq[up]) { break }
+        let (ts, tc, tq) = (st[i], sc[i], sq[i])
+        st[i] = st[up]; sc[i] = sc[up]; sq[i] = sq[up]
+        st[up] = ts; sc[up] = tc; sq[up] = tq
+        at[st[i]] = i.to_i64(); at[st[up]] = up.to_i64()
+        i = up
+    }
+}
+
+/// Sinks the first entry of a binary heap until neither child is before it.
+priv fn heap_sink(mut st: Vec<u64>, mut sc: Vec<u64>, mut sq: Vec<u64>, mut at: Vec<i64>) {
+    let n = st.len()
+    let i = 0u64
+    while true {
+        let left = i * 2u64 + 1u64
+        let right = left + 1u64
+        let small = i
+        if left < n && heap_above(sc[left], sq[left], sc[small], sq[small]) { small = left }
+        if right < n && heap_above(sc[right], sq[right], sc[small], sq[small]) { small = right }
+        if small == i { break }
+        let (ts, tc, tq) = (st[i], sc[i], sq[i])
+        st[i] = st[small]; sc[i] = sc[small]; sq[i] = sq[small]
+        st[small] = ts; sc[small] = tc; sq[small] = tq
+        at[st[i]] = i.to_i64(); at[st[small]] = small.to_i64()
+        i = small
+    }
+}
+
 /// A way round what is in the way of both square ways: the cheapest way within six tiles of the square between the
 /// ends, where turning costs far more than a tile, as corner points; none when there is no way there.
 priv fn World.wall_detour(w: World, land: Land, town: u64, t: Town, f: Fence) -> Option<Vec<(u64, u64)>> {
@@ -337,21 +373,30 @@ priv fn World.wall_detour(w: World, land: Land, town: u64, t: Town, f: Fence) ->
     let prev: Vec<i64> = Vec.filled<i64>(cells * 3u64, -1i64)
     let done: Vec<bool> = Vec.filled<bool>(cells * 3u64, false)
     dist[start * 3u64] = 0u64
-    let frontier: Vec<u64> = [start * 3u64]
+    // A binary heap of the frontier, so the cheapest to look at next is found without looking at all of them.
+    let start_score = (apart(lo_x + start % bw, f.x1) + apart(lo_y + start / bw, f.y1)) * 10u64
+    let heap_st: Vec<u64> = [start * 3u64]
+    let heap_sc: Vec<u64> = [start_score]
+    let heap_sq: Vec<u64> = [0u64]
+    let at_state: Vec<i64> = Vec.filled<i64>(cells * 3u64, -1i64)
+    at_state[start * 3u64] = 0i64
+    let put = 1u64
     let goal_state: Option<u64> = .None
     let expansions = 0u64
-    while frontier.len() > 0u64 && expansions < 20000u64 {
-        let (best_i, best_score) = (0u64, inf)
-        for i in 0..frontier.len() {
-            let st = frontier[i]
-            if done[st] { continue }
-            let tile = st / 3u64
-            let score = dist[st] + (apart(lo_x + tile % bw, f.x1) + apart(lo_y + tile / bw, f.y1)) * 10u64
-            if score < best_score { best_i = i; best_score = score }
+    while heap_st.len() > 0u64 && expansions < 20000u64 {
+        let st = heap_st[0u64]
+        let last_st = heap_st[heap_st.len() - 1u64]
+        let last_sc = heap_sc[heap_sc.len() - 1u64]
+        let last_sq = heap_sq[heap_sq.len() - 1u64]
+        let _ = (try heap_st.pop()).ok()
+        let _ = (try heap_sc.pop()).ok()
+        let _ = (try heap_sq.pop()).ok()
+        at_state[st] = -1i64
+        if heap_st.len() > 0u64 {
+            heap_st[0u64] = last_st; heap_sc[0u64] = last_sc; heap_sq[0u64] = last_sq
+            at_state[last_st] = 0i64
+            heap_sink(mut heap_st, mut heap_sc, mut heap_sq, mut at_state)
         }
-        if best_score == inf { break }
-        let st = frontier[best_i]
-        let _ = (try frontier.remove(best_i)).ok()
         if done[st] { continue }
         done[st] = true
         expansions += 1u64
@@ -371,7 +416,18 @@ priv fn World.wall_detour(w: World, land: Land, town: u64, t: Town, f: Fence) ->
             if cost < dist[nstate] {
                 dist[nstate] = cost
                 prev[nstate] = st.to_i64()
-                frontier.push(nstate)
+                let score = cost + (apart(lo_x + nat % bw, f.x1) + apart(lo_y + nat / bw, f.y1)) * 10u64
+                let there = at_state[nstate]
+                if there < 0i64 {
+                    at_state[nstate] = heap_st.len().to_i64()
+                    heap_st.push(nstate); heap_sc.push(score); heap_sq.push(put)
+                    heap_lift(mut heap_st, mut heap_sc, mut heap_sq, mut at_state, heap_st.len() - 1u64)
+                    put += 1u64
+                } else {
+                    let idx = there.to_u64()
+                    heap_sc[idx] = score
+                    heap_lift(mut heap_st, mut heap_sc, mut heap_sq, mut at_state, idx)
+                }
             }
         }
     }

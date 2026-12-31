@@ -2,10 +2,11 @@
 namespace realm
 
 /// The buildings being placed: a row from the lot whose lowest tile is `from` to the one at `to`; one when the same.
-/// `moving` is the number of one of your finished buildings being put somewhere else, if one is; `turn` the quarters all of
+/// `moving` is the number of one of your finished buildings being put somewhere else, if one is; `origin` the tile it
+/// stood on when taken up, so it is found again by that tile if the list moved under the drag; `turn` the quarters all of
 /// them are turned.
 @derive(Copy)
-pub struct Placing { pub kind: rules.Kind, pub from: (u64, u64), pub to: (u64, u64), pub moving: Option<u64> = .None, pub turn: u64 = 0 }
+pub struct Placing { pub kind: rules.Kind, pub from: (u64, u64), pub to: (u64, u64), pub moving: Option<u64> = .None, pub origin: Option<(u64, u64)> = .None, pub turn: u64 = 0 }
 
 /// What is done with the board.
 pub enum Board {
@@ -107,7 +108,7 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
             if k < town.buildings.len() {
                 let b = town.buildings[k]
                 if b.ready == 0u64 && b.kind != .Hall {
-                    s.hand.placing = .Some(Placing { kind: b.kind, from: (b.tx, b.ty), to: (b.tx, b.ty), moving: .Some(k), turn: b.turn })
+                    s.hand.placing = .Some(Placing { kind: b.kind, from: (b.tx, b.ty), to: (b.tx, b.ty), moving: .Some(k), origin: .Some((b.tx, b.ty)), turn: b.turn })
                     s.sheets.panel = .Closed
                     s.hand.picked = .None
                     s.hand.plot = .Some((b.tx, b.ty))
@@ -132,16 +133,19 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
             let pulled = s.hand.fetching
             s.hand.fetching = false
             if s.hand.placing is .Some(p) {
-                let to = Placing { turn: p.turn, ..to }
+                let to = Placing { turn: p.turn, origin: p.origin, ..to }
                 s.hand.placing = .Some(to)
                 // Held and let go where it was: it waits to be told where.
-                let same = if to.moving is .Some(k) && k < s.play.room.world.towns[s.play.room.world.me].buildings.len() { let b = s.play.room.world.towns[s.play.room.world.me].buildings[k]; b.tx == to.from.0 && b.ty == to.from.1 && b.turn == to.turn } else { false }
+                let same = if to.moving is .Some(_) && to.origin is .Some(orig) {
+                    let w = s.play.room.world
+                    if w.building_at(w.me, orig.0, orig.1) is .Some(k) { let b = w.towns[w.me].buildings[k]; b.kind == to.kind && b.tx == to.from.0 && b.ty == to.from.1 && b.turn == to.turn } else { false }
+                } else { false }
                 if !same { s.put_down(to, mut cmds, pulled) }
                 // The tray is back for the next one.
                 if pulled && s.hand.placing is .None { s.sheets.panel = .Build }
             }
         }
-        .Move(to) => if s.hand.placing is .Some(p) { s.hand.placing = .Some(Placing { turn: p.turn, ..to }) }
+        .Move(to) => if s.hand.placing is .Some(p) { s.hand.placing = .Some(Placing { turn: p.turn, origin: p.origin, ..to }) }
         .Turn => if s.hand.placing is .Some(p) {
             let turn = (p.turn + 1u64) % 4u64
             s.hand.placing = .Some(Placing { turn, ..p })
@@ -163,7 +167,7 @@ fn App.on_board(mut s: App, msg: Board, mut cmds: ui.Cmds<Msg>) {
                 if !s.give(.Clear(lot.x0, lot.y0, lot.x1, lot.y1)) { break }
             }
         }
-        .Put(to) => if s.hand.placing is .Some(p) { let to = Placing { turn: p.turn, ..to }; s.hand.placing = .Some(to); s.put_down(to, mut cmds) }
+        .Put(to) => if s.hand.placing is .Some(p) { let to = Placing { turn: p.turn, origin: p.origin, ..to }; s.hand.placing = .Some(to); s.put_down(to, mut cmds) }
         .Leave => { s.hand.placing = .None; s.builds.stamped = []; s.hand.lifting = false; s.hand.fetching = false; s.builds.note = ""; s.hand.plot = .None }
         .Down(tx, ty) => {
             let waiting = s.play.room.world.towns[s.play.room.world.me].crew_at(tx, ty) is .Some(_)
@@ -215,9 +219,21 @@ priv fn App.longer(s: App, p: Placing) -> Placing {
     Placing { to: show.shifted(side, p.to, sx, 0i64), ..p }
 }
 
+/// The building being moved, found again by the tile it stood on when taken up: none when it is gone or another kind
+/// stands there now.
+priv fn App.moving_now(s: App, p: Placing) -> Option<u64> {
+    let .Some(orig) = p.origin else { return .None }
+    let w = s.world()
+    let .Some(k) = w.building_at(w.me, orig.0, orig.1) else { return .None }
+    let b = w.towns[w.me].buildings[k]
+    if b.kind != p.kind || b.ready != 0u64 || b.tx != orig.0 || b.ty != orig.1 { return .None }
+    .Some(k)
+}
+
 priv fn App.put_down(mut s: App, p: Placing, mut cmds: ui.Cmds<Msg>, pulled: bool = false) {
-    if p.moving is .Some(k) {
+    if p.moving is .Some(_) {
         let at = p.from
+        let .Some(k) = s.moving_now(p) else { s.builds.shakes += 1u64; return }
         if s.give(.Move(k, at.0, at.1)) {
             let _ = s.give(.Turn(at.0, at.1, p.turn))
             s.builds.waves = p.lots()

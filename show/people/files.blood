@@ -61,11 +61,29 @@ pub fn Files.strike(mut f: Files, dead: Vec<u64>) {
     }
 }
 
+@derive(Copy, Eq, Hash)
+priv struct ManKey { town: u64, group: u64, unit: u64, nth: u64 }
+
 /// Those the world now has, each the one they were in `was` as far as that goes.
 fn files_of(l: realm.rules.Land, w: realm.rules.World, was: Files, clock: f64) -> Files {
     let taken: Vec<bool> = [false for _ in was.men]
+    let known: std.Map<ManKey, u64> = std.Map.new()
+    for i in 0..was.men.len() {
+        let m = was.men[i]
+        known.insert(ManKey { town: m.town, group: m.group, unit: m.unit.index(), nth: m.nth }, i)
+    }
+    // Old men by town and kind, in the order they had, for those whose company changed or who are new.
+    let slots = w.towns.len() * 32u64 + 32u64
+    let groups: Vec<Vec<u64>> = []
+    for _ in 0..slots { groups.push([]) }
+    for i in 0..was.men.len() {
+        let m = was.men[i]
+        // Those of a realm with more kings that was on the screen before.
+        if m.town >= w.towns.len() { continue }
+        groups[m.town * 32u64 + m.unit.index()].push(i)
+    }
+    let at: Vec<u64> = Vec.filled<u64>(slots, 0u64)
     let men: Vec<Man> = []
-    let next = 0u64
     for t in 0..w.towns.len() {
         for g in w.towns[t].groups {
             let had = realm.rules.Troops {}
@@ -73,12 +91,10 @@ fn files_of(l: realm.rules.Land, w: realm.rules.World, was: Files, clock: f64) -
             for unit in ranks(g.troops, per) {
                 let nth = had.of(unit)
                 had = had.with(unit, nth + 1u64)
-                let man = Man { who: 0u64, town: t, group: g.id, unit, nth }
-                // Mostly they come in the order they had.
-                for back in 0..was.men.len() {
-                    let i = (next + back) % was.men.len()
-                    let m = was.men[i]
-                    if m.town == t && m.group == g.id && m.nth == nth && m.unit == unit { man = m; taken[i] = true; next = i + 1u64; break }
+                let fresh = Man { who: 0u64, town: t, group: g.id, unit, nth }
+                let man = match known.lookup(ManKey { town: t, group: g.id, unit: unit.index(), nth }) {
+                    .Some(i) => { taken[i] = true; was.men[i] }
+                    .None => fresh,
                 }
                 man.per = per
                 men.push(man)
@@ -87,36 +103,44 @@ fn files_of(l: realm.rules.Land, w: realm.rules.World, was: Files, clock: f64) -
     }
     for r in w.rangers {
         let key = realm.rules.ranger_key(r.id)
-        let man = Man { who: 0u64, town: r.town, group: key, unit: .Rider, nth: 0u64 }
-        for back in 0..was.men.len() {
-            let i = (next + back) % was.men.len()
-            let m = was.men[i]
-            if m.town == r.town && m.group == key && m.nth == 0u64 && m.unit == .Rider { man = m; taken[i] = true; next = i + 1u64; break }
+        let fresh = Man { who: 0u64, town: r.town, group: key, unit: .Rider, nth: 0u64 }
+        let man = match known.lookup(ManKey { town: r.town, group: key, unit: fresh.unit.index(), nth: 0u64 }) {
+            .Some(i) => { taken[i] = true; was.men[i] }
+            .None => fresh,
         }
         men.push(man)
     }
     let made = was.made
     // Behind one who stood for several there are so many more.
     let behind: Vec<u64> = [m.per.saturating_sub(1u64) for m in was.men]
+    let behind_at: Vec<u64> = Vec.filled<u64>(slots, 0u64)
     for k in 0..men.len() {
         if men[k].who != 0u64 { men[k].fresh = false; continue }
+        let key = men[k].town * 32u64 + men[k].unit.index()
         // Out of a company that has fewer now, or else somebody new.
-        for i in 0..was.men.len() {
-            let m = was.men[i]
-            if taken[i] || m.town != men[k].town || m.unit != men[k].unit { continue }
-            taken[i] = true
-            men[k] = Man { group: men[k].group, nth: men[k].nth, fresh: false, per: men[k].per, ..m }
-            break
+        let i = at[key]
+        while i < groups[key].len() && taken[groups[key][i]] { i += 1u64 }
+        at[key] = i
+        if i < groups[key].len() {
+            let old = groups[key][i]
+            taken[old] = true
+            at[key] = i + 1u64
+            men[k] = Man { group: men[k].group, nth: men[k].nth, fresh: false, per: men[k].per, ..was.men[old] }
         }
         if men[k].who != 0u64 { continue }
         made += 1u64
         men[k].fresh = was.made > 0u64
-        for i in 0..was.men.len() {
-            let m = was.men[i]
-            if behind[i] == 0u64 || m.town != men[k].town || m.unit != men[k].unit { continue }
-            behind[i] -= 1u64
-            men[k] = Man { group: men[k].group, nth: men[k].nth, fresh: false, per: men[k].per, ..m }
-            break
+        let i = behind_at[key]
+        let found: Option<u64> = .None
+        for j in i..groups[key].len() {
+            let old = groups[key][j]
+            if behind[old] > 0u64 { found = .Some(old); behind_at[key] = j; break }
+            behind_at[key] = j + 1u64
+        }
+        if found is .Some(old) {
+            behind[old] -= 1u64
+            if behind[old] == 0u64 { behind_at[key] += 1u64 }
+            men[k] = Man { group: men[k].group, nth: men[k].nth, fresh: false, per: men[k].per, ..was.men[old] }
         }
         men[k].who = made
     }

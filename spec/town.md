@@ -11,7 +11,7 @@ Checked under the finger and again when it is ordered, by the same rule: `rules/
 | Which | Where |
 |---|---|
 | House, Barracks, Stable, Watchtower, Market, Armoury, Sorcerers' tower | within 48 tiles of their own hall, and walls and gates too |
-| Farm, Lumber camp, Quarry, Smelter, Smithy, Orchard, Pig yard, Bakery | anywhere |
+| Farm, Lumber camp, Quarry, Iron mine, Smithy, Orchard, Pig yard, Bakery | anywhere |
 | Storehouse, Granary | the first within 48 tiles of the hall; each further one wall to wall with another, or within 8 tiles of a place of work whose goods it takes |
 
 <!-- end -->
@@ -34,7 +34,7 @@ Nothing at all stands on a neighbour's own ground.
 | Barracks | 200 wood, 100 stone | 30 s | 3 x 3 | - | 900 |
 | Stable | 300 wood, 200 stone | 40 s | 3 x 3 | - | 700 |
 | Watchtower | 90 wood, 60 stone | 20 s | 1 x 1 | - | 3600 |
-| Smelter | 80 wood, 120 stone | 25 s | 2 x 2 | 6 | 520 |
+| Iron mine | 120 wood, 40 stone | 25 s | 2 x 2 | 6 | 520 |
 | Smithy | 120 wood, 100 stone | 30 s | 2 x 2 | - | 620 |
 | Orchard | 40 wood | 12 s | 3 x 3 | 4 | 200 |
 | Pig yard | 80 wood, 60 food | 15 s | 2 x 2 | 3 | 300 |
@@ -69,8 +69,7 @@ Watchtowers do not count among the buildings; they have a number of their own. A
 |---|---|
 | Wood | 9 |
 | Stone | 6 |
-| Gold | 4 |
-| Iron, at the smelter | 5 |
+| Iron | 3 |
 | Food, on a farm | 10 |
 | Food, in an orchard | 8 |
 | Food, with pigs | 11 |

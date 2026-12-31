@@ -8,7 +8,7 @@ Everybody you see is one of those you count: there are no extras but a few child
 
 | Who | Does |
 |---|---|
-| Works at wood, stone, gold or food | Goes out from the camp, works, carries it home and puts it down, over and over |
+| Works at wood, stone, iron or food | Goes out from the camp, works, carries it home and puts it down, over and over |
 | Works in a building | Goes in at its door, is in there, and comes out again |
 | Builds | Stands about the site and hammers; goes over to the next one when it is done |
 | Has nothing to do | Sits or stands at the fire, or strolls from place to place |

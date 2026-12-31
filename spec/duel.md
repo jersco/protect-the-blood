@@ -19,9 +19,9 @@ Outlaws, werewolves, the dead and trolls are only met on the open land, by a her
 | Guard, a rider | 100 | 19 | 0.40 | 1.10 | 0.76 | 1.06 | 1.94 | 2.74 |
 | Guard, an archer | 50 | 13 | 0.70 | 2.00 | 4.86 | 6.84 | 1.73 | 2.43 |
 | Guard, a crossbowman | 56 | 21 | 0.90 | 2.90 | 4.86 | 6.84 | 1.62 | 2.28 |
-| Outlaw | 280 | 6 | 0.45 | 2.40 | - | 1.14 | - | 2.43 |
-| Werewolf | 190 | 5 | 0.40 | 1.70 | - | 1.06 | - | 3.04 |
-| The dead | 360 | 9 | 0.55 | 2.80 | - | 1.22 | - | 1.52 |
+| Outlaw | 230 | 12 | 0.45 | 2.40 | - | 1.14 | - | 2.43 |
+| Werewolf | 160 | 8 | 0.40 | 1.70 | - | 1.06 | - | 3.04 |
+| The dead | 280 | 12 | 0.55 | 2.80 | - | 1.22 | - | 1.52 |
 | Troll | 900 | 14 | 0.75 | 2.40 | - | 1.82 | - | 1.82 |
 
 <!-- end -->
@@ -42,9 +42,9 @@ Every so often whoever fights hand to hand winds up a heavy blow, only against a
 | Guard, a swordsman | 3 | 1.20 | 42 | x2 | 0.81 | 1.14 |
 | Guard, a knight | 3 | 1.20 | 50 | x2 | 0.86 | 1.22 |
 | Guard, a rider | 3 | 1.20 | 38 | x2 | 0.76 | 1.06 |
-| Outlaw | 3 | 1.20 | 30 | x5 | - | 1.14 |
-| Werewolf | 3 | 0.80 | 25 | x5 | - | 1.06 |
-| The dead | 2 | 1.60 | 36 | x4 | - | 1.29 |
+| Outlaw | 3 | 1.20 | 60 | x5 | - | 1.14 |
+| Werewolf | 3 | 0.80 | 40 | x5 | - | 1.06 |
+| The dead | 2 | 1.60 | 48 | x4 | - | 1.29 |
 | Troll | 3 | 1.30 | 56 | x4 | - | 1.98 |
 
 <!-- end -->
@@ -65,10 +65,10 @@ What one does about it:
 
 | Skill | Rests, s | Costs the king, wrath | Costs the assassin, focus |
 |---|---|---|---|
-| Heavy blow | 7.00 | 30 | 40 |
+| Heavy blow | 5.00 | 30 | 40 |
 | Shield | 8.00 | free | - |
 | Call; on the land the cry | 40.00 | 20 | - |
-| Knife | 6.00 | - | 25 |
+| Knife | 4.00 | - | 25 |
 | Vanish | 25.00 | - | 35 |
 | Stone | 9.00 | - | 15 |
 | Bar the door | 16.00 | free | free |

@@ -1,7 +1,6 @@
-/// One dig per workplace: every standing lumber camp works its own tile, and every quarry one tile for stone and one
-/// for gold, each with what is left in it and its own pace. A town's hands at a good are shared evenly over its digs
-/// (nearer digs first, a finished quarry's six places shared between stone and gold), and what comes in is the sum over
-/// the digs. Gathering food wild stays one dig from the hall. When nothing is left for a dig to work it scrapes, and a
+/// One dig per workplace: every standing lumber camp, quarry and iron mine works its own tile, with what is left in it
+/// and its own pace. A town's hands at a good are shared evenly over its digs, nearer digs first, and what comes in is
+/// the sum over the digs. Nobody digs for gold. Gathering food wild stays one dig from the hall. When nothing is left for a dig to work it scrapes, and a
 /// worked-out vein still gives slowly at home: nobody is ever stuck, only slow, and farther out with every vein spent.
 namespace realm.rules
 
@@ -9,10 +8,10 @@ namespace realm.rules
 /// far smaller than 65536 tiles to a side, so nothing packed collides.
 fn at_number(tx: u64, ty: u64) -> u64 { ty * 65536u64 + tx }
 
-/// The standing buildings a good is worked from, in the order they were built; food wild and iron have none here.
+/// The standing buildings a good is worked from, in the order they were built; food wild and gold have none here.
 fn Town.workplaces(t: Town, r: Res) -> Vec<Building> {
     let out: Vec<Building> = []
-    if r == .Food || r == .Iron { return out }
+    if r == .Food || r == .Gold { return out }
     for b in t.buildings { if b.kind == r.workplace() && b.ready == 0u64 { out.push(b) } }
     out
 }
@@ -58,23 +57,13 @@ fn Dig.live(d: Dig) -> bool { d.tile != NOWHERE || d.pace == SCRAPE }
 priv fn dig_order_pace(d: Dig) -> u64 { if d.live() { d.pace * d.hauls } else { 0u64 } }
 
 /// How many hands a dig is given of a good's gang, when the gang is shared evenly over the good's digs up to their
-/// places each, the nearer digs (the higher pace) filled first. A quarry's places are shared: stone is settled first,
-/// and gold takes what room the same quarry has left. Nobody is given hands at a good whose store is full.
+/// places each, the nearer digs (the higher pace) filled first. Nobody is given hands at a good whose store is full.
 fn Town.allocations(t: Town, r: Res) -> Vec<u64> {
     let digs = t.digs_at(r)
     let caps: Vec<u64> = []
     for d in digs {
         let cap = if !d.live() || t.workplace_asleep(d) { 0u64 } else if r == .Food { FORAGERS } else { PLACES }
         caps.push(cap)
-    }
-    if r == .Gold {
-        let stone = t.digs_at(.Stone)
-        let shared = t.allocations(.Stone)
-        for i in 0..digs.len() {
-            for j in 0..stone.len() {
-                if stone[j].at == digs[i].at { caps[i] = caps[i].saturating_sub(shared[j]) }
-            }
-        }
     }
     let shares: Vec<u64> = []
     for _ in digs { shares.push(0u64) }
@@ -126,17 +115,17 @@ priv fn pay_of(r: Res) -> u64 {
     match r {
         .Wood => a_second(WOOD_AN_HOUR)
         .Stone => a_second(STONE_AN_HOUR)
-        .Gold => a_second(GOLD_AN_HOUR)
+        .Iron => a_second(IRON_AN_HOUR)
         // What grows wild is gathered at half the pace of a field.
         .Food => a_second(FARM_AN_HOUR) / 2u64
-        // Iron is not taken from the land: a smelter makes it, see `rate`.
-        .Iron => 0u64
+        // Gold is not taken from the land: it comes in taxes and from the market.
+        .Gold => 0u64
     }
 }
 
 /// How many of a town's hands at a dig's good work at that dig: see `Town.allocations`.
 pub fn Town.dig_hands(t: Town, d: Dig) -> u64 {
-    if d.res == .Iron { return 0u64 }
+    if d.res == .Gold { return 0u64 }
     let digs = t.digs_at(d.res)
     let shares = t.allocations(d.res)
     for i in 0..digs.len() { if digs[i].at == d.at { return shares[i] } }
@@ -146,7 +135,7 @@ pub fn Town.dig_hands(t: Town, d: Dig) -> u64 {
 /// How fast one dig takes its good, in parts a second: its hands at their pace, with the town's tools (wild food has
 /// none). A dig that was never sought, and any dig of a good whose store is full, takes nothing.
 fn Town.dig_taken(t: Town, d: Dig) -> u64 {
-    if d.res == .Iron || t.held(d.res) { return 0u64 }
+    if d.res == .Gold || t.held(d.res) { return 0u64 }
     let (digs, takes) = (t.digs_at(d.res), t.takings(d.res))
     for i in 0..digs.len() { if digs[i].at == d.at { return takes[i] } }
     0u64
@@ -309,20 +298,20 @@ fn World.leave(mut w: World, land: Land, town: u64, i: u64) {
     w.mark(land, Patch { stage, left: d.left, since: w.now, ..was })
 }
 
-/// A new camp or quarry stands, or one is moved: the digs of its kind look for what is nearest to their workplaces.
+/// A new camp, quarry or mine stands, or one is moved: the digs of its kind look for what is nearest to their workplaces.
 fn World.look_again(mut w: World, land: Land, town: u64, made: Kind) {
     let now = w.now
     w.towns[town].settle(now)
     for i in 0..w.towns[town].digs.len() {
         let d = w.towns[town].digs[i]
-        if d.res != .Iron && d.res.workplace() == made { w.leave(land, town, i) }
+        if d.res.workplace() == made { w.leave(land, town, i) }
     }
 }
 
-/// A town's deep vein of gold or stone: the nearest to its hall that the land made, unless it was built or cleared over.
+/// A town's deep vein of iron or stone: the nearest to its hall that the land made, unless it was built or cleared over.
 /// Worked out, it still gives, slowly, and never stops.
 pub fn World.deep_vein(w: World, land: Land, town: u64, what: Wild) -> Option<u64> {
-    if what != .Gold && what != .Stone { return .None }
+    if what != .Iron && what != .Stone { return .None }
     let t = w.towns[town]
     let best = NOWHERE
     let least = 2u64 * DEEP_WITHIN * DEEP_WITHIN + 1u64
@@ -339,8 +328,8 @@ pub fn World.deep_vein(w: World, land: Land, town: u64, what: Wild) -> Option<u6
 
 /// The dig at a town's deep vein, once its rich rock is gone and nobody else is at it.
 priv fn World.deep_dig(w: World, land: Land, town: u64, r: Res) -> Option<Dig> {
-    if r != .Gold && r != .Stone { return .None }
-    let what: Wild = if r == .Gold { .Gold } else { .Stone }
+    if r != .Iron && r != .Stone { return .None }
+    let what: Wild = if r == .Iron { .Iron } else { .Stone }
     let .Some(tile) = w.deep_vein(land, town, what) else { return .None }
     if !(w.patch_at(tile) is .Some(p) && (p.stage == .Spent || p.stage == .Pit)) || w.claimed(tile) { return .None }
     .Some(Dig { tile, left: what.holds() * PART, pace: DEEP_PACE })
@@ -353,11 +342,13 @@ pub fn World.tend(mut w: World, land: Land, town: u64) {
     w.carry_digs(land)
     let now = w.now
     w.towns[town].settle(now)
+    // Who dug for gold in an older saving is free now.
+    w.towns[town].work[Res.Gold.index()] = 0u64
     // Digs whose workplace is gone (or that are left over from an older saving) are put down for good.
     let i = 0u64
     while i < w.towns[town].digs.len() {
         let d = w.towns[town].digs[i]
-        if d.res == .Iron || !w.towns[town].workplace_stands(d) {
+        if d.res == .Gold || !w.towns[town].workplace_stands(d) {
             w.leave(land, town, i)
             for k in (i + 1u64)..w.towns[town].digs.len() { w.towns[town].digs[k - 1u64] = w.towns[town].digs[k] }
             w.towns[town].digs.truncate(w.towns[town].digs.len() - 1u64)
@@ -366,7 +357,7 @@ pub fn World.tend(mut w: World, land: Land, town: u64) {
         i += 1u64
     }
     // Every workplace has its dig, opened where it stands.
-    for r in [Res.Wood, Res.Food, Res.Stone, Res.Gold] {
+    for r in [Res.Wood, Res.Food, Res.Stone, Res.Iron] {
         let ats: Vec<u64> = []
         if r == .Food { ats.push(at_number(w.towns[town].tx, w.towns[town].ty)) }
         for b in w.towns[town].workplaces(r) { ats.push(at_number(b.tx, b.ty)) }
@@ -380,7 +371,6 @@ pub fn World.tend(mut w: World, land: Land, town: u64) {
     for i in 0..w.towns[town].digs.len() {
         let d = w.towns[town].digs[i]
         let r = d.res
-        if r == .Iron { continue }
         if w.towns[town].hands(r) == 0u64 {
             w.leave(land, town, i)
             continue
@@ -451,8 +441,6 @@ pub fn World.carry_digs(mut w: World, land: Land) {
         for idx in 0..old.len() {
             if idx >= resources().len() { break }
             let r = resources()[idx]
-            // Iron was never taken from the land, and its old dig was always empty.
-            if r == .Iron { continue }
             let od = old[idx]
             let (ats, bases): (Vec<u64>, Vec<(u64, u64)>) = ([], [])
             if r == .Food {

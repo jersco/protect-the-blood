@@ -26,6 +26,8 @@ Sleeping cannot ruin you (below), and a beaten town is never gone.
 
 ## The first version, in numbers
 
+(As first planned. Since 31 December 2026 gold is not dug: it comes from taxes and the market, and iron is mined like stone. What holds now is in [spec](spec/README.md).)
+
 **Map.** Square, from a seed and the number of kings: 128 tiles a side for 4, 152 for 6, 192 for 10, 240 for 16
 (`side_for`), so that each has as much land. Towns at least 28 tiles apart, mostly 35 to 50; three to five shrines. Water, shore, grass, forest, hills, gold, stone. A villager works a site within 8 tiles of the town.
 

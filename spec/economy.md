@@ -7,9 +7,9 @@ In the code: `rules/world/pace.blood` (what one hand brings in), `rules/land/gro
 ## How it goes round
 
 1. People come to the fire while there are beds and they are glad. Whoever has nothing to do goes to work by himself, unless you have set the numbers.
-2. They bring in wood, stone, gold and food. A smelter turns wood and stone into iron.
+2. They bring in wood, stone, iron and food. Nobody digs for gold: it comes from taxes, and from what is sold at a market.
 3. Wood and stone become buildings, and buildings make room for more people and more work.
-4. Iron, wood and gold become soldiers. Those eat nothing from the store but want gold, so a great army lives on taxes, on trade or on war.
+4. Iron, wood and gold become soldiers. Those eat nothing from the store but want gold, so a great army lives on taxes, on trade or on war, and iron lies in the land where kings meet.
 5. Nothing but your own orders spends anything. What a store has too much of can go to market.
 
 ## What it is worth
@@ -18,28 +18,28 @@ One coin for everything: the minutes one hand works for it.
 
 <!-- table worth-goods -->
 
-| 20 of | One hand brings them in | Sold for | which is digging gold for | Bought for | which is digging gold for |
-|---|---|---|---|---|---|
-| wood | 2.22 min | 5 gold | 1.25 min | 10 gold | 2.50 min |
-| food | 2.00 min | 5 gold | 1.25 min | 10 gold | 2.50 min |
-| stone | 3.33 min | 8 gold | 2.00 min | 16 gold | 4.00 min |
-| iron | 7.89 min | 16 gold | 4.00 min | 32 gold | 8.00 min |
+| 20 of | One hand brings them in | Sold for | so a hand selling it earns in a minute | Bought for |
+|---|---|---|---|---|
+| wood | 2.22 min | 5 gold | 2.25 gold | 10 gold |
+| food | 2.00 min | 5 gold | 2.50 gold | 10 gold |
+| stone | 3.33 min | 8 gold | 2.40 gold | 16 gold |
+| iron | 6.67 min | 16 gold | 2.40 gold | 32 gold |
 
 <!-- end -->
 
-So a market never beats hands of your own: whoever sells gets less than if the same hand had dug for gold, and whoever buys pays about what it would have been to make it. It is there for what lies about, and for what is needed now.
+All goods earn about the same at a market, so a town sells what its land has most of, and buying costs twice what selling brings. Where gold is reckoned in work, here and below, it is that of a quarryman whose stone is sold. Taxes bring gold without any hands, but the people like them less the higher they are.
 
 <!-- table worth-soldiers -->
 
 | Soldier | With his arms | One hand works for it | Against a spearman | Counts for, at pay and in a battle nobody sees |
 |---|---|---|---|---|
-| Spearman | 30 wood, 20 food, 12 gold | 8.33 min | 1.00 x | 1 |
-| Archer | 45 wood, 20 food, 16 gold | 11.00 min | 1.32 x | 1 |
-| Pikeman | 50 wood, 25 food, 22 gold, 4 iron | 15.13 min | 1.82 x | 1 |
-| Crossbowman | 60 wood, 25 food, 28 gold, 8 iron | 19.32 min | 2.32 x | 1 |
-| Rider | 60 food, 50 gold | 18.50 min | 2.22 x | 1 |
-| Swordsman | 40 food, 45 gold, 28 iron | 26.29 min | 3.16 x | 2 |
-| Knight | 90 food, 120 gold, 28 iron | 50.04 min | 6.01 x | 3 |
+| Spearman | 30 wood, 20 food, 12 gold | 10.33 min | 1.00 x | 1 |
+| Archer | 45 wood, 20 food, 16 gold | 13.67 min | 1.32 x | 1 |
+| Pikeman | 50 wood, 25 food, 22 gold, 4 iron | 18.56 min | 1.80 x | 1 |
+| Crossbowman | 60 wood, 25 food, 28 gold, 8 iron | 23.50 min | 2.27 x | 1 |
+| Rider | 60 food, 50 gold | 26.83 min | 2.60 x | 1 |
+| Swordsman | 40 food, 45 gold, 28 iron | 32.08 min | 3.10 x | 2 |
+| Knight | 90 food, 120 gold, 28 iron | 68.33 min | 6.61 x | 3 |
 
 <!-- end -->
 
@@ -49,12 +49,12 @@ One for one the dear ones win, and they save beds, blood and time in the field. 
 
 | For the same work | Beats | Is about even with | Loses to |
 |---|---|---|---|
-| Spearman | Archer, Rider, Knight | Pikeman, Crossbowman | Swordsman |
-| Archer | - | - | Spearman, Pikeman, Crossbowman, Rider, Swordsman, Knight |
-| Pikeman | Archer, Rider, Knight | Spearman, Crossbowman, Swordsman | - |
-| Crossbowman | Archer, Swordsman | Spearman, Pikeman | Rider, Knight |
-| Rider | Archer, Crossbowman | Swordsman, Knight | Spearman, Pikeman |
-| Swordsman | Spearman, Archer | Pikeman, Rider | Crossbowman, Knight |
+| Spearman | Rider, Knight | Archer, Pikeman | Crossbowman, Swordsman |
+| Archer | - | Spearman | Pikeman, Crossbowman, Rider, Swordsman, Knight |
+| Pikeman | Archer, Rider, Swordsman, Knight | Spearman, Crossbowman | - |
+| Crossbowman | Spearman, Archer, Swordsman | Pikeman | Rider, Knight |
+| Rider | Archer, Crossbowman | Knight | Spearman, Pikeman, Swordsman |
+| Swordsman | Spearman, Archer, Rider | - | Pikeman, Crossbowman, Knight |
 | Knight | Archer, Crossbowman, Swordsman | Rider | Spearman, Pikeman |
 
 <!-- end -->
@@ -72,7 +72,7 @@ This is measured, not written: two bands that cost the same fight it out in the 
 | A herd | 450 food | 2.0 days |
 | Fish | 700 food | 2.0 days |
 | Rock | 1200 stone | a new one farther out after 1.0 days |
-| Gold ore | 1000 gold | a new one farther out after 1.0 days |
+| Iron ore | 750 iron | a new one farther out after 1.0 days |
 
 <!-- end -->
 
@@ -136,13 +136,13 @@ A meal is every half minute. Twelve soldiers serve for their bread. The others a
 
 <!-- table pay -->
 
-| Soldiers, a swordsman counted twice and a knight three times | Pay in a minute | Hands digging gold for it |
+| Soldiers, a swordsman counted twice and a knight three times | Pay in a minute | Fair tax of so many people |
 |---|---|---|
 | 12 | 0.00 gold | 0.00 |
-| 24 | 6.00 gold | 1.50 |
-| 48 | 18.00 gold | 4.50 |
-| 96 | 42.00 gold | 10.50 |
-| 192 | 90.00 gold | 22.50 |
+| 24 | 6.00 gold | 15.00 |
+| 48 | 18.00 gold | 45.00 |
+| 96 | 42.00 gold | 105.00 |
+| 192 | 90.00 gold | 225.00 |
 
 <!-- end -->
 
@@ -172,8 +172,8 @@ He plays by the same rules and prices, and sees no more than a player does. Ever
 |---|---|
 | What is the dearest thing I plan? | Hands go first to the good he is shortest of for that, then to what there is not yet plenty of |
 | Do my people eat? | A quarter of them work for food, half in winter |
-| Have I iron for the men I mean to arm? | Four hands at the smelters; a seventh of his people while wood and stone lie about |
-| Is there more than the plan and a reserve? | It goes to market |
+| Have I iron for the men I mean to arm? | He opens a mine by the nearest red rock and keeps a gang there; what gold is over buys the rest |
+| Is there more than the plan and a reserve? | It goes to market; half the reserve too while he is short of gold for his soldiers |
 | Is a store full? | It builds a storehouse, or a granary for food, and sells what is over |
 | Is there more gold than any plan needs? | It buys iron, then a whole band of soldiers at once |
 | Has a company nothing left to do abroad? | It is called home. Walled in, it breaks out |

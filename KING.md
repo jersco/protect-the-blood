@@ -50,12 +50,16 @@ kill the king yourself"; the strategy from above and the fight from close by in 
   as the king who was woken. Whoever is not there within an hour of the world is played by the computer.
 - **Target** (`rules/duel/aim.blood`): whoever is tapped is the target, and stays it while one walks. Whoever stands near it
   again strikes on by themselves, never on the walk. The round key, or Tab, takes the next farther one who is after them. A
-  target that falls, is out of sight or more than twelve metres off gives way to the nearest who is after them. At the top
-  stand one's own life, with a line that fills from one blow to the next, and the target's.
+  target that falls, is out of sight or more than twelve metres off gives way to the nearest who is after them. The
+  target's life stands at the top; one's own at the foot, over the skills, with a line that fills from one blow to the next.
 - Seen from above and close: tap to walk, or hold and lead; tap somebody to strike them. A **leap** gets out from under a
   blow. **Sneaking** is slow and hardly seen.
 - **Skills** (`rules/duel/skills.blood`), each with a rest of its own: a heavy blow for both; the assassin throws a knife and
   vanishes, the king raises his shield and calls the guard; both bar doors, and have two draughts, which a blow spills.
+- **Wrath and focus** (`rules/duel/spirit.blood`) are what skills are paid with, up to 100, and stand beside one's life. The
+  king begins without wrath: each blow of his that takes life brings 6, each that he takes 4, and on open land it fades where
+  nothing threatens. A heavy blow costs him 30, the call 20. The assassin begins with full focus, and 10 come back every
+  second: a heavy blow costs 40, vanishing 35, a knife 25, a stone 15. Shield, bar, draught and leap are free.
 - **Doors** are the way out of a fight. Nobody is hit in the moment they come through one, and whoever is after them
   is held up. Then the door can be barred, which costs them time to break or a way round; or one waits beside it: who comes
   through is struck twice as hard.

@@ -5,8 +5,8 @@ const SIDE: f32 = 208.0
 const RIGHT: f32 = 316.0
 const PLAN: f32 = 292.0
 const BAR: f32 = 52.0
-/// How high the line of the last pictures is.
-const METER: f32 = 22.0
+/// The line of the last pictures.
+const METER: ui.Size = ui.Size { w: 150.0, h: 26.0 }
 
 fn App.screen(s: App, mut v: ui.View<Msg>) {
     let system = s.system
@@ -21,7 +21,11 @@ fn App.screen(s: App, mut v: ui.View<Msg>) {
     if s.folded {
         v.stack("studio", ui.Box.fill()) { mut v =>
             s.game_drawn(mut v)
-            v.row("over", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 10.0, top: e.look.safe.top + 10.0, right: 10.0, bottom: 10.0 } }) { mut v => vein.button(mut v, e, "open", "Studio", .Folded(false), vein.ButtonSpec { style: .Bordered, size: .Small }) }
+            v.row("over", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0, top: e.look.safe.top + 10.0, right: 10.0, bottom: 10.0 } }) { mut v =>
+                vein.button(mut v, e, "open", "Studio", .Folded(false), vein.ButtonSpec { style: .Bordered, size: .Small })
+                s.meter(mut v, e)
+            }
+            vein.bare.shortcut(mut v, "cmd+shift+f", .Folded(false))
         }
         return
     }
@@ -49,7 +53,16 @@ priv fn App.bar(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         v.col("modes", ui.Box { w: .Fixed(370.0) }) { mut v => vein.picker(mut v, e, "mode", ["Game", "Models", "Map", "Projects"], match s.mode { .Game => 0u64, .Models => 1u64, .Map => 2u64, .Projects => 3u64 }, { i => .Mode([Mode.Game, Mode.Models, Mode.Map, Mode.Projects][i]) }) }
         v.spacer("space", .Fill, .Hug)
         s.seats_row(mut v, e)
-        v.col("takes", ui.Box { w: .Fixed(PLAN) }) { mut v => s.takes_drawn(mut v, e) }
+        s.meter(mut v, e)
+        // The game and the map can have the whole window.
+        if s.mode == .Game || s.mode == .Map {
+            vein.button(mut v, e, "fold", "Full view", .Folded(true), vein.ButtonSpec { style: .Bordered, size: .Small })
+            vein.bare.shortcut(mut v, "cmd+shift+f", .Folded(true))
+        }
+        vein.bare.shortcut(mut v, "cmd+1", .Mode(.Game))
+        vein.bare.shortcut(mut v, "cmd+2", .Mode(.Models))
+        vein.bare.shortcut(mut v, "cmd+3", .Mode(.Map))
+        vein.bare.shortcut(mut v, "cmd+4", .Mode(.Projects))
     }
 }
 
@@ -73,11 +86,7 @@ fn App.game_drawn(s: App, mut v: ui.View<Msg>) { v.scope("game", |move m: realm.
 
 priv fn App.trials_side(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     life.studio.plate(mut v, "trials", SIDE) { mut v =>
-        v.row("head", ui.Box { w: .Fill, align: .Center }) { mut v =>
-            vein.text(mut v, e, "title", "Trials", .Headline, .Primary)
-            vein.spacer(mut v)
-            vein.button(mut v, e, "fold", "Hide", .Folded(true), vein.ButtonSpec { style: .Bordered, size: .Small })
-        }
+        vein.text(mut v, e, "title", "Trials", .Headline, .Primary)
         v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             let all = realm.trials()
             v.col("all", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
@@ -114,19 +123,53 @@ priv fn App.right_side(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     }
 }
 
-/// How long the last pictures took: a line at 16.7 thousandths of a second, over which one came late.
-priv fn App.takes_drawn(s: App, mut v: ui.View<Msg>, e: vein.Env) {
-    let worst: f32 = 0.0
-    let sum: f32 = 0.0
-    for t in s.takes { sum += t; if t > worst { worst = t } }
-    let mean = if s.takes.len() == 0u64 { 0.0 } else { sum / s.takes.len().to_f32() }
-    vein.text(mut v, e, "took", "${if mean > 0.0 { std.f32.round(1000.0 / mean).to_u64() } else { 0u64 }} pictures a second, the longest ${tenths(worst.to_f64())} ms", .Caption, .Secondary)
-    v.canvas("takes", ui.Size { w: PLAN, h: METER }) { mut g, _t =>
-        let wide = PLAN / TAKES.to_f32()
-        for i in 0..s.takes.len() {
-            let high = std.num.min<f32>(s.takes[i], 50.0) / 50.0 * METER
-            let x = (i.to_f32() + 0.5) * wide
-            g.capsule(ui.canvas.Pt { x, y: METER }, ui.canvas.Pt { x, y: METER - high }, wide * 0.7, life.studio.light(if s.takes[i] > 25.0 { life.studio.BLOOD } else { life.studio.GHOST }, 0.85))
+/// How many pictures a second there were lately, and the longest of them in thousandths of a second.
+@derive(Copy)
+struct Pace { many: u64 = 0, worst: f32 = 0.0 }
+
+/// Told from how long each took. What is beside the game draws one of its own in between, four times a second: a picture that is
+/// much shorter than most is such a one, and is not counted.
+fn paced(takes: Vec<f32>) -> Pace {
+    if takes.len() == 0u64 { return Pace {} }
+    let row = takes.clone()
+    row.sort_by_key({ t => (t * 1000.0).to_i64() })
+    let least = row[row.len() / 2u64] * 0.7
+    let (sum, many): (f32, f32) = (0.0, 0.0)
+    for t in takes { if t > least { sum += t; many += 1.0 } }
+    Pace { many: std.f32.round(1000.0 * many / sum).to_u64(), worst: row[row.len() - 1u64] }
+}
+
+/// Whether so long a picture is seen: green while it goes smoothly, candle when one came late, red when it stuck.
+priv fn burns(ms: f32) -> u32 { if ms > 34.0 { life.studio.BLOOD } else if ms > 20.0 { life.studio.CANDLE } else { life.studio.GHOST } }
+
+/// How smoothly it goes: a light and one number. Pressed, it shows the last two seconds, a bar for each picture; pressed again, not.
+priv fn App.meter(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let Pace { many, worst } = s.pace
+    vein.pressable(mut v, e, "meter", if s.graph { "Hide the speed graph" } else { "Show the speed graph" }, ui.Box.hug(), .Graph(!s.graph)) { mut v, press =>
+        let ground = ui.Style { bg: .Some(life.studio.light(0xffffffu32, 0.05 + 0.08 * press)), radius: 7.0, pad: ui.Insets { left: 11.0, top: 2.0, right: 11.0, bottom: 2.0 } }
+        v.row("in", ui.Box { w: .Hug, h: .Fixed(44.0), align: .Center, gap: 8.0, style: v.style(ground) }) { mut v =>
+            // The light goes by the mean: one late picture is told by its bar.
+            let mean = if many == 0u64 { 0.0 } else { 1000.0 / many.to_f32() }
+            v.rect("light", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(ui.Style { bg: .Some(life.studio.light(burns(mean))), radius: 4.0, pad: ui.Insets.zero() }) })
+            v.col("many", ui.Box { w: .Fixed(46.0) }) { mut v => vein.text(mut v, e, "n", "$many fps", .Footnote, .Primary) }
+            if s.graph {
+                v.canvas("takes", METER) { mut g, _t =>
+                    let wide = METER.w / TAKES.to_f32()
+                    // A sixtieth of a second: under this line everything is smooth.
+                    let even = METER.h - 16.7 / 50.0 * METER.h
+                    g.capsule(ui.canvas.Pt { x: 0.0, y: even }, ui.canvas.Pt { x: METER.w, y: even }, 1.0, life.studio.light(life.studio.ASH, 0.30))
+                    let first = TAKES - std.num.min<u64>(s.takes.len(), TAKES)
+                    for i in 0..s.takes.len() {
+                        let high = std.num.clamp<f32>(s.takes[i], 1.0, 50.0) / 50.0 * METER.h
+                        let x = ((first + i).to_f32() + 0.5) * wide
+                        g.capsule(ui.canvas.Pt { x, y: METER.h }, ui.canvas.Pt { x, y: METER.h - high }, wide * 0.8, life.studio.light(burns(s.takes[i]), 0.85))
+                    }
+                }
+                v.col("worst", ui.Box { w: .Fixed(58.0), h: .Hug }) { mut v =>
+                    vein.text(mut v, e, "say", "slowest", .Caption2, .Secondary)
+                    vein.text(mut v, e, "ms", "${tenths(worst.to_f64())} ms", .Caption2, .Primary)
+                }
+            }
         }
     }
 }

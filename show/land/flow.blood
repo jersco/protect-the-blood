@@ -4,12 +4,16 @@ namespace realm.show
 /// Water whose farthest place from land, within two tiles, is under this is narrow: a brook or a river.
 priv const NARROW: f32 = 2.5f32
 
+/// What reaches less far than this from open water, in tiles, is a bay of it.
+priv const BAY: f32 = 5.0f32
+
 /// For each tile and the sea round them: how fresh it is, 0 being the sea, and how it runs across and down, in tiles, no
 /// longer than 1.
 pub struct Flow { pub fresh: Vec<f32> = [], pub across: Vec<f32> = [], pub down: Vec<f32> = [] }
 
-/// How far each water tile is from those of `from`, over the water that `through` lets by. What is not reached is under 0.
-priv fn steps_from(move from: Vec<u64>, wide: u64, through: |u64| -> bool, n: u64) -> Vec<f32> {
+/// How far each water tile is from those of `from`, over the water that `through` lets by, and the tiles from the nearest to
+/// the farthest. What is not reached is under 0.
+priv fn steps_from(move from: Vec<u64>, wide: u64, through: |u64| -> bool, n: u64) -> (Vec<f32>, Vec<u64>) {
     let far = Vec.filled<f32>(n, -1.0f32)
     let next: Vec<u64> = from
     for at in next { far[at] = 0.0 }
@@ -27,7 +31,7 @@ priv fn steps_from(move from: Vec<u64>, wide: u64, through: |u64| -> bool, n: u6
             }
         }
     }
-    far
+    (far, next)
 }
 
 /// `v` evened out over the water, and carried one tile up the banks, where the water's edge still wanders.
@@ -52,23 +56,35 @@ priv fn stilled(v: Vec<f32>, wet: Vec<bool>, wide: u64) -> Vec<f32> {
 fn flow_of(wet: Vec<bool>, swell: Vec<f32>, wide: u64) -> Flow {
     let n = wet.len()
     // The sea is what open water reaches from the rim, and a few tiles into what runs to it.
-    let sea = steps_from([0u64].to_vec(), wide, { at => wet[at] && swell[at] >= NARROW }, n)
+    let (sea, _) = steps_from([0u64].to_vec(), wide, { at => wet[at] && swell[at] >= NARROW }, n)
     let (at_sea, at_open): (Vec<u64>, Vec<u64>) = ([], [])
     for at in 0..n {
         if sea[at] >= 0.0 { at_sea.push(at) }
         if wet[at] && swell[at] >= NARROW { at_open.push(at) }
     }
-    let salt = steps_from(move at_sea, wide, { at => wet[at] }, n)
-    let left = steps_from(move at_open, wide, { at => wet[at] }, n)
+    let (salt, _) = steps_from(move at_sea, wide, { at => wet[at] }, n)
+    let (left, order) = steps_from(move at_open, wide, { at => wet[at] }, n)
+    // How far up what runs through a tile comes from: a bay is short, and lies as still as the lake that it is of.
+    let comes = left.clone()
+    let k = order.len()
+    while k > 0u64 {
+        k -= 1u64
+        let at = order[k]
+        for to in [at + 1u64, at + wide, if at > 0u64 { at - 1u64 } else { at }, if at >= wide { at - wide } else { at }] {
+            if to < n && left[to] > 0.0 && left[to] < left[at] { comes[to] = std.num.max<f32>(comes[to], comes[at]) }
+        }
+    }
+    // The steps go by whole tiles; evened out, they fall the way the bed lies and not only along the tiles.
+    for _ in 0..4u64 { left = stilled(left, wet, wide) }
     let out = Flow { fresh: Vec.with_capacity<f32>(n), across: Vec.with_capacity<f32>(n), down: Vec.with_capacity<f32>(n) }
     for at in 0..n {
         out.fresh.push(if !wet[at] || sea[at] >= 0.0 { 0.0 } else if salt[at] < 0.0 { 1.0 } else { smooth(0.0, 4.0, salt[at]) })
         let (x, y): (f32, f32) = (0.0, 0.0)
-        if left[at] > 0.0 {
+        if comes[at] >= BAY {
             for j in 0..3u64 {
                 for i in 0..3u64 {
                     let to = at + j * wide + i - wide - 1u64
-                    if !wet[to] || left[to] < 0.0 { continue }
+                    if !wet[to] { continue }
                     let less = left[at] - left[to]
                     x += less * (i.to_f32() - 1.0)
                     y += less * (j.to_f32() - 1.0)
@@ -85,4 +101,16 @@ fn flow_of(wet: Vec<bool>, swell: Vec<f32>, wide: u64) -> Flow {
         out.down = stilled(out.down, wet, wide)
     }
     out
+}
+
+test "a lake is fresh and lies still, a brook runs down to it, and the sea is salt" {
+    // A sea round an island of 24 tiles, on it a lake, and a brook that comes down to the lake from above.
+    let s = Surface.read(24u64, { x, y =>
+        let (dx, dy) = (x.to_f32() - 12.0, y.to_f32() - 16.0)
+        if dx * dx + dy * dy < 25.0 || (x >= 11u64 && x <= 13u64 && y >= 3u64 && y < 13u64) { (.Water, 1u64) } else { (.Grass, 2u64) }
+    })
+    assert s.fresh.straight(-6.0, 12.0) == 0.0
+    assert s.fresh.straight(12.0, 16.0) > 0.99 && s.fresh.straight(12.0, 5.0) > 0.99
+    assert s.run_y.straight(12.0, 6.0) > 0.8 && s.run_x.straight(12.0, 6.0).abs() < 0.2
+    assert s.run_y.straight(12.0, 17.0).abs() < 0.05
 }

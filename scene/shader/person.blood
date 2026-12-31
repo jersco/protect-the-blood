@@ -78,6 +78,14 @@ pub struct Pose {
     pub moves: f32 = 0.0
     pub tip: f32 = 0.0
     pub hem: simd<f32, 2> = bgpu.v2s(0.0)
+    /// the hips' own tilt, the right one up; how far out each foot is turned; how far what they hold is turned about itself
+    pub tilt: f32 = 0.0
+    pub rout: f32 = 0.0
+    pub lout: f32 = 0.0
+    pub roll: f32 = 0.0
+    /// how far each fist closes about what is held, 0 to 1
+    pub rgrip: f32 = 0.0
+    pub lgrip: f32 = 0.0
 }
 fn pose_in(s: realm.scene.shader.Person) -> Pose {
     let a = bgpu.v4p(bgpu.unpack2x16snorm(bgpu.ux(s.p0)), bgpu.unpack2x16snorm(bgpu.uy(s.p0))) * 4.0
@@ -88,7 +96,10 @@ fn pose_in(s: realm.scene.shader.Person) -> Pose {
     let f = bgpu.v4p(bgpu.unpack2x16snorm(bgpu.uz(s.p2)), bgpu.unpack2x16snorm(bgpu.uw(s.p2))) * 4.0
     let g = bgpu.v4p(bgpu.unpack2x16snorm(bgpu.ux(s.p3)), bgpu.unpack2x16snorm(bgpu.uy(s.p3))) * 4.0
     let h = bgpu.v4p(bgpu.unpack2x16snorm(bgpu.uz(s.p3)), bgpu.unpack2x16snorm(bgpu.uw(s.p3))) * 4.0
-    Pose { hips: bgpu.xyz(a), knee: bgpu.w(a), lean: bgpu.x(b), turn: bgpu.y(b), side: bgpu.z(b), yaw: bgpu.w(b), rf: bgpu.xyz(c), rheel: bgpu.w(c), lf: bgpu.xyz(d), lheel: bgpu.w(d), rh: bgpu.xyz(e), relbow: bgpu.w(e), lh: bgpu.xyz(f), lelbow: bgpu.w(f), tool: bgpu.xyz(g).add(bgpu.v3(0.0, 0.0001, 0.0)).normalize(), shield: bgpu.w(g), eyes: bgpu.x(h), nod: bgpu.y(h), moves: bgpu.z(h), tip: bgpu.w(h), hem: bgpu.unpack2x16snorm(s.flows) }
+    let i = bgpu.unpack2x16snorm(bgpu.uy(s.flows))
+    let j = bgpu.unpack2x16snorm(bgpu.uz(s.flows))
+    let l = bgpu.unpack2x16snorm(bgpu.uw(s.flows))
+    Pose { hips: bgpu.xyz(a), knee: bgpu.w(a), lean: bgpu.x(b), turn: bgpu.y(b), side: bgpu.z(b), yaw: bgpu.w(b), rf: bgpu.xyz(c), rheel: bgpu.w(c), lf: bgpu.xyz(d), lheel: bgpu.w(d), rh: bgpu.xyz(e), relbow: bgpu.w(e), lh: bgpu.xyz(f), lelbow: bgpu.w(f), tool: bgpu.xyz(g).add(bgpu.v3(0.0, 0.0001, 0.0)).normalize(), shield: bgpu.w(g), eyes: bgpu.x(h), nod: bgpu.y(h), moves: bgpu.z(h), tip: bgpu.w(h), hem: bgpu.unpack2x16snorm(bgpu.ux(s.flows)), tilt: bgpu.px(i) * 0.5, roll: bgpu.py(i) * 3.14159265, rout: bgpu.px(j) * 1.6, lout: bgpu.py(j) * 1.6, rgrip: bgpu.px(l), lgrip: bgpu.py(l) }
 }
 
 /// A spell takes so many seconds, and is let go when so much of them is gone (spells.blood has both).
@@ -115,7 +126,8 @@ fn rolled(v: bgpu.Vec3, a: f32) -> bgpu.Vec3 { bgpu.v3(v.x, v.y * a.cos() - v.z 
 /// What goes with the hips, and what goes with the chest.
 /// Whoever has fallen has hips that roll with the chest.
 fn limp(k: Pose) -> f32 { bgpu.step(k.moves, -0.5) }
-fn hips_way(k: Pose, o: bgpu.Vec3) -> bgpu.Vec3 { pitched(yawed(rolled(o, k.side * limp(k)), k.yaw), -k.tip) }
+fn hips_roll(k: Pose) -> f32 { k.side * limp(k) + k.tilt }
+fn hips_way(k: Pose, o: bgpu.Vec3) -> bgpu.Vec3 { pitched(yawed(rolled(o, hips_roll(k)), k.yaw), -k.tip) }
 fn chest_way(k: Pose, o: bgpu.Vec3) -> bgpu.Vec3 { pitched(yawed(rolled(o, k.side), k.turn), -k.lean) }
 
 /// The back is no board: the shoulders turn on the hips a rib at a time, and it bows as it bends. `o` is from the belt.
@@ -124,8 +136,22 @@ fn spine(k: Pose, o: bgpu.Vec3) -> bgpu.Vec3 {
     let u = (o.y / 0.27).clamp(0.0, 1.0)
     let turn = bgpu.mix(k.turn, bgpu.mix(k.yaw, k.turn, u * u * (3.0 - 2.0 * u)), live)
     let bow = (u * 3.14159265).sin() * live
-    pitched(yawed(rolled(o, k.side), turn), -k.lean).sub(bgpu.v3(0.085 * (k.lean - k.tip) * bow, 0.0, 0.070 * k.side * bow))
+    let roll = bgpu.mix(k.side, bgpu.mix(k.tilt, k.side, u * u * (3.0 - 2.0 * u)), live)
+    pitched(yawed(rolled(o, roll), turn), -k.lean).sub(bgpu.v3(0.085 * (k.lean - k.tip) * bow, 0.0, 0.070 * k.side * bow))
 }
+
+/// How far a shoulder has gone from where it hangs, in the chest: up with an arm that is raised, ahead with one that reaches. An arm
+/// does not turn in a ball that is nailed on; blade and collarbone go with it (`Pose.shoulder` of scene/body.blood has the same).
+fn girdle(k: Pose, s: f32, broad: f32, hand: bgpu.Vec3) -> bgpu.Vec3 {
+    let u = hand.sub(k.hips.add(chest_way(k, bgpu.v3(0.0, 0.282, 0.106 * s * broad)))).normalize()
+    let up = 0.034 * bgpu.smoothstep(-0.35, 0.95, u.dot(chest_way(k, bgpu.v3(0.0, 1.0, 0.0)))) * (1.0 - limp(k))
+    bgpu.v3(0.016 * u.dot(chest_way(k, bgpu.v3(1.0, 0.0, 0.0))) * (1.0 - limp(k)), up, -0.35 * up * s)
+}
+
+/// Toes and fists are bones of their own, 51 to 54: which of the others each belongs to.
+fn root_of(b: u32) -> u32 { bgpu.select_u32(b, bgpu.select_u32(b - 44, b - 42, b >= 53), b >= 51 && b <= 54) }
+/// The ball of a foot, from its ankle.
+const BALL: bgpu.Vec3 = bgpu.v3(0.078, -0.043, 0.0)
 
 @derive(Copy)
 pub struct Hung {
@@ -147,12 +173,13 @@ fn on_bone(p: bgpu.Vec3, n: bgpu.Vec3, a: bgpu.Vec3, long: f32, from_: bgpu.Vec3
 }
 
 /// A corner of somebody as it hangs on bone `b`.
-fn hung(b: u32, p: bgpu.Vec3, n: bgpu.Vec3, loose: f32, k: Pose, seed: f32, clock: f32, broad: f32) -> Hung {
+fn hung(own: u32, p: bgpu.Vec3, n: bgpu.Vec3, loose: f32, k: Pose, seed: f32, clock: f32, broad: f32) -> Hung {
     let h = Hung {}
+    let b = root_of(own)
     let belt = bgpu.v3(0.0, 0.500, 0.0)
     if b == 0 {
         let tip = k.tip + (k.lean - k.tip) * 0.35
-        let roll = k.side * limp(k)
+        let roll = hips_roll(k)
         h.p = k.hips.add(pitched(yawed(rolled(p.sub(belt), roll), k.yaw), -tip))
         h.n = pitched(yawed(rolled(n, roll), k.yaw), -tip)
         return h
@@ -208,6 +235,12 @@ fn hung(b: u32, p: bgpu.Vec3, n: bgpu.Vec3, loose: f32, k: Pose, seed: f32, cloc
             return h
         }
         h.p = k.hips.add(bgpu.select3(chest_way(k, o.sub(belt)), spine(k, o.sub(belt)), b == 1))
+        // The shoulders of the trunk go with the arms.
+        let at_shoulder = bgpu.smoothstep(0.050, 0.100, o.z.abs()) * bgpu.smoothstep(0.660, 0.760, o.y)
+        if b == 1 && at_shoulder > 0.0 {
+            let right = o.z > 0.0
+            h.p = h.p.add(chest_way(k, girdle(k, bgpu.sign(o.z), broad, bgpu.select3(k.lh, k.rh, right))).scale(at_shoulder))
+        }
         h.n = chest_way(k, m)
         return h
     }
@@ -245,25 +278,45 @@ fn hung(b: u32, p: bgpu.Vec3, n: bgpu.Vec3, loose: f32, k: Pose, seed: f32, cloc
         if b < 5 { return on_bone(p, n, bgpu.v3(0.0, 0.490, 0.042 * s), 0.2275, hip, knee) }
         if b < 7 { return on_bone(p, n, bgpu.v3(0.0, 0.2625, 0.042 * s), 0.2275, knee, foot) }
         let up = bgpu.select_f32(k.lheel, k.rheel, right)
-        h.p = foot.add(pitched(yawed(p.sub(bgpu.v3(0.0, 0.035, 0.042 * s)), k.yaw * 0.7), -up))
-        h.n = pitched(yawed(n, k.yaw * 0.7), -up)
+        let way = k.yaw * 0.7 + bgpu.select_f32(-k.lout, k.rout, right)
+        let o = p.sub(bgpu.v3(0.0, 0.035, 0.042 * s))
+        if own >= 51 {
+            // The toes stay on the ground while the heel comes up, and hang in the air.
+            let ball = foot.add(yawed(pitched(BALL, -up), way))
+            let bend = up.clamp(0.0, 1.05) * (1.0 - 0.75 * bgpu.smoothstep(0.022, 0.070, ball.y))
+            h.p = ball.add(yawed(pitched(o.sub(BALL), bend - up), way))
+            h.n = yawed(pitched(n, bend - up), way)
+            return h
+        }
+        h.p = foot.add(yawed(pitched(o, -up), way))
+        h.n = yawed(pitched(n, -up), way)
         return h
     }
     let hand = bgpu.select3(k.lh, k.rh, right)
     if b < 13 {
-        let shoulder = k.hips.add(chest_way(k, bgpu.v3(0.0, 0.282, 0.106 * s * broad)))
+        let shoulder = k.hips.add(chest_way(k, bgpu.v3(0.0, 0.282, 0.106 * s * broad).add(girdle(k, s, broad, hand))))
         let out = bgpu.select_f32(k.lelbow, k.relbow, right)
         let elbow = bent(shoulder, hand, 0.155, 0.165, chest_way(k, bgpu.v3(-0.75, -0.55 + 1.3 * out, (0.45 + 0.6 * out.abs()) * s).normalize()))
         if b < 11 { return on_bone(p, n, bgpu.v3(0.0, 0.782, 0.106 * s), 0.155, shoulder, elbow) }
+        if own >= 53 {
+            // The fist goes on from the arm, and turns in the wrist until it is closed about what it holds.
+            let down = bgpu.v3(0.0, -1.0, 0.0)
+            let fore = hand.sub(elbow).normalize()
+            let thumb = swung(bgpu.v3(1.0, 0.0, 0.0), down, fore)
+            let to = thumb.mix(k.tool, bgpu.select_f32(k.lgrip, k.rgrip, right)).normalize()
+            h.p = hand.add(swung(swung(p.sub(bgpu.v3(0.0, 0.462, 0.106 * s)), down, fore), thumb, to))
+            h.n = swung(swung(n, down, fore), thumb, to)
+            return h
+        }
         return on_bone(p, n, bgpu.v3(0.0, 0.627, 0.106 * s), 0.165, elbow, hand)
     }
     let up = bgpu.v3(0.0, 1.0, 0.0)
     let o = p.sub(bgpu.v3(0.0, 0.462, bgpu.select_f32(-0.106, 0.106, b == 13)))
     if b == 13 {
         // Shafts and blades are a little stouter than life, or nobody would see them from up here.
-        let stout = o.mul(bgpu.v3(1.18, 1.0, 1.18))
+        let stout = yawed(o.mul(bgpu.v3(1.18, 1.0, 1.18)), k.roll)
         h.p = k.rh.add(swung(stout, up, k.tool))
-        h.n = swung(n, up, k.tool)
+        h.n = swung(yawed(n, k.roll), up, k.tool)
         return h
     }
     if b == 14 {
@@ -583,7 +636,8 @@ pub fn vs(
     let ahead = bgpu.v2(way.cos(), way.sin())
     let piece = bgpu.uw(shape.b)
     let lost = (bgpu.x(s.was) * 255.0 + 0.5).to_u32()
-    if lost != 0 && (bgpu.ux(shape.b) < 20 && !there(bgpu.ux(shape.b), lost) || bgpu.ux(shape.b) == 255 && lost >= 128 && lost != HORSE_ALONE || bgpu.ux(shape.b) >= 20 && lost >= 128 && lost != HORSE_ALONE) || piece != ALWAYS && ((s.wears >> piece) & 1) == 0 || life.shader.beside(life.shader.on_screen(bgpu.xy(s.place), door) - bgpu.v2(0.0, bgpu.z(s.place) * door.zoom), 5.0 * bgpu.w(s.place), door) {
+    let bone = root_of(bgpu.ux(shape.b))
+    if lost != 0 && (bone < 20 && !there(bone, lost) || bone == 255 && lost >= 128 && lost != HORSE_ALONE || bone >= 20 && lost >= 128 && lost != HORSE_ALONE) || piece != ALWAYS && ((s.wears >> piece) & 1) == 0 || life.shader.beside(life.shader.on_screen(bgpu.xy(s.place), door) - bgpu.v2(0.0, bgpu.z(s.place) * door.zoom), 5.0 * bgpu.w(s.place), door) {
         out.position = bgpu.v4(0.0, 0.0, 2.0, 1.0)
         return out
     }
@@ -649,7 +703,7 @@ pub fn vs(
     let rest = bgpu.v3(bgpu.ix(shape.p).to_f32(), bgpu.iy(shape.p).to_f32(), bgpu.iz(shape.p).to_f32()).over(16384.0)
     let loose = bgpu.iw(shape.p).to_f32() / 16384.0
     let p = rest
-    let b = bgpu.ux(shape.b)
+    let b = bone
     if craft >= 0 {
         // What they gather in the left hand swells until it is let go; the fire on a staff is never still.
         if piece == 15 { let c = bgpu.v3(0.030, 0.432, -0.106); p = c.add(p.sub(c).scale(gathered(craft, doing.casts, seed, door.time))) }
@@ -715,7 +769,7 @@ pub fn vs(
             h.p = k.hips.add(chest_way(k, o))
             h.n = chest_way(k, bgpu.xyz(shape.n))
         } else {
-            h = hung(b, p, bgpu.xyz(shape.n), loose, k, seed, door.time, broad)
+            h = hung(bgpu.ux(shape.b), p, bgpu.xyz(shape.n), loose, k, seed, door.time, broad)
         }
         if w > 0.0 && lost < 128 { g = hung(bgpu.uy(shape.b), p, bgpu.xyz(shape.n), loose, k, seed, door.time, broad) }
     }

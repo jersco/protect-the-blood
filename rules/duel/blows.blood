@@ -22,12 +22,12 @@ fn Duel.act_on(mut d: Duel, i: u64) {
     match d.all[i].act {
         .Sleep | .Fallen => {}
         .Swing(foe) => {
-            d.lunge(i, foe)
+            if !d.strides(i, foe) { d.lunge(i, foe) }
             if now == d.all[i].since + d.windup(i) { d.land(i, foe, false) }
             if now >= d.all[i].until && d.all[i].act is .Swing(_) { d.all[i].act = .Stand; d.all[i].since = now }
         }
         .Smash(foe) => {
-            d.lunge(i, foe)
+            if !d.strides(i, foe) { d.lunge(i, foe) }
             if now == d.all[i].since + d.windup(i) { d.land(i, foe, true) }
             if now >= d.all[i].until && d.all[i].act is .Smash(_) { d.all[i].act = .Stand; d.all[i].since = now }
         }
@@ -52,7 +52,9 @@ fn Duel.act_on(mut d: Duel, i: u64) {
 
 /// How far somebody walks in a beat: where nothing threatens on open land, whoever is played strides out.
 fn Duel.pace(d: Duel, i: u64) -> i64 {
-    (if d.all[i].sneaks { SNEAK_PACE } else if d.all[i].strolls { STROLL } else { prowess(d.all[i].who).pace }) * (100i64 + d.all[i].quick) / 100i64 * (if d.open && d.calm && !d.hot && i == 0u64 { TRAVEL } else { 1i64 })
+    if d.rushing(i) { return RUSH }
+    let part = d.nimble(i)
+    (if d.all[i].sneaks { SNEAK_PACE } else if d.all[i].strolls { STROLL } else { prowess(d.all[i].who).pace }) * (100i64 + d.all[i].quick) / 100i64 * (if d.open && d.calm && !d.hot && i == 0u64 { TRAVEL } else { 1i64 }) * part / 100i64
 }
 
 /// Whether somebody is in the air of a jump, not of a leap out of a blow.
@@ -111,17 +113,9 @@ priv fn Duel.go_on(mut d: Duel, i: u64) {
             let (floor, x, z) = (d.all[foe].floor, d.all[foe].x, d.all[foe].z)
             if floor == d.all[i].floor && far(d.all[i].x, d.all[i].z, x, z) <= d.reach(i, foe) + (if d.lunges(i, foe) { SPRING_AT } else { 0i64 }) {
                 d.turn_to(i, x, z)
-                let p = prowess(d.all[i].who)
-                if d.beat >= d.all[i].ready && p.blow > 0i64 && d.has_turn(i, foe) {
+                if d.beat >= d.all[i].ready && prowess(d.all[i].who).blow > 0i64 && d.has_turn(i, foe) {
                     if d.heavy_now(i, foe) is .Some(h) { d.wind_up(i, h, x, z); return }
-                    d.all[i].blows += 1u64
-                    let great = d.all[i].great
-                    if great { d.all[i].great = false; d.all[i].cool.from[Skill.Heavy.number()] = d.beat + Skill.Heavy.rest() }
-                    let before = p.before + (if great { GREAT_BEFORE } else { 0u64 })
-                    d.all[i].chain = if great { 2u64 } else if d.beat <= d.all[i].chain_till { (d.all[i].chain + 1u64) % 3u64 } else { 0u64 }
-                    d.all[i].chain_till = d.beat + before + p.after + BREAKS
-                    d.begin(i, if great { .Smash(foe) } else { .Swing(foe) }, before + p.after)
-                    d.all[i].ready = d.beat + before + p.after
+                    d.swing_at(i, foe)
                 }
                 return
             }
@@ -134,6 +128,7 @@ priv fn Duel.go_on(mut d: Duel, i: u64) {
                 d.all[i].intent = .Rest
                 return
             }
+            if d.by_the_way(i, x, z) is .Some(foe) { d.swing_at(i, foe); let _ = d.strides(i, foe); return }
             d.head(i, floor, x, z)
         }
         .Out => {
@@ -152,6 +147,21 @@ priv fn Duel.go_on(mut d: Duel, i: u64) {
     }
 }
 
+/// Begins a blow at somebody: the next of a chain of three, the last of it out of a charge, or the great one that was asked for.
+fn Duel.swing_at(mut d: Duel, i: u64, foe: u64) {
+    let p = prowess(d.all[i].who)
+    d.all[i].blows += 1u64
+    let great = d.all[i].great
+    if great { d.all[i].great = false; d.all[i].cool.from[Skill.Heavy.number()] = d.beat + Skill.Heavy.rest() }
+    let before = p.before + (if great { GREAT_BEFORE } else { 0u64 })
+    let charged = d.rushing(i)
+    d.all[i].rush = 0u64
+    d.all[i].chain = if great || charged { 2u64 } else if d.beat <= d.all[i].chain_till { (d.all[i].chain + 1u64) % 3u64 } else { 0u64 }
+    d.all[i].chain_till = d.beat + before + p.after + BREAKS
+    d.begin(i, if great { .Smash(foe) } else { .Swing(foe) }, before + p.after)
+    d.all[i].ready = d.beat + before + p.after
+}
+
 /// Whether it is somebody's turn to strike at one who is played: those who press on them do not all strike at once, so that
 /// each blow can be seen and leapt out of.
 priv fn Duel.has_turn(d: Duel, i: u64, foe: u64) -> bool {
@@ -166,7 +176,7 @@ priv fn Duel.has_turn(d: Duel, i: u64, foe: u64) -> bool {
 }
 
 /// A beat's way towards a point of a floor, through the doors that lead there.
-priv fn Duel.head(mut d: Duel, i: u64, floor: u64, x: i64, z: i64) {
+fn Duel.head(mut d: Duel, i: u64, floor: u64, x: i64, z: i64) {
     if d.all[i].aloft > 0u8 { return }
     let here = d.all[i].floor
     let (px, pz) = (d.all[i].x, d.all[i].z)
@@ -283,6 +293,8 @@ priv fn Duel.land(mut d: Duel, i: u64, foe: u64, great: bool) {
     d.all[i].veiled = std.num.min<u64>(d.all[i].veiled, d.beat)
     let took = d.all[foe].life < had
     if took { d.stirs(i, DEALT) }
+    // On to the next one: whoever fells somebody may charge again at once.
+    if played && !d.standing(foe) { d.all[i].rushes = d.beat }
     // On open land a king's sword sweeps: whoever else of them is before him and within its reach is struck as well, half as
     // hard.
     if !d.open || i > 0u64 || d.all[i].who != .King { return }

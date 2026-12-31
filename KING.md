@@ -55,7 +55,8 @@ kill the king yourself"; the strategy from above and the fight from close by in 
 - Seen from above and close: tap to walk, or hold and lead; tap somebody to strike them. A **leap** gets out from under a
   blow: short, low and fast, with a rest after it. Where nothing threatens on open land the same key is a **jump**: over
   half a second in the air, as fast as one walked or straight up from standing, and again as soon as one lands. Whoever
-  leaps or jumps is seen to leave the ground. Nobody who is played stands out a blow that has landed: led on, they go at
+  leaps or jumps is seen to leave the ground. The blows of whoever is played go on while they walk by their target; a tap on a foe from afar is a charge, which comes
+  back as somebody falls (stride.blood). After a blow has landed, led on, they go at
   once, and strike no sooner for it. In a fight the target lasts: whoever stepped aside on open land is at it again as the
   finger lets go, if it is still near. With a keyboard W, A, S and D lead them for as long as they are held (the keys
   that move the land elsewhere: what they would move it by is read as the way to go, and the eye stays by them), and a

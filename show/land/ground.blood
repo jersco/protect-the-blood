@@ -21,13 +21,11 @@ priv const TEXTURE: [u32; 9] = [0u32, 1u32, 2u32, 3u32, 3u32, 4u32, 5u32, 7u32, 
 priv const SETTS: u32 = 9u32
 priv const COPY: [f32; 9] = [7.0, 7.0, 7.0, 5.0, 7.0, 7.0, 7.0, 9.0, 2.8]
 
-/// The land is low poly with paint on it: an uneven net (`life.Net`), whose triangles are this many tiles wide at most, and wide as
-/// they are lie nowhere farther off the ground's true height than this many steps.
+/// The land is smooth with paint on it: an uneven net (`life.Net`), whose triangles are this many tiles wide at most, and wide as
+/// they are lie nowhere farther off the ground's true height than this many steps. No triangle of it is seen: each point leans as the
+/// land does there, and the kinds of ground go over into one another across them.
 priv const WIDEST: f32 = 3.4
 priv const OFF: f32 = 0.05
-/// How flat a triangle is, 0 for as round as the land; and how far one that lies level leans its own way.
-priv const FLAT: f32 = 0.85
-priv const LEANS: f32 = 0.20
 
 /// Ground trodden bare, or laid with cobbles where `paved`: wholly within `near` tiles of the line from `a` to `b`, not at
 /// all past `far`.
@@ -267,13 +265,20 @@ pub fn Ground.points(g: Ground, piece: life.Area) -> Points {
 
 /// How far a layer covers a triangle.
 priv fn Points.much(p: Points, layer: u64, t: [u64; 3]) -> f32 { (p.cover[layer][t[0u64]] + p.cover[layer][t[1u64]] + p.cover[layer][t[2u64]]) / 3.0 }
-/// One of the six numbers in a chance, half below nought and half above.
-priv fn chanced(chance: u64, n: u64) -> f32 { (chance >> (n * 10u64) & 1023u64).to_f32() / 1023.0 - 0.5 }
 
-/// Whether a triangle is rock, all of it: where it is steep or among rocks, but not on a ledge between them. No chance has a say: its
-/// edge would only be ragged.
-priv fn Points.rock(p: Points, t: [u64; 3], steep: f32) -> bool {
-    p.much(L_WATER, t) < 0.3 && p.much(L_ROCK, t) + smooth(0.45, 0.95, steep) * 0.75 - (1.0 - smooth(0.10, 0.34, steep)) * 0.34 > 0.5
+/// Over how many tiles a steep slope changes between bare rock and a bank of grass, and with which chance: where boulders lie in
+/// heaps (`cliffs.blood`) it is bare.
+pub const BANKS: f32 = 3.2
+pub const BANK_CHANCE: u64 = 31u64
+
+/// How much of a point is rock: among rocks, and in stretches where it is steep, but not on a ledge between rocks, and not in water.
+/// The other stretches of a steep slope are banks of grass.
+priv fn Points.stony(p: Points, at: u64, seed: u64) -> f32 {
+    let (x, y) = p.net.places[at]
+    let steep = std.f32.sqrt(p.lean_x[at] * p.lean_x[at] + p.lean_y[at] * p.lean_y[at])
+    let bare = 0.28 + 0.72 * smooth(-0.06, 0.16, life.wavy(x, y, BANKS, seed + BANK_CHANCE))
+    let much = p.cover[L_ROCK][at] + smooth(0.45, 0.95, steep) * 0.75 * bare - (1.0 - smooth(0.10, 0.34, steep)) * 0.34
+    smooth(0.42, 0.58, much) * (1.0 - smooth(0.2, 0.4, p.cover[L_WATER][at]))
 }
 
 pub fn one(kind: u8, of: u8) -> f32 { if kind == of { 1.0 } else { 0.0 } }
@@ -295,34 +300,17 @@ pub fn Ground.point(g: Ground, p: Points, layer: u64, at: u64) -> life.Point {
 /// Whether nothing under the water shows at a point.
 priv fn Points.drowned(p: Points, at: u64) -> bool { p.cover[L_WATER][at] >= 0.85 && p.out[at] >= 1.0 }
 
-/// All of a piece but its water, painted at once. Every triangle has its corners to itself, so that it is flat, and rock is all of it
-/// or none; the kinds of soft ground go over into one another across them.
+/// All of a piece but its water, painted at once: the kinds of ground, rock too, go over into one another across its triangles.
 priv fn Ground.still(g: Ground, p: Points) -> life.Mixed {
     let out = life.Mixed { points: [], covers: [], triangles: [] }
+    for at in 0..p.net.places.len() {
+        out.points.push(g.point(p, L_SAND, at))
+        let stony = p.stony(at, g.seed)
+        for layer in 1..LAYERS { out.covers.push(if layer == L_ROCK { stony } else { std.num.clamp<f32>(p.cover[layer][at], 0.0, 1.0) }) }
+    }
     for t in p.net.triangles {
         if p.drowned(t[0u64]) && p.drowned(t[1u64]) && p.drowned(t[2u64]) { continue }
-        let (a, b, c) = (p.net.places[t[0u64]], p.net.places[t[1u64]], p.net.places[t[2u64]])
-        let (ux, uy, uh) = (b.0 - a.0, b.1 - a.1, p.high[t[1u64]] - p.high[t[0u64]])
-        let (vx, vy, vh) = (c.0 - a.0, c.1 - a.1, p.high[t[2u64]] - p.high[t[0u64]])
-        let twice = ux * vy - uy * vx
-        let (slope_x, slope_y) = ((uh * vy - vh * uy) / twice * life.RISE, (vh * ux - uh * vx) / twice * life.RISE)
-        let chance = realm.rules.mix(((a.0 + b.0 + c.0) * 64.0 + 4096.0).to_u64(), ((a.1 + b.1 + c.1) * 64.0 + 4096.0).to_u64(), g.seed)
-        let rock = p.rock(t, std.f32.sqrt(slope_x * slope_x + slope_y * slope_y))
-        for k in 0..3u64 {
-            let at = t[k]
-            let laid = std.num.clamp<f32>(std.num.max<f32>(p.cover[L_WORN][at], std.num.max<f32>(p.cover[L_COBBLES][at], p.cover[L_WATER][at] * 1.6)), 0.0, 1.0)
-            let flat = FLAT * (1.0 - 0.8 * laid)
-            let q = g.point(p, if rock { L_GRASS } else { L_SAND }, at)
-            q.lean_x += (slope_x + chanced(chance, 2u64) * LEANS - q.lean_x) * flat
-            q.lean_y += (slope_y + chanced(chance, 3u64) * LEANS - q.lean_y) * flat
-            q.color.r = std.num.clamp<f32>(q.color.r * (1.0 + chanced(chance, 4u64) * 0.22 * flat), 0.0, 1.0)
-            q.color.g = std.num.clamp<f32>(q.color.g + chanced(chance, 5u64) * 0.24 * flat, 0.0, 1.0)
-            out.triangles.push(out.points.len().to_u16())
-            out.points.push(q)
-            for layer in 1..LAYERS {
-                out.covers.push(if layer == L_ROCK { if rock { 1.0 } else { 0.0 } } else { std.num.clamp<f32>(p.cover[layer][at], 0.0, 1.0) })
-            }
-        }
+        for k in 0..3u64 { out.triangles.push(t[k].to_u16()) }
     }
     out
 }

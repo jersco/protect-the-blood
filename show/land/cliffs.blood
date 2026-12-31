@@ -1,21 +1,42 @@
-/// Cut stone about the land (`art/models/crags.blood`): blocks against every cliff, as high as it is, others that fell from it and lie
-/// at its foot and at the foot of mountains, and flagstones on old ways.
+/// Stone about the land (`art/models/crags.blood`). A cliff's slope is the ground's own; pale boulders lie on it in heaps, here and
+/// not there, and what rolled from it lies at its foot, as at the foot of mountains; and flagstones on old ways.
 namespace realm.show
 
 /// How many steps lower the next tile must lie for a cliff.
 priv const CLIFF: i64 = 3i64
-/// How high each of the stones that stand against a cliff is, in tiles, from the lowest.
-priv const FACINGS: [(u64, f32); 3] = [(2u64, 0.95), (1u64, 2.15), (0u64, 3.05)]
 
 priv fn high_at(l: realm.rules.Land, tx: i64, ty: i64) -> i64 {
     let last = l.size.to_i64() - 1i64
     l.height(std.num.clamp<i64>(tx, 0i64, last).to_u64(), std.num.clamp<i64>(ty, 0i64, last).to_u64()).to_i64()
 }
 
-/// A stone's sprite: which, where in tiles, how it is turned and how large.
-priv fn a_crag(mut all: Vec<Standing>, f: Frame, n: u64, x: f32, y: f32, turn: f32, size: f32, lit: f32) {
+/// What the boulders of a cliff are tinted with: warm, as sun on sandstone.
+priv const SUNNED: (f32, f32, f32) = (0.97, 0.91, 0.79)
+
+/// A stone's sprite: which, where in tiles, how it is turned and how large; `warm` is how much of the cliff's tint it has.
+priv fn a_crag(mut all: Vec<Standing>, f: Frame, n: u64, x: f32, y: f32, turn: f32, size: f32, lit: f32, warm: f32 = 0.0) {
     let (px, py) = f.place(x, y)
-    put(mut all, .Air, life.Sprite { cut: crag_cut(n), x: px, y: py, turn, size, tint: ui.Color { r: lit, g: lit, b: lit, a: 1.0 } })
+    let tint = ui.Color { r: lit * (1.0 + (SUNNED.0 - 1.0) * warm), g: lit * (1.0 + (SUNNED.1 - 1.0) * warm), b: lit * (1.0 + (SUNNED.2 - 1.0) * warm), a: 1.0 }
+    put(mut all, .Air, life.Sprite { cut: crag_cut(n), x: px, y: py, turn, size, tint })
+}
+
+/// Whether a tile is on a cliff or at its brink or foot, where nothing is to be set down: within two tiles the land lies `CLIFF` steps
+/// lower or higher.
+fn sheer(l: realm.rules.Land, tx: u64, ty: u64) -> bool {
+    let (x, y) = (tx.to_i64(), ty.to_i64())
+    let here = high_at(l, x, y)
+    for (a, b) in [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64), (2i64, 0i64), (0i64, 2i64), (-2i64, 0i64), (0i64, -2i64), (1i64, 1i64), (-1i64, -1i64), (2i64, 1i64), (1i64, 2i64), (-2i64, -1i64), (-1i64, -2i64)] {
+        if (here - high_at(l, x + a, y + b)).abs() >= CLIFF { return true }
+    }
+    false
+}
+
+/// Which way the ground falls at a place, as a length of one: nought where it is level.
+priv fn downhill(land: Surface, x: f32, y: f32) -> (f32, f32) {
+    let (gx, gy) = (land.relief.height(x - 0.7, y) - land.relief.height(x + 0.7, y), land.relief.height(x, y - 0.7) - land.relief.height(x, y + 0.7))
+    let long = std.f32.sqrt(gx * gx + gy * gy)
+    if long < 0.5 { return (0.0, 0.0) }
+    (gx / long, gy / long)
 }
 
 /// What of it is on a tile (`n` as in `growth`). Says whether that leaves room for nothing else.
@@ -35,23 +56,31 @@ fn cliffs(mut all: Vec<Standing>, l: realm.rules.Land, land: Surface, tx: u64, t
     let odd = ((n >> 12u64) % 100u64).to_f32() / 100.0
     let ground = l.at(tx, ty)
     if ground == .Water { return false }
-    // The way it goes down most.
-    let (most, dx, dy) = (0i64, 0i64, 0i64)
+    // How far it goes down to the lowest tile beside it, and up to the highest.
+    let (drop, rise) = (0i64, 0i64)
     for (a, b) in [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64)] {
         let down = here - high_at(l, x + a, y + b)
-        if down > most { most = down; dx = a; dy = b }
+        if down > drop { drop = down }
+        if 0i64 - down > rise { rise = 0i64 - down }
     }
-    if ground != .Rock && most >= CLIFF {
-        // From down the land's y to up its x, as a share of a turn.
-        let turn = if dy > 0i64 { 0.0f32 } else if dx > 0i64 { 0.25 } else if dy < 0i64 { 0.5 } else { 0.75 }
-        {
-            let (at_x, at_y) = (tx.to_f32() + dx.to_f32() * (0.55 + odd * 0.3), ty.to_f32() + dy.to_f32() * (0.55 + odd * 0.3))
-            let need = (here.to_f32() - land.relief.height(at_x, at_y)) * life.RISE + 0.10
-            let which = FACINGS[0u64]
-            for t in FACINGS { if t.1 * 0.82 <= need { which = t } }
-            a_crag(mut all, f, which.0, at_x, at_y, turn + (odd - 0.5) * 0.10, std.num.clamp<f32>(need / which.1, 0.62, 1.4), lit)
+    if ground != .Rock && (drop >= CLIFF || rise >= CLIFF) {
+        let (fx, fy) = (tx.to_f32(), ty.to_f32())
+        let (dx, dy) = downhill(land, fx, fy)
+        if dx == 0.0 && dy == 0.0 { return true }
+        let (other, third) = (((n >> 34u64) % 100u64).to_f32() / 100.0, ((n >> 42u64) % 100u64).to_f32() / 100.0)
+        // Heaps lie where the land has them, in stretches with bare slope between: great ones low on it, ledges high.
+        let heaped = life.wavy(fx, fy, BANKS, l.seed + BANK_CHANCE) + (odd - 0.5) * 0.2
+        let spin = ((n >> 20u64) % 100u64).to_f32() / 100.0
+        if heaped > 0.08 {
+            if rise >= CLIFF && other < 0.42 { a_crag(mut all, f, 0u64, fx + dx * 0.10 + dy * (third - 0.5) * 0.5, fy + dy * 0.10 - dx * (third - 0.5) * 0.5, spin, 0.75 + third * 0.75, lit, 1.0) }
+            else if other < 0.70 { a_crag(mut all, f, if drop >= CLIFF { 1u64 } else { 2u64 }, fx - dx * 0.15 + dy * (third - 0.5) * 0.6, fy - dy * 0.15 - dx * (third - 0.5) * 0.6, spin, 0.65 + third * 0.7, lit, 1.0) }
+        } else if other < 0.10 { a_crag(mut all, f, 2u64, fx + dy * (third - 0.5) * 0.6, fy - dx * (third - 0.5) * 0.6, spin, 0.50 + third * 0.5, lit, 1.0) }
+        // And here and there lies what rolled down.
+        if rise >= CLIFF && third < 0.26 {
+            let out = 0.80 + odd * 0.5
+            a_crag(mut all, f, 3u64 + (n >> 30u64) % 2u64, fx + dx * out + dy * (other - 0.5), fy + dy * out - dx * (other - 0.5), spin + 0.3, 0.45 + third * 1.5, lit, 1.0)
         }
-        return false
+        return true
     }
     // Below a cliff or a mountain lies what fell from it.
     let foot = for (a, b) in [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64)] {
@@ -59,7 +88,7 @@ fn cliffs(mut all: Vec<Standing>, l: realm.rules.Land, land: Surface, tx: u64, t
         if ground != .Rock && (high_at(l, p, q) - here >= CLIFF || l.at(p.to_u64(), q.to_u64()) == .Rock) { break true }
     } else { false }
     if foot && odd < 0.42 {
-        a_crag(mut all, f, 3u64 + (n >> 30u64) % 2u64, tx.to_f32() + odd - 0.2, ty.to_f32() + odd - 0.2, ((n >> 20u64) % 100u64).to_f32() / 100.0, 0.55 + odd, lit)
+        a_crag(mut all, f, 3u64 + (n >> 30u64) % 2u64, tx.to_f32() + odd - 0.2, ty.to_f32() + odd - 0.2, ((n >> 20u64) % 100u64).to_f32() / 100.0, 0.55 + odd, lit, 1.0)
         return true
     }
     // Flagstones on an old way.

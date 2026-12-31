@@ -48,6 +48,10 @@ kill the king yourself"; the strategy from above and the fight from close by in 
 
 - When the assassin goes in, the world stands still for a player alone, and they go into the house: as the assassin, or
   as the king who was woken. Whoever is not there within an hour of the world is played by the computer.
+- **Target** (`rules/duel/aim.blood`): whoever is tapped is the target, and stays it while one walks. Whoever stands near it
+  again strikes on by themselves, never on the walk. The round key, or Tab, takes the next farther one who is after them. A
+  target that falls, is out of sight or more than twelve metres off gives way to the nearest who is after them. At the top
+  stand one's own life, with a line that fills from one blow to the next, and the target's.
 - Seen from above and close: tap to walk, or hold and lead; tap somebody to strike them. A **leap** gets out from under a
   blow. **Sneaking** is slow and hardly seen.
 - **Skills** (`rules/duel/skills.blood`), each with a rest of its own: a heavy blow for both; the assassin throws a knife and

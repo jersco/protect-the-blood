@@ -11,6 +11,7 @@ Everything seen in the game is modelled and painted by the code in this folder. 
     blood run --release realm.art.main -- spots FILE               # lamplight, dust and ash on the ground: ../assets/spots.webp
     blood run --release realm.art.main -- signs FILE CODE          # plates, bars, letters: ../assets/signs.webp, ../show/pieces/signs.gen.blood
     blood run --release realm.art.main -- clouds FILE              # the clouds seen from above: ../assets/clouds.webp
+    blood run --release realm.art.main -- leaves FILE              # painted leaves for the crowns of leaf trees: ../assets/leaves.webp
     blood run --release realm.art.main -- pictures FOLDER [NAME]   # what the panels show: ../assets/pictures
     blood run --release realm.art.main -- people FOLDER [NAME]     # people, horses, siege engines: ../assets/folk
     blood run --release realm.art.main -- beasts FOLDER [NAME]     # the wild animals: ../assets/beasts

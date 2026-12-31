@@ -3,7 +3,8 @@
 /// clefts of the crown stay soft and dark at any hour. TREE says which one, LEVEL how coarse (0 near by, 3 far off).
 /// `--still` shows it and `--export-glb` writes it; `models/leafy.blood` takes it from there into the game.
 ///
-/// One unit is a tile and y is up. The first mesh (red 0) is bark; in the second (red 1/16) `u` is how light the leaf is.
+/// One unit is a tile and y is up. The first mesh (red 0) is bark; in the second (red 1/16) the whole part of `u` is how light the leaf
+/// is, of 255; the rest of `u`, and `v`, say where in the picture of painted leaves it lies.
 namespace bloodshot.leafy
 
 priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
@@ -182,6 +183,13 @@ priv fn light(kind: Kind, p: bloodshot.V3, n: bloodshot.V3, far: bool) -> f32 {
     0.10 + 0.95 * std.f32.pow(open, 1.25) * (0.86 + 0.34 * high(n.y, 0.0))
 }
 
+/// How wide a piece of the crown one copy of the painted leaves covers.
+const SPAN: f32 = 0.84
+/// How light a corner is and where in the painted leaves it lies, in one pair of numbers.
+priv fn told(light: f32, across: f32, down: f32) -> bloodshot.UV3D {
+    bloodshot.UV3D { u: std.f32.floor(within(light, 0.02, 1.0) * 255.0) + within((across / SPAN + 4.0) / 8.0, 0.0, 0.999), v: down / SPAN }
+}
+
 /// How many triangles the wood and the crown keep, how far apart the dabs lie, how long they are, and whether they have a ridge.
 @derive(Copy)
 priv struct Step { wood: u32, crown: u32, apart: f32, long: f32, ridge: bool }
@@ -217,9 +225,15 @@ priv fn leaves(kind: Kind, level: u64) -> bloodshot.Mesh3D needs { std.tasks.Tas
         let n = out_of(kind, m.positions[i])
         m.normals[i] = n
         // What lies under the dabs is a little darker than they are.
-        m.uvs[i] = bloodshot.UV3D { u: light(kind, m.positions[i], n, level > 1u64) * (if level < 3u64 { 0.80f32 } else { 0.92f32 }), v: 0.0 }
+        m.uvs[i] = {
+            let p = m.positions[i]
+            // Leaves hang outward and down over the mass.
+            told(light(kind, p, n, level > 1u64) * (if level < 3u64 { 0.80f32 } else { 0.92f32 }), (p.x - p.z) * 0.8, std.f32.sqrt(p.x * p.x + p.z * p.z) - p.y)
+        }
     }
+    // From afar the painted leaves are one tone.
     if step.long <= 0.0 { return m }
+    m = laid_flat(m)
     let dice = bloodshot.Noise { seed: 41u32 }
     let taken: Vec<bloodshot.V3> = []
     let count = fine.positions.len()
@@ -244,16 +258,17 @@ priv fn leaves(kind: Kind, level: u64) -> bloodshot.Mesh3D needs { std.tasks.Tas
         let wide = long * (0.29 + 0.05 * e)
         let own = light(kind, p, n, level > 1u64) * (1.0 + 0.13 * dice.signed(k, 6i32, 0i32, 0i32))
         let base = m.positions.len()
+        let (du, dv) = (dice.signed(k, 7i32, 0i32, 0i32) * 1.5, dice.signed(k, 8i32, 0i32, 0i32) * 1.5)
         let root = p.sub(t.mul(long * 0.42)).add(n.mul(0.004))
         let left = p.sub(s.mul(wide)).add(t.mul(long * 0.05)).add(n.mul(0.012))
         let right = p.add(s.mul(wide)).add(t.mul(long * 0.05)).add(n.mul(0.012))
         let tip = p.add(t.mul(long * 0.58)).add(n.mul(0.045))
-        m.vertex(root, n, within(own * 0.86, 0.02, 1.0), 0.0)
-        m.vertex(left, n.sub(s.mul(0.30)).unit(), within(own * 0.98, 0.02, 1.0), 0.0)
-        m.vertex(right, n.add(s.mul(0.30)).unit(), within(own * 0.98, 0.02, 1.0), 0.0)
-        m.vertex(tip, n.add(t.mul(0.30)).unit(), within(own * 1.16, 0.02, 1.0), 0.0)
+        leaf(mut m, root, n, told(own * 0.86, du, dv - long * 0.42))
+        leaf(mut m, left, n.sub(s.mul(0.30)).unit(), told(own * 0.98, du - wide, dv + long * 0.05))
+        leaf(mut m, right, n.add(s.mul(0.30)).unit(), told(own * 0.98, du + wide, dv + long * 0.05))
+        leaf(mut m, tip, n.add(t.mul(0.30)).unit(), told(own * 1.16, du, dv + long * 0.58))
         if step.ridge {
-            m.vertex(p.add(t.mul(long * 0.06)).add(n.mul(0.040)), n, within(own * 1.06, 0.02, 1.0), 0.0)
+            leaf(mut m, p.add(t.mul(long * 0.06)).add(n.mul(0.040)), n, told(own * 1.06, du, dv + long * 0.06))
             faced(mut m, base, base + 1u64, base + 4u64, n); faced(mut m, base, base + 4u64, base + 2u64, n)
             faced(mut m, base + 1u64, base + 3u64, base + 4u64, n); faced(mut m, base + 4u64, base + 3u64, base + 2u64, n)
         } else {
@@ -262,6 +277,26 @@ priv fn leaves(kind: Kind, level: u64) -> bloodshot.Mesh3D needs { std.tasks.Tas
     }
     m
 }
+/// The same with corners of its own for every triangle, and the leaves laid on each along the way they hang there: nowhere drawn out.
+priv fn laid_flat(m: bloodshot.Mesh3D) -> bloodshot.Mesh3D {
+    let out = bloodshot.Mesh3D {}
+    for i in 0..m.indices.len() / 3u64 {
+        let ids = [m.indices[i * 3u64].to_u64(), m.indices[i * 3u64 + 1u64].to_u64(), m.indices[i * 3u64 + 2u64].to_u64()]
+        let (a, b, c) = (m.positions[ids[0]], m.positions[ids[1]], m.positions[ids[2]])
+        let n = b.sub(a).cross(c.sub(a)).unit()
+        let hang = v(0.02, -1.0, 0.03)
+        let down = hang.sub(n.mul(hang.dot(n))).unit()
+        let across = n.cross(down)
+        let base = out.positions.len()
+        for k in ids {
+            let p = m.positions[k]
+            out.vertex(p, m.normals[k], std.f32.floor(m.uvs[k].u) + told(1.0, p.dot(across), 0.0).u - 255.0, p.dot(down) / SPAN)
+        }
+        out.triangle(base, base + 1u64, base + 2u64)
+    }
+    out
+}
+priv fn leaf(mut m: bloodshot.Mesh3D, p: bloodshot.V3, n: bloodshot.V3, uv: bloodshot.UV3D) { m.vertex(p, n, uv.u, uv.v) }
 /// A triangle that looks along `n`, whichever way round its corners come.
 priv fn faced(mut m: bloodshot.Mesh3D, a: u64, b: u64, c: u64, n: bloodshot.V3) {
     let way = m.positions[b].sub(m.positions[a]).cross(m.positions[c].sub(m.positions[a]))

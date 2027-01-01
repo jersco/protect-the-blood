@@ -31,6 +31,14 @@ priv const COPY: [f32; 9] = [7.0, 7.0, 7.0, 5.0, 7.0, 7.0, 7.0, 9.0, 2.8]
 priv const WIDEST: f32 = 3.4
 priv const OFF: f32 = 0.05
 
+/// Where the land is asked about for a cliff near a place, in tiles; how much darker its foot is; and how much darker low country is,
+/// how much lighter high country and how much its brink, as the ground's own tone goes.
+priv const CLIFFS_ABOUT: [(f32, f32); 6] = [(0.0 - 1.9f32, 0.0f32), (0.0, 0.0 - 1.9), (1.9, 0.0), (0.0, 1.9), (0.0 - 1.3, 0.0 - 1.3), (1.3, 1.3)]
+priv const FOOT: f32 = 0.55
+priv const LOW: f32 = -0.16
+priv const HIGH: f32 = 0.42
+priv const BRINK: f32 = 0.22
+
 /// Ground trodden bare, or laid with cobbles where `paved`: wholly within `near` tiles of the line from `a` to `b`, not at
 /// all past `far`.
 @derive(Copy)
@@ -158,7 +166,7 @@ pub fn Ground.trodden(g: Ground, near: Vec<Worn>, x: f32, y: f32) -> (f32, f32) 
 /// The net of a piece, how far each layer covers each point of it, and what else its points are made of.
 priv struct Points {
     net: life.Net
-    high: Vec<f32>, lean_x: Vec<f32>, lean_y: Vec<f32>, dark: Vec<f32>, open: Vec<f32>, out: Vec<f32>, tone: Vec<f32>, waves: Vec<f32>
+    high: Vec<f32>, lean_x: Vec<f32>, lean_y: Vec<f32>, dark: Vec<f32>, open: Vec<f32>, lip: Vec<f32>, out: Vec<f32>, tone: Vec<f32>, waves: Vec<f32>
     /// How fresh the water is, and which way it runs among the tiles.
     fresh: Vec<f32>, run_x: Vec<f32>, run_y: Vec<f32>
     /// One run of numbers a layer.
@@ -227,7 +235,7 @@ pub fn Ground.points(g: Ground, piece: life.Area) -> Points {
     let net = piece.net(g.wide(piece, water, wood, sand, rock, worn))
     let n = net.places.len()
     let p = Points { net, high: Vec.with_capacity<f32>(n), lean_x: Vec.with_capacity<f32>(n), lean_y: Vec.with_capacity<f32>(n),
-        dark: Vec.with_capacity<f32>(n), open: Vec.with_capacity<f32>(n), out: Vec.with_capacity<f32>(n), tone: Vec.with_capacity<f32>(n), waves: Vec.with_capacity<f32>(n)
+        dark: Vec.with_capacity<f32>(n), open: Vec.with_capacity<f32>(n), lip: Vec.with_capacity<f32>(n), out: Vec.with_capacity<f32>(n), tone: Vec.with_capacity<f32>(n), waves: Vec.with_capacity<f32>(n)
         fresh: Vec.with_capacity<f32>(n), run_x: Vec.with_capacity<f32>(n), run_y: Vec.with_capacity<f32>(n), cover: [] }
     for layer in 0..LAYERS { p.cover.push(Vec.with_capacity<f32>(if layer == L_GRASS { 0u64 } else { n })) }
     // From far off a point stands for much ground, and leans as the ground just about it does: ridges stay ridges.
@@ -246,13 +254,22 @@ pub fn Ground.points(g: Ground, piece: life.Area) -> Points {
         let (across_slope, down_slope) = ((s.relief.height(x + step, y) - s.relief.height(x - step, y)) / (2.0 * step), (s.relief.height(x, y + step) - s.relief.height(x, y - step)) / (2.0 * step))
         // Under water nothing leans.
         let flat = 1.0 - smooth(0.25, 0.5, w)
-        p.high.push(s.relief.height(x, y))
+        let here = s.relief.height(x, y)
+        // At the foot of a cliff it is dark, and at its brink the turf catches the light.
+        let (over, under) = (0.0f32, 0.0f32)
+        for (a, b) in CLIFFS_ABOUT {
+            over = std.num.max<f32>(over, s.relief.height(x + a, y + b) - here)
+            under = std.num.max<f32>(under, here - s.relief.height(x + a * 0.6, y + b * 0.6))
+        }
+        p.high.push(here)
+        // Grass goes on to the very brink, and over it.
+        p.lip.push(smooth(2.0, 8.0, under) * (1.0 - smooth(8.0, 18.0, over)))
         p.lean_x.push(across_slope * life.RISE * flat)
         p.lean_y.push(down_slope * life.RISE * flat)
         p.dark.push(s.relief.dark(x, y))
-        p.open.push(s.relief.open(x, y))
+        p.open.push(s.relief.open(x, y) * (1.0 - FOOT * smooth(3.0, 12.0, over) * flat))
         p.out.push(if w > 0.0 { s.relief.shore.at(wx, wy) } else { 0.0 })
-        p.tone.push(s.tone.straight(x, y))
+        p.tone.push(s.tone.straight(x, y) + (LOW + HIGH * smooth(4.0, 16.0, here) + BRINK * smooth(4.0, 9.0, under)) * flat)
         // Waves are only where there is water, and far from land nothing says how far.
         let run = if w > 0.0 { smooth(1.3, 2.6, s.swell.straight(wx, wy)) } else { 0.0 }
         p.waves.push(if run > 0.0 { run * smooth(-0.15, 0.07, life.wavy(x, y, 1.6, 71u64)) } else { 0.0 })
@@ -282,8 +299,8 @@ priv fn Points.much(p: Points, layer: u64, t: [u64; 3]) -> f32 { (p.cover[layer]
 priv fn Points.stony(p: Points, at: u64) -> f32 {
     let steep = std.f32.sqrt(p.lean_x[at] * p.lean_x[at] + p.lean_y[at] * p.lean_y[at])
     // Where mountains rise steeply out of a meadow it is their stone that shows, down to their foot.
-    let much = p.cover[L_ROCK][at] - (1.0 - smooth(0.10, 0.34, steep)) * 0.34 + smooth(1.55, 2.05, steep) + smooth(0.70, 1.20, steep) * std.num.max<f32>(smooth(0.01, 0.12, p.cover[L_ROCK][at]), std.num.max<f32>(smooth(12.9, 14.0, p.high[at]), smooth(1.05, 1.45, steep) * smooth(11.0, 12.9, p.high[at])))
-    smooth(0.42, 0.58, much) * (1.0 - smooth(0.2, 0.4, p.cover[L_WATER][at]))
+    let much = p.cover[L_ROCK][at] - (1.0 - smooth(0.10, 0.34, steep)) * 0.34 + smooth(1.55, 2.05, steep) + smooth(0.70, 1.20, steep) * std.num.max<f32>(smooth(0.01, 0.12, p.cover[L_ROCK][at]), std.num.max<f32>(smooth(30.0, 34.0, p.high[at]), smooth(1.05, 1.45, steep) * smooth(11.0, 12.9, p.high[at])))
+    smooth(0.42, 0.58, much * (1.0 - p.lip[at] * (1.0 - smooth(0.2, 0.6, p.cover[L_ROCK][at])))) * (1.0 - smooth(0.2, 0.4, p.cover[L_WATER][at]))
 }
 
 pub fn one(kind: u8, of: u8) -> f32 { if kind == of { 1.0 } else { 0.0 } }

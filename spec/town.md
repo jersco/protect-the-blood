@@ -22,12 +22,12 @@ Nothing stands at the brink or the foot of a cliff, which is where open land is 
 
 ## High country and low country
 
-The vale has tables with a sheer rim (`rules/land/tables.blood`). Nobody climbs a rim; one comes up by a ramp, and whoever holds the ramps holds the table. Every king has another place:
+The vale has tables with a sheer rim (`rules/land/tables.blood`). Nobody climbs a rim, stands at its edge or foot, or builds there. One comes up by a ramp, a spur of green land with the road on it, and whoever holds the ramps holds the table. Every king has another place:
 
 | King | Where |
 |---|---|
-| North | On the high country above the lake, fourteen steps up, under the mountains |
-| East | On a shelf over the sea, eight steps up |
+| North | On the high country above the lake, thirty-two steps up (some fourteen people), under the mountains |
+| East | On a shelf over the sea, twenty steps up |
 | South | In the low country by the bay, with open fields |
 | West | In a hollow in the woods: from without one can walk up the ring round it, and looks down into the town |
 

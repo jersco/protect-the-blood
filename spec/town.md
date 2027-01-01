@@ -18,6 +18,16 @@ Checked under the finger and again when it is ordered, by the same rule: `rules/
 
 Nothing at all stands on a neighbour's own ground.
 
+No tile is shut by a mark on the map: the land itself says what can be done on it, by how steep it is (`Land.footing`).
+
+| The ground | Who can use it |
+|---|---|
+| Goes up or down by a step at most from tile to tile | Everybody walks there, and where it is grass or wood one builds |
+| Three steps or more to the tile beside it | Nobody climbs it and nothing is built; one may stand there |
+| Five steps or more, some fifty degrees, and every face of a mountain | Nobody stands there |
+
+Mountains are bodies of a few flat faces (`rules/land/mounts.blood`), and the eye sees the very shape the rules have. They grow where a land is told to have rock, and each face ends where the rock does, so that no way, water or town is buried. Whoever has room keeps a tile off a cliff or a mountain, so that ways run down the middle of a pass.
+
 Nothing stands at the brink or the foot of a cliff, which is where open land is three steps or more higher or lower than the tile beside it. While something is held, the ground round it says where else it could stand: gold is free, pale gold is free once its trees are felled, red is taken, and what has no colour lies beyond the town's land.
 
 ## High country and low country

@@ -43,10 +43,14 @@ says so and how to open one: `vein dev realm.studio mac`.
 
 ## Opening it, and looking at all of it
 
-    sh scripts/open-studio.sh                                          the window and the desk, together
+    ../vein/vein desktop                                               the eye beside the game; then "Blood Studio" in the pane's title
 
-A seat of `vein do --seat NAME` sees only what is in the middle, for pictures of the scene. `/?room=game`, `models`, `map` or
-`projects` gives it the whole studio with its docks, to check how that looks at any size without touching the person's window; steps
+It needs no window of its own: Vein Desktop shows it on its stage, beside other copies of the game. The desk starts with it
+(`"helper"` in `studio/app.json`), is started again if it ends, and says what it has to say in `.vein/helper/realm.studio.log`.
+`vein dev realm.studio mac` still opens a window of its own, for the same studio.
+
+A seat of `vein do --seat NAME` that was sent to a model or to steps sees only what is in the middle, for pictures of the scene.
+`/?room=game`, `models`, `map` or `projects` gives it the whole studio with its docks, as it has before it is sent anywhere; steps
 may follow, as `/?room=map;hour:dusk`.
 
 ## MCP

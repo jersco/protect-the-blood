@@ -1,7 +1,9 @@
 # The studio: seeing a change at once
 
-    vein dev realm.studio mac                        the window: the whole game, with the tools over it
-    blood run --release realm.studio.desk.main       the desk beside it: numbers of the source, and models made anew
+    ../vein/vein desktop                             the eye beside the game, then "Blood Studio" in the title of its pane
+
+There it stands beside other copies of the game, and "Agents at work" shows who else works in them. Its desk, which reads and writes the
+numbers of the source and makes models anew, starts and ends with it.
 
 - A saved `.blood` file is in the running game in two to four seconds, shaders too, with the fight going on.
 - **Trials:** a tap plays one. Pause, slowly, again. Everybody in it is watched.
@@ -36,11 +38,11 @@ open, shuts, in a gate that is whole, scarred, holed, ruined or comes down on th
 On the right stands with what: sword, great blow, spear, arrow, bolt, club, fire, lightning, ice. `show/war/struck.blood` plays it with the fight's own code, and
 "Another" is another man, whom the same blow takes another way.
 
-**Changing one:** with the desk open, take anything from the shelf and save its source: `art/models` for what stands in the land,
+**Changing one:** take anything from the shelf and save its source: `art/models` for what stands in the land,
 `art/people`, `art/beasts`, and `art/figures` for those up close, their painted skins too. Two or three
 seconds later the new one stands beside the old one, with what is different in numbers: triangles, size, pieces that touch nothing, slivers,
 textures out of scale. "Before", "After" and "Both" turn between them. The game has it only after "Keep it". What does not compile leaves the last
-one standing and says where it is wrong. If Blood is not on the PATH, open the desk with `BLOOD=/where/blood/is`.
+one standing and says where it is wrong.
 
 **Textures:** each of the 71 stuffs on a slab and a ball, as the game paints it: flat faces of one colour. Colours and how a stuff is laid
 are in `stuffs/stuffs.blood`; there is no picture to paint or keep.

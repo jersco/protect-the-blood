@@ -36,7 +36,7 @@ const LOOSE: f32 = 1.5
 /// So far from what stands about their way keeps for that, in tiles.
 const STRAYS: f32 = 0.24
 /// And so far they step aside for those they meet.
-const YIELDS: f32 = 10.0
+const YIELDS: f32 = 12.5
 /// Seconds a gatherer is at it before they carry it home, and besides that a part of the way there; those they need to put
 /// it down; and those somebody with nothing to do stands about.
 const AT_IT: f32 = 9.0
@@ -91,7 +91,7 @@ struct Errand { from: (u64, u64), to: (u64, u64), out: Pose, home: Pose, stays: 
     /// seconds the rules count for one load.
     round: bool = false, shop: Option<Shop> = .None, every: f32 = 0.0 }
 
-struct Around { walls: Vec<(u64, u64)>, shut: Vec<u8>, seen: Vec<u8>, frame: Frame, solid: Solid }
+struct Around { walls: Vec<(u64, u64)>, shut: Vec<u8>, seen: Vec<u8>, frame: Frame, solid: Solid, now: u64 }
 
 /// Whether `at` is marked shut in `shut`, the land's tiles in reading order.
 fn tile_shut(shut: Vec<u8>, size: u64, at: (u64, u64)) -> bool { at.0 < size && at.1 < size && shut[at.1 * size + at.0] != 0u8 }
@@ -331,6 +331,17 @@ fn threshold(f: Frame, lot: realm.rules.Lot, at: (u64, u64)) -> (f32, f32) {
     let x = std.num.clamp<f32>(at.0.to_f32(), lot.x0.to_f32() - 0.42, lot.x1.to_f32() + 0.42)
     let y = std.num.clamp<f32>(at.1.to_f32(), lot.y0.to_f32() - 0.42, lot.y1.to_f32() + 0.42)
     f.place(x, y)
+}
+
+/// The same for one of many who go in and out there all day: in at the right of it, out at the other side, and no two in one place.
+fn doorway(f: Frame, lot: realm.rules.Lot, at: (u64, u64), slot: u64, comes: bool) -> (f32, f32) {
+    let (x, y) = threshold(f, lot, at)
+    let (ax, ay) = f.at(x, y)
+    // Along the wall, to the right of who stands before it.
+    let (ox, oy) = (at.0.to_f32() - ax, at.1.to_f32() - ay)
+    let (rx, ry) = if std.f32.abs(ox) > std.f32.abs(oy) { (0.0f32, if ox > 0.0 { -1.0f32 } else { 1.0 }) } else { (if oy > 0.0 { 1.0f32 } else { -1.0 }, 0.0f32) }
+    let aside = (0.08 + 0.065 * (slot % 5u64).to_f32()) * (if comes { 1.0 } else { -1.0 })
+    f.place(ax + rx * aside, ay + ry * aside)
 }
 
 /// A walk of one person. Of another town's (`yours` is false) only those whose whole way you see:
@@ -652,7 +663,7 @@ pub fn errand(l: realm.rules.Land, t: Around, town: realm.rules.Town, res: realm
         let from = door_on(l, t.shut, store)
         let e = Errand { from, to: (mx, my), out: WALK, home: SACK, stays: false, out_of: .Some(store), kept: store_place(town, store, from, .Food, j), slot, of_house: true, round: true, every: trip.to_f32() / 60.0 }
         match town.buildings[k].kind {
-            .Farm => return Errand { to: field_spot(lot, slot), work: HOE, ..e }
+            .Farm => { let (out, work, home) = field_work(field_stage(town.buildings[k], t.now, town.lean > 0u64)); return Errand { to: field_spot(lot, slot), out, work, home, ..e } }
             .Orchard => return Errand { to: tree_spot(lot, slot), work: GATHER, ..e }
             .Piggery => { let ring = fence_spots(l, t.shut, lot); return Errand { to: if ring.len() == 0u64 { door_on(l, t.shut, lot) } else { ring[slot * 3u64 % ring.len()] }, work: GATHER, ..e } }
             .Bakery => { let at = door_on(l, t.shut, lot); return Errand { to: at, out: SACK, home: TRAY, into: .Some(lot), inside: bakery_inside(lot, at), ..e } }
@@ -691,14 +702,20 @@ fn Around.place_at(t: Around, lot: realm.rules.Lot, j: u64) -> (f32, f32) {
     let (x0, y0, x1, y1) = (lot.x0.to_f32(), lot.y0.to_f32(), lot.x1.to_f32(), lot.y1.to_f32())
     let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
     let places: [(f32, f32); 8] = [(x1 + 0.72, my + 0.1), (mx - 0.1, y1 + 0.74), (x1 + 0.62, y1 + 0.55), (x1 + 0.7, y0 - 0.35), (x0 - 0.35, y1 + 0.7), (x0 - 0.72, my - 0.1), (mx + 0.1, y0 - 0.74), (x0 - 0.62, y0 - 0.55)]
-    let (first, behind) = (j % 5u64, (j / 5u64 % 3u64).to_f32() * 0.36)
-    for k in 0..8u64 {
-        let (x, y) = places[(first + k) % 8u64]
-        x += std.num.clamp<f32>(x - mx, -1.0, 1.0) * behind
-        y += std.num.clamp<f32>(y - my, -1.0, 1.0) * behind
-        if x > -0.5 && y > -0.5 && !t.walled((tile_of(x), tile_of(y))) { return (x, y) }
+    // One after the other into the places that are open, so that no two are sent to one; and then the next row behind them.
+    let left = j
+    for row in 0..4u64 {
+        let behind = row.to_f32() * 0.36
+        for k in 0..(if row == 0u64 { 5u64 } else { 8u64 }) {
+            let (x, y) = places[k]
+            x += std.num.clamp<f32>(x - mx, -1.0, 1.0) * behind
+            y += std.num.clamp<f32>(y - my, -1.0, 1.0) * behind
+            if x <= -0.5 || y <= -0.5 || t.walled((tile_of(x), tile_of(y))) { continue }
+            if left == 0u64 { return (x, y) }
+            left -= 1u64
+        }
     }
-    places[first]
+    places[j % 5u64]
 }
 
 /// Somebody who builds: on their way to the site while the first of them has not come there, and then with a hammer at it.
@@ -948,8 +965,10 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
                 // Every third of a crew brings the others what they build with.
                 if j % 3u64 == 2u64 && !walls_ && !tile_shut(shut, l.size, (tile_of(sx), tile_of(sy))) {
                     let to = (tile_of(sx), tile_of(sy))
-                    let store = store_of(w.towns[i], if n % 2u64 == 0u64 { .LumberCamp } else { .Storehouse }, to)
-                    let e = Errand { from: door_on(l, shut, store), to, out: LOGS, home: WALK, stays: false, work: GATHER }
+                    // Squared stones for what is built of stone, and timber for the rest.
+                    let stone = w.towns[i].buildings.any({ b => (b.tx, b.ty) == post.at && of_stone(b.kind) })
+                    let store = store_of(w.towns[i], if stone && n % 2u64 == 0u64 { .Quarry } else if n % 2u64 == 0u64 { .LumberCamp } else { .Storehouse }, to)
+                    let e = Errand { from: door_on(l, shut, store), to, out: if stone { BLOCK } else { LOGS }, home: WALK, stays: false, work: GATHER }
                     if mine.bring(mut world, l, around, mut ways, who, what + 1u64, begins(around, e, n), look, n, 1.0) is .Some((left, secs)) { people.push(.Builder(Builder { left, secs, ..one })); continue }
                     let before = world.walks.len()
                     walk(mut world, l, around, mut ways, e, look, n, true, if mine.roll.way_of(who) is .Some(k) { mine.roll.ways[k].there } else { 0.0 })
@@ -974,7 +993,7 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
 pub fn folk_make(l: realm.rules.Land, w: realm.rules.World, f: Frame, speed: u64, clock: f64, move after: Vec<u8>, mut ways: Ways, walls: Vec<(u64, u64)>, move solid: Solid, move roll: Roll, move was: Vec<(u64, f32, f32)>, i: u64, fresh: Vec<realm.rules.Unit>, bell: Option<f64> = .None) -> (Vec<Walker>, Vec<life.Walk>, Vec<life.Bend>, Roll, Solid) {
     let shut: Vec<u8> = Vec.filled<u8>(l.size * l.size, 0u8)
     for (x, y) in walls { if x < l.size && y < l.size { shut[y * l.size + x] = 1u8 } }
-    let around = Around { walls: walls.clone(), shut, seen: after, frame: f, solid }
+    let around = Around { walls: walls.clone(), shut, seen: after, frame: f, solid, now: w.now }
     let world = life.World { wide: f.wide, high: f.high, cuts: [] }
     folk_cuts(mut world.cuts)
     let people: Vec<Walker> = []
@@ -1047,6 +1066,9 @@ priv fn doors_near(l: realm.rules.Land, shut: Vec<u8>, t: realm.rules.Town, fire
     }
     out
 }
+
+/// Whether a building is of stone: then masons are at it, and blocks are carried to it.
+pub fn of_stone(kind: realm.rules.Kind) -> bool { kind is .Hall | .Quarry | .Tower | .IronMine | .Sanctum | .Armoury }
 
 priv fn lot_at(t: realm.rules.Town, at: (u64, u64)) -> realm.rules.Lot {
     for b in t.buildings { if (b.tx, b.ty) == at { return b.lot() } }

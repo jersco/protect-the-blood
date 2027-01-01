@@ -60,7 +60,7 @@ The studio has a glade for each of these, with nothing else in it: trials "glade
 |---|---|---|
 | People walk in a second | 0.57 tiles | `PACE` |
 | They keep off walls and houses about their way by | 0.24 tiles | `STRAYS` |
-| They step aside for whoever they meet by up to | 0.29 tiles | `YIELDS` |
+| They step aside for whoever they meet by up to | 0.37 tiles | `YIELDS` |
 | Whoever gathers is at a tree, a rock or in a field at least | 7.00 s | `LEAST_AT_IT` |
 | and at most, however seldom a load is counted | 75.00 s | `MOST_AT_IT` |
 | They saw or square it at the camp or the quarry, or are in the mine with it | 8.00 s | `Shop.secs` |

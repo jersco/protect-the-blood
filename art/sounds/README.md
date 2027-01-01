@@ -37,7 +37,7 @@ recordings used, and what each became:
 - [R16-16, Small platoon marching](https://archive.org/download/Red_Library_Footsteps_4/R16-16-Small%20Platoon%20Marching.flac): `march`
 - [R22-44, Tree falls and hits ground](https://archive.org/download/Red_Library_Nature_Rain/R22-44-Tree%20Falls%20and%20Hits%20Ground.flac)
   and [R27-16, Wood splinters and creaks](https://archive.org/download/Red_Library_Creaks/R27-16-Wood%20Splinters%20and%20Creaks.flac): `tree`
-- [R18-40, Scrape or sweep wood surface](https://archive.org/download/Red_Library_Foley_Props_2/R18-40-Scrape%20or%20Sweep%20Wood%20Surface.flac): `saw`
+- [R18-40, Scrape or sweep wood surface](https://archive.org/download/Red_Library_Foley_Props_2/R18-40-Scrape%20or%20Sweep%20Wood%20Surface.flac): `saw`, and of each of its five strokes alone `rasp`, for whoever is seen to saw
 - [R26-28, Sword whooshes](https://archive.org/download/Red_Library_Weapons_Swords/R26-28-Sword%20Whooshes.flac)
   and [R18-06, Straw or brush rattles and crackles](https://archive.org/download/Red_Library_Foley_Props_2/R18-06-Straw%20or%20Brush%20Rattles%20and%20Crackles.flac): `sickle`
 - [R10-52, Large object dragged on ground](https://archive.org/download/Red_Library_Foley_Props_1/R10-52-Large%20Object%20Dragged%20on%20Ground.flac): `millstone`

@@ -11,8 +11,12 @@ struct Shop { lot: realm.rules.Lot, door: (u64, u64), at: Option<(f32, f32, u64)
 /// Where a round stops: the place and its tile, what is done there or whether that is indoors, for how long, and how they go on.
 @derive(Copy)
 struct Stop { x: f32, y: f32, tile: (u64, u64), dir: u64 = 0, work: Pose = IDLE, into: bool = false, secs: f32 = 1.0, gait: Pose = WALK
+    /// Where they come out again, who went in where nobody sees them.
+    out: Option<(f32, f32)> = .None
     /// The room it is in, if one sees them there.
     room: Option<Inside> = .None }
+/// Where somebody sets out from a stop.
+fn Stop.leaves(s: Stop) -> (f32, f32) { s.out ?? (s.x, s.y) }
 
 /// A round as it was put on the map: seconds of all of it, and at which shares of it they have what they came for and are at the store with it.
 @derive(Copy)
@@ -32,11 +36,11 @@ fn stops_of(t: Around, e: Errand, n: u64) -> Vec<Stop> {
     if e.shop is .Some(s) {
         if s.kept is .Some(k) { out.push(k.stop(t.frame, s.door, s.secs, s.load)) }
         else if s.at is .Some((sx, sy, turned)) { out.push(Stop { x: sx, y: sy, tile: t.frame.tile(sx, sy) ?? s.door, dir: turned, work: s.work, secs: s.secs, gait: s.load }) }
-        else { let (sx, sy) = threshold(t.frame, s.lot, s.door); out.push(Stop { x: sx, y: sy, tile: s.door, work: s.work, into: s.into, secs: s.secs, gait: s.load }) }
+        else { let (x, y) = doorway(t.frame, s.lot, s.door, n % 5u64, true); out.push(Stop { x, y, out: if s.into { .Some(doorway(t.frame, s.lot, s.door, n % 5u64, false)) } else { .None }, tile: s.door, work: s.work, into: s.into, secs: s.secs, gait: s.load }) }
     }
     let secs = PUTS_AWAY + ((n >> 44u64) % 20u64).to_f32() * 0.1
     if e.kept is .Some(s) { out.push(s.stop(t.frame, e.from, secs, e.out)) }
-    else if e.out_of is .Some(lot) { let (sx, sy) = threshold(t.frame, lot, e.from); out.push(Stop { x: sx, y: sy, tile: e.from, into: true, secs, gait: e.out }) }
+    else if e.out_of is .Some(lot) { let (x, y) = doorway(t.frame, lot, e.from, n % 5u64, true); out.push(Stop { x, y, out: .Some(doorway(t.frame, lot, e.from, n % 5u64, false)), tile: e.from, into: true, secs, gait: e.out }) }
     out
 }
 
@@ -47,7 +51,7 @@ fn go_round(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Way
     let stops = stops_of(t, e, n)
     if stops.len() < 2u64 { return .None }
     // A gang goes one way all day: no two of it in one track, and not all of them at once.
-    let lane = ((e.slot * 2u64 % 5u64).to_f32() * 3.0 - 6.0, (e.slot % 5u64).to_f32() * 2.0 - 4.0)
+    let lane = ((e.slot * 2u64 % 5u64).to_f32() * 3.0 - 6.0 + ((n >> 28u64) % 5u64).to_f32() - 2.0, (e.slot % 5u64).to_f32() * 2.0 - 4.0 + ((n >> 33u64) % 5u64).to_f32() * 0.6 - 1.2)
     let pace = pace_of(n)
     // The ways, each from one stop to the next, the first out of the store.
     let lines: Vec<Vec<(f32, f32)>> = []
@@ -85,15 +89,22 @@ fn go_round(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Way
         if i + 1u64 == stops.len() { out.brings = gone / all }
         world.bends.push(life.Bend { x: s.x, y: s.y, at: gone / all, first: if s.into { life.INDOORS } else { run(s.work, s.dir) } })
         gone += s.secs
+        let (ox, oy) = s.leaves()
+        // They cross to the other side of the door while nobody sees them.
+        if s.out is .Some(_) {
+            world.bends.push(life.Bend { x: s.x, y: s.y, at: (gone - s.secs * 0.55) / all, first: life.INDOORS })
+            world.bends.push(life.Bend { x: ox, y: oy, at: (gone - s.secs * 0.45) / all, first: life.INDOORS })
+        }
         if i == 0u64 { out.has = gone / all }
-        if i + 1u64 < stops.len() { let next = lines[i + 1u64]; world.bends.push(life.Bend { x: s.x, y: s.y, at: gone / all, first: run(s.gait, leg_heading(next[0u64], next[1u64])) }) }
+        if i + 1u64 < stops.len() { let next = lines[i + 1u64]; world.bends.push(life.Bend { x: ox, y: oy, at: gone / all, first: run(s.gait, leg_heading(next[0u64], next[1u64])) }) }
     }
     let first = run(e.out, leg_heading(lines[0u64][0u64], lines[0u64][1u64]))
     let home = stops[stops.len() - 1u64]
     out.done = if was is .Some((r, clock)) && r.secs > 0.0 { let turns = r.told_in(out, r.share(clock)).to_f64() - clock / all.to_f64(); (turns - std.f64.floor(turns)).to_f32() }
         else if there > 0.0 { let turns = out.comes.to_f64() - there / all.to_f64(); (turns - std.f64.floor(turns)).to_f32() } else { let k = e.slot.to_f32() * 0.618034 + ((e.to.0 * 7u64 + e.to.1 * 3u64) % 10u64).to_f32() * 0.1; k - std.f32.floor(k) }
-    let body = life.Sprite { cut: world.cuts[first.to_u64()], x: home.x, y: home.y, tint: look.coat, seed: look.seed, size: e.size }
-    world.walks.push(life.Walk { sprite: body, to_x: home.x, to_y: home.y, secs: all, done: out.done, first, steps: 6u32, beat: 0.13, back: .Some(first), work: life.INDOORS, rounds: pace, bend, bends: world.bends.len().to_u32() - bend, aside: aside_of(n), loose: LOOSE, yields: YIELDS })
+    let (hx, hy) = home.leaves()
+    let body = life.Sprite { cut: world.cuts[first.to_u64()], x: hx, y: hy, tint: look.coat, seed: look.seed, size: e.size }
+    world.walks.push(life.Walk { sprite: body, to_x: hx, to_y: hy, secs: all, done: out.done, first, steps: 6u32, beat: 0.13, back: .Some(first), work: life.INDOORS, rounds: pace, bend, bends: world.bends.len().to_u32() - bend, aside: aside_of(n), loose: LOOSE, yields: YIELDS })
     .Some(out)
 }
 

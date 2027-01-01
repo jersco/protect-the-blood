@@ -22,7 +22,7 @@ Nothing stands at the brink or the foot of a cliff, which is where open land is 
 
 ## High country and low country
 
-The vale has tables with a sheer rim (`rules/land/tables.blood`). Nobody climbs a rim, stands at its edge or foot, or builds there. One comes up by a ramp, a spur of green land with the road on it, and whoever holds the ramps holds the table. Every king has another place:
+The vale has tables with a sheer rim (`rules/land/tables.blood`). Nobody climbs a rim, stands at its edge or foot, or builds there. One comes up by a ramp, a spur of green land with the road on it, and whoever holds the ramps holds the table. Every king has another place: Every road, over a ramp, through a pass or through a ford, leaves at least nine tiles to walk across at its narrowest, so that an army with its engines comes through.
 
 | King | Where |
 |---|---|

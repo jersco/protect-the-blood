@@ -18,6 +18,21 @@ Checked under the finger and again when it is ordered, by the same rule: `rules/
 
 Nothing at all stands on a neighbour's own ground.
 
+Nothing stands at the brink or the foot of a cliff, which is where open land is three steps or more higher or lower than the tile beside it. While something is held, the ground round it says where else it could stand: gold is free, pale gold is free once its trees are felled, red is taken, and what has no colour lies beyond the town's land.
+
+## High country and low country
+
+The vale has tables with a sheer rim (`rules/land/tables.blood`). Nobody climbs a rim; one comes up by a ramp, and whoever holds the ramps holds the table. Every king has another place:
+
+| King | Where |
+|---|---|
+| North | On the high country above the lake, fourteen steps up, under the mountains |
+| East | On a shelf over the sea, eight steps up |
+| South | In the low country by the bay, with open fields |
+| West | In a hollow in the woods: from without one can walk up the ring round it, and looks down into the town |
+
+Two small tables belong to nobody: one by the rich iron in the middle, and the downs between east and south.
+
 ## Buildings
 
 *Hands* is how many find work there.

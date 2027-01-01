@@ -143,10 +143,47 @@ fn App.camp_mend(mut s: App) {
     s.builds.camp_left = left
 }
 
+/// How a tile about the spot is for what is held: free, free once its trees are felled, or taken.
+@derive(Copy, Eq)
+enum Lie { Free, Grown, Shut }
+@derive(Copy)
+struct Plotted { tile: u64, far: f32, lie: Lie }
+
+/// So many tiles round the spot one sees where else it could stand.
+priv const SHOWN: u64 = 11u64
+
+/// Tells anew how the land lies about the spot, when that is another or something was built. What lies beyond the town's own land is left
+/// out: where the gold ends, it ends.
+fn App.lay_mend(mut s: App) {
+    let .Some(p) = s.hand.placing else { s.builds.lay = []; s.builds.lay_of = .None; return }
+    let of = (p.kind, p.from, s.town().buildings.len(), s.play.room.world.dawns)
+    if s.builds.lay_of is .Some(was) && was == of { return }
+    let land = s.play.land
+    let mid = p.kind.lot(p.from.0, p.from.1).middle()
+    let all: Vec<Plotted> = []
+    for ty in mid.1.saturating_sub(SHOWN)..=std.num.min<u64>(mid.1 + SHOWN, land.size - 1u64) {
+        for tx in mid.0.saturating_sub(SHOWN)..=std.num.min<u64>(mid.0 + SHOWN, land.size - 1u64) {
+            let far = std.f32.sqrt(rules.far_sq(tx, ty, mid.0, mid.1).to_f32()) / SHOWN.to_f32()
+            if far > 1.0 || land.at(tx, ty) == .Water || land.at(tx, ty) == .Rock { continue }
+            let lie = match s.world().held(land, s.world().me, p.kind, rules.Lot { x0: tx, y0: ty, x1: tx, y1: ty }, p.moving) {
+                .None => Lie.Free
+                .Some(.Trees) => Lie.Grown
+                .Some(.Far) | .Some(.Foreign) | .Some(.Untied) => { continue }
+                .Some(_) => Lie.Shut
+            }
+            all.push(Plotted { tile: ty * land.size + tx, far, lie })
+        }
+    }
+    s.builds.lay = all
+    s.builds.lay_of = .Some(of)
+}
+
+/// What ground is lit with where a building may stand.
+priv const FREE_GROUND: ui.Color = ui.Color { r: 1.0, g: 0.80, b: 0.34, a: 1.0 }
+
 /// How far from the lots a tile of the board still shows, and how clearly at each step.
 priv const ROUND: u64 = 3u64
 priv const RIMS: [f32; 3] = [0.70, 0.46, 0.22]
-priv const SHUT: [f32; 3] = [0.24, 0.14, 0.06]
 
 priv fn App.board_world(s: App, p: Placing, lots: Vec<rules.Lot>, refused: Vec<Option<rules.Refused>>) -> life.World {
     let f = s.map.frame
@@ -155,6 +192,15 @@ priv fn App.board_world(s: App, p: Placing, lots: Vec<rules.Lot>, refused: Vec<O
     for l in lots {
         x0 = std.num.min<u64>(x0, l.x0.saturating_sub(ROUND)); y0 = std.num.min<u64>(y0, l.y0.saturating_sub(ROUND))
         x1 = std.num.max<u64>(x1, l.x1 + ROUND); y1 = std.num.max<u64>(y1, l.y1 + ROUND)
+    }
+    // Where else it could stand: gold where the ground is free, paler where trees must go first, red where it is taken.
+    for one in s.builds.lay {
+        let (tx, ty) = (one.tile % f.size, one.tile / f.size)
+        if show.on_lots(lots, tx, ty) { continue }
+        let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+        let near = std.num.min<f32>((1.0 - one.far) * 2.2, 1.0)
+        let tint = match one.lie { .Free => show.faded(FREE_GROUND, 0.34 * near), .Grown => show.faded(FREE_GROUND, 0.13 * near), .Shut => show.faded(show.NO, 0.42 * near) }
+        sprites.push(life.Sprite { cut: show.board_cut(show.PLATE.to_u16()), x, y, flat: true, tint })
     }
     // The town's colour, lighter: the lot is lit.
     let c = show.colour(s.world().me)
@@ -171,13 +217,12 @@ priv fn App.board_world(s: App, p: Placing, lots: Vec<rules.Lot>, refused: Vec<O
             if far > ROUND { continue }
             let (x, y) = f.place(tx.to_f32(), ty.to_f32())
             let lot = rules.Lot { x0: tx, y0: ty, x1: tx, y1: ty }
-            let shut = s.world().held(s.play.land, s.world().me, p.kind, lot, p.moving) is .Some(_)
             let plain = life.Sprite { cut: show.board_cut(show.PLATE.to_u16()), x, y, flat: true }
             if far > 0u64 {
-                if shut { sprites.push(life.Sprite { tint: show.faded(show.NO, SHUT[far - 1u64]), ..plain }) }
                 sprites.push(life.Sprite { cut: show.board_cut(show.RIM.to_u16()), tint: show.faded(show.WHITE, RIMS[far - 1u64]), ..plain })
                 continue
             }
+            let shut = s.world().held(s.play.land, s.world().me, p.kind, lot, p.moving) is .Some(_)
             // On a lot: the town's colour where it may go; red where this tile will not take it, and all over one
             // refused for another reason; and a cross, for those who do not tell red.
             let good = refused[at] is .None

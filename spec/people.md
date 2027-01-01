@@ -4,7 +4,7 @@ How those who are no soldiers go about. In the code: `show/people/` (`people.blo
 
 ## What each is at
 
-Everybody you see is one of those you count: there are no extras but a few children, the smith and the fletcher.
+Everybody you see is one of those you count: there are no extras but a few children, the smith, the fletcher, and one person at home in every house. From near, a house opens: its roof and front are cut away and one sees the room and who is in it. That is only to look at; nothing is ordered there.
 
 | Who | Does |
 |---|---|

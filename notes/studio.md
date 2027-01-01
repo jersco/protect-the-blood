@@ -93,6 +93,7 @@ what it offers. So several people or agents work on the game at the same time, e
 
     git worktree add ../realm-two          a checkout of your own, beside `vein` and `life`
     VEIN_UNSEEN=1 ../vein/vein dev realm.bench mac     runs it without a window; the eye beside it in Vein Desktop shows it
+    VEIN_UNSEEN=1 ../vein/vein dev realm.studio mac    the same for every model on the stand and the maps to draw on (studio/offers.blood)
     ../vein/vein do --app realm.bench --seat NAME open_address "/?do=settled:6"
 
 ## By words

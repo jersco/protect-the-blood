@@ -79,6 +79,10 @@ struct Errand { from: (u64, u64), to: (u64, u64), out: Pose, home: Pose, stays: 
     into: Option<realm.rules.Lot> = .None, out_of: Option<realm.rules.Lot> = .None, size: f32 = 1.0
     /// Which of a gang they are, so that no two have one place about what all of them are at.
     slot: u64 = 0
+    /// Whether they work in the fields of a house, where others may gather what grows wild beside them.
+    of_house: bool = false
+    /// The how manieth they are on the tile they work on, whichever house or dig the others are from.
+    spot: u64 = 0
     /// A round through the store `out_of`, where what they bring is put: by way of a house that works it, if there is one, and how many
     /// seconds the rules count for one load.
     round: bool = false, shop: Option<Shop> = .None, every: f32 = 0.0 }
@@ -281,16 +285,28 @@ priv fn heading(way: Vec<(u64, u64)>, i: u64) -> u64 {
 
 /// How far from a trunk or a rock somebody stands who works at it, in tiles.
 priv const AT_ARMS: f32 = 0.14
+/// So far behind the first circle about it the next one stands, for whom there is no room in that, in tiles.
+priv const NEXT_CIRCLE: f32 = 0.3
+/// From so far off its middle there is room for eight in a circle, and nearer for five.
+priv const ROOMY: f32 = 0.5
 
 /// Where the `slot`th of a gang stands to work at `at`, and which way they look: round the tree or the rock that is there,
 /// turned to it, or a step to one side and before the place; none when a building is there.
 pub fn beside(t: Around, at: (u64, u64), lane: (f32, f32), n: u64, slot: u64) -> Option<(f32, f32, u64)> {
     if t.solid.post_on(at.0, at.1) is .Some(p) {
+        let (circle, nth, far) = (0u64, slot, p.thick + AT_ARMS)
+        while circle < 4u64 {
+            let room: u64 = if far < ROOMY { 5u64 } else { 8u64 }
+            if nth < room { break }
+            nth -= room
+            far += NEXT_CIRCLE
+            circle += 1u64
+        }
         for k in 0..5u64 {
             // By the golden share of a turn: however many they are, each new one comes where there is most room.
-            let turn = 0.125 + slot.to_f32() * 0.618034 + k.to_f32() * 0.2
+            let turn = 0.125 + nth.to_f32() * 0.618034 + k.to_f32() * 0.2 + (circle % 2u64).to_f32() * 0.07
             let (ox, oy) = (std.f32.cos(turn * 6.2831853), std.f32.sin(turn * 6.2831853))
-            let (px, py) = t.frame.place(p.x + ox * (p.thick + AT_ARMS), p.y + oy * (p.thick + AT_ARMS))
+            let (px, py) = t.frame.place(p.x + ox * far, p.y + oy * far)
             if t.frame.tile(px, py) is .Some(tile) && !t.walled(tile) { return .Some((px, py, facing((ox * -1000.0).to_i64(), (oy * -1000.0).to_i64()))) }
         }
     }
@@ -376,14 +392,47 @@ pub fn walk(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Way
         back: .Some(run(e.home, (dir + 4u64) % 8u64)), bend, bends: (line.len() - 2u64).to_u32(), aside: aside_of(n), loose: LOOSE, yields: YIELDS })
 }
 
+/// Where people can stand to work on a tile, and which side they turn there: three by three places that are the same for everybody,
+/// so that nobody stands in another, on that tile or the next; those a wall or a trunk is in are left out. And the same places round
+/// about the tile.
+priv fn Around.spots_on(t: Around, at: (u64, u64)) -> (Vec<(f32, f32, u64)>, Vec<(f32, f32, u64)>) {
+    let on: Vec<(f32, f32, u64)> = []
+    let about: Vec<(f32, f32, u64)> = []
+    for k in 0u64..25u64 {
+        // Far from each other as long as they are few.
+        let i = k * 7u64 % 25u64
+        let (cx, cy) = ((i % 5u64).to_f32() - 2.0, (i / 5u64).to_f32() - 2.0)
+        let (x, y) = t.frame.place(at.0.to_f32() + cx / 3.0, at.1.to_f32() + cy / 3.0)
+        let .Some(tile) = t.frame.tile(x, y) else { continue }
+        if t.walled(tile) { continue }
+        let (sx, sy) = t.solid.beside_it(t.frame, x, y)
+        if ground_of((x, y), (sx, sy)) >= 3.0 { continue }
+        let one = (x, y, if cx < cy { 2u64 } else { 4u64 })
+        if tile == at { on.push(one) } else if t.open_at(x, y) { about.push(one) }
+    }
+    (on, about)
+}
+
 /// Where somebody goes to begin an errand, which side they turn there, and what they do then.
 pub fn begins(t: Around, e: Errand, n: u64) -> (f32, f32, u64, Pose) {
     let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
     if e.seat is .Some((sx, sy, dir)) { let (x, y) = t.stands_at(sx, sy); return (x, y, dir, if e.round { e.work } else { e.out }) }
     if e.stays && beside(t, e.to, lane, n, e.slot) is .Some((x, y, dir)) { return (x, y, if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else if e.out == IDLE { (n >> 24u64) % 8u64 } else { dir }, e.out) }
     if e.into is .Some(lot) { let (x, y) = threshold(t.frame, lot, e.to); return (x, y, facing(lot.middle().0.to_i64() - e.to.0.to_i64(), lot.middle().1.to_i64() - e.to.1.to_i64()), e.home) }
+    // On the open tile beside what they fell or dig: each where there is most room, by their number there.
+    if e.round && e.work != IDLE && t.solid.post_on(e.to.0, e.to.1) is .None {
+        // Those of a house have one half of the tile and those who gather there the other; for whom there is no room, round about.
+        let (spots, about) = t.spots_on(e.to)
+        let mine = (spots.len() + (if e.of_house { 0u64 } else { 1u64 })) / 2u64
+        if e.spot < mine { let (x, y, dir) = spots[if e.of_house { spots.len() - 1u64 - e.spot } else { e.spot }]; return (x, y, dir, e.work) }
+        if about.len() > 0u64 {
+            let k = (e.spot - mine) % about.len()
+            let (x, y, dir) = about[if e.of_house { about.len() - 1u64 - k } else { k }]
+            return (x, y, dir, e.work)
+        }
+    }
     // At the foot of the tree, turned to it.
-    if e.work != IDLE && beside(t, e.to, lane, n, e.slot) is .Some((x, y, dir)) { return (x, y, dir, e.work) }
+    if e.work != IDLE && beside(t, e.to, lane, n, if e.round { e.spot } else { e.slot }) is .Some((x, y, dir)) { return (x, y, dir, e.work) }
     let (x, y) = spot(t, e.to, lane)
     (x, y, (n >> 24u64) % 8u64, e.work)
 }
@@ -574,7 +623,7 @@ pub fn errand(l: realm.rules.Land, t: Around, town: realm.rules.Town, res: realm
         let lot = town.buildings[k].lot()
         let (mx, my) = lot.middle()
         let store = granary_or_hall(town, (mx, my))
-        let e = Errand { from: door_on(l, t.shut, store), to: (mx, my), out: WALK, home: SACK, stays: false, out_of: .Some(store), slot, round: true, every: trip.to_f32() / 60.0 }
+        let e = Errand { from: door_on(l, t.shut, store), to: (mx, my), out: WALK, home: SACK, stays: false, out_of: .Some(store), slot, of_house: true, round: true, every: trip.to_f32() / 60.0 }
         match town.buildings[k].kind {
             .Farm => return Errand { to: field_spot(lot, slot), work: HOE, ..e }
             .Orchard => return Errand { to: tree_spot(lot, slot), work: GATHER, ..e }
@@ -588,14 +637,14 @@ pub fn errand(l: realm.rules.Land, t: Around, town: realm.rules.Town, res: realm
         if res == .Food {
             let to = d.at ?? nearby(l, t.shut, (town.tx, town.ty), 7u64, j / 2u64 + 100u64)
             let store = granary_or_hall(town, to)
-            return Errand { from: door_on(l, t.shut, store), to, out: WALK, home: SACK, stays: false, work: GATHER, out_of: .Some(store), slot: d.slot, round: true, every: d.every }
+            return Errand { from: door_on(l, t.shut, store), to, out: WALK, home: SACK, stays: false, work: GATHER, out_of: .Some(store), slot: d.slot, spot: d.slot, round: true, every: d.every }
         }
         let store = store_near(town, .Storehouse, (mx, my))
         let door = door_on(l, t.shut, d.works)
-        let (sx, sy) = t.place_at(d.works, d.slot)
+        let (sx, sy) = t.place_at(d.works, d.bench)
         let (x, y) = { let (px, py) = t.frame.place(sx, sy); t.stands_at(px, py) }
         let (raw, tool, made) = if res == .Wood { (LOGS, SAW, BOARDS) } else if res == .Iron { (SACK, IDLE, BARS) } else { (BLOCK, HAMMER, BLOCK) }
-        let e = Errand { from: door_on(l, t.shut, store), to: d.at ?? (tile_of(sx), tile_of(sy)), out: WALK, home: raw, stays: false, work: if res == .Wood { CHOP } else { PICK }, out_of: .Some(store), slot: d.slot, round: true, every: d.every }
+        let e = Errand { from: door_on(l, t.shut, store), to: d.at ?? (tile_of(sx), tile_of(sy)), out: WALK, home: raw, stays: false, work: if res == .Wood { CHOP } else { PICK }, out_of: .Some(store), slot: d.slot, spot: d.slot, round: true, every: d.every }
         // Where nothing is left to dig they pick over what lies about the house itself.
         if d.at is .None { return Errand { home: made, work: GATHER, ..e } }
         return Errand { shop: .Some(Shop { lot: d.works, door, at: if res == .Iron { .None } else { .Some((x, y, toward(d.works, sx, sy))) }, work: tool, load: made, into: res == .Iron }), ..e }
@@ -608,14 +657,16 @@ pub fn errand(l: realm.rules.Land, t: Around, town: realm.rules.Town, res: realm
 }
 
 /// Where the `j`th of a crew stands to work on `lot`, in tiles: along the two sides the eye looks at, at its corners, and
-/// along the others where a neighbour stands wall to wall.
+/// along the others where a neighbour stands wall to wall. From the sixth on they stand a step behind the first five.
 fn Around.place_at(t: Around, lot: realm.rules.Lot, j: u64) -> (f32, f32) {
     let (x0, y0, x1, y1) = (lot.x0.to_f32(), lot.y0.to_f32(), lot.x1.to_f32(), lot.y1.to_f32())
     let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
     let places: [(f32, f32); 8] = [(x1 + 0.72, my + 0.1), (mx - 0.1, y1 + 0.74), (x1 + 0.62, y1 + 0.55), (x1 + 0.7, y0 - 0.35), (x0 - 0.35, y1 + 0.7), (x0 - 0.72, my - 0.1), (mx + 0.1, y0 - 0.74), (x0 - 0.62, y0 - 0.55)]
-    let first = std.num.min<u64>(j, 4u64)
+    let (first, behind) = (j % 5u64, (j / 5u64 % 3u64).to_f32() * 0.36)
     for k in 0..8u64 {
         let (x, y) = places[(first + k) % 8u64]
+        x += std.num.clamp<f32>(x - mx, -1.0, 1.0) * behind
+        y += std.num.clamp<f32>(y - my, -1.0, 1.0) * behind
         if x > -0.5 && y > -0.5 && !t.walled((tile_of(x), tile_of(y))) { return (x, y) }
     }
     places[first]
@@ -744,6 +795,8 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
         let digs: Vec<DigPlace> = if res is .Some(r) { dig_places(l, w.towns[i], r) } else { [] }
         let larder = if res is .Some(.Food) { food.places.len() } else { 0u64 }
         let places = placed(gangs[g], larder + digs.len())
+        // Two houses side by side may have hands on one tile.
+        let tiles: Vec<(u64, u64)> = if larder > 0u64 { [errand(l, around, w.towns[i], .Food, .Some(p), .None, 0u64).to for p in food.places] } else { [] }
         let hand = 0u64
         let staff: Option<Vec<u64>> = if fights.len() > 0u64 && res is .Some(r) { .Some(w.towns[i].staff(r)) } else { .None }
         for j in 0..gangs[g].len() {
@@ -767,6 +820,7 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
             let e = if called is .Some((x, y, to, _)) { Errand { from: fire, to: fire, out: arms_of(n), home: IDLE, stays: true, seat: .Some((x, y, to)) } } else if res is .Some(r) { errand(l, around, w.towns[i], r, place, dig, j) }
                 else if day == .Strolls && f.tile(by_fire(f, fire, j, who, posted).0, by_fire(f, fire, j, who, posted).1) is .Some(here) && !tile_shut(shut, l.size, here) { pastime(l, shut, w.towns[i], here, doors, n) }
                 else { Errand { from: fire, to: fire, out: if day == .Sits { SIT } else { at_leisure(j, n, hour, w.towns[i].mood) }, home: IDLE, stays: true, seat: .Some(by_fire(f, fire, j, who, posted)) } }
+            if e.of_house && places[j] is .Some(k) { for o in 0..k { if tiles[o] == tiles[k] { e.spot += 1u64 } } }
             let one = Person { town: i, job: if res is .Some(r) { .Gathering(r) } else { .Resting }, who: if own { who } else { 0u64 }, foe: if called is .Some((_, _, _, k)) { .Some((w.hordes[k].id, if arms_of(n) == HOE { 4u32 } else { 3u32 })) } else { .None } }
             let there = 0.0f64
             // Whoever has their hands full brings that home before they go where the next of it is.
@@ -778,7 +832,7 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
                 continue
             }
             if own {
-                let what = realm.rules.mix(realm.rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, (e.out.at + e.work.at * 4096u64) * 2u64 + (if e.stays { 1u64 } else { 0u64 }) + (if e.round { 2u64 * e.slot + 8u64 } else { 0u64 })), if called is .Some((x, y, _, _)) { 4096u64 + x.to_u64() * 8192u64 + y.to_u64() } else if e.seat is .Some((x, y, _)) { realm.rules.mix(g + 8u64 * (j + 1u64), std.num.max<f32>(x, 0.0).to_u64(), std.num.max<f32>(y, 0.0).to_u64()) } else { g }, 23u64)
+                let what = realm.rules.mix(realm.rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, (e.out.at + e.work.at * 4096u64) * 2u64 + (if e.stays { 1u64 } else { 0u64 }) + (if e.round { 2u64 * (e.slot + 64u64 * e.spot) + 8u64 } else { 0u64 })), if called is .Some((x, y, _, _)) { 4096u64 + x.to_u64() * 8192u64 + y.to_u64() } else if e.seat is .Some((x, y, _)) { realm.rules.mix(g + 8u64 * (j + 1u64), std.num.max<f32>(x, 0.0).to_u64(), std.num.max<f32>(y, 0.0).to_u64()) } else { g }, 23u64)
                 if mine.bring(mut world, l, around, mut ways, who, what, begins(around, e, n), look, n, if called is .Some(_) { HASTE } else { 1.0 }, called is .None && e.into is .Some(_)) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })); continue }
                 if mine.roll.way_of(who) is .Some(k) { there = mine.roll.ways[k].there }
             }
@@ -792,7 +846,7 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
             let before = world.walks.len()
             if e.round {
                 // Only how often a load is counted may have changed: then they go on from where they are.
-                let same: Option<(Rounded, f64)> = if own && mine.roll.way_of(who) is .Some(k) && mine.roll.ways[k].trip is .Some((was, r)) && was.from == e.from && was.to == e.to && was.slot == e.slot && was.work == e.work { .Some((r, mine.clock)) } else { .None }
+                let same: Option<(Rounded, f64)> = if own && mine.roll.way_of(who) is .Some(k) && mine.roll.ways[k].trip is .Some((was, r)) && was.from == e.from && was.to == e.to && was.slot == e.slot && was.spot == e.spot && was.work == e.work { .Some((r, mine.clock)) } else { .None }
                 if go_round(mut world, l, around, mut ways, e, look, n, own, there, same) is .Some(r) { if own && mine.roll.way_of(who) is .Some(k) { mine.roll.ways[k].trip = .Some((e, r)) } }
                 else if own {
                     // There is no way to it: they stand before the store they would set out from, and nobody is missing.

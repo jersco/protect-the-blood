@@ -28,7 +28,7 @@ In the code: life and what a soldier is good against `rules/army/battle.blood`, 
 
 <!-- end -->
 
-Whoever waits for arms stands in line until they hang on the town's racks: see [town.md](town.md#arms).
+Whoever needs arms that do not hang on the racks is not made: the order has the house begin them, and is given again when they are there. See [town.md](town.md#arms).
 
 ## On the field
 

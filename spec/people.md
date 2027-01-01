@@ -4,16 +4,35 @@ How those who are no soldiers go about. In the code: `show/people/` (`people.blo
 
 ## What each is at
 
-Everybody you see is one of those you count: there are no extras but a few children.
+Everybody you see is one of those you count: there are no extras but a few children, the smith and the fletcher.
 
 | Who | Does |
 |---|---|
-| Works at wood, stone, iron or food | Goes out from the camp, works, carries it home and puts it down, over and over |
-| Works in a building | Goes in at its door, is in there, and comes out again |
+| Works at wood, stone, iron or food | Goes the whole round of it, over and over: see below |
+| Is a smith or a fletcher | While something is being made: fetches iron or wood from the store, hammers, hangs the arms in the armoury. Else stands before the house by day |
+| Works where nothing comes in | Stands by the house: the store is full, or the house sleeps |
 | Builds | Stands about the site and hammers; goes over to the next one when it is done |
 | Has nothing to do | Sits or stands at the fire, or strolls from place to place |
 | Is told where to go | Goes there, and does what there is to do |
 | Is on the walls with stones or oil | Goes up by the stairs, like everybody |
+
+## Who gathers, step by step
+
+| What | From | There | On the way | At the house | Into the store |
+|---|---|---|---|---|---|
+| Wood | Hall or storehouse | Fells the tree | 2 trunks | Saws each into 6 boards at the camp | 12 wood |
+| Stone | Hall or storehouse | Breaks the rock | A rough block | Squares it at the quarry | 8 stone |
+| Iron | Hall or storehouse | Breaks the vein | A sack of ore | Smelts it in the mine | 4 iron, as bars |
+| Grain, apples, meat, what grows wild | Hall or granary | Works there | A sack | - | 12 food |
+| Bread | Hall or granary, with a sack | Bakes, indoors | A tray | - | 24 food |
+
+1. **What is seen is what is counted.** The stores grow as a flow ([economy.md](economy.md)); a round takes as long as that flow needs for one load. What the way leaves of it they are at the tree. Rounds do not change what comes in.
+2. **The store is the one the rules count the way to**: the nearest that takes the good.
+3. **Hands full, they finish**: when the tree falls meanwhile, they bring home what they have, and only then go to the next.
+4. **No two in one track**: each of a gang has a lane, a place at the tree and a place at the camp.
+5. **Nothing left to dig**: they pick over what lies about the house, and bring that.
+
+The studio has a glade for each of these, with nothing else in it: trials "glade wood", "glade stone", "glade iron", "glade food", "glade bread" and "glade all" (`rules/town/glade.blood`). In the code: `show/people/rounds.blood`, `smiths.blood`, `rules/town/trips.blood`.
 
 ## How they go
 
@@ -40,9 +59,11 @@ Everybody you see is one of those you count: there are no extras but a few child
 | People walk in a second | 0.57 tiles | `PACE` |
 | They keep off walls and houses about their way by | 0.24 tiles | `STRAYS` |
 | They step aside for whoever they meet by up to | 0.29 tiles | `YIELDS` |
-| One at a tree, a rock or in a field works, before they carry it home | 9.00 s | `AT_IT` |
-| They put it down in | 1.20 s | `PUTS_DOWN` |
-| or carry it into a store in | 1.80 s | `PUTS_AWAY` |
+| Whoever gathers is at a tree, a rock or in a field at least | 7.00 s | `LEAST_AT_IT` |
+| and at most, however seldom a load is counted | 75.00 s | `MOST_AT_IT` |
+| They saw or square it at the camp or the quarry, or are in the mine with it | 8.00 s | `Shop.secs` |
+| Who brings something to a site puts it down in | 1.20 s | `PUTS_DOWN` |
+| Whoever brings a load into a store is in there | 1.80 s | `PUTS_AWAY` |
 | Whoever has nothing to do stands about in one place for | 11.00 s | `STANDS_ABOUT` |
 | Children out at once, at most | 7 | `CHILDREN` |
 | At dusk come over from their houses to the fire | 5 | `COMERS` |

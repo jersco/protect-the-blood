@@ -327,13 +327,14 @@ fn App.field_tells(mut s: App) {
     }
 }
 
-/// Stops a map walk where it is drawn and hides it while the field has the man.
-fn App.freeze_walk(mut s: App, k: u64) {
+/// Stops a map walk where it is drawn and hides it while the field has the man. An engine is in no fight: where no siege rolls
+/// it, nobody else would draw it, and it stands there for all to see.
+fn App.freeze_walk(mut s: App, k: u64, seen: bool) {
     if k >= s.map.world.walks.len() { return }
     s.walks_unsaid = true
     let now = life.walker(s.map.world.walks[k], s.map.world, s.beat - s.map.at, s.beat)
     let old = s.map.world.walks[k]
-    s.map.world.walks[k] = life.Walk { sprite: life.Sprite { size: 0.0, ..now }, to_x: now.x, to_y: now.y, to_lift: now.lift, secs: 0.0, done: 0.0, bends: 0u32, off_x: 0.0, off_y: 0.0, off_lift: 0.0, off_secs: 0.0, ..old }
+    s.map.world.walks[k] = life.Walk { sprite: life.Sprite { size: if seen { 1.0 } else { 0.0 }, ..now }, to_x: now.x, to_y: now.y, to_lift: now.lift, secs: 0.0, done: 0.0, bends: 0u32, off_x: 0.0, off_y: 0.0, off_lift: 0.0, off_secs: 0.0, ..old }
 }
 
 /// Hides and stops the map men of every company the field has in hand, and whoever else the field draws now.
@@ -344,7 +345,7 @@ fn App.field_freeze(mut s: App) {
             let m = s.map.files.men[i]
             if !s.handed.companies.contains((m.town, m.group)) { continue }
             if here.lookup(m.who) is .None { continue }
-            if m.walk is .Some(k) { s.freeze_walk(k) }
+            if m.walk is .Some(k) { s.freeze_walk(k, m.unit.engine() && !s.field.holds(m.who)) }
         }
     }
     s.hide_the_fighting()
@@ -366,15 +367,37 @@ fn App.field_give_back_company(mut s: App, town: u64, id: u64) {
         if !alive { s.map.world.walks[k].sprite.size = 0.0; continue }
         let .Some(fi) = here.lookup(m.who) else { continue }
         let one = s.field.all[fi]
-        let (x, y) = (s.field.bodies[fi].x, s.field.bodies[fi].y)
+        s.walk_stands(k, s.field.bodies[fi].x, s.field.bodies[fi].y, one.way, if one.is.lift > 2.0 { one.is.lift } else { 0.0 })
+    }
+}
+
+/// The field is told which walls are stormed. An engine of a storm that is over stays where it stands and is the map's again from
+/// there; one whose company is no more comes apart.
+fn App.tells_sieges(mut s: App, move told: Vec<show.Besieged>, clock: f64) {
+    s.field.sees_sieges(move told, clock)
+    for (key, x, y, way) in s.field.lets_engines_go() {
+        let whose: Option<u64> = for i in 0..s.map.files.men.len() {
+            let m = s.map.files.men[i]
+            if m.who != key { continue }
+            s.map.files.men[i].left = true
+            let w = s.play.room.world
+            let alive = if w.group_at(m.town, m.group) is .Some(gi) { m.nth < show.shown(w.towns[m.town].groups[gi].troops.of(m.unit), m.per) } else { false }
+            break if alive { m.walk } else { .None }
+        } else { .None }
+        if whose is .Some(k) && k < s.map.world.walks.len() { s.walks_unsaid = true; s.walk_stands(k, x, y, way, 0.0) } else { s.field.breaks_up(x, y, clock) }
+    }
+}
+
+/// Has the walk `k` of the map stand at (`x`, `y`) for all to see, looking `way`, so high over the ground.
+priv fn App.walk_stands(mut s: App, k: u64, x: f32, y: f32, way: f32, up: f32) {
+        let f = s.map.frame
         let (mx, my) = f.place(x, y)
-        let lift = surface.lift_at(f, mx, my) + (if one.is.lift > 2.0 { one.is.lift } else { 0.0 })
-        let face = face_share_of(one.way)
+        let lift = s.map.under.surface.lift_at(f, mx, my) + up
+        let face = face_share_of(way)
         let old = s.map.world.walks[k]
         let heading = ((face - std.f32.floor(face)) * 65535.0).to_u32().to_u16()
         let cut = life.Cut { x: heading, ..old.sprite.cut }
         s.map.world.walks[k] = life.Walk { sprite: life.Sprite { x: mx, y: my, lift: lift, cut, size: 1.0, ahead: 0.0, ..old.sprite }, to_x: mx, to_y: my, to_lift: lift, secs: 0.0, done: 0.0, bends: 0u32, off_x: 0.0, off_y: 0.0, off_lift: 0.0, off_secs: 0.0, faced: face, faced_at: s.beat, turns: 0.001, ..old }
-    }
 }
 
 fn App.field_company_tile(s: App, town: u64, id: u64, tx: u64, ty: u64) -> (u64, u64) {
@@ -465,7 +488,7 @@ fn App.field_gang(mut s: App) {
         for i in 0..s.map.files.men.len() {
             let m = s.map.files.men[i]
             if m.town != t || m.group != id { continue }
-            if !s.field.holds(m.who) { if m.walk is .Some(k) { s.freeze_walk(k) } }
+            if !s.field.holds(m.who) { if m.walk is .Some(k) { s.freeze_walk(k, m.unit.engine()) } }
         }
         s.handed.companies.push((t, id))
         let side = s.side_of(t, id)
@@ -552,7 +575,7 @@ priv fn App.enter_all(mut s: App, houses: Vec<(u64, u64, Vec<(f32, f32, f32, f32
     let f = s.map.frame
     let any_afield = s.handed.companies.len() > 0u64 || s.handed.hordes.len() > 0u64
     if !any_afield && s.field.all.len() == 0u64 && w.battles.len() == 0u64 && !s.packs_about()
-        && !(if for t in w.towns { if for g in t.groups { if g.tears() || g.afield { break true } } else { false } { break true } } else { false } { true } else { false }) { s.field.sees_sieges([], s.beat); return }
+        && !(if for t in w.towns { if for g in t.groups { if g.tears() || g.afield { break true } } else { false } { break true } } else { false } { true } else { false }) { s.tells_sieges([], s.beat); return }
     let there: Vec<show.Enters> = []
     let left: Vec<(u64, f32, f32)> = []
     let blocks: Vec<(u64, life.Blocks)> = []
@@ -682,7 +705,7 @@ priv fn App.enter_all(mut s: App, houses: Vec<(u64, u64, Vec<(f32, f32, f32, f32
         } else if here.lookup(key) is .Some(_) { left.push((key, e.post_x, e.post_y)) }
     }
     s.packs_enter(mut there, mut left)
-    s.field.sees_sieges(move sieges, s.handed.clock)
+    s.tells_sieges(move sieges, s.handed.clock)
     let blood: Vec<show.Blooded> = []
     for i in 0..s.world().towns.len() {
         let t = s.world().towns[i]

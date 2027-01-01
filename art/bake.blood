@@ -20,7 +20,7 @@ const BETWEEN: (f64, u64) = (0.035, 30u64)
 fn most_of(name: str) -> (u64, u64) {
     let (kind, n) = kind_of(name)
     match kind {
-        "hall" => (if n == 1 { 7000u64 } else { 12000 }, 1100u64), "house" => (3000, 260), "farm" => (11000, 500)
+        "hall" => (if n == 1 { 7000u64 } else { 12000 }, 1100u64), "house" => (4400, 260), "farm" => (11000, 500)
         "barracks" => (5000, 420), "stable" => (5000, 420), "camp" => (2400, 220), "store" => (2800, 220), "shrine" => (3000, 260)
         "site" => (1400, 160), "rubble" => (400, 60), "wall" => if n < 12 { (1350, 90) } else { (2800, 240) }, "tower" => (2600, 220), "through" => (2600, 260), "relic" => (700, 100), "boulder" => (430, 60), "crag" => (1500, 260), "cliff" => (if n == 6 { 5200u64 } else { 3200 }, if n == 6 { 800u64 } else { 420 })
         "ore" => (500, 80), "stone" => (500, 80), "span" => (1500, 140)
@@ -103,7 +103,8 @@ fn crooked(name: str, mut places: Vec<simd<f64, 4>>) {
         let way = number(parts, 1u64).to_f64() * 2.3 + number(parts, 2u64).to_f64() * 1.7 + parts[0].len().to_f64()
         for i in 0u64..places.len() {
             let p = places[i]
-            let up = (py(p) / 1.5).clamp(0.0, 1.3)
+            // A house whose room is seen into stands straight as far as the room goes, so that the people in it find it where it is.
+            let up = (if parts[0] == "house" { (py(p) - ROOM_HIGH) / 1.1 } else { py(p) / 1.5 }).clamp(0.0, 1.3)
             let bent = lean * up.pow(2.2)
             let (s, c) = (0.07 * (way * 3.1).sin() * up).sin_cos()
             places[i] = v(px(p) * c + pz(p) * s + bent * way.cos(), py(p) + taller * (up * up), pz(p) * c - px(p) * s + bent * way.sin())
@@ -178,9 +179,35 @@ fn baked_wood(name: str, level: i64) -> life.craft.Baked needs { std.sys.Fs } {
     s.near_nothing()
     s.packed(on)
 }
-fn grounded(move s: life.craft.Skin, light: life.craft.Light, deep: f64) -> life.craft.Baked {
+/// What of a house is in its room (`ROOMS` in models/dwellings.blood): seen only once its roof is gone.
+priv struct Room { half: (f64, f64), light: life.craft.Light }
+priv fn in_it(half: (f64, f64), p: simd<f64, 4>) -> bool { py(p) > 0.03 && py(p) < ROOM_HIGH + 0.01 && px(p).abs() < half.0 + 0.002 && pz(p).abs() < half.1 + 0.002 }
+/// For a house: its room and the light in it without a roof. What is in it counts as shown, whatever hides it while the house is shut.
+priv fn room_in(name: str, all: life.craft.Skin, mut most: Vec<u32>) -> Option<Room> {
+    let parts: Vec<str> = []
+    for p in name.split(".") { parts.push(p.clone()) }
+    if parts[0] != "house" { return .None }
+    let half = ROOMS[DWELLINGS[(number(parts, 1u64) - 1).to_u64()][number(parts, 2u64).to_u64()].to_u64()]
+    let (inside, open, which): (Vec<[u32; 3]>, Vec<[u32; 3]>, Vec<u64>) = ([], [], [])
+    for t in 0u64..all.tris.len() {
+        let tri = all.tris[t]
+        // Its walls would hide what stands in it: they are simply kept.
+        let wall = tri.all({ i => px(all.places[i.to_u64()]).abs() > half.0 - 0.002 }) || tri.all({ i => pz(all.places[i.to_u64()]).abs() > half.1 - 0.002 })
+        // They are longer than the room by how thick they are.
+        if wall && tri.all({ i => in_it((half.0 + WALL_THICK, half.1 + WALL_THICK), all.places[i.to_u64()]) }) { most[t] = 4000u32 } else if tri.all({ i => in_it(half, all.places[i.to_u64()]) }) { inside.push(tri); which.push(t) }
+        if tri.all({ i => py(all.places[i.to_u64()]) < ROOM_HIGH + 0.01 }) { open.push(tri) }
+    }
+    let seen = life.craft.shown(all.places, inside)
+    for k in 0u64..which.len() { most[which[k]] = std.num.max<u32>(most[which[k]], seen[k] * 4u32) }
+    .Some(Room { half, light: life.craft.Light.over(all.places, open, SUN, STEEP) })
+}
+fn grounded(move s: life.craft.Skin, light: life.craft.Light, deep: f64, room: Option<Room> = .None) -> life.craft.Baked {
     let s = s
     let on = light.on(s)
+    if room is .Some(r) {
+        let sky = r.light.on(s)
+        for i in 0u64..on.len() { if in_it((r.half.0 + WALL_THICK, r.half.1 + WALL_THICK), s.places[i]) && (in_it(r.half, s.places[i]) || px(s.ways[i]) * px(s.places[i]) + pz(s.ways[i]) * pz(s.places[i]) < 0.0) { on[i] = sky[i] } }
+    }
     s.sunk(deep)
     s.near_nothing()
     s.packed(on)
@@ -206,6 +233,7 @@ fn baked_of(name: str, move all: life.craft.Skin) -> Vec<life.craft.Baked> needs
         for i in all.tris[t] { all.own[i.to_u64()][2] = (((low[k] / top).clamp(0.0, 1.0) * 255.0).to_i64() * 128 + ((k * 53u64 + 11u64) % 128u64).to_i64()).to_u16() }
     }
     let most = life.craft.shown(all.places, all.tris)
+    let room = room_in(name, all, mut most)
     let (near, far) = most_of(name)
     let sculpted = sculpted_far(name)
     let deep = if low_of(kind).is_some() && kind != "banner" { SHALLOW } else if kind == "cliff" { IN_THE_SLOPE } else { DEEP }
@@ -213,10 +241,11 @@ fn baked_of(name: str, move all: life.craft.Skin) -> Vec<life.craft.Baked> needs
     let first = all.of(if sculpted || kind == "farm" || kind == "banner" { all.tris.clone() } else { showing(all.tris, most, 3u32, (near.to_f64() * 0.86).to_u64()) })
     let cut = if kind == "farm" { std.num.min(near, first.tris.len() + 900u64) } else { near }
     first.split(light, cut)
-    let whole = grounded(move first, light, deep)
+    let whole = grounded(move first, light, deep, room)
     if kind == "farm" { return [whole, grounded(all.of(showing(all.tris, most, 14u32, far)), light, deep)] }
     let (off, speck) = if kind == "banner" { (0.003f64, 1u64) } else { NEAR }
-    whole = whole.fewer(off, speck)
+    // What is in a room shows no pixel while the roof is on.
+    whole = whole.fewer(off, if room.is_some() { 0u64 } else { speck })
     if low_of(kind) is .Some((mid, end)) { return [whole.clone(), whole.fewer(mid.0, mid.1), whole.fewer(end.0, end.1)] }
     let middle = whole.fewer(BETWEEN.0, BETWEEN.1)
     if sculpted {

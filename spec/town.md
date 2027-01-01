@@ -24,7 +24,7 @@ No tile is shut by a mark on the map: the land itself says what can be done on i
 |---|---|
 | Goes up or down by a step at most from tile to tile | Everybody walks there, and where it is grass or wood one builds |
 | Three steps or more to the tile beside it | Nobody climbs it and nothing is built; one may stand there |
-| Five steps or more, some fifty degrees, and every face of a mountain | Nobody stands there |
+| Five steps or more, some fifty degrees, and every face of a mountain, which are from forty to sixty | Nobody stands there |
 
 Mountains are bodies of a few flat faces (`rules/land/mounts.blood`), and the eye sees the very shape the rules have. They grow where a land is told to have rock, and each face ends where the rock does, so that no way, water or town is buried. Whoever has room keeps a tile off a cliff or a mountain, so that ways run down the middle of a pass.
 

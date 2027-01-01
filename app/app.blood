@@ -3,7 +3,7 @@ namespace realm
 
 /// What has risen from the foot of the screen.
 @derive(Copy, Eq)
-pub enum Panel { Closed, Build, People, Rivals, Menu, Dev, Help, Visit(rules.Place) }
+pub enum Panel { Closed, Build, People, Rivals, Menu, Help, Visit(rules.Place) }
 
 pub enum Msg {
     Start, Step
@@ -41,9 +41,11 @@ pub enum Msg {
     /// The land is turned so that this many degrees are up: 0 is north.
     Face(f32)
     Spin(f32)
-    /// The workbench.
-    Dev(DevMsg)
-    /// The practice ground (bench/practice.blood).
+    /// What an open map hears from the hand that draws it (charting/charting.blood), and the eye over a town, from so near in hundredths, or over all.
+    Charts(ChartMsg), Over(u64, u64), All
+    /// The app that holds this one changes something in it by itself: sent before, and after (inside/inside.blood).
+    Changed
+    /// The practice ground (practice.blood).
     Practice(PracticeMsg)
     /// Where the camera looks, when the ground there is still to be made.
     Viewed(life.MeshView)
@@ -227,10 +229,14 @@ pub struct App {
     music: Music = Music {}
     calls: Calls = Calls {}
     noises: Noises = Noises {}
-    pub dev: Dev = Dev {}
+    pub lens: Lens = Lens {}
+    /// The map room, while it is open (charting/charting.blood).
+    pub chart: Option<Charting> = .None
+    /// Another app holds this one, and hears the address in its place.
+    pub inside: bool = false
     /// On the practice ground: what is tried there.
     pub practice: Option<Practising> = .None
-    /// The whole land is shown, as the workbench may ask.
+    /// The whole land is shown, as an app that holds this one may ask.
     all: bool = false
 }
 
@@ -263,7 +269,7 @@ impl ui.App<Msg> for App {
     fn frame(mut s: Self, mut f: ui.Frame) {
         // This device's number is made up once when the app is opened, and kept for the life of the app.
         if s.play.guest.device == 0u64 { s.play.guest.device = rules.mix(f32.to_bits(s.system.now.to_f32()).to_u64(), s.title.hint + 1u64, 71u64) | 1u64 }
-        if s.dev.day > 0u64 { if s.dev.day_at < 0.0 { s.dev.day_at = f.time }; s.dev.day_now = f.time }
+        if s.lens.day > 0u64 { if s.lens.day_at < 0.0 { s.lens.day_at = f.time }; s.lens.day_now = f.time }
         // While all stands still the clock of what is drawn does too, and what is drawn is told so afterwards. Everybody is
         // still put where they stand, as a new draw begins with nobody.
         if s.still() {
@@ -478,11 +484,11 @@ fn App.meets_land(mut s: App) {
     // A land made anew at the same size (the map room after a stroke) patches its ground
     // over the fields kept for that size instead of working them out again.
     let ground = s.map.kept_ground(s.play.land) ?? show.Ground.new(s.play.land)
-    s.map = show.draw_map(s.play.land, move ground, s.play.room.world, show.Show { all: s.all, speed: s.play.speed(), clock: s.beat, year: s.dev.year, look: s.dev.look, evening: s.title_town() })
+    s.map = show.draw_map(s.play.land, move ground, s.play.room.world, show.Show { all: s.all, speed: s.play.speed(), clock: s.beat, year: s.lens.year, look: s.lens.look, evening: s.title_town() })
     s.field_empties()
     s.redraw_given = s.play.given
     s.whole_given = s.play.given
-    s.stamp_now = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, s.beat, s.sight_mix())
+    s.stamp_now = s.drawn(s.play.room.world, s.lens.year, s.all, s.play.speed(), s.played.watching, s.map, s.beat, s.sight_mix())
     s.shown = s.stamp_now
     s.fog_seen = s.map.fog.stamp
     s.walks_unsaid = true
@@ -495,7 +501,7 @@ priv fn App.refresh(mut s: App, wall: f64) {
     if s.play.land.lay(s.play.room.world.spans) {
         for k in laid..s.play.room.world.spans.len() { if s.play.room.world.spans[k].kind == .Pass { s.map.under = show.Ground {} } }
     }
-    s.field.flashes = s.dev.look && show.told(s.hour().to_f32()) > 0.5
+    s.field.flashes = s.lens.look && show.told(s.hour().to_f32()) > 0.5
     // A group that has joined another or is gone is no longer chosen.
     let left: Vec<u64> = [id for id in s.hand.chosen if s.play.room.world.group_at(s.play.room.world.me, id) is .Some(_)]
     if left.len() != s.hand.chosen.len() { s.hand.chosen = left }
@@ -507,7 +513,7 @@ priv fn App.refresh(mut s: App, wall: f64) {
     // and another land are drawn at once.
     let same_land = s.map.under.seed == s.play.land.seed
     let sight0 = s.sight_mix()
-    let stamp = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, s.beat, sight0)
+    let stamp = s.drawn(s.play.room.world, s.lens.year, s.all, s.play.speed(), s.played.watching, s.map, s.beat, sight0)
     s.stamp_now = stamp
     let ordered = s.play.given != s.redraw_given || s.map.stays.stirred.len() > 0u64
     // What is still to be made anew (`Map.pending`) is made a little at a time here, in the frames after the
@@ -539,13 +545,13 @@ priv fn App.refresh(mut s: App, wall: f64) {
         s.redraw_given = s.play.given
         let stood = s.stood_now()
         if !same_land { s.field_empties() } else if freed { s.field.let_go(s.beat) }
-        s.map.next(s.play.land, s.play.room.world, show.Show { all: s.all, speed: s.play.speed(), watch: s.played.watching, year: s.dev.year, look: s.dev.look, clock: s.beat, more: s.since_whole(), rally: s.rally_flags(), marks: s.marks_shown(), stormed: s.stormed_gates(), evening: s.title_town() }, budget, .Some(move stood))
+        s.map.next(s.play.land, s.play.room.world, show.Show { all: s.all, speed: s.play.speed(), watch: s.played.watching, year: s.lens.year, look: s.lens.look, clock: s.beat, more: s.since_whole(), rally: s.rally_flags(), marks: s.marks_shown(), stormed: s.stormed_gates(), evening: s.title_town() }, budget, .Some(move stood))
         // Packed whole for the view before it is shown: piecemeal packing would leave a square standing empty
         // for a frame where a piece was struck or built.
         if s.map.fresh() && s.view.wide > 0.0 { s.map.look(s.view) }
         // By what is seen on the new map, which may be more than on the last.
         let sight1 = s.sight_mix()
-        s.shown = s.drawn(s.play.room.world, s.dev.year, s.all, s.play.speed(), s.played.watching, s.map, s.beat, sight1)
+        s.shown = s.drawn(s.play.room.world, s.lens.year, s.all, s.play.speed(), s.played.watching, s.map, s.beat, sight1)
         s.stamp_now = s.shown
         s.fog_seen = s.map.fog.stamp
         // The beasts are looked for anew only when they may be others: that asks of every tile of the land.
@@ -553,7 +559,7 @@ priv fn App.refresh(mut s: App, wall: f64) {
         if grazing != s.grazing { s.grazing = grazing; s.roaming.meet(if s.title_town() { [] } else { show.grazers(s.play.land, s.play.room.world, s.map.seen) }, s.map.solid) }
         // The notes of who walks where are made only when the walks changed: a round that made no people's
         // walks and no companies leaves them as they were said.
-        if s.map.stays.keep.walks_stamp != walks_before || s.played.watching is .Some(_) || s.dev.look { s.walks_unsaid = true }
+        if s.map.stays.keep.walks_stamp != walks_before || s.played.watching is .Some(_) || s.lens.look { s.walks_unsaid = true }
         // Whoever the field has in hand stays hidden where the map would draw him, though the map is new.
         s.field_freeze()
         s.says_walks()
@@ -637,7 +643,7 @@ fn thousandths(wall: f64) -> u64 { (std.f64.max(wall, 0.0) * 1000.0).to_u64() }
 /// Each frame the fog follows where your people are drawn: what they watch clears about them, the mist burns back from
 /// them, and the veil's field is sent on. Rules keep only the cells they have entered, for the redraw and for longer.
 fn App.fog_frame(mut s: App, mut f: ui.Frame) {
-    if s.played.watching is .Some(_) || s.dev.charting is .Some(_) { return }
+    if s.played.watching is .Some(_) || s.chart is .Some(_) { return }
     let fog = std.mem.replace(mut s.map.fog, show.Fog.fresh())
     fog.walk(s.play.land, s.play.room.world, s.map.frame, s.map.walkers, s.map.world, s.map.at, s.beat)
     life.veil_frame(mut f, "veil", mut fog.veil, s.beat.to_f32())
@@ -760,7 +766,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let before = s.stages()
     let was_pins = s.pins()
     let restarted = false
-    // What a hand of the workbench does is no order of the player's, and it makes its own updates.
+    // What another app does is no order of the player's, and it makes its own updates.
     let quiet = false
     let stepped = msg is .Step
     // An order being carried out over several messages (army/orders.blood): whether one was already under way.
@@ -851,7 +857,10 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         // The coarse land stays under until all is made where the eye came down.
         .Looked(n) => if n == s.eye.looks { s.eye.tile = .None; s.map.under.land.jumped() }
         .Practice(what) => { quiet = true; s.on_practice(what, wall, mut cmds) }
-        .Dev(what) => { quiet = true; s.on_dev(what, mut cmds) }
+        .Changed => quiet = true
+        .Charts(what) => { quiet = true; s.on_chart(what) }
+        .Over(town, near) => { quiet = true; s.eye_over(town, near, mut cmds) }
+        .All => { quiet = true; s.go_to((s.play.land.size / 2u64, s.play.land.size / 2u64), 0.0, mut cmds) }
         .Viewed(_) | .Noise(_) => {}
         .Face(turn) => s.face(turn)
         .Spin(by) => s.eye.spun += by

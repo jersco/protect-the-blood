@@ -25,6 +25,7 @@ direction does not compile. `rules` names nothing: no screen, no clock, no file,
 | `app/` | what the player is at, and every screen | how a rule is decided |
 | `line/` | web sockets and the files of a page on one port | this game |
 | `host/` | many matches in one program, and what is written down | how a match is played |
+| `bench/` | the game as its makers start it: steps told in words, trials, what it offers | how a studio looks; the game does not know it |
 | `trials/`, `raiding/` | worlds that play themselves, to see how rules turn out | screens |
 
 Below them are two libraries for any game or app: [Life](https://github.com/jersco/life) paints lands, crowds, shapes, light and weather,
@@ -137,7 +138,11 @@ The seams, each of which can be used without the others:
 
 - `life.watch` (Life) looks at bodies picture after picture and names what an eye would call wrong: goes backwards, jumps, snaps round,
   stands in another, is stuck. It knows places and times, nothing of a game.
-- `app/bench/inside.blood` is all an app needs that has the game inside; `App.watched` says who is where, `trials` what is tried.
+- `app/inside/inside.blood` is all an app needs that has the game inside; `App.watched` says who is where, and `App.lens` at which hour and
+  time of year it is seen.
+- `bench/` puts a way in by words around the game: `/?do=` with the steps of `bench/steps.blood`, `trials` for what is tried, and `offers` for
+  what a studio lists. `vein dev realm.bench mac` opens it by itself, with a saved realm of its own; Vein Desktop shows it on its stage, several
+  checkouts beside each other. What players get has none of it.
 - `studio/` is the window: trials, faults with a plan of where that one went, numbers of the source on sliders, hours and seasons. It has no rights.
 - `life.studio` (Life) is the model room, and `life.studio.desk` its other half with the machine: it reads and writes the numbers of the source for
   the window, and makes a model anew whenever its source changes. Neither knows this game; `studio/models.blood` says what there is, and `desk()`

@@ -86,6 +86,15 @@ By words, through the desk (or its MCP), `--project NAME` for another than this 
 
 Before a commit: a state is a whole realm, about 1 MB. Keep the few worth going back to, and write a new one over the old name.
 
+## Several at once
+
+Vein Desktop (`../vein/vein desktop`) shows up to six running games beside each other, each from a checkout of its own, with the list of
+what it offers. So several people or agents work on the game at the same time, each in their own worktree:
+
+    git worktree add ../realm-two          a checkout of your own, beside `vein` and `life`
+    VEIN_UNSEEN=1 ../vein/vein dev realm.bench mac     runs it without a window; the eye beside it in Vein Desktop shows it
+    ../vein/vein do --app realm.bench --seat NAME open_address "/?do=settled:6"
+
 ## By words
 
 The window is an app like any other, so `vein do` and `vein mcp` use it:
@@ -95,7 +104,7 @@ The window is an app like any other, so `vein do` and `vein mcp` use it:
     vein do state everybody                          with "Who" open: where everybody stands, whom they are at and why
     vein do state machines                           with "States" open: who is at what, the ways gone and those never gone
     vein do state in_each_other                      and who stand in each other
-    vein do open_address "/?do=settled:12;hour:dusk"   any step of app/bench/dev.blood
+    vein do open_address "/?do=settled:12;hour:dusk"   any step of bench/steps.blood
     vein do open_address "/?model=Swordsman:cut:45:550:3:2"   a model: what it does, from which side in degrees, how far into it in
                                                      thousandths of a second, which one, and the light (0 noon, 1 dawn, 2 dusk, 3 night)
     vein do open_address "/?model=wall.5:holed>falls:45:700"   a building or wall in a state, or on the way from one to another

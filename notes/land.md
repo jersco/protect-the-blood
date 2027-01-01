@@ -20,7 +20,7 @@
   pyramids of 4 or 5 faces, great and small ones, with gullies cut in (own filter, after the idea of erosion noise).
   `keep_open`: rock never hides ground that can be walked on; one ridge may hide the next. `Surface.behind` tells what
   is hidden, `Surface.under` finds the nearest ground under a finger. `dark` and `open` are for the light.
-- The studio (`app/bench/studio.blood`, `rules/land/hand.blood`): brushes mountain, level, lake, land, forest, glade. By hand:
+- The studio (`studio/map.blood`, `rules/land/hand.blood`): brushes mountain, level, lake, land, forest, glade. By hand:
   Dev, "Shape the land". By address: `?do=dab:mountain:TX:TY:REACH`, `line:lake:X1:Y1:X2:Y2:REACH`, `undo`, `bare`.
   What is painted is kept with the world (`World.strokes`) and laid before towns are placed, so towns keep fair homes.
   `by_hand(seed, towns)` holds what is painted for good on a seed; empty now.

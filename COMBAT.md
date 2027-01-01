@@ -185,7 +185,7 @@ The studio's desk plays a fight in the whole game without a screen, forty second
 
     blood run --release realm.studio.desk.main -- judge field ram
 
-The trials stand in `app/bench/trials.blood`, what counts as wrong in `life.watch`. A change to how anybody fights is done when no trial is worse
+The trials stand in `bench/trials.blood`, what counts as wrong in `life.watch`. A change to how anybody fights is done when no trial is worse
 and the one it was for is better. In the studio's window ([notes/studio.md](notes/studio.md)) the same is seen: a tap on a fault shows where that one went.
 
 The practice ground of `arena/` runs the field alone, for what it costs:

@@ -37,6 +37,7 @@ git clone https://github.com/jersco/protect-the-blood && cd protect-the-blood
 - `layers/`: a plugin that plays loops on one clock, for the music of a fight; iPhone and web
 - `host/`, `line/`: the server for friends: [FRIENDS.md](FRIENDS.md)
 - `art/`: what makes every picture and every model, our own; and the sounds, with their sources in `art/sounds/README.md`
+- `bench/`: the game as its makers start it, which goes to any scene by words: `vein dev realm.bench mac`, `vein do offers`
 - `trials/`: plays whole worlds by itself and tells day by day how they go: `notes/trials.md`; `raiding/` tells one town's nights in words
 - `studio/`: the game inside an app that names what moves wrongly in it, and has its numbers on sliders: `notes/studio.md`
 - `notes/`: how each part works; `PLAN.md` says what it was planned as

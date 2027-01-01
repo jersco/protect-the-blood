@@ -1,0 +1,145 @@
+/// The rounds of those who gather: out of the store to where it comes from, to the house that makes something of it, and back into
+/// the store with what that is; each of them all of the way. How long one takes is what the rules count for a load (rules/town/trips.blood).
+namespace realm.show
+
+/// The house on the way home where what was gathered is worked: where they stand and do it, or go in, for how long, and what they come out with.
+@derive(Copy)
+struct Shop { lot: realm.rules.Lot, door: (u64, u64), at: Option<(f32, f32, u64)> = .None, work: Pose = IDLE, secs: f32 = 8.0, load: Pose = WALK, into: bool = false }
+
+/// Where a round stops: the place and its tile, what is done there or whether that is indoors, for how long, and how they go on.
+@derive(Copy)
+struct Stop { x: f32, y: f32, tile: (u64, u64), dir: u64 = 0, work: Pose = IDLE, into: bool = false, secs: f32 = 1.0, gait: Pose = WALK }
+
+/// A round as it was put on the map: seconds of all of it, and at which shares of it they have what they came for and are at the store with it.
+@derive(Copy)
+struct Rounded { secs: f32 = 0.0, comes: f32 = 0.0, has: f32 = 0.0, brings: f32 = 0.0, done: f32 = 0.0 }
+
+/// Seconds at least that somebody is at a tree or a rock before they have a load, and at most however seldom one is counted.
+priv const LEAST_AT_IT: f32 = 7.0
+priv const MOST_AT_IT: f32 = 75.0
+
+/// The stops of an errand that is a round, the store last.
+fn stops_of(t: Around, e: Errand, n: u64) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    let (x, y, dir, work) = begins(t, e, n)
+    out.push(Stop { x, y, tile: e.to, dir, work, into: e.into is .Some(_), secs: 0.0, gait: e.home })
+    if e.shop is .Some(s) {
+        if s.at is .Some((sx, sy, turned)) { out.push(Stop { x: sx, y: sy, tile: t.frame.tile(sx, sy) ?? s.door, dir: turned, work: s.work, secs: s.secs, gait: s.load }) }
+        else { let (sx, sy) = threshold(t.frame, s.lot, s.door); out.push(Stop { x: sx, y: sy, tile: s.door, work: s.work, into: s.into, secs: s.secs, gait: s.load }) }
+    }
+    if e.out_of is .Some(lot) { let (sx, sy) = threshold(t.frame, lot, e.from); out.push(Stop { x: sx, y: sy, tile: e.from, into: true, secs: PUTS_AWAY + ((n >> 44u64) % 20u64).to_f32() * 0.1, gait: e.out }) }
+    out
+}
+
+/// Puts somebody on the round of an errand; none when there is no way for them. `there`: when they came to its first stop from
+/// elsewhere, on the engine's clock, 0 for who has always been on it; `was`: the same round as it was before the count of its loads
+/// changed, and the clock: they go on from where they are on it. Whoever is not `yours` is only put there if all their way is seen.
+fn go_round(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, e: Errand, look: Looks, n: u64, yours: bool, there: f64, was: Option<(Rounded, f64)> = .None) -> Option<Rounded> {
+    let stops = stops_of(t, e, n)
+    if stops.len() < 2u64 { return .None }
+    let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
+    let pace = pace_of(n)
+    // The ways, each from one stop to the next, the first out of the store.
+    let lines: Vec<Vec<(f32, f32)>> = []
+    let far: Vec<f32> = []
+    let busy = 0.0f32
+    for i in 0..stops.len() {
+        let (a, b) = (stops[(i + stops.len() - 1u64) % stops.len()], stops[i])
+        let way: Vec<(u64, u64)> = if a.tile == b.tile { [a.tile, b.tile] } else { ways.way(l, a.tile, b.tile) }
+        if way.len() < 2u64 { return .None }
+        if !yours { for at in way { if !tile_seen(t.seen, t.frame.size, at) { return .Some(Rounded {}) } } }
+        let line = way_between(t, way, lane, (a.x, a.y), (b.x, b.y))
+        let long = 0.0f32
+        for k in 1..line.len() { long += ground_of(line[k - 1u64], line[k]) }
+        busy += long / pace + b.secs
+        far.push(long)
+        lines.push(line)
+    }
+    // What is left of the time a load takes is how long they are at it.
+    stops[0u64].secs = std.num.clamp<f32>(e.every - busy, LEAST_AT_IT, MOST_AT_IT)
+    let all = busy + stops[0u64].secs
+    let bend = world.bends.len().to_u32()
+    let gone = 0.0f32
+    let out = Rounded { secs: all }
+    for i in 0..stops.len() {
+        let s = stops[i]
+        let gait = stops[(i + stops.len() - 1u64) % stops.len()].gait
+        let line = lines[i]
+        let on = 0.0f32
+        for k in 1..(line.len() - 1u64) {
+            on += ground_of(line[k - 1u64], line[k])
+            world.bends.push(life.Bend { x: line[k].0, y: line[k].1, at: (gone + on / pace) / all, first: run(gait, leg_heading(line[k], line[k + 1u64])) })
+        }
+        gone += far[i] / pace
+        if i == 0u64 { out.comes = gone / all }
+        if i + 1u64 == stops.len() { out.brings = gone / all }
+        world.bends.push(life.Bend { x: s.x, y: s.y, at: gone / all, first: if s.into { life.INDOORS } else { run(s.work, s.dir) } })
+        gone += s.secs
+        if i == 0u64 { out.has = gone / all }
+        if i + 1u64 < stops.len() { let next = lines[i + 1u64]; world.bends.push(life.Bend { x: s.x, y: s.y, at: gone / all, first: run(s.gait, leg_heading(next[0u64], next[1u64])) }) }
+    }
+    let first = run(e.out, leg_heading(lines[0u64][0u64], lines[0u64][1u64]))
+    let home = stops[stops.len() - 1u64]
+    out.done = if was is .Some((r, clock)) && r.secs > 0.0 { let turns = r.told_in(out, r.share(clock)).to_f64() - clock / all.to_f64(); (turns - std.f64.floor(turns)).to_f32() }
+        else if there > 0.0 { let turns = out.comes.to_f64() - there / all.to_f64(); (turns - std.f64.floor(turns)).to_f32() } else { ((n >> 16u64) % 2000u64).to_f32() / 2000.0 }
+    let body = life.Sprite { cut: world.cuts[first.to_u64()], x: home.x, y: home.y, tint: look.coat, seed: look.seed, size: e.size }
+    world.walks.push(life.Walk { sprite: body, to_x: home.x, to_y: home.y, secs: all, done: out.done, first, steps: 6u32, beat: 0.13, back: .Some(first), work: life.INDOORS, rounds: pace, bend, bends: world.bends.len().to_u32() - bend, aside: aside_of(n), loose: LOOSE, yields: YIELDS })
+    .Some(out)
+}
+
+/// Which share of it somebody is at.
+fn Rounded.share(r: Rounded, clock: f64) -> f32 {
+    if r.secs <= 0.0 { return 0.0 }
+    let turns = clock / r.secs.to_f64() + r.done.to_f64()
+    (turns - std.f64.floor(turns)).to_f32()
+}
+/// The share of `other`, which differs only in how long they are at their work, at which they are where they are at `share` of this.
+fn Rounded.told_in(r: Rounded, other: Rounded, share: f32) -> f32 {
+    if share < r.comes { return share * r.secs / other.secs }
+    if share < r.has { return other.comes + (share - r.comes) / (r.has - r.comes) * (other.has - other.comes) }
+    other.has + (share - r.has) * r.secs / other.secs
+}
+/// Whether their hands are full: then they bring that home first, whatever there is to do elsewhere.
+fn Rounded.laden(r: Rounded, clock: f64) -> bool { let share = r.share(clock); r.secs > 0.0 && share >= r.has && share < r.brings }
+
+/// One place at a dig: where its tile is, if there is one; the house it belongs to; how often a load comes from there; and the how manieth they are at it.
+@derive(Copy)
+struct DigPlace { at: Option<(u64, u64)>, works: realm.rules.Lot, every: f32, slot: u64 }
+
+/// The places a town's digs of a good have now, one for each pair of hands that is counted there.
+fn dig_places(l: realm.rules.Land, t: realm.rules.Town, r: realm.rules.Res) -> Vec<DigPlace> {
+    let out: Vec<DigPlace> = []
+    for d in t.digs_at(r) {
+        let every = (t.trip_from(d) ?? 0u64).to_f32() / USUAL
+        if every == 0.0 { continue }
+        let works = if t.works_of(d) is .Some(b) { b.lot() } else { t.hall() }
+        for slot in 0..t.dig_hands(d) { out.push(DigPlace { at: at_dig(l, d), works, every, slot }) }
+    }
+    out
+}
+/// Seconds of the world in one of ours at the usual speed: people walk as they do at that one whatever the speed is.
+priv const USUAL: f32 = 60.0
+
+/// Which of `many` places each of a row has, 0 in it being nobody: their own number as long as there is such a place, so that nobody
+/// changes theirs for another's sake, and the rest fill what is free; none for those there is no place for.
+fn placed(row: Vec<u64>, many: u64) -> Vec<Option<u64>> {
+    let free: Vec<u64> = []
+    for k in 0..many { if k >= row.len() || row[k] == 0u64 { free.push(k) } }
+    let next = 0u64
+    let out: Vec<Option<u64>> = []
+    for j in 0..row.len() {
+        if row[j] == 0u64 { out.push(.None) }
+        else if j < many { out.push(.Some(j)) }
+        else if next < free.len() { out.push(.Some(free[next])); next += 1u64 }
+        else { out.push(.None) }
+    }
+    out
+}
+
+/// Where somebody waits whose work stands still: about the house they work from, or the hall, looking at whoever comes.
+fn idles_by(t: Around, lot: realm.rules.Lot, slot: u64) -> (f32, f32, u64) {
+    let (sx, sy) = t.place_at(lot, slot)
+    let (x, y) = t.frame.place(sx, sy)
+    let (px, py) = t.stands_at(x + ((slot % 3u64).to_f32() - 1.0) * 7.0, y)
+    (px, py, (toward(lot, sx, sy) + 3u64 + slot % 3u64) % 8u64)
+}

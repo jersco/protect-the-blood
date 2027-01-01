@@ -46,6 +46,8 @@ struct Posted { man: u64, who: u64 = 0, x: f32, y: f32, looks: u64 = 6, strikes:
 const HURRY: f32 = 60.0
 /// From farther than this nobody walks: the map shows them there at once.
 const TOO_FAR: f32 = 900.0
+/// Farther than this from their company on the march they do not run after it, but go where it goes.
+const LEFT_BEHIND: f32 = 400.0
 
 /// How long the way from the fire to a training house takes to be seen: a breath for a door by the fire, longer
 /// across the town, and one after another a third of a second apart when there are many.
@@ -214,20 +216,21 @@ fn still_posted(files: Files, posted: Vec<Posted>, town: u64) -> Vec<Posted> {
     out
 }
 
-/// Those of such a town who have just come where they were going: neither on the road any more nor among those who stood there
-/// before. They stand where they were last seen until their part is made.
+/// Those of such a town who have just come where they were going or were stopped on their way, by a foe or by an order: neither on
+/// the road any more nor among those who stood there before. They stand where they were last seen until their part is made.
 fn just_come(files: Files, w: realm.rules.World, town: u64, size: u64, land: Surface, f: Frame) -> Vec<Posted> {
     let out: Vec<Posted> = []
     for g in w.towns[town].groups {
         if g.next > 0u64 { continue }
-        let .Some(n) = files.march(town, g.id) else { continue }
-        if files.marches[n].end != g.ty * size + g.tx { continue }
-        let (hx, hy) = stands_to(g, .Some(files.marches[n].faces))
+        let way: Option<u64> = files.march(town, g.id)
+        let came = if way is .Some(n) { files.marches[n].end == g.ty * size + g.tx } else { false }
+        let (hx, hy) = stands_to(g, if way is .Some(n) { .Some(files.marches[n].faces) } else { .None })
         let looks = facing((hx * 1000.0 + hy * 2000.0).to_i64(), (hy * 2000.0 - hx * 1000.0).to_i64())
         for k in files.first(town, g.id)..files.men.len() {
             let m = files.men[k]
             if m.town != town || m.group != g.id { break }
-            if m.walk is .None && !m.hidden && (m.x != 0.0 || m.y != 0.0) { out.push(Posted { man: k, who: m.who, x: m.x, y: m.y, looks, lift: m.lift - land.lift_at(f, m.x, m.y) }) }
+            // Who was stopped was on the map at the last drawing: where they were before that is long ago.
+            if m.walk is .None && !m.hidden && (m.x != 0.0 || m.y != 0.0) && (came || m.bx != 0.0 || m.by != 0.0) { out.push(Posted { man: k, who: m.who, x: m.x, y: m.y, looks, lift: m.lift - land.lift_at(f, m.x, m.y) }) }
         }
     }
     out
@@ -305,7 +308,7 @@ priv fn short_way(from: f32, to: f32) -> f32 { to - from - std.f32.floor(to - fr
 priv const HOLDS_BACK: f32 = 40.0
 
 /// Gives everybody who is not where they were the way there still to walk. Once all are on the ground they stand on.
-fn catch_up_all(mut world: life.World, mut files: Files, l: realm.rules.Land, w: realm.rules.World, land: Surface, f: Frame, solid: Solid, clock: f64) {
+fn catch_up_all(mut world: life.World, mut walkers: Vec<Walker>, mut files: Files, l: realm.rules.Land, w: realm.rules.World, land: Surface, f: Frame, solid: Solid, clock: f64) {
     let drawn_at: Vec<(f32, f32)> = [(0.0f32, 0.0f32) for _ in files.men]
     for i in 0..files.men.len() {
         let m = files.men[i]
@@ -313,8 +316,19 @@ fn catch_up_all(mut world: life.World, mut files: Files, l: realm.rules.Land, w:
         // Who stands on the ground far from where they were last on it goes there on their feet.
         let stands = world.walks[k]
         let on_foot = !m.unit.engine() && !m.fresh && !m.hidden && (m.bx != 0.0 || m.by != 0.0)
-        if on_foot && stands.bends == 0u32 && stands.to_x == stands.sprite.x && stands.to_y == stands.sprite.y && stands.sprite.lift - land.lift_at(f, stands.to_x, stands.to_y) < 10.0 && m.lift - land.lift_at(f, m.x, m.y) < 10.0 {
+        if on_foot && stands.bends == 0u32 && stands.to_x == stands.sprite.x && stands.to_y == stands.sprite.y && stands.sprite.lift - land.lift_at(f, stands.to_x, stands.to_y) < 10.0 && (m.lift - land.lift_at(f, m.x, m.y) < 10.0 || files.walks_home(m.who)) {
             let _ = files.goes_home(mut world, i, stands.to_x, stands.to_y, l, w, land, f, solid, clock)
+        }
+        // Whoever comes out of a fight far from where their company has marched meanwhile goes where it is bound by a way of their own.
+        else if on_foot && stands.bends > 0u32 && m.lift - land.lift_at(f, m.x, m.y) < 10.0 {
+            let now = life.walker(stands, world, 0.0, clock)
+            // Who is there before the others waits for them, however near they are by now.
+            let to_go = ground_of((m.x, m.y), (stands.to_x, stands.to_y))
+            let waits = to_go < LOOKS_FOR_A_WAY && to_go + 4.0 < ground_of((now.x, now.y), (stands.to_x, stands.to_y))
+            if waits || files.walks_home(m.who) || ground_of((now.x, now.y), (m.x, m.y)) > LEFT_BEHIND {
+                if waits { world.walks[k] = life.Walk { sprite: life.Sprite { x: stands.to_x, y: stands.to_y, lift: land.lift_at(f, stands.to_x, stands.to_y), ..stands.sprite }, secs: 1.0, done: 1.0, bends: 0u32, ..stands } }
+                if waits || files.goes_home(mut world, i, stands.to_x, stands.to_y, l, w, land, f, solid, clock) { walkers[k] = .Company(m.town, m.group, 0u64, 0u64, 0.0, 0.0) }
+            }
         }
         // An engine's heading is where its front goes, eased by the ground covered: no turn timed by the
         // clock, or it spins on the spot at every corner. Looking half its length ahead, as a cart does.

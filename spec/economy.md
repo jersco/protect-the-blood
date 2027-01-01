@@ -51,10 +51,10 @@ One for one the dear ones win, and they save beds, blood and time in the field. 
 |---|---|---|---|
 | Spearman | Rider, Knight | Archer, Pikeman | Crossbowman, Swordsman |
 | Archer | - | Spearman | Pikeman, Crossbowman, Rider, Swordsman, Knight |
-| Pikeman | Archer, Rider, Swordsman, Knight | Spearman, Crossbowman | - |
+| Pikeman | Archer, Rider, Knight | Spearman, Crossbowman, Swordsman | - |
 | Crossbowman | Spearman, Archer, Swordsman | Pikeman | Rider, Knight |
 | Rider | Archer, Crossbowman | Knight | Spearman, Pikeman, Swordsman |
-| Swordsman | Spearman, Archer, Rider | - | Pikeman, Crossbowman, Knight |
+| Swordsman | Spearman, Archer, Rider | Pikeman | Crossbowman, Knight |
 | Knight | Archer, Crossbowman, Swordsman | Rider | Spearman, Pikeman |
 
 <!-- end -->

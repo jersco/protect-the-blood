@@ -71,7 +71,7 @@ The studio has a glade for each of these, with nothing else in it: trials "glade
 | At dusk come over from their houses to the fire | 5 | `COMERS` |
 | They run from raiders nearer than | 7 tiles | `SCARED` |
 | but leave them to soldiers who are nearer to these than | 5 tiles | `MEETS` |
-| Out of one door comes somebody every | 0.55 s | `ONE_OUT` |
-| and nobody waits in there longer than | 30.00 s | `LONGEST_QUEUE` |
+| Out of one door comes somebody every | 1.10 s | `ONE_OUT` |
+| and nobody waits in there longer than | 45.00 s | `LONGEST_QUEUE` |
 
 <!-- end -->

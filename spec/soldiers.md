@@ -22,7 +22,6 @@ In the code: life and what a soldier is good against `rules/army/battle.blood`, 
 | Mender | 60 food, 90 gold | Sorcerers' tower | - | 20 s | Cloth | Spell | 300 |
 | Pyromancer | 60 food, 120 gold | Sorcerers' tower | - | 25 s | Cloth | Spell | 300 |
 | Warder | 60 food, 100 gold | Sorcerers' tower | - | 20 s | Cloth | Spell | 300 |
-| Gravecaller | 60 food, 160 gold | Sorcerers' tower | - | 30 s | Cloth | Spell | 300 |
 | Cryomancer | 60 food, 130 gold | Sorcerers' tower | - | 25 s | Cloth | Spell | 300 |
 | Stormcaller | 60 food, 140 gold | Sorcerers' tower | - | 28 s | Cloth | Spell | 300 |
 
@@ -49,7 +48,6 @@ The three blows are what one blow does to a man clad so, with what the soldier i
 | Mender | 4.20 | 1.35 | 5.0 | 0 | 0 | 0 |
 | Pyromancer | 4.20 | 1.35 | 5.0 | 177 | 141 | 99 |
 | Warder | 4.20 | 1.35 | 5.0 | 0 | 0 | 0 |
-| Gravecaller | 4.20 | 1.35 | 5.0 | 41 | 33 | 23 |
 | Cryomancer | 4.20 | 1.35 | 5.0 | 93 | 75 | 52 |
 | Stormcaller | 4.20 | 1.35 | 5.0 | 135 | 108 | 127 |
 

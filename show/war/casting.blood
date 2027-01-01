@@ -41,12 +41,10 @@ fn Field.casts_on(mut s: Field, i: u64, clock: f64, secs: f32) {
     let tint = craft_light(u)
     let (x, y) = (s.bodies[i].x, s.bodies[i].y)
     let up = me.is.lift / 19.0 * BODY_LONG
-    let (hx, hy) = (x + std.f32.cos(me.way) * 0.17, y + std.f32.sin(me.way) * 0.17)
     if u == .Warder { s.leads_dome(i, secs) }
-    // The sign under them, and what gathers between their hands.
+    // The sign under them.
     if std.f64.floor(round) != std.f64.floor(was) {
         s.shines(Light { glare: .Circle, x, y, up: up + 0.04, size: 17.0, at: clock, secs: SPELL * 1.06, seed: me.seed(), tint, spread: sign })
-        { s.shines(Light { glare: .Orb, x: hx, y: hy, up: up + 1.25, size: if u == .Warder || u == .Mender { 5.0 } else { 7.0 }, at: clock + 0.15, secs: SPELL * LETS_GO - 0.15, seed: me.seed(), tint }) }
         return
     }
     if std.f64.floor(round - LETS_GO.to_f64()) == std.f64.floor(was - LETS_GO.to_f64()) { return }
@@ -338,8 +336,49 @@ fn Gore.shards(mut g: Gore, x: f32, y: f32, up: f32, dx: f32, dy: f32, hard: f32
     }
 }
 
+/// What shines about the free hand of one who casts `kind`: what gathers in it, and the ribbon it leaves in the air as it
+/// strikes. It follows from the clock alone, for the hand is asked where it has been; `at` says where a place of their body
+/// lies, in points of the land and lifted over it.
+pub fn cast_glow(kind: u32, seed: f32, clock: f64, mut flares: Vec<life.Flare>, at: realm.scene.Spot -> (f32, f32, f32)) {
+    let .Some(told) = realm.scene.told(kind) else { return }
+    let .Some(craft) = told.craft else { return }
+    if told.act != .Fight { return }
+    let .Some(u) = (match craft { 0u64 => .Some(realm.rules.Unit.Mender), 1u64 => .Some(realm.rules.Unit.Pyromancer), 2u64 => .Some(realm.rules.Unit.Warder), 4u64 => .Some(realm.rules.Unit.Cryomancer), 5u64 => .Some(realm.rules.Unit.Stormcaller), _ => .None }) else { return }
+    let tint = craft_light(u)
+    let round = clock / SPELL.to_f64() + seed.to_f64()
+    let c = (round - std.f64.floor(round)).to_f32()
+    let was = at(realm.scene.casting_hand(kind, seed, clock))
+    if c > 0.06 && c < LETS_GO { flares.push(life.Flare { glare: .Orb, x: was.0, y: was.1, lift: was.2, size: if u == .Warder || u == .Mender { 5.0 } else { 7.0 }, from: clock - ((c - 0.06) * SPELL).to_f64(), secs: SPELL * (LETS_GO - 0.06), seed, tint }) }
+    if c < 0.18 || c > 0.60 { return }
+    // It lights up as the hand is drawn back, and goes out once it has struck.
+    let much = std.num.clamp<f32>((c - 0.18) * 9.0, 0.0, 1.0) * std.num.clamp<f32>((0.60 - c) * 9.0, 0.0, 1.0)
+    for k in 0..TRAIL {
+        let old = (k + 1u64).to_f32() / TRAIL.to_f32()
+        let next = at(realm.scene.casting_hand(kind, seed, clock - (old * TRAILS).to_f64()))
+        flares.push(life.Flare { glare: .Ribbon, x: was.0, y: was.1, lift: was.2, to_x: next.0, to_y: next.1, to_lift: next.2, size: 3.9, from: clock - 0.02, secs: 2.0, seed: much * (1.0 - old), tint, spread: much * (1.0 - old + 1.0 / TRAIL.to_f32()) })
+        was = next
+    }
+}
+/// Into how many stretches a ribbon is cut, and how many seconds of the hand's way it shows.
+priv const TRAIL: u64 = 18u64
+priv const TRAILS: f32 = 0.30
+priv fn Field.glows(s: Field, i: u64, mut live: life.Live, f: Frame, ground: Surface, clock: f64) {
+    let me = s.all[i]
+    if me.over > 0.0 || me.iced(clock) || me.does != .Ready || me.tread.run > 0.5 { return }
+    let (bx, by) = (s.bodies[i].x, s.bodies[i].y)
+    let (x, y) = f.place(bx, by)
+    if !in_view(live.view, x, y) { return }
+    let low = ground.lift_at(f, x, y) + me.is.lift
+    let (c, n) = (std.f32.cos(me.way), std.f32.sin(me.way))
+    cast_glow(me.is.kind, me.seed(), clock, mut live.flares, { h =>
+        let (px, py) = f.place(bx + (c * h.x - n * h.z) * TALL_TILES, by + (n * h.x + c * h.z) * TALL_TILES)
+        (px, py, low + h.y * realm.scene.HEIGHT)
+    })
+}
+
 /// All that spells light up.
 fn Field.put_lights(s: Field, mut live: life.Live, f: Frame, ground: Surface, clock: f64) {
+    for i in 0..s.all.len() { if s.all[i].casts() { s.glows(i, mut live, f, ground, clock) } }
     for l in s.lights_up {
         if clock < l.at { continue }
         let ((x, y), (tx, ty)) = (f.place(l.x, l.y), f.place(l.to_x, l.to_y))

@@ -79,6 +79,8 @@ struct Errand { from: (u64, u64), to: (u64, u64), out: Pose, home: Pose, stays: 
     into: Option<realm.rules.Lot> = .None, out_of: Option<realm.rules.Lot> = .None, size: f32 = 1.0
     /// The room they work in, where one sees them at it.
     inside: Option<Inside> = .None
+    /// Where in the store what they bring is put, if one sees into that.
+    kept: Option<Shelved> = .None
     /// Which of a gang they are, so that no two have one place about what all of them are at.
     slot: u64 = 0
     /// Whether they work in the fields of a house, where others may gather what grows wild beside them.
@@ -502,7 +504,7 @@ fn Watchers.bring(mut o: Watchers, mut world: life.World, l: realm.rules.Land, t
 /// they come into sight in the door before they set out.
 priv fn Watchers.next_out(o: Watchers, x: f32, y: f32) -> f64 {
     let at = o.clock + ONE_OUT
-    for w in o.roll.ways { if w.what != HIDES && std.f32.abs(w.x - x) + std.f32.abs(w.y - y) < 12.0 { at = std.num.max<f64>(at, w.since + ONE_OUT) } }
+    for w in o.roll.ways { if w.what != HIDES && std.f32.abs(w.x - x) + std.f32.abs(w.y - y) < 30.0 { at = std.num.max<f64>(at, w.since + ONE_OUT) } }
     std.num.min<f64>(at, o.clock + LONGEST_QUEUE)
 }
 /// Seconds between two who come out of one door, and the longest anybody waits for their turn.
@@ -513,7 +515,14 @@ const LONGEST_QUEUE: f64 = 45.0
 /// it and nobody sees them.
 fn Watchers.hides(mut o: Watchers, mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, who: u64, door: (u64, u64), hall: realm.rules.Lot, look: Looks, n: u64) -> Option<(f64, f32)> {
     let (x, y) = threshold(t.frame, hall, door)
-    o.bring(mut world, l, t, mut ways, who, HIDES, (x, y, facing(hall.middle().0.to_i64() - door.0.to_i64(), hall.middle().1.to_i64() - door.1.to_i64()), WALK), look, n, HASTE)
+    if o.roll.way_of(who) is .Some(k) {
+        // Another door is nearer now, and they are not in yet: they turn to that from where they are.
+        let way = o.roll.ways[k]
+        if way.what == HIDES && way.door != .Some(door) && way.secs > 0.0 && o.clock < way.since + way.secs.to_f64() { o.roll.ways[k].what = 0u64 }
+    }
+    let out = o.bring(mut world, l, t, mut ways, who, HIDES, (x, y, facing(hall.middle().0.to_i64() - door.0.to_i64(), hall.middle().1.to_i64() - door.1.to_i64()), WALK), look, n, HASTE)
+    if o.roll.way_of(who) is .Some(k) { o.roll.ways[k].door = .Some(door) }
+    out
 }
 /// Where somebody has to stay who runs from what has come and has no way in: none for whoever is in, or on the way.
 priv fn Watchers.stuck(o: Watchers, t: Around, who: u64, door: (u64, u64), hall: realm.rules.Lot) -> Option<(f32, f32)> {
@@ -577,10 +586,11 @@ priv fn store_of(t: realm.rules.Town, kind: realm.rules.Kind, from: (u64, u64)) 
     best
 }
 
-/// The nearest store that takes a good, as the rules have it (rules/land/hauling.blood): the hall takes everything.
+/// The nearest store that takes a good, as the rules have it (rules/land/hauling.blood): the hall takes everything, but where
+/// a store is as near they go to that, which was built for it.
 fn store_near(t: realm.rules.Town, kind: realm.rules.Kind, from: (u64, u64)) -> realm.rules.Lot {
     let best = t.hall()
-    let least = best.off(from.0, from.1)
+    let least = best.off(from.0, from.1) + 1u64
     for b in t.buildings {
         if b.kind != kind || b.ready > 0u64 { continue }
         let far = b.lot().off(from.0, from.1)
@@ -626,7 +636,8 @@ pub fn errand(l: realm.rules.Land, t: Around, town: realm.rules.Town, res: realm
         let lot = town.buildings[k].lot()
         let (mx, my) = lot.middle()
         let store = granary_or_hall(town, (mx, my))
-        let e = Errand { from: door_on(l, t.shut, store), to: (mx, my), out: WALK, home: SACK, stays: false, out_of: .Some(store), slot, of_house: true, round: true, every: trip.to_f32() / 60.0 }
+        let from = door_on(l, t.shut, store)
+        let e = Errand { from, to: (mx, my), out: WALK, home: SACK, stays: false, out_of: .Some(store), kept: store_place(town, store, from, .Food, j), slot, of_house: true, round: true, every: trip.to_f32() / 60.0 }
         match town.buildings[k].kind {
             .Farm => return Errand { to: field_spot(lot, slot), work: HOE, ..e }
             .Orchard => return Errand { to: tree_spot(lot, slot), work: GATHER, ..e }
@@ -640,14 +651,16 @@ pub fn errand(l: realm.rules.Land, t: Around, town: realm.rules.Town, res: realm
         if res == .Food {
             let to = d.at ?? nearby(l, t.shut, (town.tx, town.ty), 7u64, j / 2u64 + 100u64)
             let store = granary_or_hall(town, to)
-            return Errand { from: door_on(l, t.shut, store), to, out: WALK, home: SACK, stays: false, work: GATHER, out_of: .Some(store), slot: d.slot, spot: d.slot, round: true, every: d.every }
+            let from = door_on(l, t.shut, store)
+            return Errand { from, to, out: WALK, home: SACK, stays: false, work: GATHER, out_of: .Some(store), kept: store_place(town, store, from, .Food, j), slot: d.slot, spot: d.slot, round: true, every: d.every }
         }
         let store = store_near(town, .Storehouse, (mx, my))
         let door = door_on(l, t.shut, d.works)
         let (sx, sy) = t.place_at(d.works, d.bench)
         let (x, y) = { let (px, py) = t.frame.place(sx, sy); t.stands_at(px, py) }
         let (raw, tool, made) = if res == .Wood { (LOGS, SAW, BOARDS) } else if res == .Iron { (SACK, IDLE, BARS) } else { (BLOCK, HAMMER, BLOCK) }
-        let e = Errand { from: door_on(l, t.shut, store), to: d.at ?? (tile_of(sx), tile_of(sy)), out: WALK, home: raw, stays: false, work: if res == .Wood { CHOP } else { PICK }, out_of: .Some(store), slot: d.slot, spot: d.slot, round: true, every: d.every }
+        let from = door_on(l, t.shut, store)
+        let e = Errand { from, to: d.at ?? (tile_of(sx), tile_of(sy)), out: WALK, home: raw, stays: false, work: if res == .Wood { CHOP } else { PICK }, out_of: .Some(store), kept: store_place(town, store, from, res, j), slot: d.slot, spot: d.slot, round: true, every: d.every }
         // Where nothing is left to dig they pick over what lies about the house itself.
         if d.at is .None { return Errand { home: made, work: GATHER, ..e } }
         return Errand { shop: .Some(Shop { lot: d.works, door, at: if res == .Iron { .None } else { .Some((x, y, toward(d.works, sx, sy))) }, work: tool, load: made, into: res == .Iron }), ..e }

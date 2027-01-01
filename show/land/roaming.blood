@@ -49,7 +49,13 @@ pub struct Animal {
     priv stuck: f32 = 0.0
     priv seed: f32 = 0.0
     priv tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// When an arrow was let go at it and when that is there, when it was carried off, and when another came for it; 0 for never.
+    shot: f64 = 0.0
+    hit: f64 = 0.0
+    priv gone: f64 = 0.0
+    priv came: f64 = 0.0
 }
+fn Animal.lives(b: Animal) -> bool { b.hit == 0.0 && b.gone == 0.0 }
 
 /// One herd: where it is at home, where it is gathered now, what it keeps clear of, and whether it runs.
 priv struct Flock {
@@ -70,7 +76,15 @@ priv struct Flock {
 @derive(Copy)
 pub struct Fright { pub x: f32, pub y: f32, pub near: f32 }
 
+/// Somebody with a bow near a herd: where, when they let go if they are about to, and whether they have their load.
+@derive(Copy)
+pub struct Hunter { pub x: f32, pub y: f32, pub looses: f64 = 0.0, pub laden: bool = false }
+/// An arrow on its way to a beast: from where, and to where.
+struct Arrow { from: (f32, f32), to: (f32, f32), at: f64 }
+
 pub struct Roaming {
+    pub hunters: Vec<Hunter> = []
+    arrows: Vec<Arrow> = []
     flocks: Vec<Flock> = []
     pub frights: Vec<Fright> = []
     at: f64 = 0.0
@@ -103,7 +117,7 @@ pub fn Roaming.meet(mut r: Roaming, all: Vec<Grazer>, solid: Solid) {
             for b in f.all {
                 if b.key != d.key { continue }
                 found = true
-                one = Animal { key: b.key, kind: b.kind, x: b.x, y: b.y, vx: b.vx, vy: b.vy, way: b.way, pace: b.pace, steps: b.steps, head: b.head, doing: b.doing, left: b.left, goal_x: b.goal_x, goal_y: b.goal_y, rest_way: b.rest_way, round: b.round, side: b.side, stuck: b.stuck, seed: b.seed, tint: d.tint }
+                one = Animal { key: b.key, kind: b.kind, x: b.x, y: b.y, vx: b.vx, vy: b.vy, way: b.way, pace: b.pace, steps: b.steps, head: b.head, doing: b.doing, left: b.left, goal_x: b.goal_x, goal_y: b.goal_y, rest_way: b.rest_way, round: b.round, side: b.side, stuck: b.stuck, seed: b.seed, tint: d.tint, shot: b.shot, hit: b.hit, gone: b.gone, came: b.came }
             }
             r.flocks[k].at = f.at
             r.flocks[k].fear = f.fear
@@ -148,6 +162,7 @@ pub fn Roaming.goes_on(mut r: Roaming, clock: f64, seen: |f32, f32| -> bool) {
     let secs = std.f64.clamp(clock - r.at, 0.0, 0.1).to_f32()
     r.at = clock
     if secs <= 0.0 { return }
+    while r.arrows.len() > 0u64 && clock > r.arrows[0u64].at + ONE_IN { let _ = r.arrows.remove(0u64) ?? Arrow { from: (0.0, 0.0), to: (0.0, 0.0), at: 0.0 } }
     for k in 0..r.flocks.len() {
         if !seen(r.flocks[k].home.0, r.flocks[k].home.1) { continue }
         r.herds(k, secs)
@@ -157,6 +172,7 @@ pub fn Roaming.goes_on(mut r: Roaming, clock: f64, seen: |f32, f32| -> bool) {
 /// The herd as one: frightened, or going somewhere else.
 priv fn Roaming.herds(mut r: Roaming, k: u64, secs: f32) {
     let f = r.flocks[k].home
+    r.hunted(k)
     let scared: Option<(f32, f32)> = for w in r.frights {
         if std.f32.abs(w.x - f.0) > 14.0 || std.f32.abs(w.y - f.1) > 14.0 { continue }
         let hit = for b in r.flocks[k].all { let (dx, dy) = (b.x - w.x, b.y - w.y); if dx * dx + dy * dy < w.near * w.near { break true } } else { false }
@@ -179,15 +195,16 @@ priv fn Roaming.herds(mut r: Roaming, k: u64, secs: f32) {
     let bodies: Vec<life.Body> = []
     let wants: Vec<(f32, f32)> = []
     for i in 0..many {
-        let (wx, wy, inside) = r.thinks(k, i, secs)
+        let lives = r.flocks[k].all[i].lives()
+        let (wx, wy, inside) = if lives { r.thinks(k, i, secs) } else { r.falls_on(k, i, secs) }
         let b = r.flocks[k].all[i]
         // Whoever is in a wall that was just built goes straight out of it, and nobody pushes them back in.
-        bodies.push(life.Body { x: b.x, y: b.y, vx: b.vx, vy: b.vy, wide: room(b.kind), out: inside })
+        bodies.push(life.Body { x: b.x, y: b.y, vx: b.vx, vy: b.vy, wide: if b.gone > 0.0 { 0.01 } else { room(b.kind) }, out: inside })
         wants.push((wx, wy))
     }
     // Those of the herds beside are gone round, and go round these in their own turn.
     for j in r.flocks[k].near {
-        for b in r.flocks[j.to_u64()].all { bodies.push(life.Body { x: b.x, y: b.y, wide: room(b.kind), firm: true }); wants.push((0.0, 0.0)) }
+        for b in r.flocks[j.to_u64()].all { if b.gone > 0.0 { continue }; bodies.push(life.Body { x: b.x, y: b.y, wide: room(b.kind), firm: true }); wants.push((0.0, 0.0)) }
     }
     life.go_on(mut bodies, wants, secs, r.flocks[k].blocks)
     for i in 0..many {
@@ -311,9 +328,11 @@ priv fn clear_way(blocks: life.Blocks, mut b: Animal, aim: f32, ahead: f32) -> f
 /// Moves those in view on to `clock` and puts them among the walkers of the frame, up on what lies in ruins (`over`).
 pub fn Roaming.put(mut r: Roaming, mut live: life.Live, f: Frame, ground: Surface, over: Field, clock: f64) {
     let view = live.view
+    r.put_arrows(mut live, f, ground, clock)
     r.goes_on(clock, { x, y => { let (px, py) = f.place(x, y); in_view(view, px, py) } })
     for flock in r.flocks {
         for b in flock.all {
+            if b.gone > 0.0 { continue }
             let (x, y) = f.place(b.x, b.y)
             if !in_view(view, x, y) { continue }
             let lift = ground.lift_at(f, x, y) + over.rubble_lift(f, x, y)
@@ -323,9 +342,101 @@ pub fn Roaming.put(mut r: Roaming, mut live: life.Live, f: Frame, ground: Surfac
                 rise_x: (ground.lift_at(f, x + 28.0, y) - ground.lift_at(f, x - 28.0, y)) / 56.0
                 rise_y: (ground.lift_at(f, x, y + 14.0) - ground.lift_at(f, x, y - 14.0)) / 28.0
                 // The shader counts the way from the other axis.
-                way: std.f32.atan2(std.f32.cos(b.way), std.f32.sin(b.way)), steps: b.steps, head: b.head, goes, seed: b.seed, tint: b.tint
+                way: std.f32.atan2(std.f32.cos(b.way), std.f32.sin(b.way)), steps: b.steps, head: if b.hit > 0.0 && clock > b.hit { 2.0 + std.num.clamp<f32>(((clock - b.hit) / 0.55).to_f32(), 0.0, 1.0) } else { b.head }
+                goes, seed: b.seed, tint: if b.came > 0.0 { ui.Color { a: b.tint.a * std.num.clamp<f32>((clock - b.came).to_f32(), 0.0, 1.0), ..b.tint } } else { b.tint }
                 dark: ground.relief.dark(b.x, b.y) }.put(mut live.people)
         }
+    }
+}
+
+/// How high over the ground a bow is held and a beast is struck, in points.
+priv const BOW_HELD: f32 = 17.0
+priv const STRUCK: f32 = 9.0
+/// Seconds an arrow flies.
+priv const FLIGHT: f64 = 0.16
+/// Seconds until the place of one that was shot is taken by another.
+priv const MISSED: f64 = 25.0
+/// Seconds in which nobody lets go twice from one place: one beast is enough.
+priv const ONE_IN: f64 = 6.0
+
+/// What the hunters about a herd do to it: one of it comes to graze where they shoot, is hit, lies there until it is carried off,
+/// and after a while another comes in its place.
+priv fn Roaming.hunted(mut r: Roaming, k: u64) {
+    let clock = r.at
+    let (hx, hy) = r.flocks[k].home
+    for h in r.hunters {
+        let (dx, dy) = (h.x - hx, h.y - hy)
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        if far > LURKS_AT + 1.0 { continue }
+        if h.laden {
+            for i in 0..r.flocks[k].all.len() {
+                let b = r.flocks[k].all[i]
+                if b.hit > 0.0 && b.gone == 0.0 && (b.x - h.x) * (b.x - h.x) + (b.y - h.y) * (b.y - h.y) < 1.7 { r.flocks[k].all[i].gone = clock }
+            }
+            continue
+        }
+        if far < 1.0 { continue }
+        let (mx, my) = (hx + dx / far * FALLS_AT, hy + dy / far * FALLS_AT)
+        let best: Option<u64> = .None
+        let least = 30.0f32
+        for i in 0..r.flocks[k].all.len() {
+            let b = r.flocks[k].all[i]
+            let d = (b.x - mx) * (b.x - mx) + (b.y - my) * (b.y - my)
+            if b.lives() && b.shot == 0.0 && d < least { least = d; best = .Some(i) }
+        }
+        let .Some(i) = best else { continue }
+        // It wanders before the bow, and stays there.
+        if r.flocks[k].fear <= 0.0 && least > 0.09 && !shut_at(r.flocks[k].blocks, mx, my) {
+            r.flocks[k].all[i].goal_x = mx
+            r.flocks[k].all[i].goal_y = my
+            r.flocks[k].all[i].feels(.Wanders)
+            r.flocks[k].all[i].left = 0.0
+        }
+        if h.looses > 0.0 && clock >= h.looses && clock < h.looses + 0.2 && least < 4.0 && !r.arrows.any({ a => a.from == (h.x, h.y) }) {
+            let b = r.flocks[k].all[i]
+            r.flocks[k].all[i].shot = clock
+            r.flocks[k].all[i].hit = clock + FLIGHT
+            r.arrows.push(Arrow { from: (h.x, h.y), to: (b.x, b.y), at: clock })
+            r.flocks[k].fear = 2.2
+            r.flocks[k].from = (h.x, h.y)
+        }
+    }
+    for i in 0..r.flocks[k].all.len() {
+        let b = r.flocks[k].all[i]
+        if b.hit > 0.0 && b.gone == 0.0 && clock > b.hit + 30.0 { b.gone = clock }
+        if b.gone > 0.0 && clock > b.gone + MISSED {
+            // Another comes from the edge of where they live.
+            let (a, range) = (6.2831853 * r.chance(), r.flocks[k].range + 1.0)
+            let (x, y) = (hx + std.f32.cos(a) * range, hy + std.f32.sin(a) * range)
+            if shut_at(r.flocks[k].blocks, x, y) { continue }
+            b.x = x; b.y = y; b.vx = 0.0; b.vy = 0.0; b.way = half_turn(a + 3.14159265); b.rest_way = b.way
+            b.gone = 0.0; b.hit = 0.0; b.shot = 0.0; b.left = 0.0; b.came = clock; b.doing = .Grazes
+        }
+        r.flocks[k].all[i] = b
+    }
+}
+
+/// One that is hit: two steps more the way it went, and it is down.
+priv fn Roaming.falls_on(mut r: Roaming, k: u64, i: u64, secs: f32) -> (f32, f32, bool) {
+    let b = r.flocks[k].all[i]
+    b.head += (0.0 - b.head) * std.num.min<f32>(secs * 8.0, 1.0)
+    let since = (r.at - b.hit).to_f32()
+    let goes: f32 = if b.gone > 0.0 || since < 0.0 || since > 0.4 { 0.0 } else { 1.1 * (1.0 - since / 0.4) }
+    let out = (std.f32.cos(b.way) * goes, std.f32.sin(b.way) * goes, false)
+    r.flocks[k].all[i] = b
+    out
+}
+
+/// The arrows that are on their way to a beast now.
+priv fn Roaming.put_arrows(r: Roaming, mut live: life.Live, f: Frame, ground: Surface, clock: f64) {
+    for a in r.arrows {
+        let t = std.num.clamp<f32>(((clock - a.at) / FLIGHT).to_f32(), 0.0, 1.0)
+        if t >= 1.0 { continue }
+        let ((ax, ay), (bx, by)) = (f.place(a.from.0, a.from.1), f.place(a.to.0, a.to.1))
+        let (low, high) = (ground.lift_at(f, ax, ay) + BOW_HELD, ground.lift_at(f, bx, by) + STRUCK)
+        let (x, y, lift) = (ax + (bx - ax) * t, ay + (by - ay) * t, low + (high - low) * t)
+        let back = std.num.min<f32>(9.0 / std.num.max<f32>(life.over_ground(bx - ax, by - ay), 1.0), t)
+        live.flares.push(life.Flare { glare: .Shaft, x, y, lift, to_x: x - (bx - ax) * back, to_y: y - (by - ay) * back, to_lift: lift - (high - low) * back, size: 9.0, from: clock - 0.02, secs: 2.0, spread: 2.4, tint: ui.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } })
     }
 }
 

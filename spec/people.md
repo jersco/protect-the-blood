@@ -9,7 +9,7 @@ Everybody you see is one of those you count: there are no extras but a few child
 | Who | Does |
 |---|---|
 | Works at wood, stone, iron or food | Goes the whole round of it, over and over: see below |
-| Is a smith or a fletcher | While something is being made: fetches iron or wood from the store, hammers, hangs the arms in the armoury. Else stands before the house by day |
+| Is a smith or a fletcher | While something is being made: fetches iron or wood from the store, works it at the anvil or the bench in the house, where one sees them at it from near, and hangs the arms on the racks in the armoury. Else stands before the house by day |
 | Works where nothing comes in | Stands by the house: the store is full, or the house sleeps |
 | Builds | Stands about the site and hammers; goes over to the next one when it is done |
 | Has nothing to do | Sits or stands at the fire, or strolls from place to place |

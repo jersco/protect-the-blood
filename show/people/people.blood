@@ -420,11 +420,16 @@ priv fn Around.spots_on(t: Around, at: (u64, u64)) -> (Vec<(f32, f32, u64)>, Vec
     (on, about)
 }
 
+/// The room that somebody's round begins in, and the tile before its door.
+fn Errand.room(e: Errand) -> Option<(Inside, (u64, u64))> { if e.round && e.inside is .Some(i) { .Some((i, e.to)) } else { .None } }
+
 /// Where somebody goes to begin an errand, which side they turn there, and what they do then.
 pub fn begins(t: Around, e: Errand, n: u64) -> (f32, f32, u64, Pose) {
     let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
     if e.seat is .Some((sx, sy, dir)) { let (x, y) = t.stands_at(sx, sy); return (x, y, dir, if e.round { e.work } else { e.out }) }
     if e.stays && beside(t, e.to, lane, n, e.slot) is .Some((x, y, dir)) { return (x, y, if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else if e.out == IDLE { (n >> 24u64) % 8u64 } else { dir }, e.out) }
+    // At their work in the room.
+    if e.room() is .Some((i, at)) { let s = i.stops(t.frame, at, e.slot, e.home)[0u64]; return (s.x, s.y, s.dir, s.work) }
     if e.into is .Some(lot) { let (x, y) = if e.inside is .Some(i) { i.sill(t.frame) } else { threshold(t.frame, lot, e.to) }; return (x, y, facing(lot.middle().0.to_i64() - e.to.0.to_i64(), lot.middle().1.to_i64() - e.to.1.to_i64()), e.home) }
     // On the open tile beside what they fell or dig: each where there is most room, by their number there.
     if e.round && e.work != IDLE && t.solid.post_on(e.to.0, e.to.1) is .None {
@@ -446,14 +451,19 @@ pub fn begins(t: Around, e: Errand, n: u64) -> (f32, f32, u64, Pose) {
 
 /// Somebody on their way from `x`, `y` to where they begin something else, `gone` seconds of it behind them: how long all of it
 /// takes them, or none when there is no way. Below 0 they are still indoors, and come out by the door they begin at.
-fn go_over(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, from: (f32, f32), to: (f32, f32, u64, Pose), look: Looks, n: u64, secs: f32, gone: f32, gait: Pose = WALK, quick: f32 = 1.0, avoid: Vec<(u64, u64)> = [], into: bool = false) -> Option<f32> {
+fn go_over(mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, from: (f32, f32), to: (f32, f32, u64, Pose), look: Looks, n: u64, secs: f32, gone: f32, gait: Pose = WALK, quick: f32 = 1.0, avoid: Vec<(u64, u64)> = [], into: bool = false, room: Option<(Inside, (u64, u64))> = .None, left: Option<(Inside, (u64, u64))> = .None) -> Option<f32> {
     let (x, y) = from
     let (bx, by, dir, pose) = to
-    let (Option.Some(a), .Some(b)) = (t.frame.tile(x, y), t.frame.tile(bx, by)) else { return .None }
+    let (Option.Some(a), .Some(b)) = (if left is .Some((_, at)) { Option.Some(at) } else { t.frame.tile(x, y) }, if room is .Some((_, at)) { Option.Some(at) } else { t.frame.tile(bx, by) }) else { return .None }
     let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
     let way: Vec<(u64, u64)> = if a == b { [a, b] } else if avoid.len() > 0u64 { ways.way_around(l, a, b, avoid) } else { ways.way(l, a, b) }
     if way.len() < 2u64 { return .None }
-    let line = way_between(t, way, lane, (x, y), (bx, by))
+    // Out of a room and into one by its door; within one and the same straight across.
+    let line: Vec<(f32, f32)> = []
+    let stays = left is .Some((o, _)) && room is .Some((r, _)) && o.x == r.x && o.y == r.y
+    if left is .Some((o, _)) { line.push((x, y)); if !stays { line.push(o.within(t.frame)) } }
+    if !stays { for p in way_between(t, way, lane, if left is .Some((o, _)) { o.sill(t.frame) } else { (x, y) }, if room is .Some((r, _)) { r.sill(t.frame) } else { (bx, by) }) { line.push(p) } }
+    if stays { line.push((bx, by)) } else if room is .Some((r, _)) { line.push(r.within(t.frame)); line.push((bx, by)) }
     let far = 0.0f32
     for i in 1..line.len() { far += ground_of(line[i - 1u64], line[i]) }
     if far < 3.0 { return .None }
@@ -474,8 +484,8 @@ struct Watchers { roll: Roll, was: Vec<(u64, f32, f32)>, clock: f64, hall: (f32,
 priv const HIDES: u64 = 1u64
 
 /// Whether somebody of yours is still on their way to what they now do, and then draws them so: since when, and how long
-/// it takes. `what` is what they do, as one number, and `quick` how much faster than at a walk they go.
-fn Watchers.bring(mut o: Watchers, mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, who: u64, what: u64, to: (f32, f32, u64, Pose), look: Looks, n: u64, quick: f32, into: bool = false) -> Option<(f64, f32)> {
+/// it takes. `what` is what they do, as one number, `quick` how much faster than at a walk they go, and `room` where they do it if one sees in.
+fn Watchers.bring(mut o: Watchers, mut world: life.World, l: realm.rules.Land, t: Around, mut ways: Ways, who: u64, what: u64, to: (f32, f32, u64, Pose), look: Looks, n: u64, quick: f32, into: bool = false, room: Option<(Inside, (u64, u64))> = .None) -> Option<(f64, f32)> {
     let gait = if quick > 1.0 { JOG } else { WALK }
     let k = if o.roll.way_of(who) is .Some(k) { k } else {
         // Seen for the first time: they stand where they are, or come out of the hall when others were there before them.
@@ -490,14 +500,14 @@ fn Watchers.bring(mut o: Watchers, mut world: life.World, l: realm.rules.Land, t
         for (one, wx, wy) in o.was { if one == who { x = wx; y = wy; seen = true } }
         // Whoever is in there, or new, comes out when it is their turn, or keeps the turn they have.
         let was_in = if way.what == HIDES { way.secs == 0.0 && !seen || way.secs > 0.0 && o.clock >= way.since + way.secs.to_f64() } else { way.what == 0u64 && !seen }
-        way = Way { who, what, x, y, since: if was_in { o.next_out(x, y) } else { std.num.max<f64>(way.since, o.clock) } }
-        way.secs = go_over(mut world, l, t, mut ways, (x, y), to, look, n, 0.0, (o.clock - way.since).to_f32(), gait, quick, [], into || what == HIDES) ?? 0.0
+        way = Way { who, what, x, y, room, left: if seen { way.room_at(t.frame, x, y) } else { .None }, since: if was_in { o.next_out(x, y) } else { std.num.max<f64>(way.since, o.clock) } }
+        way.secs = go_over(mut world, l, t, mut ways, (x, y), to, look, n, 0.0, (o.clock - way.since).to_f32(), gait, quick, [], into || what == HIDES, room, way.left) ?? 0.0
         o.roll.ways[k] = way
         return if way.secs > 0.0 { .Some((way.since, way.secs)) } else { .None }
     }
     if way.secs == 0.0 || way.there > 0.0 { return .None }
     let gone = o.clock - way.since
-    if gone < way.secs.to_f64() && gone >= 0.0 - LONGEST_QUEUE && go_over(mut world, l, t, mut ways, (way.x, way.y), to, look, n, way.secs, gone.to_f32(), gait, quick, [], into || what == HIDES) is .Some(_) { return .Some((way.since, way.secs)) }
+    if gone < way.secs.to_f64() && gone >= 0.0 - LONGEST_QUEUE && go_over(mut world, l, t, mut ways, (way.x, way.y), to, look, n, way.secs, gone.to_f32(), gait, quick, [], into || what == HIDES, room, way.left) is .Some(_) { return .Some((way.since, way.secs)) }
     // From the moment they came, not from this one: nobody starts anew for being looked at.
     o.roll.ways[k].there = way.since + way.secs.to_f64()
     .None
@@ -852,7 +862,7 @@ pub fn folk_town(mut world: life.World, mut people: Vec<Walker>, l: realm.rules.
             }
             if own {
                 let what = realm.rules.mix(realm.rules.mix(e.from.0 * 65536u64 + e.from.1, e.to.0 * 65536u64 + e.to.1, (e.out.at + e.work.at * 4096u64) * 2u64 + (if e.stays { 1u64 } else { 0u64 }) + (if e.round { 2u64 * (e.slot + 64u64 * e.spot) + 8u64 } else { 0u64 })), if called is .Some((x, y, _, _)) { 4096u64 + x.to_u64() * 8192u64 + y.to_u64() } else if e.seat is .Some((x, y, _)) { realm.rules.mix(g + 8u64 * (j + 1u64), std.num.max<f32>(x, 0.0).to_u64(), std.num.max<f32>(y, 0.0).to_u64()) } else { g }, 23u64)
-                if mine.bring(mut world, l, around, mut ways, who, what, begins(around, e, n), look, n, if called is .Some(_) { HASTE } else { 1.0 }, called is .None && e.into is .Some(_)) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })); continue }
+                if mine.bring(mut world, l, around, mut ways, who, what, begins(around, e, n), look, n, if called is .Some(_) { HASTE } else { 1.0 }, called is .None && e.into is .Some(_) && e.room() is .None, e.room()) is .Some((left, secs)) { people.push(.Villager(Person { left, secs, ..one })); continue }
                 if mine.roll.way_of(who) is .Some(k) { there = mine.roll.ways[k].there }
             }
             if bell is .Some(gone) && day.leaves_for(.Frightened) {

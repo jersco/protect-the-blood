@@ -3,7 +3,8 @@
 /// people fight.
 namespace realm.show
 
-/// The way one soldier still has to their place, on the engine's clock: `to` is that place, `way` leads there from where they were.
+/// The way one soldier still has to their place, on the engine's clock: `to` is that place, or the end of the march they are to
+/// join, and `way` leads there, or to where they join it, from where they were.
 pub struct Homing { pub who: u64, pub to: (f32, f32), pub since: f64, pub secs: f32, pub way: Vec<(f32, f32)> }
 
 /// The same again.
@@ -24,35 +25,81 @@ fn Files.walks_home(s: Files, who: u64) -> bool { s.homes.any({ h => h.who == wh
 fn Files.goes_home(mut s: Files, mut world: life.World, i: u64, x: f32, y: f32, l: realm.rules.Land, w: realm.rules.World, land: Surface, f: Frame, solid: Solid, clock: f64) -> bool {
     let m = s.men[i]
     let .Some(k) = m.walk else { return false }
-    let known: Option<u64> = for n in 0..s.homes.len() { if s.homes[n].who == m.who { break .Some(n) } } else { .None }
-    if known is .Some(n) {
-        let h = s.homes[n].again()
-        if ground_of(h.to, (x, y)) < 1.0 && clock < h.since + h.secs.to_f64() {
-            let (stands, bends) = (world.walks[k], world.bends.len())
-            world.goes_way(k, h, land, f, clock)
-            let at = life.walker(world.walks[k], world, 0.0, clock)
-            if ground_of((at.x, at.y), (m.x, m.y)) < STRAYED { return true }
-            world.walks[k] = stands
-            world.bends.truncate(bends)
-        }
-        let _ = (try s.homes.remove(n)).ok()
-    }
+    if s.keeps_way(mut world, i, x, y, land, f, clock) { return true }
     if ground_of((m.x, m.y), (x, y)) < LOOKS_FOR_A_WAY { return false }
-    let (.Some(from), .Some(to)) = (f.tile(m.x, m.y), f.tile(x, y)) else { return false }
-    let tiles = realm.rules.path(l, w.walls(), from, to)
-    if tiles.len() < 2u64 { return false }
-    let way: Vec<(f32, f32)> = [(m.x, m.y)]
-    let (ox, oy) = lane_of(m.who)
-    for n in 1..tiles.len() - 1u64 { way.push(f.place(tiles[n].0.to_f32() + ox, tiles[n].1.to_f32() + oy)) }
-    way.push((x, y))
-    way = solid.bend(f, way)
-    let far = 0.0f32
-    for n in 1..way.len() { far += ground_of(way[n - 1u64], way[n]) }
-    let h = Homing { who: m.who, to: (x, y), since: clock, secs: far / (if m.unit.mounted() { HURRY * 1.4 } else { HURRY }), way }
+    let way = way_of(m, (x, y), l, w, f, solid)
+    if way.len() < 2u64 { return false }
+    let h = Homing { who: m.who, to: (x, y), since: clock, secs: long_of(way) / haste_of(m), way }
     world.goes_way(k, h, land, f, clock)
     s.homes.push(h)
     true
 }
+
+/// Sends the soldier `i`, whose company is on the march without them, to where it will be by the time they can be there: from
+/// there on they march with it. Says whether they are on such a way now.
+fn Files.catches_up(mut s: Files, mut world: life.World, i: u64, l: realm.rules.Land, w: realm.rules.World, land: Surface, f: Frame, solid: Solid, clock: f64) -> bool {
+    let m = s.men[i]
+    let .Some(k) = m.walk else { return false }
+    let march = world.walks[k]
+    if s.keeps_way(mut world, i, march.to_x, march.to_y, land, f, clock) { return true }
+    let now = life.walker(march, world, 0.0, clock)
+    if ground_of((now.x, now.y), (m.x, m.y)) < LOOKS_FOR_A_WAY { return false }
+    let secs = 2.0f32
+    for _ in 0..MOMENTS {
+        let there = life.walker(march, world, secs.to_f64(), clock + secs.to_f64())
+        if ground_of((m.x, m.y), (there.x, there.y)) <= secs * haste_of(m) {
+            let way = way_of(m, (there.x, there.y), l, w, f, solid)
+            if way.len() >= 2u64 && long_of(way) <= secs * haste_of(m) {
+                let h = Homing { who: m.who, to: (march.to_x, march.to_y), since: clock, secs, way }
+                world.goes_way(k, h, land, f, clock)
+                s.homes.push(h)
+                return true
+            }
+        }
+        secs *= 1.4
+    }
+    false
+}
+
+/// How many moments of a march are looked at for one to join it, each nearly half as far off again as the one before: some minutes in all.
+priv const MOMENTS: u64 = 15
+
+/// Whether the soldier `i` is on a way already on account of (`x`, `y`), and goes on along it.
+priv fn Files.keeps_way(mut s: Files, mut world: life.World, i: u64, x: f32, y: f32, land: Surface, f: Frame, clock: f64) -> bool {
+    let m = s.men[i]
+    let .Some(k) = m.walk else { return false }
+    let known: Option<u64> = for n in 0..s.homes.len() { if s.homes[n].who == m.who { break .Some(n) } } else { .None }
+    let .Some(n) = known else { return false }
+    let h = s.homes[n].again()
+    if ground_of(h.to, (x, y)) < 1.0 && clock < h.since + h.secs.to_f64() {
+        let (stands, bends) = (world.walks[k], world.bends.len())
+        world.goes_way(k, h, land, f, clock)
+        let at = life.walker(world.walks[k], world, 0.0, clock)
+        if ground_of((at.x, at.y), (m.x, m.y)) < STRAYED { return true }
+        world.walks[k] = stands
+        world.bends.truncate(bends)
+    }
+    let _ = (try s.homes.remove(n)).ok()
+    false
+}
+
+/// The way on foot for a soldier from where they were last seen to `to`, or nothing where there is none.
+priv fn way_of(m: Man, to: (f32, f32), l: realm.rules.Land, w: realm.rules.World, f: Frame, solid: Solid) -> Vec<(f32, f32)> {
+    let (.Some(a), .Some(b)) = (f.tile(m.x, m.y), f.tile(to.0, to.1)) else { return [] }
+    let tiles = realm.rules.path(l, w.walls(), a, b)
+    if tiles.len() < 2u64 { return [] }
+    let way: Vec<(f32, f32)> = [(m.x, m.y)]
+    let (ox, oy) = lane_of(m.who)
+    for n in 1..tiles.len() - 1u64 { way.push(f.place(tiles[n].0.to_f32() + ox, tiles[n].1.to_f32() + oy)) }
+    way.push(to)
+    solid.bend(f, way)
+}
+priv fn long_of(way: Vec<(f32, f32)>) -> f32 {
+    let far = 0.0f32
+    for n in 1..way.len() { far += ground_of(way[n - 1u64], way[n]) }
+    far
+}
+priv fn haste_of(m: Man) -> f32 { if m.unit.mounted() { HURRY * 1.4 } else { HURRY } }
 
 /// So far from the middle of each tile of such a way they pass it, in tiles, each at another place of nine: many go the same
 /// way, and side by side they do not swing out at its bends.
@@ -65,6 +112,7 @@ priv fn life.World.goes_way(mut world: life.World, k: u64, h: Homing, land: Surf
     let legs = if stands.haste != life.NEVER { stands.haste } else { stands.first }
     let whole = 0.0f32
     for n in 1..h.way.len() { whole += ground_of(h.way[n - 1u64], h.way[n]) }
+    let end = h.way[h.way.len() - 1u64]
     let bend = world.bends.len().to_u32()
     let far = 0.0f32
     for n in 1..h.way.len() - 1u64 {
@@ -73,7 +121,7 @@ priv fn life.World.goes_way(mut world: life.World, k: u64, h: Homing, land: Surf
     }
     world.walks[k] = life.Walk {
         sprite: life.Sprite { cut: at_ease(world.cuts[legs.to_u64()]), x: h.way[0u64].0, y: h.way[0u64].1, lift: land.lift_at(f, h.way[0u64].0, h.way[0u64].1), ..stands.sprite }
-        secs: h.secs, done: ((clock - h.since) / h.secs.to_f64()).to_f32(), first: legs, beat: 0.15, bend, bends: (h.way.len() - 2u64).to_u32()
+        to_x: end.0, to_y: end.1, to_lift: land.lift_at(f, end.0, end.1), secs: h.secs, done: ((clock - h.since) / h.secs.to_f64()).to_f32(), first: legs, beat: 0.15, bend, bends: (h.way.len() - 2u64).to_u32()
         yields: YIELDS * 0.5, ..stands
     }
 }

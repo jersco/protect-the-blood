@@ -30,9 +30,11 @@ Everybody you see is one of those you count: there are no extras but a few child
 2. **The store is the one the rules count the way to**: the nearest that takes the good.
 3. **Hands full, they finish**: when the tree falls meanwhile, they bring home what they have, and only then go to the next.
 4. **No two in one track**: each of a gang has a lane, a place at the tree and a place at the camp.
-5. **Nothing left to dig**: they pick over what lies about the house, and bring that.
+5. **Who may bring nothing stands by the camp**: the store is full. What is in their hands goes in first.
+6. **What a town has lies beside its stores** in five steps, from an empty pallet to nearly full (from 8, 30 and 65 in a hundred of the room): boards, sacks, stone and iron at the keep and every storehouse, sacks at a granary. Arms hang on a rack beside the armoury (from 1, 4, 9 and 18). At a camp, a quarry or a mine the pile is high only while the stores are full. Another king's piles always look the same, so they give nothing away. `show/town/piles.blood`.
+7. **Nothing left to dig**: they pick over what lies about the house, and bring that.
 
-The studio has a glade for each of these, with nothing else in it: trials "glade wood", "glade stone", "glade iron", "glade food", "glade bread" and "glade all" (`rules/town/glade.blood`). In the code: `show/people/rounds.blood`, `smiths.blood`, `rules/town/trips.blood`.
+The studio has a glade for each of these, with nothing else in it: trials "glade wood", "glade stone", "glade iron", "glade food", "glade bread", "glade all" and "glade full" (every store full) (`rules/town/glade.blood`). In the code: `show/people/rounds.blood`, `smiths.blood`, `rules/town/trips.blood`.
 
 ## How they go
 

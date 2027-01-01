@@ -1,0 +1,107 @@
+/// What a town has, lying beside its stores: boards, sacks, stone and iron at the keep and the storehouses, sacks at the
+/// granary, arms on the racks of the armoury, and at a camp what waits there while the stores are full. They are made by
+/// `art/models/piles.blood`, in five steps each. What another king has in store is not to be read off them: theirs never change.
+namespace realm.show
+
+const PILE_STEPS: u64 = 5u64
+const PILES: u64 = 25u64
+/// Where the goods' rows leave gold out, arms are.
+priv const RACK_ROW: u64 = 3u64
+/// From how many in a hundred of its room a store shows its third and its next steps.
+priv const SHOWS_MORE: [u64; 3] = [8u64, 30u64, 65u64]
+/// From how many arms in all the racks show more.
+priv const HANG_MORE: [u64; 4] = [1u64, 4u64, 9u64, 18u64]
+/// How far beyond the wall of its house a pile lies, and how far they lie from each other, in tiles.
+priv const BESIDE: f32 = 0.92
+priv const PILES_APART: f32 = 0.88
+
+fn pile_cut(n: u64) -> life.Cut { life.Cut { x: 4440u16 + (n % PILES).to_u16(), y: 3994u16, w: 70u16, h: 80u16, foot_x: 35i16, foot_y: 60i16 } }
+
+/// How high the pile of a good is: none, less than a tenth of the room, and so on to nearly full.
+fn pile_step(has: u64, room: u64) -> u64 {
+    if has == 0u64 { return 0u64 }
+    let step = 1u64
+    for m in SHOWS_MORE { if has * 100u64 >= room * m { step += 1u64 } }
+    step
+}
+priv fn rack_step(t: realm.rules.Town) -> u64 {
+    let (n, step) = (0u64, 0u64)
+    for a in realm.rules.all_arms() { n += t.racked(a) }
+    for m in HANG_MORE { if n >= m { step += 1u64 } }
+    step
+}
+
+/// Which rows of piles a building has beside it.
+priv fn kept_by(k: realm.rules.Kind) -> Vec<u64> {
+    match k { .Hall => [1u64, 0u64, 2u64, 4u64], .Storehouse => [0u64, 2u64, 4u64], .Granary => [1u64, 1u64], .LumberCamp => [0u64], .Quarry => [2u64], .IronMine => [4u64], .Armoury => [3u64], _ => [] }
+}
+
+/// A place for a pile: where in its tiles, how it is turned, and the row it is of.
+@derive(Copy)
+struct PileAt { x: f32, y: f32, quarters: u64, row: u64, of: realm.rules.Kind }
+
+/// Where a town's piles lie: in a row along a side of their house that is not its front, one of those seen first if it is free.
+/// That does not change with what there is, so nobody's way does.
+fn pile_places(t: realm.rules.Town) -> Vec<PileAt> {
+    let out: Vec<PileAt> = []
+    for b in t.buildings {
+        if b.ready > 0u64 { continue }
+        let rows = kept_by(b.kind)
+        if rows.len() == 0u64 { continue }
+        let l = b.lot()
+        let (mx, my) = ((l.x0 + l.x1).to_f32() / 2.0, (l.y0 + l.y1).to_f32() / 2.0)
+        let half = (l.x1 - l.x0).to_f32() / 2.0
+        for side in [1u64, 0u64, 3u64, 2u64] {
+            if side == l.front { continue }
+            let places: Vec<PileAt> = []
+            for k in 0..rows.len() {
+                let along = (k.to_f32() - (rows.len() - 1u64).to_f32() / 2.0) * PILES_APART
+                let (x, y) = match side { 0u64 => (mx + along, my + half + BESIDE), 1u64 => (mx + half + BESIDE, my + along), 2u64 => (mx - half - BESIDE, my + along), _ => (mx + along, my - half - BESIDE) }
+                if !out_of_lots(t, x, y, 0.28) || t.pieces.any({ p => std.f32.abs(p.tx.to_f32() - x) < 0.9 && std.f32.abs(p.ty.to_f32() - y) < 0.9 }) { break }
+                if out.any({ p => std.f32.abs(p.x - x) < 0.8 && std.f32.abs(p.y - y) < 0.8 }) { break }
+                places.push(PileAt { x, y, quarters: if side == 1u64 || side == 2u64 { 1u64 } else { 0u64 }, row: rows[k], of: b.kind })
+            }
+            if places.len() == rows.len() { for p in places { out.push(p) }; break }
+        }
+    }
+    out
+}
+
+/// Whether something else may stand at a place of a town: not where a pile lies.
+fn off_piles(all: Vec<PileAt>, x: f32, y: f32, off: f32) -> bool { !all.any({ p => std.f32.abs(p.x - x) < off && std.f32.abs(p.y - y) < off }) }
+
+/// Puts them on the map.
+fn piled(mut all: Vec<Standing>, w: realm.rules.World, seen: Vec<u8>, f: Frame) {
+    for i in 0..w.towns.len() {
+        let t = w.towns[i]
+        for p in pile_places(t) {
+            let sight = seen[p.y.to_u64() * f.size + p.x.to_u64()].to_u64()
+            if sight == 0u64 { continue }
+            let step = if i != w.me { 2u64 } else if p.row == RACK_ROW { rack_step(t) } else {
+                let good = realm.rules.resources()[p.row]
+                match p.of {
+                    .LumberCamp | .Quarry | .IronMine => if t.held(good) { PILE_STEPS - 1u64 } else if t.hands(good) > 0u64 { 1u64 } else { 0u64 }
+                    _ => pile_step(t.has(good, w.now), t.room_for(good))
+                }
+            }
+            let (x, y) = f.place(p.x, p.y)
+            put(mut all, .Air, life.Sprite { cut: pile_cut(p.row * PILE_STEPS + step), x, y, turn: quarter_turn(p.quarters), tint: dim(sight) })
+        }
+    }
+}
+
+test "a pile grows with what there is, step by step, and every step has its shape" {
+    let last = 0u64
+    for has in 0..3001u64 { let n = pile_step(has, 3000u64); assert n >= last && n <= last + 1u64; last = n }
+    assert last == PILE_STEPS - 1u64 && pile_step(0u64, 3000u64) == 0u64 && pile_step(1u64, 3000u64) == 1u64
+}
+
+test "piles lie in no house, on no other pile, and the same ones whatever there is" {
+    let land = realm.rules.new_land(realm.rules.SEED)
+    let w = realm.rules.new_world(land)
+    for t in w.towns {
+        let all = pile_places(t)
+        assert all.len() >= 4u64
+        for i in 0..all.len() { assert out_of_lots(t, all[i].x, all[i].y, 0.2); for j in 0..i { assert std.f32.abs(all[i].x - all[j].x) + std.f32.abs(all[i].y - all[j].y) > 0.7 } }
+    }
+}
